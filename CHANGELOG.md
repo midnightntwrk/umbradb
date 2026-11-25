@@ -136,6 +136,19 @@ adheres to [Semantic Versioning](https://semver.org/).
   of them between two reads of its history. The client document `docs/private-sync/common/manifest.md` is written
   from the code and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
   `test/private-sync/vectors/manifest/`.
+- The private sync public files (`src/private-sync/tables/files/`, not exported from the package yet): the files a
+  wallet reads by byte range, as three classes behind one interface (`PublicFile`), each a `BinaryFile` of its current
+  state that a binary route serves as it is. `AppendOnlyFile` (appended at a block), `RewrittenTailFile` (a stable
+  part up to a mark that only moves forward, and a tail replaced whole at each block) and `InPlaceFile` (any range
+  changed, kept in memory). The `etag` is the SHA-256 of the bytes, kept incrementally so a block hashes only its new
+  bytes (the file changed in place is hashed again whole); each file keeps the size and `etag` of the last 20 heights;
+  `snapshot()` serves one state whatever is written meanwhile. On disk, a record per file written last by rename at
+  each height: a start finds the state before or after a block whatever step of its write failed, cuts back data past
+  the record, and refuses data shorter than it or not hashing to its `etag`. The date map's writer and reader (T0,
+  then per day a pair of unsigned LEB128 counters). The client documents `docs/private-sync/common/public-files.md`
+  and `docs/private-sync/common/date-map.md`, and the date map's vectors in `test/private-sync/vectors/date-map/`,
+  Mainnet's chain among them. The private sync libraries import nothing from the rest of UmbraDB
+  (`test/private-sync/boundary.test.ts`).
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
