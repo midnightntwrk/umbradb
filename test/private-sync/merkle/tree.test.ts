@@ -240,6 +240,24 @@ describe("restoring a tree", () => {
     expect(hex(restored.record(0))).toBe(hex(appendOnly.record(0)));
   });
 
+  it("keeps copies of what it is restored from, a Buffer's views included", () => {
+    const { tree } = built(700, { inPlace: true });
+    const state = tree.state(true);
+    const roots = Buffer.from(state.closedRoots);
+    const records = Buffer.from(state.closedRecords!);
+    const record = Buffer.from(tree.record(1));
+    const restored = GroupedTree.restore(fakeHash(), { ...state, closedRoots: roots, closedRecords: records }, { inPlace: true });
+    const bare = GroupedTree.restore(fakeHash(), { size: state.size, closedRoots: roots, openValues: state.openValues }, { inPlace: true });
+    bare.loadRecord(1, record);
+    roots.fill(0);
+    records.fill(0);
+    record.fill(0);
+    expect(hex(restored.closedRoots())).toBe(hex(tree.closedRoots()));
+    expect(hex(restored.record(0))).toBe(hex(tree.record(0)));
+    expect(hex(bare.record(1))).toBe(hex(tree.record(1)));
+    expect(hex(bare.root())).toBe(hex(tree.root()));
+  });
+
   it("refuses a state whose parts do not match its size", () => {
     const { tree } = built(300);
     const state = tree.state(true);

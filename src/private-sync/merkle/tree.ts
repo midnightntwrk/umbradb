@@ -115,9 +115,9 @@ export class GroupedTree {
     tree.#size = size;
     for (let g = 0; g < full; g++) {
       tree.#groups.push({
-        values: records === undefined ? null : records.slice(g * GROUP_RECORD_BYTES, (g + 1) * GROUP_RECORD_BYTES),
+        values: records === undefined ? null : Uint8Array.from(records.subarray(g * GROUP_RECORD_BYTES, (g + 1) * GROUP_RECORD_BYTES)),
         nodes: null,
-        root: state.closedRoots.slice(g * NODE_BYTES, (g + 1) * NODE_BYTES),
+        root: Uint8Array.from(state.closedRoots.subarray(g * NODE_BYTES, (g + 1) * NODE_BYTES)),
         dirty: null,
       });
       tree.#pending.add(g);
@@ -193,7 +193,7 @@ export class GroupedTree {
     if (record.length !== GROUP_RECORD_BYTES) throw new RangeError(`a group record has ${GROUP_RECORD_BYTES} bytes, not ${record.length}`);
     const g = this.#groups[group]!;
     if (g.values !== null) throw new Error(`group ${group}'s record is loaded already`);
-    const candidate: Group = { values: record.slice(), nodes: null, root: g.root, dirty: new Set() };
+    const candidate: Group = { values: Uint8Array.from(record), nodes: null, root: g.root, dirty: new Set() };
     this.#hashGroup(group, candidate);
     if (!candidate.root.every((b, i) => b === g.root[i])) throw new Error(`the record given for group ${group} does not hash to its root`);
     g.values = candidate.values;
