@@ -1,0 +1,16 @@
+# A query whose Content-Length is above the route's limit: 413 before any of the body is sent, then the connection closes.
+REQUEST
+POST /demo/7/query/commitments HTTP/1.1
+Host: umbradb.example
+Content-Type: application/octet-stream
+Content-Length: 4300001
+
+BODY 0
+RESPONSE
+HTTP/1.1 413 Payload Too Large
+Connection: close
+Content-Type: application/json; charset=utf-8
+Transfer-Encoding: chunked
+
+BODY 96 text
+{"error":{"code":"request-too-large","message":"the request body is larger than 4300000 bytes"}}
