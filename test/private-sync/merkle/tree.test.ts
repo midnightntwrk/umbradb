@@ -212,6 +212,34 @@ describe("restoring a tree", () => {
     expect(hex(full.root())).toBe(hex(tree.root()));
   });
 
+  it("a full group's record loaded later is checked against its root, then serves and changes in place", () => {
+    const { tree } = built(700, { inPlace: true });
+    const hash = fakeHash();
+    const bare = GroupedTree.restore(hash, tree.state(), { inPlace: true });
+    expect([bare.hasRecord(0), bare.hasRecord(1), bare.hasRecord(2)]).toEqual([false, false, true]);
+    const wrong = tree.record(1);
+    wrong[5] = wrong[5]! ^ 1;
+    expect(() => bare.loadRecord(1, wrong)).toThrow(/does not hash to its root/);
+    expect(bare.hasRecord(1)).toBe(false);
+    expect(() => bare.loadRecord(1, new Uint8Array(100))).toThrow(/8192 bytes/);
+    expect(() => bare.loadRecord(2, tree.record(2))).toThrow(RangeError);
+    bare.loadRecord(1, tree.record(1));
+    expect(bare.hasRecord(1)).toBe(true);
+    expect(() => bare.loadRecord(1, tree.record(1))).toThrow(/loaded already/);
+    expect(hex(bare.record(1))).toBe(hex(tree.record(1)));
+    bare.commit();
+    // Its nodes were kept by the check, so a rewritten leaf costs 8 + 24 hashes.
+    bare.set(300, valueAt(9, 9));
+    tree.set(300, valueAt(9, 9));
+    expect(bare.commit()).toEqual({ groups: [1], hashes: 32 });
+    expect(hex(bare.root())).toBe(hex(tree.root()));
+    // An append-only tree keeps the record but not the nodes.
+    const appendOnly = built(700).tree;
+    const restored = GroupedTree.restore(fakeHash(), appendOnly.state());
+    restored.loadRecord(0, appendOnly.record(0));
+    expect(hex(restored.record(0))).toBe(hex(appendOnly.record(0)));
+  });
+
   it("refuses a state whose parts do not match its size", () => {
     const { tree } = built(300);
     const state = tree.state(true);

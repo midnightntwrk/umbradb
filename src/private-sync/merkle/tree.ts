@@ -18,8 +18,9 @@
  * **Restoring without rehashing.** {@link GroupedTree.restore} takes the full groups' roots and the open group's
  * values ({@link GroupedTree.state} gives them). It hashes only the open group: at most 255 hashes plus the nodes above
  * the groups (one a group). The full groups' records are optional: without them a full group's record cannot be read
- * and, in an `inPlace` tree, its leaves cannot be changed. A full group of an `inPlace` tree hashes its record whole the
- * first time one of its leaves changes.
+ * and, in an `inPlace` tree, its leaves cannot be changed, until {@link GroupedTree.loadRecord} gives it (checked against
+ * the group's root). A full group of an `inPlace` tree restored with its record hashes it whole the first time one of
+ * its leaves changes.
  */
 
 import {
@@ -182,6 +183,23 @@ export class GroupedTree {
     this.#touch(g, group, slot);
   }
 
+  /**
+   * Gives a full group restored without its record that record, after checking it hashes to the group's root (255
+   * hashes): a server restored from roots alone loads a group's record when it is first needed, as an `inPlace` tree's
+   * group is before one of its leaves changes.
+   */
+  loadRecord(group: number, record: Uint8Array): void {
+    checkIndex("full group", group, this.fullGroups);
+    if (record.length !== GROUP_RECORD_BYTES) throw new RangeError(`a group record has ${GROUP_RECORD_BYTES} bytes, not ${record.length}`);
+    const g = this.#groups[group]!;
+    if (g.values !== null) throw new Error(`group ${group}'s record is loaded already`);
+    const candidate: Group = { values: record.slice(), nodes: null, root: g.root, dirty: new Set() };
+    this.#hashGroup(group, candidate);
+    if (!candidate.root.every((b, i) => b === g.root[i])) throw new Error(`the record given for group ${group} does not hash to its root`);
+    g.values = candidate.values;
+    g.nodes = candidate.nodes;
+  }
+
   /** The value stored at `position`. */
   value(position: number): Uint8Array {
     checkIndex("position", position, this.#size);
@@ -190,6 +208,12 @@ export class GroupedTree {
     const values = this.#groups[g]!.values;
     if (values === null) throw new Error(`group ${g}'s record was not restored`);
     return values.slice(slot * NODE_BYTES, (slot + 1) * NODE_BYTES);
+  }
+
+  /** Whether group `group`'s record is held (a full group restored without it is not, until `loadRecord`). */
+  hasRecord(group: number): boolean {
+    checkIndex("group", group, this.groups);
+    return this.#groups[group]!.values !== null;
   }
 
   /** Group `group`'s record: 8,192 bytes, its 256 values, zero where a position is not filled. A copy. */
