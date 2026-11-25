@@ -11,3 +11,5 @@ export * from "./record.js";
 export * from "./append-only.js";
 export * from "./rewritten-tail.js";
 export * from "./in-place.js";
+export * from "./leb128.js";
+export * from "./date-map.js";
