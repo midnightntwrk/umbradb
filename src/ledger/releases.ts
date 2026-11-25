@@ -33,7 +33,7 @@ export const LEDGER_RELEASES = Object.freeze({
       Object.freeze({
         name: "@umbradb/vendored-ledger-v8",
         version: "8.1.2",
-        sha256: "0x4cfa27d24590bb02d102b6be99010a74586848bf92e6d8b7db59ceac95177c6d",
+        sha256: "0x62ae7099f4df9307ffe484793627fe9206847e7aaf9658a96f92a5a147cd8156",
       }),
     ] as const),
   }),
@@ -44,7 +44,7 @@ export const LEDGER_RELEASES = Object.freeze({
       Object.freeze({
         name: "@umbradb/vendored-ledger-v9-rc3",
         version: "1.0.0-rc.3",
-        sha256: "0x63d50eb49832c5b51350df258fc4e5b9dd3c1455b75a4bffbbf8dddb24ed7c86",
+        sha256: "0x7174ebf540def3d8e8505f38e20c2baa8db6d752553828e9afb0547323c4cd86",
       }),
     ] as const),
   }),
@@ -55,7 +55,7 @@ export const LEDGER_RELEASES = Object.freeze({
       Object.freeze({
         name: "@umbradb/vendored-ledger-v9-rc5",
         version: "1.0.0-rc.5",
-        sha256: "0xcf9b8651f5de4deb5c3e53267210b4b3cc7d2a7f27c8e5c84245e147ed2e8e1c",
+        sha256: "0x31c6f980c26a00b99d26b9a93c0a463e6207d5531bbd32f1277efd16dd93f19f",
       }),
     ] as const),
   }),
@@ -66,7 +66,7 @@ export const LEDGER_RELEASES = Object.freeze({
       Object.freeze({
         name: "@umbradb/vendored-ledger-v9",
         version: "1.0.1",
-        sha256: "0xbe789673d5f0b81fcd34a7e971bbc710255f79a0c2689128c78d7d718df6ef7c",
+        sha256: "0x74829508a46e7f8b4e1d17f41dc8bd74c90038dfa2e19297104c1a21662d4e09",
       }),
     ] as const),
   }),
