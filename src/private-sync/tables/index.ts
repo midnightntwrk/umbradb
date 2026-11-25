@@ -6,3 +6,4 @@
 export * from "./profile.js";
 export * from "./shape.js";
 export * from "./placement.js";
+export * from "./capacity.js";
