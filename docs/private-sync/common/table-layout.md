@@ -106,8 +106,9 @@ deterministic and two servers on the same chain publish the same shapes.
 ## Balanced tables
 
 A table holds at most 2^30 cells. A name is one table while a shape holds all its records; past that it is split
-into N **balanced tables**: the fewest N whose shape holds ⌈records / N⌉ each. The read table (`commitments`) holds
-at most 21,495,808 records in one table (2^19 rows of blocks of 41 records), so its first split is at 21,495,809.
+into N **balanced tables**: the fewest N whose shape holds ⌈records / N⌉ each. The `commitments` table holds
+at most 21,495,808 records in one table (2^30 cells are 2^19 rows of one column block, each holding 41 records), so
+its first split is at 21,495,809.
 
 - Every table of a name serves the same shape (`rows`, `cols`).
 - A call sends ⌈32 / N⌉ requests to each of the N tables (11 each, 33 in all, at N = 3), the real ones among them
@@ -145,7 +146,7 @@ at most 21,495,808 records in one table (2^19 rows of blocks of 41 records), so 
    2,048 × 2,048. Its record: E = 49, 41 per row, P = 83,968; table 0, l = 30,000, block 0, row 731, slot 29: columns
    1,421 to 1,469. The request selects row 731 of 2,048. Its path: group 117 (offset 48); `paths` has 149 groups at
    2,048 × 4,096: E = 4,096, S = 2, unit 0, row 117, blocks 0 and 1.
-2. **50 million outputs, three tables: the output at position 49,999,999.** One read table would need 2.45 billion
+2. **50 million outputs, three tables: the output at position 49,999,999.** One `commitments` table would need 2.45 billion
    cells; N = 3 at 20,480 × 40,960, 20 blocks each. k = 1, l = 16,666,666; P = 839,680: block 19, row 17,384, slot 2,
    columns 39,010 to 39,058 of table 1. The call: 11 requests to each table, 33 in all; masks: 3 × 20 = 60 blocks.
    Its group 195,312 is still filling. `paths` is one table of 16,384 × 49,152: unit 11, row 15,088, blocks 22 and 23.

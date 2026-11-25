@@ -40,7 +40,7 @@ describe("the named tables and their default chunks", () => {
 });
 
 describe("balanced tables", () => {
-  it("keeps one table while a shape holds the records, and gives the read table its first split at 21,495,809", () => {
+  it("keeps one table while a shape holds the records, and gives the commitments table its first split at 21,495,809", () => {
     expect(tablesFor(p, 98, 0)).toEqual({ tables: 1, rows: 2048, cols: 2048 });
     expect(tablesFor(p, 98, 21_495_808)).toEqual({ tables: 1, rows: 16_384, cols: 65_536 });
     expect(tablesFor(p, 98, 21_495_809)).toMatchObject({ tables: 2 });

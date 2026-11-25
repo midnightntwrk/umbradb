@@ -18,7 +18,7 @@ import {
 
 /**
  * The design's size tables, each figure at the precision it is printed with: KB = 10^3 bytes, MB = 10^6, GB = 10^9.
- * The read table at 10 million records and at 100 million is the column-block-first rule's (16,384 × 30,720 and five
+ * The `commitments` table at 10 million records and at 100 million is the column-block-first rule's (16,384 × 30,720 and five
  * tables of 20,480 × 49,152), where the design printed the shapes measured with an earlier rule that let records
  * cross a column block's edge (14,336 × 34,816 and 18,432 × 53,248).
  */

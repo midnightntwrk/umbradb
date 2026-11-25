@@ -77,7 +77,7 @@ describe("the shape rule, column block first", () => {
     expect(shape(2_000_000, 98)).toEqual({ rows: 6144, cols: 16_384 });
   });
 
-  it("gives 16,384 × 30,720 for 10 million read records: 14,336 rows of 17 blocks hold 9,992,192", () => {
+  it("gives 16,384 × 30,720 for 10 million commitments records: 14,336 rows of 17 blocks hold 9,992,192", () => {
     expect(shape(10_000_000, 98)).toEqual({ rows: 16_384, cols: 30_720 });
     expect(capacityOf(p, recordGeometry(p, 98), { rows: 14_336, cols: 34_816 })).toBe(9_992_192);
   });

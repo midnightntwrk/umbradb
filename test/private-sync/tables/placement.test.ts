@@ -25,7 +25,7 @@ import { seeded, TINY } from "./random.js";
 const p = IPIR_SP_1;
 
 describe("a record's place", () => {
-  it("gives the first and last record of a read table's first block", () => {
+  it("gives the first and last record of a commitments table's first block", () => {
     const layout = { rows: 2048, tables: 1 };
     expect(placeRecord(p, 98, layout, 0)).toEqual({
       key: 0, table: 0, index: 0, unit: 0, row: 0, slot: 0, firstBlock: 0, lastBlock: 0, firstColumn: 0, lastColumn: 48,
