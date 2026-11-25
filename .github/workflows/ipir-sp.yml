@@ -1,0 +1,74 @@
+name: IPIR+SP crates
+
+# The IPIR+SP Cargo workspace (native/ipir-sp/README.md). `copy` checks that the vendored crates are upstream's pinned
+# commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out; `test` runs the vendored crates' own tests in
+# release with the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins. Nothing here is
+# in the npm package, so the workflow runs only when the workspace or this file changes.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "native/ipir-sp/**"
+      - ".github/workflows/ipir-sp.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "native/ipir-sp/**"
+      - ".github/workflows/ipir-sp.yml"
+  workflow_dispatch:
+
+concurrency:
+  # Pull requests by number, pushes by ref.
+  group: ipir-sp-${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  copy:
+    name: vendored copy equals upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with a fresh archive of the pinned commit
+        # The script fetches only the pinned commit, by its hash, so a moved branch or tag upstream cannot change what
+        # is compared.
+        run: native/ipir-sp/vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
+
+  test:
+    name: cargo test (release)
+    runs-on: ubuntu-24.04
+    # A cold release build of the crate graph (thin LTO, one codegen unit) and the tests take minutes; there is no cache,
+    # so nothing restored from an earlier run enters the build.
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: native/ipir-sp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        # With no toolchain named, `rustup toolchain install` installs the one rust-toolchain.toml names, with its
+        # components and targets; rustup itself stays the runner's. `python3` (the runner's) runs reinspiring's
+        # reference oracle in its unit tests.
+        run: |
+          rustup --version
+          rustup toolchain install --no-self-update
+          rustc --version
+          python3 --version
+
+      - name: Tests of the five vendored crates
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel

@@ -2,5 +2,12 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>midnightntwrk/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "The IPIR+SP workspace keeps upstream's pins and lock (native/ipir-sp/vendor/ORIGIN.md); they move only with a new copy of upstream",
+      "matchFileNames": ["native/ipir-sp/**"],
+      "enabled": false
+    }
   ]
 }
