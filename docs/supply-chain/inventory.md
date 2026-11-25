@@ -17,6 +17,9 @@ locked rev is the real pin behind a range).
 - **Vendored ledger WASM:** 2 runtime packages (ledger v8, v9) built in this repository from pinned
   `midnight-ledger` commits plus the patches in `vendor/ledger/`, every output file pinned by SHA-256 and rebuilt
   and compared by CI (§9).
+- **Vendored IPIR+SP crates:** 5 Rust crates copied unchanged from one `valargroup/ipir-sp` commit into
+  `native/ipir-sp/vendor/`, with 295 crates.io packages in their `Cargo.lock`, each with a checksum (§10). Not in the
+  npm package.
 
 ---
 
@@ -217,6 +220,24 @@ package, outside `npm audit`'s scope. To update one, change its version and inte
 | Swagger UI (`swagger-ui-bundle.js`, `swagger-ui.css`) | **5.35.0** | tarball `sha512-U06rpMtW…8yVUQ==`; files SHA-256 | registry.npmjs.org (`swagger-ui-dist`, Apache-2.0) | Interactive documentation of the HTTP routes (`/docs`) | swagger-ui releases / advisories |
 | AsyncAPI React standalone (`asyncapi-standalone.js`, `asyncapi.css`) | **3.2.3** | tarball `sha512-/hnh4xIK…/QUKGw==`; files SHA-256 | registry.npmjs.org (`@asyncapi/react-component`, Apache-2.0) | Documentation of the WebSocket topics (`/docs/events`) | asyncapi-react releases / advisories |
 
+## 10. Vendored IPIR+SP crates (`native/ipir-sp/`)
+
+Source: `native/ipir-sp/vendor/ORIGIN.md`, `native/ipir-sp/Cargo.toml`, `native/ipir-sp/Cargo.lock`,
+`native/ipir-sp/rust-toolchain.toml` (`native/ipir-sp/README.md`). The private information retrieval scheme of the
+Zcash wallet services, copied as source rather than depended on: five crates of one commit, unchanged, checked against
+a fresh archive of that commit by `native/ipir-sp/vendor/check-copy.sh` in `.github/workflows/ipir-sp.yml`, which also
+runs their tests. Nothing under `native/` is in the npm package. Their crates.io graph is pinned by the workspace's
+`Cargo.lock`: upstream's own lock at that commit less the packages of the crate not copied, 295 crates.io packages,
+each with its checksum (97 of them with default features, test and benchmark dependencies included; the rest come
+with optional features). Renovate is kept off the workspace, so these pins move only with a new copy.
+
+| Component | Version/Pin | Pinning | Source | Purpose | Update-watch |
+|---|---|---|---|---|---|
+| `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` (`native/ipir-sp/vendor/ipir-sp/`) | 0.1.0-rc.3, 0.1.3-rc.1, 0.1.0-rc.1, 0.1.0-rc.8, 0.1.0-rc.4 | exact commit `791b5287a26e4fe021f6f1a8fe70b7ab23849787`; the copy compared file by file in CI | github.com/valargroup/ipir-sp (also on crates.io at these versions) | The IPIR+SP scheme: ring packing, the server's answer, the wallet's request and decoding | `valargroup/ipir-sp` commits; the crates' crates.io releases |
+| `valar-spiral-rs` | 0.5.3-rc.1 | exact (`=`) in the workspace manifest, checksum in `Cargo.lock` | crates.io | The lattice arithmetic (NTT, polynomials, sampling) the crates build on: Valar's fork of `spiral-rs` | upstream's pin |
+| The crates.io graph of the five crates | 295 packages | exact versions and checksums in `Cargo.lock` | crates.io | Their dependencies (`rayon`, `rand`, `sha2`, `serde`, …) | with a new copy of upstream |
+| Rust toolchain | 1.92.0 | `native/ipir-sp/rust-toolchain.toml` (upstream pins 1.89.0) | rustup | Builds and tests the workspace | Rust releases |
+
 ## License summary
 
 - **UmbraDB:** Apache-2.0.
@@ -231,3 +252,7 @@ package, outside `npm audit`'s scope. To update one, change its version and inte
   Apache-2.0 (midnightntwrk). Lean/mathlib: Apache-2.0.
 - **Vendored ledger builds:** `midnight-ledger` and the translation crate Apache-2.0 (midnightntwrk); the patches
   are UmbraDB's (Apache-2.0); their crate dependencies are listed in each patched `Cargo.lock`.
+- **Vendored IPIR+SP crates:** `MIT OR Apache-2.0` (each crate's `license`; texts in `native/ipir-sp/vendor/`). Their
+  295 crates.io packages: all permissive, most `MIT OR Apache-2.0` (166), then MIT (39), Unicode-3.0 (18), and
+  Apache-2.0, BSD, ISC, Zlib, BSL-1.0 and Unlicense alternatives (as each crate's `license` reads in `cargo metadata
+  --all-features`). Two offer LGPL-2.1-or-later only as one choice beside MIT and Apache-2.0.

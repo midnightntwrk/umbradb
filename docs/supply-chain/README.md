@@ -11,7 +11,8 @@ UmbraDB itself is licensed **Apache-2.0** (`LICENSE`, `NOTICE`; Copyright 2026 C
 UmbraDB is the Postgres persistence layer for a Midnight/Cardano dependency chain. Its trust
 surface is not just its own five runtime npm packages — it is the full transitive npm graph used
 to build and test it, the pinned Cardano/Midnight release binaries and Docker images the dev
-environment runs, the Midnight ledger WASM packages it builds from source (`vendor/ledger/`), and the
+environment runs, the Midnight ledger WASM packages it builds from source (`vendor/ledger/`), the IPIR+SP Rust crates
+copied into `native/ipir-sp/vendor/`, and the
 Lean/mathlib toolchain that checks the formal proofs. This directory
 makes that surface explicit so it can be watched, audited, and updated deliberately.
 
@@ -35,6 +36,7 @@ Every entry is grounded in a real manifest in this repo. The authoritative sourc
 | Nix dev environment | `nix/midnight-env/flake.nix`, `nix/midnight-env/flake.lock` |
 | Lean proofs | `Formal/Lean/lean-toolchain`, `Formal/Lean/lake-manifest.json` |
 | Vendored ledger WASM | `vendor/ledger/*/upstream.json`, `vendor/ledger/*/patches/`, `vendor/ledger/Dockerfile`, `vendor/ledger/*/SHA256SUMS` |
+| Vendored IPIR+SP crates | `native/ipir-sp/vendor/ORIGIN.md`, `native/ipir-sp/Cargo.toml`, `native/ipir-sp/Cargo.lock`, `native/ipir-sp/rust-toolchain.toml` |
 | CI trust gate | `.github/workflows/conformance.yml` (and the planned `supply-chain.yml`) |
 
 ## Update process — how and when to bump each ecosystem
@@ -78,6 +80,12 @@ The governing rule differs by ecosystem, because the *security value* of each pi
   patches, `npm run vendor:ledger -- --record <version>`, and commit the result; `.github/workflows/vendored-ledger.yml`
   rebuilds every package on amd64 and arm64 and fails on any difference. Watch: midnight-ledger releases and the
   ledger versions midnight-node pins.
+- **Vendored IPIR+SP crates (`native/ipir-sp/`)** — five crates of `valargroup/ipir-sp` copied unchanged from one
+  commit, with upstream's `Cargo.lock` (crates.io checksums) less the packages of the crate not copied, and the
+  toolchain pinned. Bump = take the copy again from the new commit as `native/ipir-sp/vendor/ORIGIN.md` describes,
+  update the commit there and in `vendor/check-copy.sh`, and commit with the new lock; Renovate is kept off this
+  workspace (`renovate.json`), so its pins move only with upstream's. Watch: `valargroup/ipir-sp` commits and the
+  crates' crates.io releases.
 - **Lean toolchain + mathlib (`lean-toolchain`, `lake-manifest.json`)** — bump the Lean version
   and re-run `lake update` to a mathlib tag matching that toolchain; the transitive Lake deps
   (batteries, aesop, Qq, …) move with mathlib and are recorded as exact git revs in the manifest.
@@ -111,6 +119,10 @@ blocking/scheduled sub-gates:
 The vendored ledger builds have their own gate, **`.github/workflows/vendored-ledger.yml`**: it rebuilds every
 `vendor/ledger/` package from its pinned commit and patches on amd64 and arm64 runners and fails if any output file's
 SHA-256 differs from the recorded `SHA256SUMS` (or the committed `pkg/` does).
+
+The vendored IPIR+SP crates have theirs, **`.github/workflows/ipir-sp.yml`**: on every change under `native/ipir-sp/`
+it compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`) and
+runs the crates' tests with `cargo test --locked`.
 
 ## SLSA posture in one paragraph
 
