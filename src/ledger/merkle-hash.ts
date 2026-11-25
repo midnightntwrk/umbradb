@@ -48,6 +48,8 @@ const TWO_FIELDS: FieldAtom[] = [FIELD, FIELD];
 const FIVE_FIELDS: FieldAtom[] = [FIELD, FIELD, FIELD, FIELD, FIELD];
 const BYTES = 32;
 const U64_MAX = 2n ** 64n - 1n;
+/** The order of BLS12-381's scalar field, whose elements the ledger's hashes take. */
+const FIELD_MODULUS = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
 
 /** `bytes` without its trailing zero bytes: a field atom. */
 function atom(bytes: Uint8Array): Uint8Array {
@@ -91,6 +93,8 @@ export function ledgerTreeHash(ledger: LedgerHashFunctions): TreeHash {
 export function generationValue(ledger: LedgerHashFunctions, record: GenerationRecord): Uint8Array {
   if (record.nonce.length !== BYTES) throw new RangeError(`a generation record's nonce has ${BYTES} bytes, not ${record.nonce.length}`);
   if (record.value < 0n || record.value >= 2n ** 128n) throw new RangeError("a generation record's value is not a u128");
+  // The package reduces an atom past the modulus without refusing it, so the owner's range is checked here.
+  if (record.owner < 0n || record.owner >= FIELD_MODULUS) throw new RangeError("a generation record's owner is not a field element");
   if (record.dtime !== undefined && (record.dtime < 0n || record.dtime > U64_MAX)) throw new RangeError("a generation record's dtime is not a u64");
   const fields = [
     integerAtom(record.value),

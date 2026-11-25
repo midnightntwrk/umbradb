@@ -74,6 +74,11 @@ for (const [name, ledger] of Object.entries(PACKAGES)) {
       expect(() => generationValue(ledger, { ...SPENT.record, value: 2n ** 128n })).toThrow(/u128/);
       expect(() => generationValue(ledger, { ...SPENT.record, dtime: 2n ** 64n })).toThrow(/u64/);
       expect(() => generationValue(ledger, { ...SPENT.record, dtime: -1n })).toThrow(/u64/);
+      expect(() => generationValue(ledger, { ...SPENT.record, owner: -1n })).toThrow(/field element/);
+      // The modulus itself is not an element; the package would reduce it rather than refuse it.
+      const modulus = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+      expect(() => generationValue(ledger, { ...SPENT.record, owner: modulus })).toThrow(/field element/);
+      expect(generationValue(ledger, { ...SPENT.record, owner: modulus - 1n })).toHaveLength(32);
       const broken = ledgerTreeHash({ transientHash: () => [], degradeToTransient: () => [new Uint8Array(33)] });
       expect(() => broken.node(ZERO, ZERO)).toThrow(/one field element/);
       expect(() => broken.leaf(ZERO)).toThrow(/one field element/);
