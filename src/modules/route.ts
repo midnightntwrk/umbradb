@@ -232,8 +232,8 @@ export const defineBinaryRoute = <I extends z.ZodType>(route: BinaryRoute<I>): B
  * - **The body** reaches the handler as a `Uint8Array` of its own, exactly the bytes sent: never decoded, never parsed,
  *   empty when there are none. Its `Content-Type` is not read.
  * - **Its limit**, `maxRequestBytes`, replaces the listener's (1 MiB) for this route. A body above it is refused 413
- *   `request-too-large` before it is read whole and without calling the handler: at once when its `Content-Length`
- *   says so, else the moment the bytes that arrive pass it. A body of that size is held in memory while its request runs.
+ *   `request-too-large` without calling the handler, the moment the bytes that arrive pass it. A body of that size is
+ *   held in memory while its request runs.
  * - **The answer** is sent whole, with its `Content-Type` and `Content-Length`; a `Range` or `If-Match` is not read on a
  *   `POST`. One over `maxAnswerBytes` is refused as a binary route's (429 `answer-too-large`).
  */

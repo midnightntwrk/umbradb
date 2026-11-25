@@ -15,9 +15,8 @@ import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
  * A binary query route's body as it arrives over each carrier that reaches a route: UmbraDB's listener on
  * `listen.api`, the Node.js handlers a host mounts in its own server, and the fetch-style handler. The limit is the
  * route's (`maxRequestBytes`), the listener's 1 MiB without one; it is enforced before the body is read whole:
- * - a `Content-Length` above it is answered 413 before any byte of the body is sent;
- * - a body in pieces (chunked) is counted as it arrives and refused the moment it passes the limit, long before a
- *   larger body would have ended;
+ * - a body is counted as it arrives and refused the moment it passes the limit, with a `Content-Length` or in pieces
+ *   (chunked), long before a far larger body would have ended;
  * - a `Content-Length` smaller than what is sent passes only the bytes it declares.
  * The handler is never called for a refused body, and the connection is closed after the 413, as for any 413.
  *
@@ -218,13 +217,14 @@ describe.each(["the listener on listen.api", "the handlers mounted in a host's s
     expect(calls).toEqual([["digest", LIMIT]]);
   }, 60_000);
 
-  it("answers 413 to a Content-Length one byte over its limit before any byte of the body is sent, never calling the handler", async () => {
+  it("answers 413 to a body one byte over its limit sent with its Content-Length, never calling the handler", async () => {
     calls.length = 0;
-    const { answer, sentBeforeAnswer, closed } = await exchange(carrier().port(), withLength("/m/digest", LIMIT + 1), [], { ms: 10_000 });
-    expect([answer.status, errorCode(answer), answer.headers.connection, sentBeforeAnswer, closed]).toEqual([413, "request-too-large", "close", 0, true]);
+    const body = randomBytes(LIMIT + 1);
+    const { answer, sentBeforeAnswer, closed } = await exchange(carrier().port(), withLength("/m/digest", LIMIT + 1), piecesOf(body, 65_536));
+    expect([answer.status, errorCode(answer), answer.headers.connection, sentBeforeAnswer, closed]).toEqual([413, "request-too-large", "close", LIMIT + 1, true]);
     expect(JSON.parse(answer.body.toString("utf8")).error.message).toBe(`the request body is larger than ${LIMIT} bytes`);
     expect(calls).toEqual([]);
-  });
+  }, 60_000);
 
   it("takes a chunked body of exactly its limit, sent in pieces with pauses", async () => {
     calls.length = 0;
@@ -265,7 +265,7 @@ describe.each(["the listener on listen.api", "the handlers mounted in a host's s
     const body = randomBytes(DEFAULT_MAX_BODY_BYTES);
     const fine = await exchange(carrier().port(), withLength("/m/echo", DEFAULT_MAX_BODY_BYTES), piecesOf(body, 65_536));
     expect([fine.answer.status, Buffer.compare(fine.answer.body, body)]).toEqual([200, 0]);
-    const over = await exchange(carrier().port(), withLength("/m/echo", DEFAULT_MAX_BODY_BYTES + 1), []);
+    const over = await exchange(carrier().port(), withLength("/m/echo", DEFAULT_MAX_BODY_BYTES + 1), piecesOf(randomBytes(DEFAULT_MAX_BODY_BYTES + 1), 65_536));
     const overChunked = await exchange(carrier().port(), withChunks("/m/echo"), chunked([body, Uint8Array.of(1)]));
     expect([over.answer.status, overChunked.answer.status]).toEqual([413, 413]);
     expect(calls).toEqual([["echo", DEFAULT_MAX_BODY_BYTES]]);
@@ -326,16 +326,16 @@ describe("a binary query route's body through the fetch-style handler", () => {
     expect(calls).toEqual([["digest", LIMIT]]);
   }, 60_000);
 
-  it("refuses a stream the moment it passes the limit, and a Content-Length above it before reading any of it", async () => {
+  it("refuses a stream the moment it passes the limit, with or without a Content-Length", async () => {
     calls.length = 0;
     const counted = stream(100, 262_144);
     const over = await fetchOf()(request("/m/digest", counted.body));
     expect(over.status).toBe(413);
     expect(counted.pulled.pieces).toBeLessThan(25);
     const declared = stream(100, 262_144);
-    const early = await fetchOf()(request("/m/digest", declared.body, { "content-length": String(LIMIT + 1) }));
-    expect(early.status).toBe(413);
-    expect(declared.pulled.pieces).toBeLessThanOrEqual(1);
+    const withLength = await fetchOf()(request("/m/digest", declared.body, { "content-length": String(LIMIT + 1) }));
+    expect(withLength.status).toBe(413);
+    expect(declared.pulled.pieces).toBeLessThan(25);
     expect(calls).toEqual([]);
   }, 60_000);
 

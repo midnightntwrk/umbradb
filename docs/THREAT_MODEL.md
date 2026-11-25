@@ -122,10 +122,9 @@ subscriber is disconnected (`src/runner/api-session.ts:39`, `src/runner/api-sess
 A binary query route declares its own body limit, `maxRequestBytes`, which may be far above 1 MiB (a padded private
 query of several megabytes); its body reaches the module as bytes, never parsed by the core
 (`src/runner/route-binary.ts:173`, `src/runner/route-binary.ts:178`). The route is found before the body is read,
-so a declared `Content-Length` above the route's limit is refused 413 before any body byte is read, and a chunked
-body is refused, its rest unread, the moment it passes the limit; the connection is then closed
-(`src/runner/api-socket.ts:215`, `src/runner/api-socket.ts:228`, `src/runner/api-session.ts:171`,
-`src/runner/module-api.ts:425`). Every other route keeps the 1 MiB limit.
+so the body is read up to that route's limit: it is counted as it arrives and refused 413, its rest unread, the
+moment it passes the limit; the connection is then closed (`src/runner/api-socket.ts:223`,
+`src/runner/api-session.ts:172`, `src/runner/module-api.ts:425`). Every other route keeps the 1 MiB limit.
 A body within the limit is held whole in memory while its request runs: each request in flight to such a route holds
 up to its limit, and the joined copy briefly doubles it. Nothing bounds the number of such requests, the bytes they
 hold together, or a slow sender beyond Node.js's request timeout; the 1 MiB `MAX_BUFFERED_BYTES` counts only what a

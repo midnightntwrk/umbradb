@@ -685,9 +685,8 @@ counts and queue (after a restart, for one).
   - **`body`** is a `Uint8Array` of its own, the bytes exactly as sent: never decoded or parsed, empty when there
     are none. UmbraDB does not read the request's `Content-Type`; clients send `application/octet-stream`.
   - **`maxRequestBytes`** (a positive integer; the module API's 1 MiB without it) is this route's body limit. A body
-    above it is refused 413 `request-too-large`, and your handler is not called: at once, before any of the body is
-    read, when its `Content-Length` says so; else (a chunked body) the moment the bytes that arrive pass it. The
-    connection is closed after the 413. A body up to the limit is held in memory while the request runs, so set the
+    above it is refused 413 `request-too-large`, and your handler is not called: the body is counted as it arrives
+    and refused the moment it passes the limit. The connection is closed after the 413. A body up to the limit is held in memory while the request runs, so set the
     limit at the largest query you answer, not above it.
   - **The answer** is your `BinaryFile`, sent whole (200) with its `Content-Type`, `Content-Length` and `ETag` if it
     has one. `Range` and `If-Match` are not read on a `POST`. `maxAnswerBytes` (1 MiB by default) caps it as a binary

@@ -7,11 +7,10 @@
  * the socket carrier only as its build's stub.
  *
  * **HTTP.** The route that answers a request is found before its body is read (`ModuleApi.bodyRule`). The body is read
- * up to the route's own limit, else {@link ModuleApiLimits.maxBodyBytes} (413 `request-too-large` past it): a
- * `Content-Length` above the limit is refused before any of the body is read, and a body of unknown length is counted
- * as it arrives and refused, its rest never read, the moment it passes the limit. It is read as bytes for a binary
- * query route, else as UTF-8 (400 `invalid-request` otherwise), and passed with the URL's path and query to
- * `ModuleApi.answer`. A body read before the module API got the request is refused 400 `invalid-request`.
+ * up to the route's own limit, else {@link ModuleApiLimits.maxBodyBytes} (413 `request-too-large` past it): it is
+ * counted as it arrives and refused the moment it passes the limit. It is read as bytes for a binary query route, else
+ * as UTF-8 (400 `invalid-request` otherwise), and passed with the URL's path and query to `ModuleApi.answer`. A body
+ * read before the module API got the request is refused 400 `invalid-request`.
  *
  * **Subscriptions.** Each message is a JSON text of at most {@link ModuleApiLimits.maxMessageBytes}:
  * - `{ "type": "subscribe", "topics": [...] }` adds topics (`<module-id>.<name>`), all or none, and is answered
@@ -105,11 +104,6 @@ export const BODY_UNREADABLE: ApiResponse = apiErrorResponse(INVALID, "the reque
 /** A request's body as read: text (a route's that takes JSON), bytes (a binary query route's), or the answer refusing it. */
 export type ReadBody = { readonly body: string | Uint8Array } | { readonly refused: ApiResponse };
 
-/** A `Content-Length` header's value as a number; undefined for none, or for one that is no length (the parser's to refuse). */
-export function declaredLength(header: string | null | undefined): number | undefined {
-  return typeof header === "string" && /^[0-9]+$/.test(header) ? Number(header) : undefined;
-}
-
 /** `size` bytes of `chunks` joined: a buffer of their own, at offset 0, as bytes; as UTF-8 text otherwise (see the module comment). */
 export function joinBody(chunks: readonly Uint8Array[], size: number, bytes: boolean): ReadBody {
   const joined = new Uint8Array(size);
@@ -167,12 +161,6 @@ export function responseOf(answer: ApiResponse, core: CoreHeaders | null): Respo
 async function fetchBody(request: Request, max: number, rule: BodyRule): Promise<ReadBody> {
   if (request.bodyUsed) return { refused: BODY_READ_ALREADY };
   if (request.body === null) return { body: rule.bytes ? new Uint8Array(0) : "" };
-  const declared = declaredLength(request.headers.get("content-length"));
-  if (declared !== undefined && declared > max) {
-    // None of it is read.
-    request.body.cancel().catch(() => undefined);
-    return { refused: bodyTooLarge(max) };
-  }
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;

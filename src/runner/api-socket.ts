@@ -9,11 +9,10 @@
  * process answers through `./api-session.ts`'s fetch-style handler and channels.
  *
  * **HTTP.** A request's body is read from the request's stream with `./api-session.ts`'s rules: the route that answers
- * it is found first, for its body's kind and limit. A `Content-Length` above the limit is answered 413 before any of the
- * body is read; a body of unknown length (chunked) is counted as it arrives and answered 413 the moment it passes the
- * limit. Either way the 413 carries `Connection: close` and Node.js closes the connection once it is written: the rest
- * of the body is not read (a client still sending it then meets a reset). A `Content-Length` smaller than what is sent
- * passes only the bytes it declares; Node.js's parser reads what follows as the next request. A mounted handler reads
+ * it is found first, for its body's kind and limit. The body is counted as it arrives and answered 413 the moment it
+ * passes the limit, with or without a `Content-Length`. The 413 carries `Connection: close` and Node.js closes the
+ * connection once it is written. A `Content-Length` smaller than what is sent passes only the bytes it declares;
+ * Node.js's parser reads what follows as the next request. A mounted handler reads
  * the body itself: a host passes the request unread (one whose body was read already is answered 400
  * `invalid-request`).
  *
@@ -63,7 +62,6 @@ import {
   connectionRules,
   DEFAULT_MAX_BODY_BYTES,
   DEFAULT_MAX_MESSAGE_BYTES,
-  declaredLength,
   joinBody,
   type ModuleApiLimits,
   parseAddress,
@@ -210,9 +208,6 @@ function socketConnection(socket: WebSocket, api: ModuleApi, rules: ConnectionRu
 function readBody(request: IncomingMessage, max: number, bytes: boolean): Promise<ReadBody> {
   // A host's server passed a request whose body was read before the handler got it: its text is no more.
   if (request.readableEnded) return Promise.resolve({ refused: BODY_READ_ALREADY });
-  // Node.js's parser has checked the header: digits, one value. None of the body is read.
-  const declared = declaredLength(request.headers["content-length"]);
-  if (declared !== undefined && declared > max) return Promise.resolve({ refused: bodyTooLarge(max) });
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;

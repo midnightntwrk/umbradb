@@ -58,6 +58,15 @@ function demoApi(): ModuleApi {
       handle: async (_input, body) => binaryData(sha256(body), "application/octet-stream"),
     }),
   );
+  registration.registry.binaryQueryRoute(
+    defineBinaryQueryRoute({
+      name: "short",
+      input: z.object({ height: z.int().min(0) }),
+      http: { method: "POST", path: "/:height/short-query" },
+      maxRequestBytes: 16,
+      handle: async (_input, body) => binaryData(sha256(body), "application/octet-stream"),
+    }),
+  );
   registration.close();
   routes.check();
   const read: ReadHandle = Object.freeze({ height: 7n, query: async () => [{ hash: new Uint8Array(32).fill(0xab) }] });
@@ -195,10 +204,10 @@ const REQUESTS: Readonly<Record<string, { about: string; request: Side }>> = {
     },
   },
   "query-too-large.txt": {
-    about: "A query whose Content-Length is above the route's limit: 413 before any of the body is sent, then the connection closes.",
+    about: "A query one byte over its route's limit (16 bytes here): 413, the route never called, then the connection closes.",
     request: {
-      head: ["POST /demo/7/query/commitments HTTP/1.1", "Host: umbradb.example", "Content-Type: application/octet-stream", "Content-Length: 4300001"],
-      body: new Uint8Array(0),
+      head: ["POST /demo/7/short-query HTTP/1.1", "Host: umbradb.example", "Content-Type: application/octet-stream", "Content-Length: 17"],
+      body: Uint8Array.from({ length: 17 }, (_, index) => index),
     },
   },
 };

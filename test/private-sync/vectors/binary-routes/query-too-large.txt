@@ -1,16 +1,17 @@
-# A query whose Content-Length is above the route's limit: 413 before any of the body is sent, then the connection closes.
+# A query one byte over its route's limit (16 bytes here): 413, the route never called, then the connection closes.
 REQUEST
-POST /demo/7/query/commitments HTTP/1.1
+POST /demo/7/short-query HTTP/1.1
 Host: umbradb.example
 Content-Type: application/octet-stream
-Content-Length: 4300001
+Content-Length: 17
 
-BODY 0
+BODY 17
+000102030405060708090a0b0c0d0e0f10
 RESPONSE
 HTTP/1.1 413 Payload Too Large
 Connection: close
 Content-Type: application/json; charset=utf-8
 Transfer-Encoding: chunked
 
-BODY 96 text
-{"error":{"code":"request-too-large","message":"the request body is larger than 4300000 bytes"}}
+BODY 91 text
+{"error":{"code":"request-too-large","message":"the request body is larger than 16 bytes"}}

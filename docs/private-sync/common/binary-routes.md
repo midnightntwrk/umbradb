@@ -72,15 +72,11 @@ the query string may carry more, as the route says.
   ([query])
 - **The route's body limit.** Each query route takes a body of at most its own number of bytes (1 MiB unless the
   route says more; the sync modules state theirs with each query). A larger body is `413`, code
-  `request-too-large`, with `Connection: close`, and the route never sees it:
-  - with a `Content-Length` above the limit, the `413` comes as soon as the request's head arrives, before any of the
-    body is read: a client that sends the head and then waits for an answer sends no body at all;
-    ([query-too-large])
-  - a chunked body is counted as it arrives and refused the moment it passes the limit;
-  - either way the server closes the connection after the `413` without reading the rest. A client still sending then
-    meets a reset: read the answer while you send, and open a new connection.
-  - A client that sends `Expect: 100-continue` gets `100 Continue` first (Node.js's server sends it), then the `413`
-    at once when the `Content-Length` is above the limit.
+  `request-too-large`, with `Connection: close`, and the route never sees it. ([query-too-large])
+  - The body is counted as it arrives, with a `Content-Length` or chunked, and refused the moment it passes the
+    limit.
+  - The server closes the connection after the `413` without reading the rest. A client still sending a body far
+    over the limit may then meet a reset: check the size before sending, and open a new connection after a `413`.
 - **A `Content-Length` smaller than what is sent** passes only the bytes it declares: what follows is read as the
   next request on the connection, not as part of the body.
 - **Errors of the request**: a `GET` to a query route is `405 Method Not Allowed` with `Allow: POST` (and a `POST` to
@@ -116,8 +112,9 @@ UmbraDB's own codes, in `{ "error": { "code", "message" } }`:
 `test/private-sync/vectors/binary-routes/` holds one file per exchange, each an HTTP/1.1 request as a client sends it
 and the answer UmbraDB's listener gives, served by a test module `demo` at committed height 7: a file route
 `GET /demo/file/commitments` (72 bytes, two entries of 36 bytes, `0x00` to `0x47`; its `ETag` the SHA-256 of those
-bytes) and a query route `POST /demo/:height/query/commitments` (a limit of 4,300,000 bytes; it answers the SHA-256 of
-the body). The test sends each request byte for byte and checks the answer's status line, headers in order and body.
+bytes), a query route `POST /demo/:height/query/commitments` (a limit of 4,300,000 bytes; it answers the SHA-256 of
+the body) and a second query route `POST /demo/:height/short-query` with a limit of 16 bytes. The test sends each
+request byte for byte and checks the answer's status line, headers in order and body.
 
 | Vector | Shows |
 |---|---|
@@ -127,7 +124,7 @@ the body). The test sends each request byte for byte and checks the answer's sta
 | [file-moved-on] | An `If-Match` of another version (412) |
 | [file-past-end] | A range past the end (416) |
 | [query] | A query of 8 bytes answered with 32 (200) |
-| [query-too-large] | A `Content-Length` over the limit, no body sent (413) |
+| [query-too-large] | A body one byte over a 16-byte limit (413) |
 
 The format of a vector:
 
