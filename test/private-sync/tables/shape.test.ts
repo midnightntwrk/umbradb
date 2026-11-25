@@ -122,7 +122,7 @@ describe("the bucket shape of the nullifier table", () => {
     expect(bucketBitsRange(p)).toEqual({ min: 11, max: 15 });
   });
 
-  it("estimates the fullest bucket as half again the mean, as the proof of concept does", () => {
+  it("estimates the fullest bucket as half again the mean", () => {
     expect(estimatedFullestBucket(1_000_000, 12)).toBe(367);
     expect(estimatedFullestBucket(0, 11)).toBe(0);
     expect(() => estimatedFullestBucket(-1, 11)).toThrow(RangeError);

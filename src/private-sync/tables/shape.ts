@@ -113,8 +113,8 @@ export function bucketCapacity(profile: Profile, geometry: RecordGeometry, cols:
 }
 
 /**
- * The fullest bucket of `records` records cut by `bits` bits, estimated as half again the mean (the proof of
- * concept's estimate, which the design's sizes use) for a table whose entries are not known yet.
+ * The fullest bucket of `records` records cut by `bits` bits, estimated as half again the mean (the estimate the
+ * design's sizes use) for a table whose entries are not known yet.
  */
 export function estimatedFullestBucket(records: number, bits: number): number {
   checkCount(records, "records");
