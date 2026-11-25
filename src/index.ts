@@ -97,6 +97,7 @@ export {
   type Route,
   type RouteContext,
   RouteError,
+  type RouteErrorHttp,
   type RouteErrorKind,
 } from "./modules/route.js";
 export { defineTopic, type Topic, type TopicSink } from "./modules/topic.js";

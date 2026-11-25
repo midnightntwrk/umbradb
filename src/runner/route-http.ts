@@ -30,7 +30,9 @@
  * {@link JSON_HEADERS}.
  *
  * **Errors.** A `RouteError` is answered with its kind's status ({@link ROUTE_ERROR_STATUS}) in the module API's
- * envelope, `{ "error": { "code", "message" } }`. Any other error is the module API's 500.
+ * envelope, `{ "error": { "code", "message" } }`; one with an HTTP hint (`RouteErrorHttp`) with the hint's status, its
+ * headers beside the core's, and its body in place of the envelope when it gives one ({@link routeErrorAnswer}). Any
+ * other error is the module API's 500, a hint's body that JSON cannot carry included.
  *
  * **One height.** Each answer is read at the latest committed height and carries the chain-data headers
  * (`./envelope.ts`). Before block S commits, a route answers 503 `no-committed-height` without running its handler.
@@ -327,8 +329,21 @@ export function bindInput(module: string, route: AnyRoute | AnyBinaryRoute, meth
 }
 
 /**
+ * The answer to `error` with the chain-data `headers` (see **Errors** in the module comment): its kind's status in the
+ * envelope, or its HTTP hint's status, headers and body. Throws a `TypeError` for a hint's body JSON cannot carry.
+ */
+export function routeErrorAnswer(error: RouteError, headers: Record<string, string> = {}): Answer {
+  const envelope = { error: { code: error.code, message: error.message } };
+  const { http } = error;
+  if (http === undefined) return answer(ROUTE_ERROR_STATUS[error.kind], envelope, headers);
+  // The hint's headers name none the core writes (`RouteError` refuses them), so neither side replaces the other's.
+  return answer(http.status, http.body === undefined ? envelope : http.body, { ...http.headers, ...headers });
+}
+
+/**
  * `answer` called at `read`'s committed height with its context and chain-data headers; a `RouteError` it throws is
- * answered in the envelope with those headers, and 503 `no-committed-height` before block S without calling it.
+ * answered as {@link routeErrorAnswer} says with those headers, and 503 `no-committed-height` before block S without
+ * calling it.
  */
 export async function answerAtView(
   read: ReadHandle,
@@ -346,7 +361,7 @@ export async function answerAtView(
     const context = Object.freeze({ read, height: view.height, hash: headers[CHAIN_DATA_HEADERS.hash] as string });
     return await answerWith(context, headers);
   } catch (error) {
-    if (error instanceof RouteError) return answer(ROUTE_ERROR_STATUS[error.kind], { error: { code: error.code, message: error.message } }, headers);
+    if (error instanceof RouteError) return routeErrorAnswer(error, headers);
     throw error;
   }
 }

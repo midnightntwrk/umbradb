@@ -32,6 +32,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   topics a `description`, for the documents.
 - Binary routes (`defineBinaryRoute`, `api.binaryRoute`): API endpoints that serve all or part of a file, with byte
   ranges, `ETag`/`If-Match` and a per-route answer size limit.
+- `RouteError` takes an HTTP hint, `new RouteError(kind, code, message, { http: { status, headers?, body? } })`, so a
+  route can refuse with a status its kind does not give (410, 409 with `Retry-After`), headers beside the core's and a
+  JSON body of its own; other transports still write the kind.
 - Recorded history files: a configuration's `history: "<file>"` supplies every revision the database ran up to the
   file's height, so the configuration lists only what it runs now. `umbradb restore` writes the backup's history there
   once it commits, refusing with `backup-history-mismatch` when the file holds another history unless given

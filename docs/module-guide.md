@@ -598,6 +598,14 @@ counts and queue (after a restart, for one).
     | `unimplemented` | an input the route does not handle | 501 |
     | `unavailable` | a request the route cannot answer now and may later | 503 |
 
+    When HTTP needs another answer than the kind's (a 410, a 409 with `Retry-After`, a body of your own), give the
+    error an HTTP hint, as a route has `http`:
+    `new RouteError("out-of-range", "height-gone", message, { http: { status: 410, headers?, body? } })`. HTTP answers
+    with `status` (400 to 599) in place of the kind's, adds `headers` (`{ "Retry-After": "2" }`; not one UmbraDB writes
+    itself, such as `Content-Type`, `ETag` or `X-Umbra-…`, which is refused when the error is made) and sends `body`, a
+    JSON value, in place of `{ "error": … }`; without `body`, the envelope with the hint's status. Every other
+    transport still writes the kind. Keep the input out of the body, as out of a message.
+
   - **`http`** (optional) says how HTTP serves the route: `GET` or `POST`, and a path under `/<your-module-id>`.
     Without it the route is `POST /<your-module-id>/<name>`.
     - A `GET`'s input is its parameters, the query's and the path's (`:name`; the path's win). They arrive as text,

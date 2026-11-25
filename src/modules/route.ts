@@ -22,7 +22,9 @@
  *   compared and looked up, not computed with. The context's `hash` is written so.
  * - **Errors.** A handler refuses a request by throwing a {@link RouteError}: a kind of {@link ROUTE_ERROR_KINDS},
  *   which each transport writes its own way (an HTTP status, an RPC code), the module's own code and a message. Any
- *   other error is a bug: the client is told nothing of it.
+ *   other error is a bug: the client is told nothing of it. A refusal whose HTTP answer the kind does not give (a 410,
+ *   a 409 with `Retry-After`, a body of the module's own) carries an HTTP hint ({@link RouteErrorHttp}), as a route
+ *   carries `http`: the HTTP adapter answers with it, and every other transport still writes the kind.
  * - **`http`** is a hint for the HTTP adapter only, and optional: the method and the path under `/<module-id>`.
  *   Without it the route is `POST /<module-id>/<name>`.
  * - **Binary routes** ({@link BinaryRoute}, `api.binaryRoute`) answer bytes instead of JSON, whole or a byte range
@@ -56,21 +58,87 @@ export const ROUTE_ERROR_KINDS = Object.freeze([
 /** A kind of {@link ROUTE_ERROR_KINDS}. */
 export type RouteErrorKind = (typeof ROUTE_ERROR_KINDS)[number];
 
+/**
+ * How the HTTP adapter answers a {@link RouteError} whose kind's status and envelope are not the answer: the status,
+ * headers added to the core's, and a JSON body sent in place of the envelope `{ "error": { "code", "message" } }`.
+ */
+export interface RouteErrorHttp {
+  /** An integer from 400 to 599, sent in place of the kind's status. */
+  readonly status: number;
+  /**
+   * Headers added to the answer (`Retry-After`): names in lowercase once given, values text HTTP carries; none of those
+   * the core writes on an answer itself ({@link CORE_HEADER_NAMES}, `x-umbra-…`).
+   */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** A JSON value sent in place of the envelope; the envelope with the hint's status without it. Never the input's. */
+  readonly body?: unknown;
+}
+
+/** The headers the core writes on an answer itself, which a {@link RouteErrorHttp} may not set; `x-umbra-…` too. */
+export const CORE_HEADER_NAMES: ReadonlySet<string> = new Set([
+  "accept-ranges",
+  "cache-control",
+  "connection",
+  "content-length",
+  "content-range",
+  "content-security-policy",
+  "content-type",
+  "etag",
+  "referrer-policy",
+  "transfer-encoding",
+  "x-content-type-options",
+]);
+
+/** A header's name (RFC 9110 §5.1, a token) and value (tabs, visible ASCII and obs-text), as Node.js checks them. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** `http` checked and frozen, its header names in lowercase; throws a `TypeError` for a hint that is none. */
+function checkHttp(http: unknown): RouteErrorHttp {
+  if (!isPlainObject(http)) throw new TypeError("a RouteError's http is { status, headers?, body? }");
+  const { status, headers, body } = http;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599) {
+    throw new TypeError("a RouteError's http status is an integer from 400 to 599");
+  }
+  const named: Record<string, string> = {};
+  if (headers !== undefined) {
+    if (!isPlainObject(headers)) throw new TypeError("a RouteError's http headers are names and text values HTTP carries");
+    for (const [name, value] of Object.entries(headers)) {
+      if (!HEADER_NAME.test(name) || typeof value !== "string" || !HEADER_VALUE.test(value)) {
+        throw new TypeError("a RouteError's http headers are names and text values HTTP carries");
+      }
+      const lower = name.toLowerCase();
+      if (CORE_HEADER_NAMES.has(lower) || lower.startsWith("x-umbra-")) {
+        throw new TypeError(`a RouteError's http headers may not set ${lower}, which the core writes`);
+      }
+      if (Object.hasOwn(named, lower)) throw new TypeError(`a RouteError's http headers names ${lower} twice`);
+      named[lower] = value;
+    }
+  }
+  return Object.freeze({ status, headers: Object.freeze(named), ...(body === undefined ? {} : { body }) });
+}
+
 /** A request a handler refuses: its kind, the module's code for it and a message that never echoes the input. */
 export class RouteError extends Error {
   override readonly name = "RouteError";
   readonly kind: RouteErrorKind;
   /** The module's own code, as a client matches it: `no-block`. */
   readonly code: string;
+  /** The HTTP adapter's hint, when the kind's status and envelope are not the answer (see the module comment). */
+  readonly http?: RouteErrorHttp;
 
-  constructor(kind: RouteErrorKind, code: string, message: string) {
+  constructor(kind: RouteErrorKind, code: string, message: string, options?: { readonly http?: RouteErrorHttp }) {
     super(message);
     if (!ROUTE_ERROR_KINDS.includes(kind)) {
       throw new TypeError(`a RouteError's kind is one of ${ROUTE_ERROR_KINDS.join(", ")}, not ${JSON.stringify(kind)}`);
     }
     if (typeof code !== "string" || code === "") throw new TypeError("a RouteError's code is a non-empty string");
+    if (options !== undefined && !isPlainObject(options)) throw new TypeError("a RouteError's options are { http? }");
     this.kind = kind;
     this.code = code;
+    if (options?.http !== undefined) this.http = checkHttp(options.http);
   }
 }
 
