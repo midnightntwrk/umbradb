@@ -1,0 +1,38 @@
+# IPIR+SP
+
+This folder is a Cargo workspace for IPIR+SP, the private information retrieval scheme of the Zcash wallet services
+(`valargroup/ipir-sp`). It is UmbraDB's first native code. Today it holds the five upstream crates, copied unchanged
+into `vendor/ipir-sp/`; `vendor/ORIGIN.md` gives the commit, the licences, what was left out and how to check the
+copy.
+
+| Path | What it is |
+|---|---|
+| `Cargo.toml` | The workspace: the five vendored crates as members, upstream's `spiral-rs` pin and release profile |
+| `Cargo.lock` | Upstream's lock at the copied commit, less the packages of the crate not copied (`vendor/ORIGIN.md`) |
+| `rust-toolchain.toml` | Rust 1.92.0, with clippy, rustfmt and the `wasm32-unknown-unknown` target |
+| `vendor/ORIGIN.md`, `vendor/LICENSE-MIT`, `vendor/LICENSE-APACHE` | Where the copy comes from, and its licence texts |
+| `vendor/check-copy.sh` | Compares the copy with a fresh archive of the upstream commit |
+| `vendor/ipir-sp/` | `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` |
+
+Nothing here is in the npm package (`package.json`'s `files` names no path under `native/`), and nothing in
+UmbraDB's TypeScript uses it yet.
+
+## Building and testing
+
+Requirements: `rustup` (it installs the pinned toolchain on first use), and `python3` (the unit tests of
+`reinspiring` run its Python reference oracle). From this folder:
+
+```sh
+cargo build --locked --release
+cargo test --locked --release -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
+vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
+```
+
+Use `--release`: the tests of the cryptographic code are slow in a debug build. `--locked` keeps `Cargo.lock` as
+committed. The build output goes to `target/`, which git ignores. The workflow `.github/workflows/ipir-sp.yml` runs
+the copy check and the tests on every change under this folder.
+
+## Changing the vendored crates
+
+The copied files are never edited by hand: `vendor/check-copy.sh` fails on any change. The vendored crates keep
+upstream's formatting and their own warnings.

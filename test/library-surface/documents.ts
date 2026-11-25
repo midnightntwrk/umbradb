@@ -11,7 +11,8 @@
  * - **No Markdown link in the tree points at a missing file** ({@link linkProblems}): every inline link, image and
  *   link reference definition of every `.md` file whose target is a path (not a URL or an anchor) names a file or a
  *   directory of the tree, resolved from the linking file's directory (`/…` from the root), its `#fragment` and
- *   `?query` left out. Fenced code blocks and code spans hold no links.
+ *   `?query` left out. Fenced code blocks and code spans hold no links. The documents of a third-party copy
+ *   ({@link UPSTREAM_COPIES}) are not read: they keep upstream's links.
  * - **`Formal/STORAGE_ALGEBRA.md`** states W1 and T5 and no retired law ({@link storageAlgebraProblems}).
  *
  * Pure functions over repository-relative paths and file texts; `./documents.test.ts` gives them the tree (git's
@@ -168,13 +169,25 @@ function treePaths(tree: readonly string[]): Set<string> {
 }
 
 /**
- * The broken links: each link of `files` (the tree's Markdown files) whose target is a path naming no file or
- * directory of `tree`, as `file:line: …`.
+ * Folders holding third-party code copied unchanged from another repository, as paths from the root ending in `/`.
+ * Their documents keep upstream's links, some to files of upstream's repository that are not copied, so
+ * {@link linkProblems} does not read them; each copy is compared with upstream instead
+ * (`native/ipir-sp/vendor/check-copy.sh`). Links from other documents into a copy are still checked.
+ */
+export const UPSTREAM_COPIES: readonly string[] = ["native/ipir-sp/vendor/ipir-sp/"];
+
+/** Whether `file` (a path from the root) is in one of {@link UPSTREAM_COPIES}. */
+export const inUpstreamCopy = (file: string): boolean => UPSTREAM_COPIES.some((folder) => file.startsWith(folder));
+
+/**
+ * The broken links: each link of `files` (the tree's Markdown files; those of {@link UPSTREAM_COPIES} are skipped)
+ * whose target is a path naming no file or directory of `tree`, as `file:line: …`.
  */
 export function linkProblems(files: readonly TextFile[], tree: readonly string[]): string[] {
   const paths = treePaths(tree);
   const problems: string[] = [];
   for (const { file, text } of files) {
+    if (inUpstreamCopy(file)) continue;
     for (const { line, target } of markdownLinks(text)) {
       const named = linkedPath(file, target);
       if (named !== null && !paths.has(named)) {

@@ -1,0 +1,6 @@
+# The toolchain of this workspace. Upstream pins 1.89.0; its crates build and pass their tests on 1.92.0
+# (vendor/ORIGIN.md). The WebAssembly target is the wallet client's.
+[toolchain]
+channel = "1.92.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

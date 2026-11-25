@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
-  changelogDocumentProblems, DESCRIPTION_0_9_5, descriptionProblems, linkedPath, linkProblems, markdownLinks,
-  RETIRED_DOCUMENTS, RETIRED_DOCUMENTS_17_4A, RETIRED_DOCUMENTS_17_4B, retiredDocumentProblems, storageAlgebraProblems,
-  type TextFile,
+  changelogDocumentProblems, DESCRIPTION_0_9_5, descriptionProblems, inUpstreamCopy, linkedPath, linkProblems,
+  markdownLinks, RETIRED_DOCUMENTS, RETIRED_DOCUMENTS_17_4A, RETIRED_DOCUMENTS_17_4B, retiredDocumentProblems,
+  storageAlgebraProblems, type TextFile, UPSTREAM_COPIES,
 } from "./documents.js";
 
 /**
@@ -118,6 +118,28 @@ describe("0.9.5's documents removed, and nothing left pointing at them", () => {
         "README.md:2: links to ../outside.md, and ../outside.md is not in the tree (A171)",
         "docs/a.md:3: links to ./b.md, and docs/b.md is not in the tree (A171)",
       ]);
+    });
+
+    it("skips the documents of an upstream copy, and only those; links into a copy are still checked", () => {
+      expect(UPSTREAM_COPIES).toEqual(["native/ipir-sp/vendor/ipir-sp/"]);
+      const copied = "native/ipir-sp/vendor/ipir-sp/inspiring/README.md";
+      const tree = ["README.md", "native/ipir-sp/vendor/ORIGIN.md", copied];
+      const files: TextFile[] = [
+        { file: copied, text: "[toolchain](../rust-toolchain.toml) [report](bench/REPORT.md)\n" },
+        { file: "native/ipir-sp/vendor/ORIGIN.md", text: "[toolchain](../rust-toolchain.toml) [crate](ipir-sp/inspiring/)\n" },
+        { file: "native/ipir-sp/vendor/ipir-sp-notes.md", text: "[gone](gone.md)\n" },
+        { file: "README.md", text: "[crate](native/ipir-sp/vendor/ipir-sp/inspiring/SPEC.md)\n" },
+      ];
+      expect(linkProblems(files, tree)).toEqual([
+        "native/ipir-sp/vendor/ORIGIN.md:1: links to ../rust-toolchain.toml, and native/ipir-sp/rust-toolchain.toml is " +
+          "not in the tree (A171)",
+        "native/ipir-sp/vendor/ipir-sp-notes.md:1: links to gone.md, and native/ipir-sp/vendor/gone.md is not in the " +
+          "tree (A171)",
+        "README.md:1: links to native/ipir-sp/vendor/ipir-sp/inspiring/SPEC.md, and " +
+          "native/ipir-sp/vendor/ipir-sp/inspiring/SPEC.md is not in the tree (A171)",
+      ]);
+      // The real tree holds a copy's documents, so the skip is in force, not a leftover.
+      expect(markdown.filter(({ file }) => inUpstreamCopy(file)).length).toBeGreaterThan(0);
     });
 
     it("the real tree fails with a link to a deleted document added, and with that document put back", () => {

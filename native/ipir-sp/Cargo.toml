@@ -1,0 +1,31 @@
+# The IPIR+SP Cargo workspace (README.md).
+#
+#   vendor/ipir-sp/  five crates of `valargroup/ipir-sp` at 791b528, copied unchanged (vendor/ORIGIN.md)
+#
+# The layer over them, the server's add-on and the wallet's WebAssembly are added here as members of their own
+# (`core`, `node`, `wasm`); the vendored crates keep their folders and their tests, run with `-p <crate>`.
+[workspace]
+resolver = "2"
+members = [
+  "vendor/ipir-sp/inspiring",
+  "vendor/ipir-sp/reinspiring",
+  "vendor/ipir-sp/ipir-native-client",
+  "vendor/ipir-sp/ipir-sp",
+  "vendor/ipir-sp/simplepir-kernel",
+]
+
+# The vendored crates take spiral-rs from their workspace, as upstream's root manifest declares it: Valar's fork, at
+# upstream's pin.
+[workspace.dependencies]
+spiral-rs = { package = "valar-spiral-rs", version = "=0.5.3-rc.1" }
+
+# Upstream's release profile.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# As upstream: spiral-rs's 128-bit Barrett reduction relies on wrapping u64 arithmetic, which debug overflow checks
+# turn into a panic.
+[profile.dev.package.valar-spiral-rs]
+overflow-checks = false
