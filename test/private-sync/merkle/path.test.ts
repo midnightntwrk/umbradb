@@ -80,6 +80,19 @@ describe("every position's path leads to the tree's root", () => {
     expect(hash.nodes - before).toBeLessThan(511 + 32);
   });
 
+  it("the siblings and roots it gives are new arrays: changing them changes no later path", () => {
+    const hash = fakeHash();
+    const { tree, roots } = served(300);
+    const memo: UpperMemo = new Map();
+    const first = merklePath(hash, roots, 299, tree.record(1), { memo });
+    const before = first.siblings.map(hex);
+    for (const sibling of first.siblings) sibling.fill(0xff);
+    rootFromGroups(hash, roots, memo).fill(0xff);
+    const again = merklePath(hash, roots, 299, tree.record(1), { memo, expectedRoot: tree.root() });
+    expect(again.siblings.map(hex)).toEqual(before);
+    expect(hex(roots.closedRoots)).toBe(hex(tree.closedRoots()));
+  });
+
   it("an empty tree's root from the groups is zero; the directions are the position's bits", () => {
     const hash = fakeHash();
     expect(hex(rootFromGroups(hash, { size: 0, closedRoots: new Uint8Array(0), openRoot: ZERO }))).toBe(hex(ZERO));

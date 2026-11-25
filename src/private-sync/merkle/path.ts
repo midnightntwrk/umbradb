@@ -28,6 +28,7 @@ import {
   TREE_DEPTH,
   type TreeHash,
   UPPER_DEPTH,
+  zeroNode,
 } from "./hash.js";
 
 /** What the server publishes for a height, besides a group's record. */
@@ -80,18 +81,19 @@ export function rootFromPath(hash: TreeHash, leaf: Uint8Array, position: number,
 
 /**
  * The levels of a group from its record, `filled` of its positions filled: level 0 its 256 leaves (zero where not
- * filled), level 8 its root. 511 hashes at most; {@link siblingsInGroup} reads any slot's lower siblings from them.
+ * filled), level 8 its root. `filled` leaves and at most 255 node hashes; {@link siblingsInGroup} reads any slot's lower
+ * siblings from them. Every node is a new array.
  */
 export function groupLevels(hash: TreeHash, record: Uint8Array, filled: number): Uint8Array[][] {
   if (record.length !== GROUP_RECORD_BYTES) throw new RangeError(`a group record has ${GROUP_RECORD_BYTES} bytes, not ${record.length}`);
   if (!Number.isSafeInteger(filled) || filled < 0 || filled > GROUP_SIZE) throw new RangeError(`a group holds 0 to ${GROUP_SIZE} positions, not ${filled}`);
   const levels: Uint8Array[][] = [
-    Array.from({ length: GROUP_SIZE }, (_, s) => (s < filled ? hash.leaf(record.subarray(s * NODE_BYTES, (s + 1) * NODE_BYTES)) : ZERO)),
+    Array.from({ length: GROUP_SIZE }, (_, s) => (s < filled ? hash.leaf(record.subarray(s * NODE_BYTES, (s + 1) * NODE_BYTES)) : zeroNode())),
   ];
   for (let l = 1; l <= GROUP_DEPTH; l++) {
     const below = levels[l - 1]!;
     const width = 2 ** l;
-    levels.push(Array.from({ length: below.length / 2 }, (_, j) => (j * width >= filled ? ZERO : hash.node(below[2 * j]!, below[2 * j + 1]!))));
+    levels.push(Array.from({ length: below.length / 2 }, (_, j) => (j * width >= filled ? zeroNode() : hash.node(below[2 * j]!, below[2 * j + 1]!))));
   }
   return levels;
 }
@@ -154,17 +156,17 @@ function upperNode(hash: TreeHash, roots: GroupRoots, u: number, s: number, memo
   return node;
 }
 
-/** The upper 24 siblings of group `group` (levels 8 to 31 of its positions' paths), from the groups' roots. */
+/** The upper 24 siblings of group `group` (levels 8 to 31 of its positions' paths), from the groups' roots. Copies. */
 export function upperSiblings(hash: TreeHash, roots: GroupRoots, group: number, memo?: UpperMemo): Uint8Array[] {
   checkRoots(roots);
   checkIndex("group", group, Math.max(1, Math.ceil(roots.size / GROUP_SIZE)));
-  return Array.from({ length: UPPER_DEPTH }, (_, u) => upperNode(hash, roots, u, Math.floor(group / 2 ** u) ^ 1, memo));
+  return Array.from({ length: UPPER_DEPTH }, (_, u) => Uint8Array.from(upperNode(hash, roots, u, Math.floor(group / 2 ** u) ^ 1, memo)));
 }
 
-/** The tree's root from the groups' roots alone (zero for an empty tree). */
+/** The tree's root from the groups' roots alone (zero for an empty tree). A copy. */
 export function rootFromGroups(hash: TreeHash, roots: GroupRoots, memo?: UpperMemo): Uint8Array {
   checkRoots(roots);
-  return upperNode(hash, roots, UPPER_DEPTH, 0, memo);
+  return Uint8Array.from(upperNode(hash, roots, UPPER_DEPTH, 0, memo));
 }
 
 /**
