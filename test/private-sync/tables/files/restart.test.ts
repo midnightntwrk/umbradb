@@ -1,0 +1,225 @@
+import { appendFile, readFile, truncate, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  AppendOnlyFile,
+  type FileIo,
+  type FileState,
+  InPlaceFile,
+  type PublicFile,
+  recordPath,
+  RewrittenTailFile,
+} from "../../../../src/private-sync/tables/files/index.js";
+import { failingIo, seeded, sha256, tempDir } from "./helpers.js";
+
+/**
+ * A start after a crash: every step of a block's write is failed in turn (a failing write leaves half its bytes), the
+ * file is opened again, and it holds the state before the block or, once the record was renamed, the state after it,
+ * never anything else. Then data changed behind the file's back: longer is cut back, shorter or different refused.
+ */
+
+let temp: Awaited<ReturnType<typeof tempDir>>;
+beforeEach(async () => {
+  temp = await tempDir();
+});
+afterEach(async () => {
+  await temp.remove();
+});
+
+const random = seeded(7);
+const A = random.bytes(40);
+const B = random.bytes(24);
+const C = random.bytes(52);
+
+/** A file of one class, the two blocks written before the crash, the block the crash cuts, and the bytes of each state. */
+interface Scenario {
+  readonly title: string;
+  readonly name: string;
+  open(dir: string, io?: FileIo): Promise<PublicFile>;
+  before(file: PublicFile): Promise<void>;
+  next(file: PublicFile): Promise<FileState>;
+  /** A block after the state the start found. */
+  after(file: PublicFile): Promise<FileState>;
+  readonly old: Uint8Array;
+  readonly new: Uint8Array;
+}
+
+const concat = (...parts: Uint8Array[]): Uint8Array => Uint8Array.from(parts.flatMap((part) => [...part]));
+const appendOnly = (file: PublicFile) => file as AppendOnlyFile;
+const tail = (file: PublicFile) => file as RewrittenTailFile;
+const inPlace = (file: PublicFile) => file as InPlaceFile;
+
+const SCENARIOS: readonly Scenario[] = [
+  {
+    title: "append-only",
+    name: "commitments",
+    open: (dir, io) => AppendOnlyFile.open(dir, "commitments", io === undefined ? {} : { io }),
+    async before(file) {
+      await appendOnly(file).append(1, A);
+      await appendOnly(file).append(2, B);
+    },
+    next: (file) => appendOnly(file).append(3, C),
+    after: (file) => appendOnly(file).append(4, Uint8Array.of(1)),
+    old: concat(A, B),
+    new: concat(A, B, C),
+  },
+  {
+    title: "rewritten tail, the mark moving forward",
+    name: "spends",
+    open: (dir, io) => RewrittenTailFile.open(dir, "spends", io === undefined ? {} : { io }),
+    async before(file) {
+      await tail(file).rewriteTail(1, A, 30);
+      await tail(file).rewriteTail(2, B);
+    },
+    next: (file) => tail(file).rewriteTail(3, C, 30 + 40),
+    after: (file) => tail(file).rewriteTail(4, Uint8Array.of(1)),
+    old: concat(A.subarray(0, 30), B),
+    new: concat(A.subarray(0, 30), C),
+  },
+  {
+    title: "rewritten tail, the mark staying",
+    name: "spends",
+    open: (dir, io) => RewrittenTailFile.open(dir, "spends", io === undefined ? {} : { io }),
+    async before(file) {
+      await tail(file).rewriteTail(1, A, 30);
+      await tail(file).rewriteTail(2, B);
+    },
+    next: (file) => tail(file).rewriteTail(3, C),
+    after: (file) => tail(file).rewriteTail(4, Uint8Array.of(1)),
+    old: concat(A.subarray(0, 30), B),
+    new: concat(A.subarray(0, 30), C),
+  },
+  {
+    title: "in place",
+    name: "generation-paths",
+    open: (dir, io) => InPlaceFile.open(dir, "generation-paths", io === undefined ? {} : { io }),
+    async before(file) {
+      await inPlace(file).write(1, [{ offset: 0, bytes: A }]);
+      await inPlace(file).write(2, [{ offset: 8, bytes: B }]);
+    },
+    next: (file) => inPlace(file).write(3, [{ offset: 4, bytes: Uint8Array.of(9, 9, 9, 9) }, { offset: 40, bytes: C }]),
+    after: (file) => inPlace(file).write(4, [{ offset: 0, bytes: Uint8Array.of(1) }]),
+    old: concat(A.subarray(0, 8), B, A.subarray(32)),
+    new: concat(A.subarray(0, 4), Uint8Array.of(9, 9, 9, 9), B, A.subarray(32, 40), C),
+  },
+];
+
+async function expectState(file: PublicFile, height: number, bytes: Uint8Array): Promise<void> {
+  expect([file.height, file.size, file.etag]).toEqual([height, bytes.byteLength, sha256(bytes)]);
+  expect(await file.read(0, file.size)).toEqual(bytes);
+}
+
+describe.each(SCENARIOS)("a start after a crash at each step of a block's write: $title", (scenario) => {
+  it("finds the state before the block, or after it once the record is renamed; it is then written again", async () => {
+    const count = failingIo();
+    const counted = await scenario.open(join(temp.dir, "count"), count);
+    await scenario.before(counted);
+    const start = count.steps;
+    await scenario.next(counted);
+    await expectState(counted, 3, scenario.new);
+    await counted.close();
+    const steps = count.steps - start;
+    expect(steps).toBeGreaterThanOrEqual(6);
+
+    const failed: string[] = [];
+    for (let step = 1; step <= steps; step += 1) {
+      const dir = join(temp.dir, `step-${step}`);
+      const io = failingIo();
+      const file = await scenario.open(dir, io);
+      await scenario.before(file);
+      io.failAt = io.steps + step;
+      await expect(scenario.next(file)).rejects.toThrow(/injected failure/);
+      failed.push(io.failed as string);
+      await expectState(file, 2, scenario.old);
+      await expect(scenario.after(file)).rejects.toMatchObject({ code: "broken" });
+      await file.close();
+
+      const again = await scenario.open(dir);
+      const renamed = io.failed === "directory sync";
+      await expectState(again, renamed ? 3 : 2, renamed ? scenario.new : scenario.old);
+      const state = await scenario.after(again);
+      expect(state.etag).toBe(sha256(await again.read(0, again.size)));
+      await again.close();
+    }
+    expect(failed.at(-1)).toBe("directory sync");
+    expect(failed).toContain("rename");
+    expect(failed.filter((what) => what === "write").length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("data changed behind a file's back", () => {
+  const codeOf = async (open: Promise<PublicFile>): Promise<string> => {
+    try {
+      await (await open).close();
+      return "opened";
+    } catch (error) {
+      return (error as { code?: string }).code ?? String(error);
+    }
+  };
+  const slotOf = async (name: string): Promise<number> => JSON.parse(await readFile(recordPath(temp.dir, name), "utf8")).slot;
+
+  it("append-only: longer is cut back, shorter or a changed byte refused, data without a record refused", async () => {
+    const path = join(temp.dir, "commitments");
+    const file = await AppendOnlyFile.open(temp.dir, "commitments");
+    await file.append(1, A);
+    await file.close();
+    await appendFile(path, Uint8Array.of(1, 2, 3));
+    const cut = await AppendOnlyFile.open(temp.dir, "commitments");
+    await expectState(cut, 1, A);
+    await cut.close();
+    expect((await readFile(path)).byteLength).toBe(A.byteLength);
+    await truncate(path, A.byteLength - 1);
+    expect(await codeOf(AppendOnlyFile.open(temp.dir, "commitments"))).toBe("short");
+    await writeFile(path, concat(A.subarray(0, 39), Uint8Array.of(A[39] as number ^ 1)));
+    expect(await codeOf(AppendOnlyFile.open(temp.dir, "commitments"))).toBe("damaged");
+    await unlink(recordPath(temp.dir, "commitments"));
+    expect(await codeOf(AppendOnlyFile.open(temp.dir, "commitments"))).toBe("unknown-file");
+    await writeFile(recordPath(temp.dir, "commitments"), "{}");
+    expect(await codeOf(AppendOnlyFile.open(temp.dir, "commitments"))).toBe("bad-record");
+  });
+
+  it("rewritten tail: a longer stable part is cut back and the other slot ignored; a shorter part, a tail of another length, or a changed byte refused", async () => {
+    const path = join(temp.dir, "spends");
+    const file = await RewrittenTailFile.open(temp.dir, "spends");
+    await file.rewriteTail(1, A, 30);
+    await file.close();
+    const live = join(temp.dir, `spends.tail-${await slotOf("spends")}`);
+    const other = join(temp.dir, `spends.tail-${1 - (await slotOf("spends"))}`);
+    await appendFile(path, Uint8Array.of(7, 7));
+    await writeFile(other, Uint8Array.of(1, 2, 3));
+    const cut = await RewrittenTailFile.open(temp.dir, "spends");
+    await expectState(cut, 1, A);
+    await cut.close();
+    expect((await readFile(path)).byteLength).toBe(30);
+    await writeFile(live, A.subarray(30, 39));
+    expect(await codeOf(RewrittenTailFile.open(temp.dir, "spends"))).toBe("short");
+    await writeFile(live, concat(A.subarray(30), Uint8Array.of(0)));
+    expect(await codeOf(RewrittenTailFile.open(temp.dir, "spends"))).toBe("damaged");
+    await writeFile(live, concat(A.subarray(30, 39), Uint8Array.of(A[39] as number ^ 1)));
+    expect(await codeOf(RewrittenTailFile.open(temp.dir, "spends"))).toBe("damaged");
+    await writeFile(live, A.subarray(30));
+    await truncate(path, 29);
+    expect(await codeOf(RewrittenTailFile.open(temp.dir, "spends"))).toBe("short");
+    await unlink(recordPath(temp.dir, "spends"));
+    expect(await codeOf(RewrittenTailFile.open(temp.dir, "spends"))).toBe("unknown-file");
+  });
+
+  it("in place: the other slot ignored; a slot of another length or a changed byte refused, slots without a record refused", async () => {
+    const file = await InPlaceFile.open(temp.dir, "generation-paths");
+    await file.write(1, [{ offset: 0, bytes: A }]);
+    await file.close();
+    const live = join(temp.dir, `generation-paths.${await slotOf("generation-paths")}`);
+    await writeFile(join(temp.dir, `generation-paths.${1 - (await slotOf("generation-paths"))}`), Uint8Array.of(1));
+    const ignored = await InPlaceFile.open(temp.dir, "generation-paths");
+    await expectState(ignored, 1, A);
+    await ignored.close();
+    await writeFile(live, A.subarray(1));
+    expect(await codeOf(InPlaceFile.open(temp.dir, "generation-paths"))).toBe("short");
+    await writeFile(live, concat(A, Uint8Array.of(0)));
+    expect(await codeOf(InPlaceFile.open(temp.dir, "generation-paths"))).toBe("damaged");
+    await writeFile(live, concat(Uint8Array.of(A[0] as number ^ 1), A.subarray(1)));
+    expect(await codeOf(InPlaceFile.open(temp.dir, "generation-paths"))).toBe("damaged");
+    await unlink(recordPath(temp.dir, "generation-paths"));
+    expect(await codeOf(InPlaceFile.open(temp.dir, "generation-paths"))).toBe("unknown-file");
+  });
+});

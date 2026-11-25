@@ -8,3 +8,6 @@ export * from "./public-file.js";
 export * from "./hash.js";
 export * from "./io.js";
 export * from "./record.js";
+export * from "./append-only.js";
+export * from "./rewritten-tail.js";
+export * from "./in-place.js";

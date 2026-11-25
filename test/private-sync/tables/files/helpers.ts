@@ -47,17 +47,18 @@ export function join2(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 
 /**
- * Node.js's file operations, with the step-th change on disk failing: a write, a truncate, a sync, a rename, a
+ * Node.js's file operations, with change number `failAt` on disk failing: a write, a truncate, a sync, a rename, a
  * directory sync or an open for writing. A failing write first writes half its bytes, as a write cut by a crash may.
- * `steps` counts the changes made so far, so a first run with no failure tells how many steps a write takes.
+ * `steps` counts the changes made so far, so a run with no failure tells how many steps a write takes.
  */
-export function failingIo(failAt: number | undefined): FileIo & { steps: number; failed: string | undefined } {
+export function failingIo(): FileIo & { steps: number; failAt: number | undefined; failed: string | undefined } {
   const io = {
     steps: 0,
+    failAt: undefined as number | undefined,
     failed: undefined as string | undefined,
     step(what: string): boolean {
       io.steps += 1;
-      if (io.steps !== failAt) return false;
+      if (io.steps !== io.failAt) return false;
       io.failed = what;
       return true;
     },
