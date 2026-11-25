@@ -9,7 +9,8 @@
  * - an `http` hint whose method is neither `GET` nor `POST` or whose path does not start with `/`;
  * - a `POST` whose path takes a parameter: a `POST`'s input is its body;
  * - a `GET` whose input is not an object of text, numbers and booleans, or whose path names a parameter the input
- *   lacks: a `GET`'s input is its parameters.
+ *   lacks: a `GET`'s input is its parameters. A binary query route's input is its parameters too, though it is a
+ *   `POST` (`./route-binary.ts`): its body is the bytes.
  *
  * **Where.** `/<module-id>` and the hint's path, so two modules' routes cannot clash. Without a hint,
  * `POST /<module-id>/<name>`.
@@ -43,6 +44,7 @@ import { UmbraError } from "../db/errors.js";
 import type { ApiRegistry } from "../modules/declaration.js";
 import type { ReadHandle } from "../db/api.js";
 import {
+  type AnyBinaryQueryRoute,
   type AnyBinaryRoute,
   type AnyRoute,
   invalidRequest,
@@ -71,12 +73,19 @@ export interface RouteEntry {
   readonly output: JsonSchema;
   /** Where the HTTP adapter serves it: the method and the whole path, `/<module-id>` included. */
   readonly http: RouteHttp;
-  /** `binary` for a binary route, whose answer is bytes (`./route-binary.ts`). */
-  readonly kind: "json" | "binary";
+  /**
+   * `binary` for a binary route, whose answer is bytes; `binary-query` for a binary query route, whose body is bytes too
+   * (`./route-binary.ts`).
+   */
+  readonly kind: "json" | "binary" | "binary-query";
   /** A binary route's declared media type, if it gives one. */
   readonly contentType?: string;
+  /** A binary query route's: what its body is, as JSON Schema (bytes). */
+  readonly body?: JsonSchema;
+  /** A binary query route's own body limit, when it declares one; the listener's limit otherwise. */
+  readonly maxRequestBytes?: number;
   /** The declaration itself. */
-  readonly route: AnyRoute | AnyBinaryRoute;
+  readonly route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute;
 }
 
 /** A route bound to HTTP: its entry, and the handler the module API calls. */
@@ -220,7 +229,7 @@ export interface BoundInput {
 }
 
 /** The wire side of `route`'s `side` schema as JSON Schema; throws `refuse`'s `TypeError` for one JSON cannot carry. */
-function jsonSchemaOf(route: AnyRoute | AnyBinaryRoute, side: "input" | "output", refuse: (why: string) => TypeError): JsonSchema {
+function jsonSchemaOf(route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute, side: "input" | "output", refuse: (why: string) => TypeError): JsonSchema {
   const schema: unknown = (route as Partial<Record<"input" | "output", unknown>>)[side];
   if (!isRecord(schema) || typeof schema.safeParse !== "function" || !("_zod" in schema)) throw refuse(`whose ${side} is not a zod schema`);
   try {
@@ -236,10 +245,16 @@ function jsonSchemaOf(route: AnyRoute | AnyBinaryRoute, side: "input" | "output"
 }
 
 /**
- * `route`'s name, handler, input and `http` hint, checked (see the module comment); `method` without a hint. Throws a
- * `TypeError` for a route that cannot be served.
+ * `route`'s name, handler, input and `http` hint, checked (see the module comment); `method` without a hint. Its input
+ * is a `POST`'s JSON body and a `GET`'s parameters, or its parameters whatever the method with `inputFrom`
+ * `"parameters"` (a binary query route's, whose body is bytes). Throws a `TypeError` for a route that cannot be served.
  */
-export function bindInput(module: string, route: AnyRoute | AnyBinaryRoute, method: "GET" | "POST"): BoundInput {
+export function bindInput(
+  module: string,
+  route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute,
+  method: "GET" | "POST",
+  inputFrom: "method" | "parameters" = "method",
+): BoundInput {
   if (typeof route !== "object" || route === null) throw new TypeError(`${module} registered a route that is not an object`);
   const { name, description, handle } = route;
   if (typeof name !== "string" || !NAME.test(name)) {
@@ -256,6 +271,10 @@ export function bindInput(module: string, route: AnyRoute | AnyBinaryRoute, meth
   if (!isRecord(hint)) throw refuse("whose http is not { method, path }");
   const { method: hintMethod, path } = hint;
   if (hintMethod !== "GET" && hintMethod !== "POST") throw refuse(`whose http method is ${String(hintMethod)}, neither GET nor POST`);
+  /** Whether the input is the request's parameters (a `GET`'s, a binary query route's), not a JSON body. */
+  const fromParameters = hintMethod === "GET" || inputFrom === "parameters";
+  /** Who takes its input as parameters, as a refusal names it, and what it is told to do instead. */
+  const [taker, instead] = hintMethod === "GET" ? ["a GET", ": use POST"] : ["a binary query route", ": its body is the bytes"];
   if (typeof path !== "string" || !path.startsWith("/")) throw refuse(`whose http path does not start with /: ${JSON.stringify(path)}`);
   const pathParameters = path
     .split("/")
@@ -265,13 +284,13 @@ export function bindInput(module: string, route: AnyRoute | AnyBinaryRoute, meth
   const parameters = new Map<string, ReadonlySet<Scalar>>();
   /** What a parameter that is text or something else is read as when it is not taken as text. */
   const withoutText = (scalars: ReadonlySet<Scalar>): ReadonlySet<Scalar> => new Set([...scalars].filter((scalar) => scalar !== "string"));
-  if (hintMethod === "POST") {
+  if (!fromParameters) {
     if (pathParameters.length > 0) throw refuse(`whose POST path takes the parameter ${pathParameters[0]}: a POST's input is its body, so use GET or put it in the body`);
   } else {
-    if (input.type !== "object" || !isRecord(input.properties)) throw refuse("whose input is not an object: a GET's input is its parameters, so use POST");
+    if (input.type !== "object" || !isRecord(input.properties)) throw refuse(`whose input is not an object: ${taker}'s input is its parameters${hintMethod === "GET" ? ", so use POST" : ""}`);
     for (const [key, property] of Object.entries(input.properties)) {
       const scalars = scalarsOf(property);
-      if (scalars === undefined) throw refuse(`whose input ${key} a GET's parameters cannot carry (text, numbers and booleans only): use POST`);
+      if (scalars === undefined) throw refuse(`whose input ${key} ${taker}'s parameters cannot carry (text, numbers and booleans only)${instead}`);
       parameters.set(key, scalars);
     }
     const missing = pathParameters.find((parameter) => !parameters.has(parameter));
@@ -281,13 +300,13 @@ export function bindInput(module: string, route: AnyRoute | AnyBinaryRoute, meth
 
   const inputOf = (request: { params: Record<string, string>; body: unknown }): unknown => {
     const sent = Object.keys(request.params);
-    if (hintMethod === "POST" && sent.length > 0) throw invalidRequest("input: a POST route takes its input in its JSON body, not in parameters");
-    const named = hintMethod === "GET" ? sent : isRecord(request.body) ? Object.keys(request.body) : [];
+    if (!fromParameters && sent.length > 0) throw invalidRequest("input: a POST route takes its input in its JSON body, not in parameters");
+    const named = fromParameters ? sent : isRecord(request.body) ? Object.keys(request.body) : [];
     const unknown = declared === undefined ? [] : named.filter((key) => !declared.has(key));
     if (unknown.length > 0) {
       throw invalidRequest(unknown.slice(0, MAX_ERRORS).map((key) => `input/${clip(key, MAX_NAME)}: not an input of this route`).join("; "));
     }
-    if (hintMethod === "POST") {
+    if (!fromParameters) {
       const parsed = inputSchema.safeParse(request.body);
       if (parsed.success) return parsed.data;
       throw invalidRequest(request.body === undefined ? "input: a JSON body is required" : issuesOf(parsed.error, "input").join("; "));

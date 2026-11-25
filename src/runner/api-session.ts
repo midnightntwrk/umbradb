@@ -6,9 +6,12 @@
  * of Node.js at run time, so the engine, which the browser build bundles, answers through it while the browser carries
  * the socket carrier only as its build's stub.
  *
- * **HTTP.** A request's body is read up to {@link ModuleApiLimits.maxBodyBytes} (413 `request-too-large` past it) as
- * UTF-8 (400 `invalid-request` otherwise) and passed with the URL's path and query to `ModuleApi.answer`. A body read
- * before the module API got the request is refused 400 `invalid-request`.
+ * **HTTP.** The route that answers a request is found before its body is read (`ModuleApi.bodyRule`). The body is read
+ * up to the route's own limit, else {@link ModuleApiLimits.maxBodyBytes} (413 `request-too-large` past it): a
+ * `Content-Length` above the limit is refused before any of the body is read, and a body of unknown length is counted
+ * as it arrives and refused, its rest never read, the moment it passes the limit. It is read as bytes for a binary
+ * query route, else as UTF-8 (400 `invalid-request` otherwise), and passed with the URL's path and query to
+ * `ModuleApi.answer`. A body read before the module API got the request is refused 400 `invalid-request`.
  *
  * **Subscriptions.** Each message is a JSON text of at most {@link ModuleApiLimits.maxMessageBytes}:
  * - `{ "type": "subscribe", "topics": [...] }` adds topics (`<module-id>.<name>`), all or none, and is answered
@@ -35,7 +38,16 @@ import { parseJsonLossless } from "../deterministic-postgresql/index.js";
 import { exceedsUtf8, type PrivateLinkChannel } from "../library/channels.js";
 import { type CoreHeaders, withCoreHeaders } from "./api-answers.js";
 import type { RequestHeaders } from "../modules/declaration.js";
-import { type ApiError, apiErrorResponse, type ApiResponse, encodeJson, type ModuleApi } from "./module-api.js";
+import {
+  type ApiError,
+  apiErrorResponse,
+  type ApiResponse,
+  type BodyRule,
+  encodeJson,
+  type ModuleApi,
+  requestTooLarge,
+  utf8Text,
+} from "./module-api.js";
 import type { TopicBus, TopicSubscriber } from "./topic-bus.js";
 
 /** A request body's limit, by default: 1 MiB. */
@@ -82,7 +94,7 @@ const INVALID = "invalid-request";
 export const BODY_READ_ALREADY: ApiResponse = apiErrorResponse(INVALID, "the request body was read before the module API got the request");
 
 /** The answer to a body over `max` bytes. */
-export const bodyTooLarge = (max: number): ApiResponse => apiErrorResponse("request-too-large", `the request body is larger than ${max} bytes`);
+export const bodyTooLarge: (max: number) => ApiResponse = requestTooLarge;
 
 /** The answer to a body that is no UTF-8. */
 export const BODY_NOT_UTF8: ApiResponse = apiErrorResponse(INVALID, "the request body is not UTF-8");
@@ -90,13 +102,25 @@ export const BODY_NOT_UTF8: ApiResponse = apiErrorResponse(INVALID, "the request
 /** The answer to a request whose body could not be read (its stream failed). */
 export const BODY_UNREADABLE: ApiResponse = apiErrorResponse(INVALID, "the request could not be read");
 
-/** `bytes` as UTF-8 text, or null when they are none. */
-export function utf8Text(bytes: Uint8Array): string | null {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return null;
+/** A request's body as read: text (a route's that takes JSON), bytes (a binary query route's), or the answer refusing it. */
+export type ReadBody = { readonly body: string | Uint8Array } | { readonly refused: ApiResponse };
+
+/** A `Content-Length` header's value as a number; undefined for none, or for one that is no length (the parser's to refuse). */
+export function declaredLength(header: string | null | undefined): number | undefined {
+  return typeof header === "string" && /^[0-9]+$/.test(header) ? Number(header) : undefined;
+}
+
+/** `size` bytes of `chunks` joined: a buffer of their own, at offset 0, as bytes; as UTF-8 text otherwise (see the module comment). */
+export function joinBody(chunks: readonly Uint8Array[], size: number, bytes: boolean): ReadBody {
+  const joined = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, at);
+    at += chunk.byteLength;
   }
+  if (bytes) return { body: joined };
+  const text = utf8Text(joined);
+  return text === null ? { refused: BODY_NOT_UTF8 } : { body: text };
 }
 
 /** The request's `Range` and `If-Match`, `get` giving a header by its lowercase name. */
@@ -107,18 +131,19 @@ export function rangeHeaders(get: (name: string) => string | null | undefined): 
 }
 
 /**
- * The module API's answer to a request whose body was read (`text`): `url` its URL, undefined when it cannot be read.
- * The module API reads a POST's body only. Never rejects (`ModuleApi.answer` does not).
+ * The module API's answer to a request whose body was read (`body`: text, or a binary query route's bytes): `url` its
+ * URL, undefined when it cannot be read. The module API reads a POST's body only. Never rejects (`ModuleApi.answer`
+ * does not).
  */
 export function answerRequest(
   api: ModuleApi,
   method: string,
   url: URL | undefined,
-  text: string,
+  body: string | Uint8Array,
   headers: RequestHeaders = {},
 ): Promise<ApiResponse> {
   if (url === undefined) return Promise.resolve(apiErrorResponse(INVALID, "the request URL cannot be read"));
-  return api.answer({ method, path: url.pathname, query: url.searchParams, body: text, headers });
+  return api.answer({ method, path: url.pathname, query: url.searchParams, body, headers });
 }
 
 /** The statuses whose answer has no body (a `Response` refuses one). */
@@ -135,10 +160,19 @@ export function responseOf(answer: ApiResponse, core: CoreHeaders | null): Respo
   return new Response(body as BodyInit | null, { status: answer.status, headers });
 }
 
-/** The body of a fetch `request`: its text, or the answer refusing it (see the module comment). */
-async function fetchBody(request: Request, max: number): Promise<{ readonly text: string } | { readonly refused: ApiResponse }> {
+/**
+ * The body of a fetch `request`, read up to `max` bytes as `rule` says: its text or its bytes, or the answer refusing it
+ * (see the module comment).
+ */
+async function fetchBody(request: Request, max: number, rule: BodyRule): Promise<ReadBody> {
   if (request.bodyUsed) return { refused: BODY_READ_ALREADY };
-  if (request.body === null) return { text: "" };
+  if (request.body === null) return { body: rule.bytes ? new Uint8Array(0) : "" };
+  const declared = declaredLength(request.headers.get("content-length"));
+  if (declared !== undefined && declared > max) {
+    // None of it is read.
+    request.body.cancel().catch(() => undefined);
+    return { refused: bodyTooLarge(max) };
+  }
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -157,14 +191,7 @@ async function fetchBody(request: Request, max: number): Promise<{ readonly text
   } catch {
     return { refused: BODY_UNREADABLE };
   }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  const text = utf8Text(bytes);
-  return text === null ? { refused: BODY_NOT_UTF8 } : { text };
+  return joinBody(chunks, size, rule.bytes);
 }
 
 /** A fetch-style handler: a `Request` in, its `Response` out; it never rejects. */
@@ -172,13 +199,16 @@ export type FetchHandler = (request: Request) => Promise<Response>;
 
 /**
  * The module API's fetch-style handler over `api` (see the module comment): the same rules as its Node.js handlers —
- * the body limit, the read timeout of `api`, the core's headers `core` on every answer.
+ * the route's body kind and limit, else the body limit, the read timeout of `api`, the core's headers `core` on every
+ * answer.
  */
 export function moduleApiFetch(api: ModuleApi, options: { readonly maxBodyBytes?: number; readonly core: CoreHeaders | null }): FetchHandler {
   const max = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   return async (request) => {
-    const body = await fetchBody(request, max);
-    const answer = "refused" in body ? body.refused : await answerRequest(api, request.method, new URL(request.url), body.text, rangeHeaders((name) => request.headers.get(name)));
+    const url = new URL(request.url);
+    const rule = api.bodyRule(request.method, url.pathname);
+    const body = await fetchBody(request, rule.maxRequestBytes ?? max, rule);
+    const answer = "refused" in body ? body.refused : await answerRequest(api, request.method, url, body.body, rangeHeaders((name) => request.headers.get(name)));
     return responseOf(answer, options.core);
   };
 }

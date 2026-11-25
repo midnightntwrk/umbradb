@@ -272,6 +272,7 @@ export async function tokensHandler(): Promise<ApiHandler> {
       handlers.set(bound.entry.http.path, bound.handler);
     },
     binaryRoute: () => undefined,
+    binaryQueryRoute: () => undefined,
     http: () => undefined,
   });
   const handler = handlers.get(TOKENS_PATH);

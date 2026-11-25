@@ -89,8 +89,10 @@ export {
 } from "./modules/declaration.js";
 export {
   type BinaryFile,
+  type BinaryQueryRoute,
   type BinaryRoute,
   binaryData,
+  defineBinaryQueryRoute,
   defineBinaryRoute,
   defineRoute,
   invalidRequest,

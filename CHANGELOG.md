@@ -32,6 +32,12 @@ adheres to [Semantic Versioning](https://semver.org/).
   topics a `description`, for the documents.
 - Binary routes (`defineBinaryRoute`, `api.binaryRoute`): API endpoints that serve all or part of a file, with byte
   ranges, `ETag`/`If-Match` and a per-route answer size limit.
+- Binary query routes (`defineBinaryQueryRoute`, `api.binaryQueryRoute`): API endpoints that take a body of bytes by
+  `POST` and answer bytes, with path and query parameters checked as a `GET`'s and a per-route body limit,
+  `maxRequestBytes`, that may be above the 1 MiB default. The module API now finds the route before it reads a
+  body: a `Content-Length` above the limit is answered 413 `request-too-large` before any of the body is read, and a
+  chunked body the moment it passes the limit, on the listener, the handlers a host mounts and the fetch-style
+  handler. Every other route keeps 1 MiB.
 - `RouteError` takes an HTTP hint, `new RouteError(kind, code, message, { http: { status, headers?, body? } })`, so a
   route can refuse with a status its kind does not give (410, 409 with `Retry-After`), headers beside the core's and a
   JSON body of its own; other transports still write the kind.

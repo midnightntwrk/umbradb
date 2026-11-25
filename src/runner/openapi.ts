@@ -90,8 +90,8 @@ function operationOf(entry: RouteEntry, schemas: Json): Json {
     ...(entry.description === undefined ? {} : { summary: entry.description }),
   };
 
-  if (entry.http.method === "GET") {
-    // bindInput already refused a GET whose input is not an object of scalars.
+  if (entry.http.method === "GET" || entry.kind === "binary-query") {
+    // bindInput already refused a GET, or a binary query route, whose input is not an object of scalars.
     const properties = (input.properties ?? {}) as Record<string, Json>;
     const required = new Set(Array.isArray(input.required) ? input.required : []);
     const inPath = new Set([...entry.http.path.matchAll(/:([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1]));
@@ -105,6 +105,11 @@ function operationOf(entry: RouteEntry, schemas: Json): Json {
   } else {
     operation.requestBody = { required: true, content: { "application/json": { schema: input } } };
   }
+  if (entry.kind === "binary-query") {
+    // Its body is bytes, sent as they are; its input is the path's and the query's parameters above.
+    const limit = entry.maxRequestBytes === undefined ? "" : `, at most ${entry.maxRequestBytes}`;
+    operation.requestBody = { description: `The request's bytes, as they are${limit}.`, content: { "application/octet-stream": {} } };
+  }
 
   if (entry.kind === "binary") {
     const content = { [entry.contentType ?? "*/*"]: {} };
@@ -115,6 +120,11 @@ function operationOf(entry: RouteEntry, schemas: Json): Json {
         headers: { ...CHAIN_HEADERS, ETag: { schema: { type: "string" } }, "Content-Range": { schema: { type: "string" } } },
         content,
       },
+      default: ERROR_RESPONSE,
+    };
+  } else if (entry.kind === "binary-query") {
+    operation.responses = {
+      "200": { description: "The answer's bytes, whole.", headers: { ...CHAIN_HEADERS, ETag: { schema: { type: "string" } } }, content: { "*/*": {} } },
       default: ERROR_RESPONSE,
     };
   } else {

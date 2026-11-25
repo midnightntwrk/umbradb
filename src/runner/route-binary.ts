@@ -12,11 +12,27 @@
  * - An `If-Match` the file's `ETag` fails is 412 `precondition-failed`, so a client reading in parts never mixes two
  *   versions. `If-Range` is not served: a client that wants the new version asks for it.
  * - An answer over the route's `maxAnswerBytes` is refused `resource-exhausted` (429): the client asks for less.
+ *
+ * **Binary query routes** ({@link bindBinaryQueryRoute}): a `POST` whose body is bytes, answered with a `BinaryFile`
+ * whole (200, its `Content-Type` and `Content-Length`; its `ETag` when it has one). The input is the path's and the
+ * query's parameters, read as a `GET`'s. The module API gives the handler the body as a `Uint8Array`, the route's
+ * `maxRequestBytes` being the limit the transports read it to (`./module-api.ts`). `Range` and `If-Match` are not read:
+ * a `POST` has no range, and its answer is made for its body. An answer over `maxAnswerBytes` is refused as above.
  */
 
-import { type AnyBinaryRoute, type BinaryFile, invalidRequest, RouteError } from "../modules/route.js";
+import { type AnyBinaryQueryRoute, type AnyBinaryRoute, type BinaryFile, invalidRequest, RouteError } from "../modules/route.js";
 import { type ByteRangeSpec, type IfMatch, ifMatchPasses, parseByteRanges, parseIfMatch, type ResolvedRange, resolveByteRanges } from "./byte-ranges.js";
-import { type Answer, answer, answerAtView, type BoundRoute, bindInput, JSON_HEADERS, type JsonSchema, type RouteEntry } from "./route-http.js";
+import {
+  type Answer,
+  answer,
+  answerAtView,
+  type BoundInput,
+  type BoundRoute,
+  bindInput,
+  JSON_HEADERS,
+  type JsonSchema,
+  type RouteEntry,
+} from "./route-http.js";
 
 /** The parameters a binary route reads its range and its `If-Match` from; its input may declare neither. */
 export const RANGE_PARAMETER = "range";
@@ -35,6 +51,8 @@ const IF_MATCH_SCHEMA: JsonSchema = Object.freeze({
   description: 'Answer only if the file\'s ETag is one of these, as the If-Match header writes them: *, "9f2c…", "41ab…" (or 9f2c… bare). May be sent as the If-Match header instead, not both.',
 });
 const BINARY_OUTPUT: JsonSchema = Object.freeze({ type: "string", contentEncoding: "binary" });
+/** The catalog's description of a binary query route's body. */
+const BINARY_BODY: JsonSchema = Object.freeze({ type: "string", contentEncoding: "binary" });
 
 /** A media type: `type/subtype`, then any parameters (RFC 9110 §8.3.1). */
 const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+(\s*;[\x20-\x7e]*)?$/;
@@ -55,6 +73,13 @@ function checkFile(id: string, file: unknown): BinaryFile {
   if (etag !== undefined && (typeof etag !== "string" || !ETAG.test(etag))) throw bug("whose etag is not visible ASCII without quotes");
   if (typeof read !== "function") throw bug("whose read is not a function");
   return file as BinaryFile;
+}
+
+/** `given` (a route's `maxAnswerBytes` or `maxRequestBytes`) checked: a positive safe integer; `fallback` when undefined. */
+function positiveLimit<T>(bound: BoundInput, name: string, given: unknown, fallback: T): number | T {
+  if (given === undefined) return fallback;
+  if (typeof given !== "number" || !Number.isSafeInteger(given) || given < 1) throw bound.refuse(`whose ${name} is not a positive safe integer`);
+  return given;
 }
 
 /** `parameter` or `header`, read with `parse`; throws the 400 for both at once or an unreadable parameter. */
@@ -101,9 +126,7 @@ export function bindBinaryRoute(module: string, route: AnyBinaryRoute): BoundRou
   for (const name of [RANGE_PARAMETER, IF_MATCH_PARAMETER]) {
     if (Object.hasOwn(properties, name)) throw bound.refuse(`whose input declares ${name}, a parameter the core reads itself`);
   }
-  const given: unknown = route.maxAnswerBytes ?? DEFAULT_MAX_ANSWER_BYTES;
-  if (typeof given !== "number" || !Number.isSafeInteger(given) || given < 1) throw bound.refuse("whose maxAnswerBytes is not a positive safe integer");
-  const max: number = given;
+  const max = positiveLimit(bound, "maxAnswerBytes", route.maxAnswerBytes, DEFAULT_MAX_ANSWER_BYTES);
   const contentType: unknown = route.contentType;
   if (contentType !== undefined && (typeof contentType !== "string" || !MEDIA_TYPE.test(contentType))) {
     throw bound.refuse(`whose contentType is not a media type (type/subtype, then any parameters): ${JSON.stringify(contentType)}`);
@@ -147,6 +170,48 @@ export function bindBinaryRoute(module: string, route: AnyBinaryRoute): BoundRou
       headers["content-type"] = file.contentType;
       if (range.kind === "whole") return { status: 200, headers, body } satisfies Answer;
       return { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end - 1}/${file.size}` }, body } satisfies Answer;
+    });
+  return Object.freeze({ entry, handler });
+}
+
+/**
+ * `route`, a binary query route registered by `module`, checked and bound to HTTP (see the module comment). Throws a
+ * `TypeError` for a route that cannot be served.
+ */
+export function bindBinaryQueryRoute(module: string, route: AnyBinaryQueryRoute): BoundRoute {
+  const bound = bindInput(module, route, "POST", "parameters");
+  const { id, inputOf } = bound;
+  const { handle } = route;
+  if (bound.http.method !== "POST") throw bound.refuse("whose http method is GET: a binary query route is a POST, whose body is its query");
+  const maxRequestBytes = positiveLimit(bound, "maxRequestBytes", route.maxRequestBytes, undefined);
+  const max = positiveLimit(bound, "maxAnswerBytes", route.maxAnswerBytes, DEFAULT_MAX_ANSWER_BYTES);
+  const entry: RouteEntry = Object.freeze({
+    module,
+    name: bound.name,
+    id,
+    ...(bound.description === undefined ? {} : { description: bound.description }),
+    input: bound.input,
+    body: BINARY_BODY,
+    ...(maxRequestBytes === undefined ? {} : { maxRequestBytes }),
+    output: BINARY_OUTPUT,
+    http: bound.http,
+    kind: "binary-query",
+    route,
+  });
+
+  const handler: BoundRoute["handler"] = (request, read) =>
+    answerAtView(read, async (context, chainHeaders) => {
+      // The module API gives a binary query route its body as bytes, empty when there are none.
+      const body = request.body instanceof Uint8Array ? request.body : new Uint8Array(0);
+      const file = checkFile(id, await handle.call(route, inputOf({ params: request.params, body: undefined }), body, context));
+      if (file.size > max) throw new RouteError("resource-exhausted", "answer-too-large", `this route answers at most ${max} bytes`);
+      const bytes = file.size === 0 ? new Uint8Array(0) : await file.read(0, file.size);
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength !== file.size) {
+        throw new Error(`the binary query route ${id}'s read(0, ${file.size}) gave ${bytes instanceof Uint8Array ? `${bytes.byteLength} bytes` : "no Uint8Array"}, not ${file.size} bytes`);
+      }
+      const headers: Record<string, string> = { ...BINARY_HEADERS, ...chainHeaders, "content-type": file.contentType, "content-length": String(file.size) };
+      if (file.etag !== undefined) headers.etag = `"${file.etag}"`;
+      return { status: 200, headers, body: bytes } satisfies Answer;
     });
   return Object.freeze({ entry, handler });
 }

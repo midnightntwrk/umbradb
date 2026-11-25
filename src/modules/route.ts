@@ -29,6 +29,8 @@
  *   Without it the route is `POST /<module-id>/<name>`.
  * - **Binary routes** ({@link BinaryRoute}, `api.binaryRoute`) answer bytes instead of JSON, whole or a byte range
  *   (`../runner/route-binary.ts`).
+ * - **Binary query routes** ({@link BinaryQueryRoute}, `api.binaryQueryRoute`) take a body of bytes by `POST`, up to a
+ *   limit of their own, and answer bytes (`../runner/route-binary.ts`).
  */
 
 import type { z } from "zod";
@@ -220,6 +222,39 @@ export type AnyBinaryRoute = BinaryRoute<any>;
 
 /** {@link BinaryRoute}, typed by its input: `defineBinaryRoute({ name, input, handle })`. */
 export const defineBinaryRoute = <I extends z.ZodType>(route: BinaryRoute<I>): BinaryRoute<I> => route;
+
+/**
+ * A binary query route: a route whose request is a body of bytes sent by `POST` (a query too large or too binary for
+ * parameters), answered with a {@link BinaryFile}, sent whole. `POST /<module-id>/<name>` without `http`.
+ *
+ * - **Input** is the path's and the query's parameters, read as a `GET`'s are (`/:height/query/paths` works), so it is
+ *   an object of text, numbers and booleans. The body is not in it.
+ * - **The body** reaches the handler as a `Uint8Array` of its own, exactly the bytes sent: never decoded, never parsed,
+ *   empty when there are none. Its `Content-Type` is not read.
+ * - **Its limit**, `maxRequestBytes`, replaces the listener's (1 MiB) for this route. A body above it is refused 413
+ *   `request-too-large` before it is read whole and without calling the handler: at once when its `Content-Length`
+ *   says so, else the moment the bytes that arrive pass it. A body of that size is held in memory while its request runs.
+ * - **The answer** is sent whole, with its `Content-Type` and `Content-Length`; a `Range` or `If-Match` is not read on a
+ *   `POST`. One over `maxAnswerBytes` is refused as a binary route's (429 `answer-too-large`).
+ */
+export interface BinaryQueryRoute<I extends z.ZodType = z.ZodType> {
+  readonly name: string;
+  readonly description?: string;
+  readonly input: I;
+  readonly http?: RouteHttp & { readonly method: "POST" };
+  /** The largest body the route takes, in bytes: a positive safe integer. The listener's limit, 1 MiB, without it. */
+  readonly maxRequestBytes?: number;
+  /** The most bytes one answer carries. 1 MiB by default. */
+  readonly maxAnswerBytes?: number;
+  readonly handle: (input: z.output<I>, body: Uint8Array, context: RouteContext) => Promise<BinaryFile>;
+}
+
+/** A binary query route of any input, as the core holds one. */
+// biome-ignore lint/suspicious/noExplicitAny: the schema of a registered route is not known where it is held
+export type AnyBinaryQueryRoute = BinaryQueryRoute<any>;
+
+/** {@link BinaryQueryRoute}, typed by its input: `defineBinaryQueryRoute({ name, input, maxRequestBytes, handle })`. */
+export const defineBinaryQueryRoute = <I extends z.ZodType>(route: BinaryQueryRoute<I>): BinaryQueryRoute<I> => route;
 
 /** `bytes` held in memory as a {@link BinaryFile}. */
 export const binaryData = (bytes: Uint8Array, contentType: string, etag?: string): BinaryFile => ({

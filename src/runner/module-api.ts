@@ -7,8 +7,9 @@
  * (`../modules/route.ts`): a named operation with schemas and no transport, which the core keeps
  * ({@link ApiRoutes.routes}) and serves over HTTP through `./route-http.ts`, under `/<module-id>`. `registry.http(…)`
  * gives a raw HTTP handler, for what is HTTP by nature (a GraphQL endpoint, a file): the module owns its path, its
- * status and its headers. `registry.binaryRoute(route)` gives a route that answers bytes (`./route-binary.ts`). All
- * end as HTTP routes here, matched and answered alike. A handler gets the request's `Range` and `If-Match` only.
+ * status and its headers. `registry.binaryRoute(route)` gives a route that answers bytes, and
+ * `registry.binaryQueryRoute(route)` one whose body is bytes too (`./route-binary.ts`). All end as HTTP routes here,
+ * matched and answered alike. A handler gets the request's `Range` and `If-Match` only.
  *
  * **Registration.** {@link registerModuleApis} runs `on-start-api` once, at startup, after the process contexts are
  * sealed. It runs for the parts this process may run: those active in a range of the graph's `ranges`, the cursor's
@@ -35,9 +36,19 @@
  * `answerChainData`). Before block S commits, `readChainDataView` fails with `no-committed-height`, answered 503 when
  * the handler does not catch it.
  *
- * A POST's body is read as JSON by the component's own reader, which returns integers beyond ±(2^53 − 1) as `bigint`; a
- * GET's body is ignored. A route's body is read exactly (`readExactNumber`, `./api-json.ts`): an integer is exact however
- * it is written, and a number that would be read as another value is 400 `invalid-request`.
+ * **Request bodies.** A transport learns how to read a request's body before it reads it ({@link ModuleApi.bodyRule}):
+ * the route that answers the method and path is found first. A binary query route's body is its bytes, read up to the
+ * route's own limit (`maxRequestBytes`) when it declares one; every other body is text, read up to the transport's
+ * limit (1 MiB unless its options say otherwise), as is the body of a request no route answers, so that request's
+ * refusals keep their order: the limit (413), a body that is no UTF-8 (400), then the path (400, 404, 405). A transport
+ * refuses a body over the limit before it reads it whole (`./api-session.ts`, `./api-socket.ts`); {@link ModuleApi.answer}
+ * refuses one over a route's own limit too, whoever calls it.
+ *
+ * A POST's text body is read as JSON by the component's own reader, which returns integers beyond ±(2^53 − 1) as
+ * `bigint`; a GET's body is ignored. A route's body is read exactly (`readExactNumber`, `./api-json.ts`): an integer is
+ * exact however it is written, and a number that would be read as another value is 400 `invalid-request`. A binary
+ * query route's body reaches its handler as a `Uint8Array` of its own, neither decoded nor parsed, empty when there are
+ * none; given as text (a caller of {@link ModuleApi.answer} in the process), as its UTF-8 bytes.
  *
  * **Bodies.** An answer's body is written as JSON, with `Content-Type: application/json; charset=utf-8`: a `bigint` as
  * decimal text and bytes as `0x`-prefixed lowercase hex, as the envelope writes heights and hashes. If the handler gave
@@ -48,7 +59,7 @@
  * - a path no route has: 404 `not-found`;
  * - a method the path lacks: 405 `method-not-allowed`, with `Allow`;
  * - a path or body that cannot be read: 400 `invalid-request`;
- * - a body over the listener's limit: 413 `request-too-large`;
+ * - a body over the route's or the transport's limit: 413 `request-too-large`;
  * - the read's timeout: 504 `query-timeout`, with the database API's message;
  * - a `no-committed-height` the handler did not catch: 503 `no-committed-height`, with the envelope's message;
  * - anything else (a handler that throws or answers what is no answer, a database error): 500 `internal-error` with a
@@ -67,14 +78,14 @@ import { UmbraError } from "../db/errors.js";
 import { parseJsonLossless } from "../deterministic-postgresql/index.js";
 import type { ApiRegistry, RequestHeaders } from "../modules/declaration.js";
 import type { ResolvedGraph } from "../modules/graph.js";
-import type { BinaryRoute, Route } from "../modules/route.js";
+import type { BinaryQueryRoute, BinaryRoute, Route } from "../modules/route.js";
 import { type ApiDocs, DocsAnswers, docsPaths } from "./api-docs.js";
 import { encodeJson, readExactNumber, UnreadableNumber } from "./api-json.js";
 import { runSchedule, seriesOf } from "./dispatch.js";
 import type { ChainDataAnswer } from "./envelope.js";
 import type { ProcessContexts } from "./process-context.js";
 import { TopicBus } from "./topic-bus.js";
-import { bindBinaryRoute } from "./route-binary.js";
+import { bindBinaryQueryRoute, bindBinaryRoute } from "./route-binary.js";
 import { type BoundRoute, bindRoute, type RouteEntry } from "./route-http.js";
 
 export { encodeJson } from "./api-json.js";
@@ -99,6 +110,18 @@ export interface HttpRoute {
   readonly handler: HttpHandler;
   /** A route's (`registry.route`): the numbers of its JSON body are read exactly (`readExactNumber`, `./api-json.ts`). */
   readonly exact: boolean;
+  /** How it takes its body: as bytes (a binary query route's), or as text read as JSON. */
+  readonly body: "json" | "bytes";
+  /** Its own body limit (a binary query route's `maxRequestBytes`); undefined for the transport's. */
+  readonly maxRequestBytes: number | undefined;
+}
+
+/** How a transport reads a request's body, before it reads it ({@link ModuleApi.bodyRule}). */
+export interface BodyRule {
+  /** As bytes, untouched (a binary query route's); else as UTF-8 text. */
+  readonly bytes: boolean;
+  /** The answering route's own limit; undefined for the transport's. */
+  readonly maxRequestBytes: number | undefined;
 }
 
 /** One module's registration in its `on-start-api`. */
@@ -143,8 +166,8 @@ export interface ApiRequest {
   readonly path: string;
   /** The URL's query parameters, in order (a `URLSearchParams` will do). */
   readonly query?: Iterable<readonly [string, string]>;
-  /** The body as text; a POST's only. */
-  readonly body?: string;
+  /** The body, a POST's only: text, or bytes. A binary query route takes text as its UTF-8 bytes; any other route reads bytes as UTF-8 (400 when they are none). */
+  readonly body?: string | Uint8Array;
   /** `Range` and `If-Match`, passed to the handler. */
   readonly headers?: RequestHeaders;
 }
@@ -187,6 +210,25 @@ export function apiErrorResponse(code: ApiErrorCode, message: string, headers: R
     headers: { "Content-Type": JSON_CONTENT_TYPE, ...headers },
     body: encodeJson({ error: { code, message } }) as string,
   };
+}
+
+/** The answer to a body over `max` bytes. */
+export const requestTooLarge = (max: number): ApiResponse => apiErrorResponse("request-too-large", `the request body is larger than ${max} bytes`);
+
+/** `bytes` as UTF-8 text, or null when they are none. */
+export function utf8Text(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** `body` as bytes of their own buffer, at offset 0: text as its UTF-8, none as no bytes; a view of part of a buffer copied. */
+function ownBytes(body: string | Uint8Array | undefined): Uint8Array {
+  if (body === undefined) return new Uint8Array(0);
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  return body.byteOffset === 0 && body.buffer.byteLength === body.byteLength ? body : body.slice();
 }
 
 /** The segments of `path`, registered by `module` with `method`; throws a `TypeError` for a path that is none. */
@@ -249,7 +291,7 @@ export class ApiRoutes {
         `${module} registered ${what} after its on-start-api callback ended: modules register their API once, at ` +
           "startup",
       );
-    const http = (method: HttpMethod, path: string, handler: HttpHandler, exact = false): void => {
+    const http = (method: HttpMethod, path: string, handler: HttpHandler, exact = false, rule?: BodyRule): void => {
       if (method !== "GET" && method !== "POST") {
         throw new TypeError(`${module} registered the method ${String(method)}, which is neither GET nor POST`);
       }
@@ -262,20 +304,30 @@ export class ApiRoutes {
       }
       this.#registrations.push({
         kind: "http",
-        route: Object.freeze({ module, method, path, segments: Object.freeze(segments), handler, exact }),
+        route: Object.freeze({
+          module,
+          method,
+          path,
+          segments: Object.freeze(segments),
+          handler,
+          exact,
+          body: rule?.bytes === true ? "bytes" : "json",
+          maxRequestBytes: rule?.maxRequestBytes,
+        }),
       });
     };
-    const route = (declared: Route | BinaryRoute, bind: (module: string, route: never) => BoundRoute): void => {
+    const route = (declared: Route | BinaryRoute | BinaryQueryRoute, bind: (module: string, route: never) => BoundRoute): void => {
       if (!open) throw after(`the route ${String((declared as { name?: unknown } | null)?.name)}`);
       const bound = bind(module, declared as never);
-      const { id } = bound.entry;
+      const { id, kind, maxRequestBytes } = bound.entry;
       if (this.#routes.has(id)) throw new TypeError(`${module} registered the route ${bound.entry.name} twice: a route's name is registered once`);
-      http(bound.entry.http.method, bound.entry.http.path, bound.handler, true);
+      http(bound.entry.http.method, bound.entry.http.path, bound.handler, true, { bytes: kind === "binary-query", maxRequestBytes });
       this.#routes.set(id, bound.entry);
     };
     const registry: ApiRegistry = Object.freeze({
       route: (declared: Route): void => route(declared, bindRoute),
       binaryRoute: (declared: BinaryRoute): void => route(declared, bindBinaryRoute),
+      binaryQueryRoute: (declared: BinaryQueryRoute): void => route(declared, bindBinaryQueryRoute),
       http: (method: HttpMethod, path: string, handler: HttpHandler): void => {
         if (!open) throw after(`${String(method)} ${String(path)}`);
         http(method, path, handler);
@@ -342,40 +394,67 @@ export class ModuleApi {
     this.#options = options;
   }
 
-  /** Answers `request` (see the module comment); never rejects. */
-  async answer(request: ApiRequest): Promise<ApiResponse> {
+  /** The route that answers `method` at `path` (percent-encoded, as sent) and the path's segments, or the refusal. */
+  #resolve(method: string, path: string): { readonly route: HttpRoute; readonly segments: readonly string[] } | { readonly refused: ApiResponse } {
     let segments: string[];
     try {
-      segments = request.path === "/" ? [] : request.path.slice(1).split("/").map(decodeURIComponent);
+      segments = path === "/" ? [] : path.slice(1).split("/").map(decodeURIComponent);
     } catch {
-      return apiErrorResponse("invalid-request", "the request path is not valid percent-encoded UTF-8");
+      return { refused: apiErrorResponse("invalid-request", "the request path is not valid percent-encoded UTF-8") };
     }
-    if (request.path.startsWith("/") && this.#docs.serves(`/${segments.join("/")}`)) {
-      if (request.method !== "GET") return apiErrorResponse("method-not-allowed", "this path answers GET, not this method", { Allow: "GET" });
+    if (path.startsWith("/") && this.#docs.serves(`/${segments.join("/")}`)) {
+      if (method !== "GET") return { refused: apiErrorResponse("method-not-allowed", "this path answers GET, not this method", { Allow: "GET" }) };
       const answered = this.#docs.answer(`/${segments.join("/")}`);
-      return answered === null ? apiErrorResponse("not-found", "this build carries no Swagger UI") : { ...answered, headers: { ...answered.headers } };
+      return { refused: answered === null ? apiErrorResponse("not-found", "this build carries no Swagger UI") : { ...answered, headers: { ...answered.headers } } };
     }
-    const candidates = request.path.startsWith("/") ? this.#http.filter((route) => matches(route, segments)) : [];
+    const candidates = path.startsWith("/") ? this.#http.filter((route) => matches(route, segments)) : [];
     if (candidates.length === 0) {
-      return apiErrorResponse("not-found", "no module API route answers this method and path");
+      return { refused: apiErrorResponse("not-found", "no module API route answers this method and path") };
     }
     // Checked routes that match one path with one method differ in a literal against a parameter: one is the most specific.
     const route = candidates
-      .filter((candidate) => candidate.method === request.method)
+      .filter((candidate) => candidate.method === method)
       .reduce<HttpRoute | undefined>(
         (best, candidate) => (best === undefined || specificity(candidate) < specificity(best) ? candidate : best),
         undefined,
       );
     if (route === undefined) {
       const allow = [...new Set(candidates.map((candidate) => candidate.method))].sort().join(", ");
-      return apiErrorResponse("method-not-allowed", `this path answers ${allow}, not this method`, { Allow: allow });
+      return { refused: apiErrorResponse("method-not-allowed", `this path answers ${allow}, not this method`, { Allow: allow }) };
     }
+    return { route, segments };
+  }
+
+  /**
+   * How a transport reads the body of a request of `method` at `path` (percent-encoded, as sent), before it reads it
+   * (see **Request bodies** in the module comment): the answering route's; text with the transport's limit when no route
+   * answers it.
+   */
+  bodyRule(method: string, path: string): BodyRule {
+    const resolved = this.#resolve(method, path);
+    if ("refused" in resolved) return { bytes: false, maxRequestBytes: undefined };
+    return { bytes: resolved.route.body === "bytes", maxRequestBytes: resolved.route.maxRequestBytes };
+  }
+
+  /** Answers `request` (see the module comment); never rejects. */
+  async answer(request: ApiRequest): Promise<ApiResponse> {
+    const resolved = this.#resolve(request.method, request.path);
+    if ("refused" in resolved) return resolved.refused;
+    const { route, segments } = resolved;
     let body: unknown;
-    if (request.method === "POST" && request.body !== undefined && request.body !== "") {
-      try {
-        body = parseJsonLossless(request.body, route.exact ? readExactNumber : undefined);
-      } catch (error) {
-        return apiErrorResponse("invalid-request", error instanceof UnreadableNumber ? error.message : "the request body is not JSON");
+    if (route.body === "bytes") {
+      const bytes = ownBytes(request.method === "POST" ? request.body : undefined);
+      if (route.maxRequestBytes !== undefined && bytes.byteLength > route.maxRequestBytes) return requestTooLarge(route.maxRequestBytes);
+      body = bytes;
+    } else if (request.method === "POST" && request.body !== undefined && request.body !== "") {
+      const text = typeof request.body === "string" ? request.body : utf8Text(request.body);
+      if (text === null) return apiErrorResponse("invalid-request", "the request body is not UTF-8");
+      if (text !== "") {
+        try {
+          body = parseJsonLossless(text, route.exact ? readExactNumber : undefined);
+        } catch (error) {
+          return apiErrorResponse("invalid-request", error instanceof UnreadableNumber ? error.message : "the request body is not JSON");
+        }
       }
     }
     const params: Record<string, string> = Object.create(null);
