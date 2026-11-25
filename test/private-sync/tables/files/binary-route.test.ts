@@ -104,6 +104,8 @@ describe.each(CLASSES)("$title through a binary route", (kind) => {
     const { api } = serve(() => file);
     const whole = await api.answer(get({ ifMatch: `"${file.etag}"` }));
     expect([whole.status, whole.headers.etag, whole.body]).toEqual([200, `"${file.etag}"`, first]);
+    const { read } = file;
+    expect(await read(10, 20)).toEqual(first.subarray(10, 20));
     await file.close();
   });
 });

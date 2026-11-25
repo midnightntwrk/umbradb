@@ -44,6 +44,8 @@ export class InPlaceFile implements PublicFile {
   readonly name: string;
   readonly kind = "in-place" as const;
   readonly contentType: string;
+  /** Bytes `start` to `end` of the current state, taken when it is called; a property, so it may be passed alone. */
+  readonly read = (start: number, end: number): Promise<Uint8Array> => this.snapshot().read(start, end);
   readonly #dir: string;
   readonly #io: FileIo;
   readonly #meter: HashMeter | undefined;
@@ -167,10 +169,6 @@ export class InPlaceFile implements PublicFile {
   /** Only the current height: an older state's bytes were overwritten. */
   snapshotAt(height: number): FileSnapshot | undefined {
     return height === this.#height ? this.snapshot() : undefined;
-  }
-
-  read(start: number, end: number): Promise<Uint8Array> {
-    return this.snapshot().read(start, end);
   }
 
   async close(): Promise<void> {

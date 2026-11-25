@@ -30,6 +30,8 @@ export class AppendOnlyFile implements PublicFile {
   readonly name: string;
   readonly kind = "append-only" as const;
   readonly contentType: string;
+  /** Bytes `start` to `end` of the current state, taken when it is called; a property, so it may be passed alone. */
+  readonly read = (start: number, end: number): Promise<Uint8Array> => this.snapshot().read(start, end);
   readonly #dir: string;
   readonly #io: FileIo;
   readonly #data: OpenFile;
@@ -142,10 +144,6 @@ export class AppendOnlyFile implements PublicFile {
   snapshotAt(height: number): FileSnapshot | undefined {
     const state = this.#window.at(height);
     return state === undefined ? undefined : this.#snapshotOf(state.height, state.size, state.etag);
-  }
-
-  read(start: number, end: number): Promise<Uint8Array> {
-    return this.snapshot().read(start, end);
   }
 
   async close(): Promise<void> {
