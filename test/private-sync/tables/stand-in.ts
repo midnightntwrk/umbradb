@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { answerBytes, blockMasksBytes, type Profile, requestBytes } from "../../../src/private-sync/tables/index.js";
+import { answerBytes, blockMasksBytes, type Manifest, type Profile, requestBytes } from "../../../src/private-sync/tables/index.js";
 
 /**
  * A stand-in for the IPIR+SP scheme, for the table layer's tests only. It HIDES NOTHING: a request carries its row in
@@ -121,3 +121,37 @@ export const standInScheme = {
     rows: setup.rows,
   }),
 };
+
+/** What the stand-in answerer reads of the module: the manifest of a height, for the table's rows and columns. */
+export interface ManifestsAt {
+  current(): { manifest(height: number): Manifest | undefined };
+}
+
+/** One call of the answerer seam, as a test records it. */
+export interface AnswerCall extends AnswerAt {
+  readonly requests: number;
+}
+
+/**
+ * The stand-in behind the server's seam (`TableAnswerer`): answers R requests of a table as `standInAnswers` does,
+ * with that height's rows and columns; a request without the stand-in's magic is refused with `refuse()` (the
+ * scheme's `BadRequest`). Each call is recorded in `calls`.
+ */
+export function standInAnswerer(served: ManifestsAt, refuse: () => Error) {
+  const calls: AnswerCall[] = [];
+  return {
+    calls,
+    answer: async (at: AnswerAt, requests: Uint8Array): Promise<Uint8Array> => {
+      const manifest = served.current().manifest(at.height);
+      if (manifest === undefined) throw new Error(`the stand-in has no manifest of height ${at.height}`);
+      const entry = manifest.names[at.name]!;
+      const each = requestBytes(manifest.profile, entry.rows!);
+      calls.push({ ...at, requests: requests.byteLength / each });
+      for (let i = 0; i < requests.byteLength; i += each) if (!isStandInRequest(requests.subarray(i))) throw refuse();
+      return standInAnswers(manifest.profile, entry.rows!, entry.cols!, at, requests);
+    },
+  };
+}
+
+/** The stand-in behind the masks seam (`MasksSource`): `standInMasks` of the profile. */
+export const standInMasksSource = (profile: Profile) => ({ masks: async (at: MasksAt): Promise<Uint8Array> => standInMasks(profile, at) });

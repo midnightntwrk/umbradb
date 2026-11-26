@@ -1,0 +1,249 @@
+/**
+ * A sync module's query and masks routes, declared once for both sync modules. The table layer imports nothing of
+ * UmbraDB's core, so it returns route objects that fit the core's types structurally (`BinaryQueryRoute`,
+ * `BinaryRoute`), and takes from the caller the one function that turns a {@link Refusal} into the error the core
+ * answers with. In a sync module:
+ *
+ *     const toError = (r: Refusal) => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
+ *     api.binaryQueryRoute(queryRoute(served, answerer, toError));
+ *     api.binaryRoute(masksRoute(served, masks, toError));
+ *
+ * - `POST /<module>/<height>/query/<name>`: the body is one padded call (`./call.ts`); the answer is the call's
+ *   answers, `application/octet-stream`, with no `ETag`. The handler takes the module's state once, resolves the
+ *   height (`resolveHeight`), answers 404 for a name with no table in that height's manifest, checks the body's length
+ *   (`bad-call` otherwise), gives each table its R requests and joins the answers in table order.
+ * - `GET /<module>/<height>/masks/<name>/<table>/<block>`: one column block's masks at that height, 14,848 bytes under
+ *   `ipir-sp-1`, served whole or by `Range` as any file of the core; 404 for a name with no table, a table at or
+ *   above `tables`, or a block at or above `cols` / `ring`. The masks of `nullifiers` are served as any other name's:
+ *   a sync does not download them, a wallet reading where a coin was spent does.
+ * - Both routes take an optional `genesis` parameter (64 lower-case hex digits): a request that names another genesis
+ *   than the server's is `410 chain-changed`.
+ *
+ * **The seams to the IPIR+SP scheme** are interfaces the scheme's layer fills; nothing here imports it:
+ * {@link TableAnswerer} for the server's answers, {@link MasksSource} for the masks, and `RequestScheme`
+ * (`./call.ts`) for the wallet. A seam that gives bytes of another length is a failure of the server (a plain
+ * `Error`, the core's 500), and none of its bytes are sent.
+ */
+
+import { z } from "zod";
+
+import { CallLengthError, callLayout, callLimits, joinAnswers, type SplitCall, splitCall } from "./call.js";
+import { queryNames, tablesOf } from "./derive.js";
+import { type Manifest } from "./manifest.js";
+import { blockMasksBytes, IPIR_SP_1, type Profile } from "./profile.js";
+import { badCall, heightGone, notFound, notReady, type Refusal, Refused, resolveHeight, type RetryAfter, type ServedState } from "./refusals.js";
+
+/** What a sync module serves: its state at the moment asked, frozen, so a handler works on one publication. */
+export interface Served {
+  current(): ServedState;
+}
+
+/** Where an answer is made: a name's table at a height. */
+export interface TableAt {
+  readonly name: string;
+  readonly table: number;
+  readonly height: number;
+}
+
+/** Where a column block's masks are read: a name's table and block at a height. */
+export interface BlockAt extends TableAt {
+  readonly block: number;
+}
+
+/**
+ * The server's seam to the IPIR+SP scheme: `requests` is R requests to table `at.table` of `at.name`, laid end to
+ * end, to be answered as that table was at `at.height`; it resolves to their R answers laid end to end, in the same
+ * order. It may reject with {@link BadRequest} (the scheme refuses a request: `400 bad-call`) or {@link HeightLeft}
+ * (the height left the window while the answer ran: `410 height-gone`). Any other rejection is a failure of the server.
+ */
+export interface TableAnswerer {
+  answer(at: TableAt, requests: Uint8Array): Promise<Uint8Array>;
+}
+
+/**
+ * The server's seam to a table's masks: one column block's masks at `at.height`, `blockMasksBytes(profile)` bytes
+ * with no header. It may reject with {@link HeightLeft}.
+ */
+export interface MasksSource {
+  masks(at: BlockAt): Promise<Uint8Array>;
+}
+
+/** A request the scheme refuses (its magic or setup identifier is not the table's, or its padding is not canonical). */
+export class BadRequest extends Error {
+  override readonly name = "BadRequest";
+}
+
+/** The height asked left the window while an answer or a read ran. */
+export class HeightLeft extends Error {
+  override readonly name = "HeightLeft";
+}
+
+/** Turns a refusal into the error the core answers with (a `RouteError` in a sync module). */
+export type ToError = (refusal: Refusal) => Error;
+
+/** A route's answer, as the core's `BinaryFile`: bytes held in memory, with no `ETag`. */
+export interface ServedBytes {
+  readonly contentType: string;
+  readonly size: number;
+  readonly read: (start: number, end: number) => Promise<Uint8Array>;
+}
+
+/** The type of every answer of the two routes. */
+export const OCTET_STREAM = "application/octet-stream";
+
+const servedBytes = (bytes: Uint8Array): ServedBytes => ({
+  contentType: OCTET_STREAM,
+  size: bytes.byteLength,
+  read: async (start, end) => bytes.subarray(start, end),
+});
+
+/** What both routes take beside their seams. */
+export interface RouteOptions {
+  /** The profile every manifest served is of; `ipir-sp-1` by default. The query route's limits follow from it. */
+  readonly profile?: Profile;
+  /** The `Retry-After` of `height-ahead` and `not-ready`. */
+  readonly retryAfter?: RetryAfter;
+  /** The most tables a name is split into; `MAX_CALL_TABLES` by default. */
+  readonly maxTables?: number;
+}
+
+/** A height, a name, and the wallet's genesis when it sends one. */
+const height = z.int().min(0).describe("The height the call is made at: one of the window's.");
+const name = z.string().min(1).max(64).describe("A name with a table: commitments, nullifiers, paths, first-coins, generation-paths.");
+const genesis = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/, "64 lower-case hex digits")
+  .optional()
+  .describe("The genesis hash the wallet's files are of; another than the server's is 410 chain-changed.");
+
+/** The query route's input: its path's parameters and the optional `genesis`. */
+export const QUERY_INPUT = z.object({ height, name, genesis });
+/** The masks route's input. */
+export const MASKS_INPUT = z.object({
+  height,
+  name,
+  table: z.int().min(0).describe("The table k, from 0 to tables − 1."),
+  block: z.int().min(0).describe("The column block, from 0 to cols / ring − 1."),
+  genesis,
+});
+
+export type QueryInput = z.output<typeof QUERY_INPUT>;
+export type MasksInput = z.output<typeof MASKS_INPUT>;
+
+/** The query route, fitting the core's `BinaryQueryRoute<typeof QUERY_INPUT>`. */
+export interface QueryRoute {
+  readonly name: "query";
+  readonly description: string;
+  readonly input: typeof QUERY_INPUT;
+  readonly http: { readonly method: "POST"; readonly path: "/:height/query/:name" };
+  readonly maxRequestBytes: number;
+  readonly maxAnswerBytes: number;
+  readonly handle: (input: QueryInput, body: Uint8Array) => Promise<ServedBytes>;
+}
+
+/** The masks route, fitting the core's `BinaryRoute<typeof MASKS_INPUT>`. */
+export interface MasksRoute {
+  readonly name: "masks";
+  readonly description: string;
+  readonly input: typeof MASKS_INPUT;
+  readonly http: { readonly method: "GET"; readonly path: "/:height/masks/:name/:table/:block" };
+  readonly handle: (input: MasksInput) => Promise<ServedBytes>;
+}
+
+/** The manifest of the height asked, or the refusal as the caller's error. */
+function resolveOrRefuse(state: ServedState, input: { height: number; genesis?: string | undefined }, toError: ToError, options: RouteOptions): Manifest {
+  try {
+    return resolveHeight(state, { height: input.height, ...(input.genesis === undefined ? {} : { genesis: input.genesis }) }, options.retryAfter);
+  } catch (error) {
+    if (error instanceof Refused) throw toError(error.refusal);
+    throw error;
+  }
+}
+
+/** A manifest of another profile than the route's is a failure of the server: its limits were declared for one. */
+function checkProfile(manifest: Manifest, profile: Profile): void {
+  if (manifest.profile.name !== profile.name) {
+    throw new Error(`${manifest.module}'s manifest of height ${manifest.height} is of the profile ${manifest.profile.name}, its routes of ${profile.name}`);
+  }
+}
+
+/**
+ * The error for a seam's rejection: `height-gone` with the state read again for `HeightLeft`, `onBadRequest`'s refusal
+ * for `BadRequest` when given, the rejection itself (a failure of the server) otherwise.
+ */
+function seamError(reason: unknown, served: Served, toError: ToError, options: RouteOptions, onBadRequest?: () => Refusal): unknown {
+  if (reason instanceof BadRequest && onBadRequest !== undefined) return toError(onBadRequest());
+  if (reason instanceof HeightLeft) {
+    const now = served.current();
+    return toError(now.latest === undefined ? notReady(now, options.retryAfter) : heightGone(now));
+  }
+  return reason;
+}
+
+/**
+ * `POST /:height/query/:name` (see the module comment). Its body limit and answer limit are `callLimits(profile)`:
+ * the longest call of up to `maxTables` tables the profile admits; the handler checks the exact length at the height.
+ */
+export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToError, options: RouteOptions = {}): QueryRoute {
+  const profile = options.profile ?? IPIR_SP_1;
+  const limits = callLimits(profile, options.maxTables);
+  return Object.freeze({
+    name: "query",
+    description: "One padded call to the tables of a name at a height of the window: N × R requests in, their N × R answers out.",
+    input: QUERY_INPUT,
+    http: Object.freeze({ method: "POST", path: "/:height/query/:name" }),
+    maxRequestBytes: limits.maxRequestBytes,
+    maxAnswerBytes: limits.maxAnswerBytes,
+    handle: async (input: QueryInput, body: Uint8Array): Promise<ServedBytes> => {
+      const state = served.current();
+      const manifest = resolveOrRefuse(state, input, toError, options);
+      checkProfile(manifest, profile);
+      if (!queryNames(manifest).includes(input.name)) throw toError(notFound(state, "name"));
+      let split: SplitCall;
+      try {
+        split = splitCall(manifest, input.name, body);
+      } catch (error) {
+        if (error instanceof CallLengthError) throw toError(badCall(state, callLayout(manifest, input.name)));
+        throw error;
+      }
+      const settled = await Promise.allSettled(
+        split.tables.map((requests, table) => answerer.answer({ name: input.name, table, height: manifest.height }, requests)),
+      );
+      const failed = settled.find((outcome) => outcome.status === "rejected");
+      if (failed !== undefined) throw seamError(failed.reason, served, toError, options, () => badCall(state));
+      return servedBytes(joinAnswers(split.layout, settled.map((outcome) => (outcome as PromiseFulfilledResult<Uint8Array>).value)));
+    },
+  });
+}
+
+/** `GET /:height/masks/:name/:table/:block` (see the module comment). */
+export function masksRoute(served: Served, masks: MasksSource, toError: ToError, options: RouteOptions = {}): MasksRoute {
+  const profile = options.profile ?? IPIR_SP_1;
+  return Object.freeze({
+    name: "masks",
+    description: "One column block's masks of a name's table at a height of the window, whole or by Range.",
+    input: MASKS_INPUT,
+    http: Object.freeze({ method: "GET", path: "/:height/masks/:name/:table/:block" }),
+    handle: async (input: MasksInput): Promise<ServedBytes> => {
+      const state = served.current();
+      const manifest = resolveOrRefuse(state, input, toError, options);
+      checkProfile(manifest, profile);
+      if (!queryNames(manifest).includes(input.name)) throw toError(notFound(state, "name"));
+      const t = tablesOf(manifest, input.name);
+      if (input.table >= t.tables) throw toError(notFound(state, "table"));
+      if (input.block >= t.cols / manifest.profile.ring) throw toError(notFound(state, "block"));
+      let bytes: Uint8Array;
+      try {
+        bytes = await masks.masks({ name: input.name, table: input.table, block: input.block, height: manifest.height });
+      } catch (error) {
+        throw seamError(error, served, toError, options);
+      }
+      const size = blockMasksBytes(manifest.profile);
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength !== size) {
+        const got = bytes instanceof Uint8Array ? `${bytes.byteLength} bytes` : "no bytes";
+        throw new Error(`the masks of block ${input.block} of table ${input.table} of ${input.name} at height ${manifest.height} are ${got}, not ${size}`);
+      }
+      return servedBytes(bytes);
+    },
+  });
+}

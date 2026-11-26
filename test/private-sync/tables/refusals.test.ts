@@ -18,30 +18,18 @@ import {
   servedState,
   type ServedState,
 } from "../../../src/private-sync/tables/index.js";
-import { dustMainnet, patched, shieldedMainnet } from "./manifests.js";
+import { dustMainnet, shieldedMainnet } from "./manifests.js";
+import { windowOf } from "./windows.js";
 
 const LATEST = 3_605_000;
 const GENESIS = shieldedMainnet().genesis;
 const OTHER_GENESIS = "f".repeat(64);
 
-/** The manifests of heights [from, to], each the vector manifest at that height (a `changed` height kept at most it). */
-function window(manifest: Manifest, from: number, to: number): Manifest[] {
-  return Array.from({ length: to - from + 1 }, (_, i) => {
-    const height = from + i;
-    const names = Object.fromEntries(
-      Object.entries(manifest.names)
-        .filter(([, entry]) => entry.changed !== undefined)
-        .map(([name, entry]) => [name, { changed: entry.changed!.map((heights) => heights.map((h) => Math.min(h, height))) }]),
-    );
-    return patched(manifest, { top: { height, oldestHeight: from }, names });
-  });
-}
-
 /** A state of `module` serving [latest − size + 1, latest]. */
 const shieldedState = (size = 20, latest = LATEST): ServedState =>
-  servedState({ module: "mod-shielded", genesis: GENESIS, prefix: "/mod-shielded", manifests: window(shieldedMainnet(), latest - size + 1, latest) });
+  servedState({ module: "mod-shielded", genesis: GENESIS, prefix: "/mod-shielded", manifests: windowOf(shieldedMainnet(), latest - size + 1, latest) });
 const dustState = (eraFirstHeight?: number): ServedState =>
-  servedState({ module: "mod-dust", genesis: GENESIS, prefix: "/mod-dust", manifests: window(dustMainnet(), LATEST - 19, LATEST), ...(eraFirstHeight === undefined ? {} : { eraFirstHeight }) });
+  servedState({ module: "mod-dust", genesis: GENESIS, prefix: "/mod-dust", manifests: windowOf(dustMainnet(), LATEST - 19, LATEST), ...(eraFirstHeight === undefined ? {} : { eraFirstHeight }) });
 const startingState = (): ServedState => servedState({ module: "mod-shielded", genesis: GENESIS, prefix: "/mod-shielded", manifests: [] });
 
 /** The refusal `resolveHeight` throws, or the manifest's height when it answers. */

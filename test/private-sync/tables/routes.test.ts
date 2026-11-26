@@ -1,0 +1,251 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  BadRequest,
+  blockMasksBytes,
+  callLayout,
+  callLimits,
+  HeightLeft,
+  IPIR_SP_1,
+  type Manifest,
+  MASKS_INPUT,
+  masksRoute,
+  OCTET_STREAM,
+  planCalls,
+  assembleCall,
+  QUERY_INPUT,
+  queryRoute,
+  type Refusal,
+  type Served,
+  servedState,
+  type ServedState,
+  splitAnswers,
+} from "../../../src/private-sync/tables/index.js";
+import { patched, shielded50Million, shieldedMainnet } from "./manifests.js";
+import { TINY } from "./random.js";
+import { answers, standInAnswerer, standInMasks, standInMasksSource, standInScheme } from "./stand-in.js";
+import { tinyShielded } from "./tiny.js";
+
+/**
+ * The two routes' handlers called directly, as the core would call them, with a `toError` that keeps the refusal. What
+ * the core makes of them over HTTP is `../call-routes.test.ts`.
+ */
+
+class Refusing extends Error {
+  constructor(readonly refusal: Refusal) {
+    super(refusal.message);
+  }
+}
+const toError = (refusal: Refusal) => new Refusing(refusal);
+
+/** A module whose state a test replaces. */
+class Module implements Served {
+  constructor(public state: ServedState) {}
+  current(): ServedState {
+    return this.state;
+  }
+}
+const stateOf = (manifests: Manifest[]): ServedState =>
+  servedState({ module: "mod-shielded", genesis: shieldedMainnet().genesis, prefix: "/mod-shielded", manifests });
+
+/** The refusal a handler throws through `toError`, or "answered". */
+async function outcome(run: () => Promise<unknown>): Promise<Refusal | "answered"> {
+  try {
+    await run();
+    return "answered";
+  } catch (error) {
+    if (error instanceof Refusing) return error.refusal;
+    throw error;
+  }
+}
+
+const refuse = () => new BadRequest("not this table's setup");
+
+describe("the query route", () => {
+  it("declares POST /:height/query/:name with the profile's limits", () => {
+    const route = queryRoute(new Module(stateOf([])), standInAnswerer(new Module(stateOf([])), refuse), toError);
+    expect([route.name, route.http, route.input]).toEqual(["query", { method: "POST", path: "/:height/query/:name" }, QUERY_INPUT]);
+    expect([route.maxRequestBytes, route.maxAnswerBytes]).toEqual([8_221_968, 51_906_960]);
+    const tiny = queryRoute(new Module(stateOf([])), standInAnswerer(new Module(stateOf([])), refuse), toError, { profile: TINY, maxTables: 2 });
+    expect([tiny.maxRequestBytes, tiny.maxAnswerBytes]).toEqual([callLimits(TINY, 2).maxRequestBytes, callLimits(TINY, 2).maxAnswerBytes]);
+    expect(Object.isFrozen(route) && Object.isFrozen(route.http)).toBe(true);
+  });
+
+  it("answers a call with the answers of each table, in table order, as octet-stream bytes", async () => {
+    const m = shielded50Million();
+    const module = new Module(stateOf([m]));
+    const answerer = standInAnswerer(module, refuse);
+    const route = queryRoute(module, answerer, toError);
+    for (const name of ["commitments", "paths"]) {
+      const [plan] = planCalls(m, name, [{ table: 1, row: 9 }]);
+      const { body, requests } = await assembleCall(plan!, standInScheme);
+      const file = await route.handle({ height: m.height, name }, body);
+      const layout = callLayout(m, name);
+      expect([file.contentType, file.size]).toEqual([OCTET_STREAM, layout.answerBodyBytes]);
+      const bytes = await file.read(0, file.size);
+      splitAnswers(plan!, bytes).forEach((got, i) => {
+        expect(answers(m.profile, layout.rows, layout.cols, { name, table: got.table, height: m.height }, requests[i]!.bytes, got.answer)).toBe(true);
+      });
+    }
+    expect(answerer.calls.map((c) => [c.name, c.table, c.requests])).toEqual([
+      ["commitments", 0, 11],
+      ["commitments", 1, 11],
+      ["commitments", 2, 11],
+      ["paths", 0, 16],
+      ["paths", 1, 16],
+    ]);
+  });
+
+  it("refuses through toError: the height's refusal, 404 for a name with no table, then bad-call for the body", async () => {
+    const m = shieldedMainnet();
+    const module = new Module(stateOf([m]));
+    const route = queryRoute(module, standInAnswerer(module, refuse), toError, { retryAfter: { heightAhead: 7 } });
+    const call = (height: number, name: string, body: Uint8Array, genesis?: string) => outcome(() => route.handle({ height, name, ...(genesis ? { genesis } : {}) }, body));
+    const good = (await assembleCall(planCalls(m, "commitments", [])[0]!, standInScheme)).body;
+    const pick = (r: Refusal | "answered") => (r === "answered" ? r : [r.code, r.message, r.headers]);
+    expect(pick(await call(m.height + 1, "commitments", good))).toEqual(["height-ahead", expect.any(String), { "retry-after": "7" }]);
+    expect(pick(await call(m.height - 1, "commitments", new Uint8Array(3)))).toEqual(["height-gone", expect.any(String), {}]);
+    expect(pick(await call(m.height, "commitments", good, "0".repeat(64)))).toEqual(["chain-changed", expect.any(String), {}]);
+    for (const name of ["date-map", "nullifiers-next", "spends", "no-such-name"]) {
+      expect(pick(await call(m.height, name, good))).toEqual(["not-found", "this module serves no table of that name at this height", {}]);
+    }
+    const byLength = await call(m.height, "commitments", good.subarray(1));
+    expect((byLength as Refusal).code).toBe("bad-call");
+    expect((byLength as Refusal).message).toMatch(/^the body is not one padded call of this name at this height: 32 requests of 40228 bytes/);
+    const refused = good.slice();
+    refused[40_228 * 5] = 0;
+    expect(((await call(m.height, "commitments", refused)) as Refusal).message).toBe(
+      "a request of the call is not one the scheme answers at this height; the latest height is 3605000",
+    );
+    expect(await call(m.height, "commitments", good)).toBe("answered");
+    module.state = stateOf([]);
+    expect(pick(await call(m.height, "commitments", good))).toEqual(["not-ready", expect.any(String), { "retry-after": "5" }]);
+  });
+
+  it("answers HeightLeft from the answerer with height-gone at the state read again (not-ready if it has none)", async () => {
+    const m = shieldedMainnet();
+    const next = patched(m, { top: { height: m.height + 1 } });
+    const module = new Module(stateOf([m]));
+    let then: ServedState = stateOf([next]);
+    const route = queryRoute(
+      module,
+      {
+        answer: async () => {
+          module.state = then;
+          throw new HeightLeft("the height left the window");
+        },
+      },
+      toError,
+    );
+    const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
+    const gone = (await outcome(() => route.handle({ height: m.height, name: "commitments" }, body))) as Refusal;
+    expect([gone.code, gone.body?.latest, gone.body?.manifest]).toEqual(["height-gone", m.height + 1, "/mod-shielded/3605001/manifest"]);
+    module.state = stateOf([m]);
+    then = stateOf([]);
+    expect(((await outcome(() => route.handle({ height: m.height, name: "commitments" }, body))) as Refusal).code).toBe("not-ready");
+  });
+
+  it("lets any other failure of a seam through as the server's, and refuses an answer buffer of another length", async () => {
+    const m = shieldedMainnet();
+    const module = new Module(stateOf([m]));
+    const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
+    const failing = queryRoute(module, { answer: async () => Promise.reject(new TypeError("the add-on failed")) }, toError);
+    await expect(failing.handle({ height: m.height, name: "commitments" }, body)).rejects.toThrow(TypeError);
+    const short = queryRoute(module, { answer: async () => new Uint8Array(10) }, toError);
+    await expect(short.handle({ height: m.height, name: "commitments" }, body)).rejects.toThrow("table 0 of commitments answered 10 bytes, not 32 answers of 5700 bytes");
+    // One table refusing and another failing: the first in table order decides.
+    const fifty = shielded50Million();
+    const mixed = queryRoute(
+      new Module(stateOf([fifty])),
+      { answer: async (at) => Promise.reject(at.table === 0 ? new BadRequest("refused") : new Error("broken")) },
+      toError,
+    );
+    const fiftyBody = new Uint8Array(callLayout(fifty, "commitments").bodyBytes);
+    expect(((await outcome(() => mixed.handle({ height: fifty.height, name: "commitments" }, fiftyBody))) as Refusal).code).toBe("bad-call");
+  });
+
+  it("refuses to answer from a manifest of another profile than the route's", async () => {
+    const m = tinyShielded();
+    const module = new Module(servedState({ module: "mod-shielded", genesis: m.genesis, prefix: "/mod-shielded", manifests: [m] }));
+    const route = queryRoute(module, standInAnswerer(module, refuse), toError);
+    await expect(route.handle({ height: m.height, name: "commitments" }, new Uint8Array(0))).rejects.toThrow(
+      "mod-shielded's manifest of height 100 is of the profile tiny, its routes of ipir-sp-1",
+    );
+    const masks = masksRoute(module, standInMasksSource(TINY), toError);
+    await expect(masks.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(/of the profile tiny/);
+  });
+});
+
+describe("the masks route", () => {
+  it("declares GET /:height/masks/:name/:table/:block", () => {
+    const route = masksRoute(new Module(stateOf([])), standInMasksSource(IPIR_SP_1), toError);
+    expect([route.name, route.http, route.input]).toEqual(["masks", { method: "GET", path: "/:height/masks/:name/:table/:block" }, MASKS_INPUT]);
+  });
+
+  it("serves each served block's masks, the nullifier table's too; 404 past the tables or the served blocks", async () => {
+    const m = shielded50Million();
+    const module = new Module(stateOf([m]));
+    const route = masksRoute(module, standInMasksSource(IPIR_SP_1), toError);
+    const read = async (name: string, table: number, block: number) => {
+      const result = await outcome(async () => {
+        const file = await route.handle({ height: m.height, name, table, block });
+        return file;
+      });
+      if (result !== "answered") return result.code;
+      const file = await route.handle({ height: m.height, name, table, block });
+      return file.read(0, file.size);
+    };
+    expect(await read("commitments", 2, 19)).toEqual(standInMasks(IPIR_SP_1, { name: "commitments", table: 2, block: 19, height: m.height }));
+    expect(await read("nullifiers", 1, 20)).toHaveLength(blockMasksBytes(IPIR_SP_1));
+    expect(await read("paths", 1, 7)).toHaveLength(14_848);
+    expect(await read("commitments", 3, 0)).toBe("not-found");
+    expect(await read("commitments", 0, 20)).toBe("not-found");
+    expect(await read("paths", 0, 8)).toBe("not-found");
+    expect(await read("date-map", 0, 0)).toBe("not-found");
+    const messages = await Promise.all(
+      [
+        ["commitments", 3, 0],
+        ["commitments", 0, 20],
+      ].map(async ([name, table, block]) => ((await outcome(() => route.handle({ height: m.height, name: name as string, table: table as number, block: block as number }))) as Refusal).message),
+    );
+    expect(messages).toEqual(["that name has no such table at this height", "that table serves no such column block at this height"]);
+  });
+
+  it("refuses masks of another length as the server's failure, and answers HeightLeft as height-gone", async () => {
+    const m = shieldedMainnet();
+    const module = new Module(stateOf([m]));
+    const short = masksRoute(module, { masks: async () => new Uint8Array(14_847) }, toError);
+    await expect(short.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(
+      "the masks of block 0 of table 0 of commitments at height 3605000 are 14847 bytes, not 14848",
+    );
+    const none = masksRoute(module, { masks: async () => "x" as never }, toError);
+    await expect(none.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(/are no bytes, not 14848/);
+    const left = masksRoute(module, { masks: async () => Promise.reject(new HeightLeft("gone")) }, toError);
+    expect(((await outcome(() => left.handle({ height: m.height, name: "commitments", table: 0, block: 0 }))) as Refusal).code).toBe("height-gone");
+    // The masks source has no requests to refuse: a BadRequest from it is a failure of the server.
+    const odd = masksRoute(module, { masks: async () => Promise.reject(new BadRequest("?")) }, toError);
+    await expect(odd.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(BadRequest);
+    const gone = masksRoute(module, standInMasksSource(IPIR_SP_1), toError);
+    expect(((await outcome(() => gone.handle({ height: m.height - 1, name: "commitments", table: 0, block: 0 }))) as Refusal).code).toBe("height-gone");
+  });
+});
+
+describe("the routes' input", () => {
+  it("reads a height, a name, a table and a block as counts, and a genesis as 64 lower-case hex digits", () => {
+    expect(QUERY_INPUT.safeParse({ height: 5, name: "paths" }).success).toBe(true);
+    expect(QUERY_INPUT.safeParse({ height: 5, name: "paths", genesis: "ab".repeat(32) }).success).toBe(true);
+    for (const bad of [
+      { height: -1, name: "paths" },
+      { height: 1.5, name: "paths" },
+      { height: 5, name: "" },
+      { height: 5, name: "x".repeat(65) },
+      { height: 5, name: "paths", genesis: "AB".repeat(32) },
+      { height: 5, name: "paths", genesis: "ab" },
+    ]) {
+      expect(QUERY_INPUT.safeParse(bad).success).toBe(false);
+    }
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 3 }).success).toBe(true);
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: -1, block: 3 }).success).toBe(false);
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 0.5 }).success).toBe(false);
+  });
+});
