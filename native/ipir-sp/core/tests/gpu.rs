@@ -425,6 +425,53 @@ fn a_refused_buffer_ends_on_the_cpu_with_the_cpus_bytes() {
 }
 
 #[test]
+fn a_staging_buffer_the_device_refuses_fails_the_copy_with_the_devices_words_and_the_cpu_answers() {
+    if wgpu().is_none() {
+        return;
+    }
+    // A device that refuses buffers above 48 MiB, with tables cut into chunks of 32 MiB: a table of 16,384 rows gets its
+    // chunks, and the device itself refuses the 64 MiB that stage a block's cells for the copy.
+    let limit: u64 = 48 << 20;
+    let backends = process(Settings {
+        testing: Testing {
+            chunk_bytes: Some(32 << 20),
+            device_buffer_bytes: Some(limit),
+            ..Testing::default()
+        },
+        ..Settings::default()
+    });
+    let rows = 16_384;
+    let cells = cells(rows, RING, 421);
+    let table = on(&backends, "wgpu", rows, 1, &cells);
+    assert_eq!(table.backend(), "wgpu");
+    let (call, picked) = call_of(rows, 4, 420);
+    let answers = table.respond(&call).unwrap();
+    assert_eq!(answers.backend, "cpu");
+    assert!(answers.bytes == upstream_answers(&upstream(rows, &cells), &call));
+    assert_decodes_picked(
+        rows,
+        &cells,
+        &table.published_masks(),
+        &answers.bytes,
+        &picked,
+    );
+    let warning = answers.warnings.join("; ");
+    assert!(
+        warning.starts_with("the wgpu backend failed to answer a call of 4 requests"),
+        "{warning}"
+    );
+    // The device's own refusal, with its limit, not a panic.
+    assert!(warning.contains(&limit.to_string()), "{warning}");
+    assert!(!warning.contains("panicked"), "{warning}");
+    let why = table.info().backend_reason.unwrap_or_default();
+    assert!(
+        why.contains(&limit.to_string()) && !why.contains("panicked"),
+        "{why}"
+    );
+    assert_eq!(backends.wgpu().unwrap().total_device_bytes(), 0);
+}
+
+#[test]
 fn a_memory_budget_places_a_table_that_does_not_fit_on_the_cpu() {
     let Some(wgpu) = wgpu() else { return };
     let rows = 2048;

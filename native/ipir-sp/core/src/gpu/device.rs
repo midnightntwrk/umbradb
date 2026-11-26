@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
-use wgpu::util::DeviceExt;
 
 /// The largest buffer a table binds to one kernel, whatever the device allows: a table's cells and matrices are cut
 /// into chunks of at most this many bytes.
@@ -70,27 +69,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A device opened, or why none was.
 type Opened = Result<Arc<Gpu>, String>;
 
-/// The devices opened in this process, by whether a software adapter was allowed: a process opens one device.
-static OPENED: Mutex<Vec<(bool, Opened)>> = Mutex::new(Vec::new());
+/// How a device was opened: whether a software adapter was allowed, and the buffer limit a test set.
+type OpenedAs = (bool, Option<u64>);
+
+/// The devices opened in this process, by how they were opened: a process opens one device (tests may open others).
+static OPENED: Mutex<Vec<(OpenedAs, Opened)>> = Mutex::new(Vec::new());
 
 /// The process's GPU, opened at the first call. Fails with the reason when there is no adapter, when the only one is
 /// a software adapter (unless `testing.allow_software`), or when the adapter gives no device; `testing.no_adapter`
-/// makes the adapter request return none.
+/// makes the adapter request return none, and `testing.device_buffer_bytes` opens a device of its own that refuses
+/// larger buffers.
 pub fn open(testing: &Testing) -> Opened {
     if testing.no_adapter {
         return Err(
             "no GPU adapter: the adapter request returned none (a test's switch)".to_string(),
         );
     }
+    let key = (testing.allow_software, testing.device_buffer_bytes);
     let mut opened = lock(&OPENED);
-    if let Some((_, result)) = opened
-        .iter()
-        .find(|(soft, _)| *soft == testing.allow_software)
-    {
+    if let Some((_, result)) = opened.iter().find(|(as_, _)| *as_ == key) {
         return result.clone();
     }
-    let result = Gpu::open(testing.allow_software).map(Arc::new);
-    opened.push((testing.allow_software, result.clone()));
+    let result = Gpu::open(testing.allow_software, testing.device_buffer_bytes).map(Arc::new);
+    opened.push((key, result.clone()));
     result
 }
 
@@ -112,7 +113,7 @@ pub fn api(info: &wgpu::AdapterInfo) -> String {
 }
 
 impl Gpu {
-    fn open(allow_software: bool) -> Result<Self, String> {
+    fn open(allow_software: bool, buffer_bytes: Option<u64>) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -138,6 +139,15 @@ impl Gpu {
             ..wgpu::Limits::downlevel_defaults()
         };
         let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        // A test's limit is the device's only: the tables are still laid out for `limits`.
+        let required = match buffer_bytes {
+            Some(bytes) => wgpu::Limits {
+                max_buffer_size: limits.max_buffer_size.min(bytes),
+                max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size.min(bytes),
+                ..limits.clone()
+            },
+            None => limits.clone(),
+        };
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("IPIR+SP answers"),
             required_features: if timestamps {
@@ -145,7 +155,7 @@ impl Gpu {
             } else {
                 wgpu::Features::empty()
             },
-            required_limits: limits.clone(),
+            required_limits: required,
             ..Default::default()
         }))
         .map_err(|e| format!("the adapter {} gave no device ({e})", describe(&info)))?;
@@ -269,18 +279,29 @@ impl Gpu {
         })
     }
 
+    /// A buffer holding `contents` (a whole number of 4-byte words), written through the queue: a buffer the device
+    /// refuses is an error of the error scope around it, not a panic (a buffer mapped at its creation would panic).
+    pub fn filled(&self, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let buffer = self.buffer(
+            label,
+            contents.len() as u64,
+            usage | wgpu::BufferUsages::COPY_DST,
+        );
+        self.queue.write_buffer(&buffer, 0, contents);
+        buffer
+    }
+
     /// A kernel's parameters: up to 16 words, the rest zeros.
     pub fn params(&self, words: &[u64]) -> wgpu::Buffer {
         let mut data = [0u32; (PARAMS_BYTES / 4) as usize];
         for (slot, &word) in data.iter_mut().zip(words) {
             *slot = u32::try_from(word).expect("a kernel's parameter fits 32 bits");
         }
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("IPIR+SP parameters"),
-                contents: bytemuck::cast_slice(&data),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
+        self.filled(
+            "IPIR+SP parameters",
+            bytemuck::cast_slice(&data),
+            wgpu::BufferUsages::UNIFORM,
+        )
     }
 
     /// One compute pass of `pipeline` over `invocations`, its buffers bound in order.

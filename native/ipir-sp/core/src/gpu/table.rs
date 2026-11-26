@@ -8,7 +8,6 @@ use ipir_sp_client::profile::{GADGET_DIGITS, HEADER_BYTES, KEY_BYTES, RESPONSE_B
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
-use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 /// Key words of a request, and columns of a block's compiled matrix (two limbs of [`RING`]).
 pub const KEY_WORDS: usize = GADGET_DIGITS * RING;
@@ -403,11 +402,11 @@ impl DeviceTable {
                 let cells = block.cells();
                 for c0 in (0..RING).step_by(slab_cols) {
                     let n = slab_cols.min(RING - c0);
-                    let slab = gpu.device.create_buffer_init(&BufferInitDescriptor {
-                        label: Some("IPIR+SP block cells"),
-                        contents: bytemuck::cast_slice(&cells[c0 * rows..(c0 + n) * rows]),
-                        usage: wgpu::BufferUsages::STORAGE,
-                    });
+                    let slab = gpu.filled(
+                        "IPIR+SP block cells",
+                        bytemuck::cast_slice(&cells[c0 * rows..(c0 + n) * rows]),
+                        wgpu::BufferUsages::STORAGE,
+                    );
                     for chunk in &self.cells {
                         let params = gpu.params(&[
                             rows as u64,
@@ -429,11 +428,11 @@ impl DeviceTable {
                 }
                 let chunk = &self.matrices[index / self.layout.matrices_per_chunk];
                 let words_at = (index - chunk.block0) * MATRIX_WORDS;
-                let source = gpu.device.create_buffer_init(&BufferInitDescriptor {
-                    label: Some("IPIR+SP block matrix"),
-                    contents: bytemuck::cast_slice(&words.words),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
+                let source = gpu.filled(
+                    "IPIR+SP block matrix",
+                    bytemuck::cast_slice(&words.words),
+                    wgpu::BufferUsages::STORAGE,
+                );
                 let params = gpu.params(&[RING as u64, KEY_WORDS as u64, words_at as u64]);
                 gpu.dispatch(
                     &mut encoder,
@@ -692,9 +691,11 @@ fn read_back(
     index: &wgpu::SubmissionIndex,
 ) -> Result<Vec<u8>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        let _ = tx.send(result);
-    });
+    scoped(gpu, || {
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = tx.send(result);
+        })
+    })?;
     gpu.device
         .poll(wgpu::PollType::Wait {
             submission_index: Some(index.clone()),

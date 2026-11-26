@@ -131,6 +131,8 @@ export interface IpirSpTestingSwitches {
   readonly kernelFault?: boolean;
   /** The largest buffer a table binds, smaller than the device's, so tables are cut into more chunks. */
   readonly chunkBytes?: number;
+  /** The device opened with its buffers limited to this many bytes, so that it refuses buffers the add-on asks for. */
+  readonly deviceBufferBytes?: number;
 }
 
 /** A failure the tests make the `wgpu` backend meet next: at a table's allocation, a block's upload, or a call. */

@@ -51,6 +51,10 @@ pub struct Testing {
     pub kernel_fault: bool,
     /// The largest buffer a table binds, smaller than the device's limit, so tables are cut into more chunks.
     pub chunk_bytes: Option<u64>,
+    /// The device is opened with its buffers limited to this many bytes while tables are still laid out and staged for
+    /// the adapter's limits, so the device itself refuses a buffer the code asks for (a refusal as a card short of
+    /// memory gives).
+    pub device_buffer_bytes: Option<u64>,
 }
 
 impl Settings {
@@ -222,7 +226,12 @@ impl Backends {
                 WGPU => {
                     #[cfg(feature = "wgpu")]
                     {
-                        let outcome = crate::gpu::probe(&settings);
+                        // A panic in the probe fails the backend, as a refusal does: the next one answers.
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                crate::gpu::probe(&settings)
+                            }))
+                            .unwrap_or_else(|panic| crate::gpu::probe_panicked(&*panic));
                         report.adapter = outcome.adapter;
                         report.limits = outcome.limits;
                         report.probe_ms = Some(outcome.ms);

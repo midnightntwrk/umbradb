@@ -163,6 +163,49 @@ fn a_build_names_a_backend_that_passed() {
     assert_eq!(backends.placement(Some("cpu")).unwrap().len(), 1);
 }
 
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_device_that_refuses_a_buffer_fails_the_probe_and_the_next_backend_answers() {
+    if probed().wgpu().is_none() {
+        eprintln!("skipped: the wgpu backend did not pass its probe here");
+        return;
+    }
+    // A device that refuses buffers above 16 MiB: the probe's table needs one of 32 MiB for its compiled matrix.
+    let limit: u64 = 16 << 20;
+    let backends = Backends::probe(Settings {
+        testing: Testing {
+            device_buffer_bytes: Some(limit),
+            ..Testing::default()
+        },
+        ..Settings::default()
+    })
+    .unwrap();
+    let report = backends.report();
+    let wgpu = report.backend("wgpu").unwrap();
+    assert_eq!(wgpu.state, BackendState::Failed);
+    let reason = wgpu.reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains(&limit.to_string()) && !reason.contains("panicked"),
+        "{reason}"
+    );
+    assert_eq!(backends.picked(), Some("cpu"));
+    let rows = 2048;
+    let cells = cells(rows, RING, 441);
+    let (table, _) = Table::build_placed(
+        rows,
+        1,
+        blocks(rows, &cells),
+        &backends.placement(None).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(table.backend(), "cpu");
+    let (call, _) = call_of(rows, 2, 440);
+    assert_eq!(
+        table.respond(&call).unwrap().bytes,
+        upstream_answers(&upstream(rows, &cells), &call)
+    );
+}
+
 #[test]
 fn the_line_for_a_card_without_resizable_bar() {
     let refused = "Out of memory: Not enough memory left (budget)";

@@ -179,6 +179,8 @@ pub struct ProbeTesting {
     pub allow_software: Option<bool>,
     pub kernel_fault: Option<bool>,
     pub chunk_bytes: Option<f64>,
+    /// The device opened with its buffers limited to this many bytes, so that it refuses buffers the code asks for.
+    pub device_buffer_bytes: Option<f64>,
 }
 
 fn bytes_setting(value: f64, what: &str) -> Result<u64> {
@@ -196,6 +198,7 @@ fn settings_of(settings: ProbeSettings) -> Result<Settings> {
         allow_software: None,
         kernel_fault: None,
         chunk_bytes: None,
+        device_buffer_bytes: None,
     });
     Ok(Settings {
         order: settings.backends,
@@ -211,6 +214,10 @@ fn settings_of(settings: ProbeSettings) -> Result<Settings> {
             chunk_bytes: testing
                 .chunk_bytes
                 .map(|b| bytes_setting(b, "a chunk size"))
+                .transpose()?,
+            device_buffer_bytes: testing
+                .device_buffer_bytes
+                .map(|b| bytes_setting(b, "a device's buffer limit"))
                 .transpose()?,
         },
     })

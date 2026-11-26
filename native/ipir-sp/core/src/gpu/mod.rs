@@ -26,8 +26,10 @@ use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
 use crate::{CheckedRequest, Table, TableView};
 use device::{Gpu, Pipelines};
 use ipir_sp_client::profile::RING;
+use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 use table::{holds, DeviceTable};
@@ -49,6 +51,24 @@ fn u64s(bytes: &[u8]) -> Vec<u64> {
 
 fn mib(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64)
+}
+
+/// What a panic said, when it said it as text.
+fn panic_text(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_else(|| "no message".to_string())
+}
+
+/// Clears a table's "copy scheduled" mark when dropped, whatever the copy did, so a later step schedules one again.
+struct Scheduled<'a>(&'a AtomicBool);
+
+impl Drop for Scheduled<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// A failure a test makes happen: the next of its kind fails as an allocation the device refused.
@@ -317,7 +337,16 @@ impl Inner {
                     first.index()
                 ));
             }
-            table.upload(&self.gpu, &self.pipelines, &pending)?;
+            // A panic of the copy is the copy's failure, with what it said.
+            catch_unwind(AssertUnwindSafe(|| {
+                table.upload(&self.gpu, &self.pipelines, &pending)
+            }))
+            .unwrap_or_else(|panic| {
+                Err(format!(
+                    "the copy to the device panicked ({})",
+                    panic_text(&*panic)
+                ))
+            })?;
             let mut uploads = lock(&self.uploads);
             uploads.counts.copies += 1;
             uploads.counts.submissions += 1;
@@ -357,10 +386,20 @@ impl Inner {
             .name("ipir-sp-wgpu-upload".to_string())
             .spawn(move || loop {
                 let table = &mine;
-                inner.wait_for_uploads();
-                // A failure is recorded in the table; its next call reports it.
-                let _ = inner.bring_up_to_date(table);
-                table.upload_scheduled.store(false, Ordering::Release);
+                {
+                    // Cleared however this copy ends, a panic included.
+                    let _scheduled = Scheduled(&table.upload_scheduled);
+                    inner.wait_for_uploads();
+                    // A failure is recorded in the table; its next call reports it. A panic fails the table too.
+                    if let Err(panic) =
+                        catch_unwind(AssertUnwindSafe(|| inner.bring_up_to_date(table)))
+                    {
+                        table.fail(&format!(
+                            "the copy to the device panicked ({})",
+                            panic_text(&*panic)
+                        ));
+                    }
+                }
                 let more = !table.released.load(Ordering::Acquire)
                     && table.failed().is_none()
                     && table.pending(&table.read()).is_ok_and(|p| !p.is_empty());
@@ -662,11 +701,14 @@ pub(crate) fn probe(settings: &Settings) -> ProbeOutcome {
         let hint = hint(&why);
         return fail(adapter, limits, why, hint);
     }
+    // The largest buffer a table binds: the chunk limit (a test may set it lower than the device's), within the budget.
+    let largest = settings
+        .testing
+        .chunk_bytes
+        .map_or(gpu.binding_limit(), |chunk| chunk.min(gpu.binding_limit()));
     let largest = settings
         .memory_budget
-        .map_or(gpu.binding_limit(), |budget| {
-            budget.min(gpu.binding_limit())
-        });
+        .map_or(largest, |budget| budget.min(largest));
     if let Err(why) = gpu.try_allocate(largest) {
         let why = format!(
             "the device refused a buffer of {largest} bytes, the largest a table binds ({why})"
@@ -685,6 +727,17 @@ pub(crate) fn probe(settings: &Settings) -> ProbeOutcome {
         limits,
         ms: start.elapsed().as_secs_f64() * 1e3,
         result: Ok(backend),
+        hint: None,
+    }
+}
+
+/// The outcome of a probe that panicked: the backend failed, with what the panic said.
+pub(crate) fn probe_panicked(panic: &(dyn Any + Send)) -> ProbeOutcome {
+    ProbeOutcome {
+        adapter: None,
+        limits: None,
+        ms: 0.0,
+        result: Err(format!("the probe panicked ({})", panic_text(panic))),
         hint: None,
     }
 }
