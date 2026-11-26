@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { type AddressInfo, connect } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ReadHandle } from "../../src/db/api.js";
@@ -14,6 +15,7 @@ import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
  * (`src/runner/api-session.ts`), wrapped here (`vi.mock`) to see each join.
  * - The pieces are released once joined, so a request holds its body once, not twice, while its handler runs: the
  *   array the join was given is empty when the handler runs.
+ * - A body refused for its size is never joined, though its stream ends after the refusal.
  *
  * The routes of the test module `m`: `POST /m/held` (limit 4,300,000 bytes) and `POST /m/small` (limit 16 bytes),
  * whose handler records the body's length and how many pieces the last join still holds.
@@ -85,6 +87,14 @@ function post(port: number, path: string, body: Uint8Array): Promise<number> {
   });
 }
 
+/** Resolves once the server saw the stream of a request to `path` end. */
+async function endOf(path: string): Promise<void> {
+  for (let waited = 0; !ended.includes(path); waited += 10) {
+    if (waited > 5_000) throw new Error(`the server never saw the request to ${path} end`);
+    await sleep(10);
+  }
+}
+
 let listener: ModuleApiServer;
 let host: Server;
 
@@ -118,6 +128,22 @@ describe.each(CARRIERS)("a request body's pieces through %s", (_name, port) => {
     expect(joins.calls.map(({ count, size }) => [count > 1, size])).toEqual([[true, LIMIT]]);
     expect(handled).toEqual([{ size: LIMIT, held: 0 }]);
   }, 30_000);
+
+  it("never joins a body refused for its size, though its stream ends after the refusal", async () => {
+    joins.calls.length = 0;
+    handled.length = 0;
+    ended.length = 0;
+    // At the limit, the body is joined once and handled.
+    expect(await post(port(), "/m/small", new Uint8Array(SMALL))).toBe(200);
+    expect(joins.calls.map(({ size }) => size)).toEqual([SMALL]);
+    joins.calls.length = 0;
+    // One byte over, in the same write as the head: the server reads all of it, refuses it and sees its stream end.
+    expect(await post(port(), "/m/small", new Uint8Array(SMALL + 1))).toBe(413);
+    await endOf("/m/small");
+    expect(ended).toEqual(["/m/small", "/m/small"]);
+    expect(joins.calls).toEqual([]);
+    expect(handled).toEqual([{ size: SMALL, held: 0 }]);
+  });
 });
 
 describe("joinBody", () => {

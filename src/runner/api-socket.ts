@@ -223,7 +223,10 @@ function readBody(request: IncomingMessage, max: number, bytes: boolean): Promis
       if (size > max) finish({ refused: bodyTooLarge(max) });
       else chunks.push(chunk);
     });
-    request.on("end", () => finish(joinBody(chunks, size, bytes)));
+    // A body refused for its size may still end after its refusal: it is not joined.
+    request.on("end", () => {
+      if (!done) finish(joinBody(chunks, size, bytes));
+    });
     request.on("error", () => finish({ refused: BODY_UNREADABLE }));
   });
 }
