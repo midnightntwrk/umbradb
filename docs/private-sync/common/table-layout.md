@@ -97,8 +97,9 @@ unsigned integer.
 
 ## The shape rule
 
-The server chooses each table's shape; the manifest publishes it, so a wallet never needs the rule, but the rule is
-deterministic and two servers on the same chain publish the same shapes.
+The server chooses each table's shape; the manifest publishes it, so a wallet never needs the rule. The rule gives
+one shape for a capacity, and a server sizes a table for its records at its last build plus a chunk (below), so the
+shapes a server publishes follow its build history.
 
 - For `records` records: for every `rows` from 2,048 to 32,768 in steps of 2,048, the columns that hold them column
   block first are max(1, ⌈`records` / P⌉) × S × `ring`. Among the shapes of at most 2^30 cells, the one whose request
@@ -141,6 +142,12 @@ leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384
   blocks), the name is **split** instead (above).
 - The nullifier table rebuilds when its fullest bucket is full, and splits when its new shape would pass 2^30
   cells.
+- **Two servers on one chain** publish the same shapes when they built their tables at the same record counts with
+  the same chunk. A server started later, or with another chunk, builds at other counts, and its `rows` (near a
+  split, its `tables`) differ: at 400,000 `commitments` records with the default chunk of 28,000, a server that
+  started at 0 serves 2,048 × 10,240 (built at 335,872 records) and one that started at 400,000 serves 4,096 × 6,144.
+  A wallet that changes servers reads the new server's manifest and downloads that server's masks again; a call built
+  for the other server's shape is refused with `400`.
 
 ## Sizes
 
