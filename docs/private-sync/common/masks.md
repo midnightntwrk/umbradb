@@ -13,7 +13,7 @@ A table's masks are public: a wallet needs them to decode an answer, and downloa
 ## Which blocks a wallet downloads
 
 - **At a sync**: every block holding records, in every table of every name it queries at a sync (`masksToDownload`). Never only the blocks its own records are in, which would tell the server where they are: the list depends on the manifest alone.
-- **When it returns**: the blocks that changed since the manifest of its copy, as [manifest.md](manifest.md#what-changed-since-the-wallets-copy) gives them (`changesSince`); after a rebuild or a split, every block of that name.
+- **When it returns**: the blocks that changed since the manifest of its copy and every block of a unit new to it, as [manifest.md](manifest.md#what-changed-since-the-wallets-copy) gives them (`changesSince`), so that it ends with the masks a fresh wallet downloads; after a rebuild or a split, every block of that name.
 - **The nullifier table only to read where a coin was spent.** A wallet learns that a coin is spent from the two-part nullifier file, so a sync downloads none of the nullifier table's masks. A wallet that shows where a coin was spent reads the table at a time of its own, when its history is opened, not when the spend arrives (a read the moment a spend arrives would show the server that this wallet had a coin spent just then). It downloads then the masks of every block the nullifier tables serve at the height it reads (`nullifierReadMasks`).
 - **An empty table** lists no block. The route still serves every block below `cols` / `ring`.
 
