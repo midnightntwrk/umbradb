@@ -138,20 +138,20 @@ adheres to [Semantic Versioning](https://semver.org/).
   `test/private-sync/vectors/manifest/`.
 - The private sync public files (`src/private-sync/tables/files/`, not exported from the package yet): the files a
   wallet reads by byte range, as three classes behind one interface (`PublicFile`), each a `BinaryFile` of its current
-  state that a binary route serves as it is. `AppendOnlyFile` (appended at a block), `RewrittenTailFile` (a stable
-  part up to a mark that only moves forward, and a tail replaced whole at each block) and `InPlaceFile` (any range
-  changed, kept in memory). The `etag` is the SHA-256 of the bytes, kept incrementally so a block hashes only its new
-  bytes (the file changed in place is hashed again whole); each file keeps the size and `etag` of the last 20 heights;
-  `snapshot()` serves one state whatever is written meanwhile; `close()` waits for a write in progress. On disk, a record per file written last by rename at
-  each height that changed the file (a block that adds nothing writes nothing to disk; a start reports the last height
-  that changed the file, and the module gives again the blocks after it): a start finds the state before or after a
-  block whatever step of its write failed, cuts back data past the record, and refuses data shorter than it or not
-  hashing to its `etag`. The date map's writer and reader (T0,
-  then per day a pair of unsigned LEB128 counters, block times in whole seconds rounded down); the writer gives a
-  block's bytes as a step that the module commits once they are appended, so a block given again after a failed append
-  gives the same bytes; the reader imports nothing of Node.js, for a Web wallet. The client documents `docs/private-sync/common/public-files.md`
-  and `docs/private-sync/common/date-map.md`, and the date map's vectors in `test/private-sync/vectors/date-map/`,
-  Mainnet's chain among them. The private sync libraries import nothing from the rest of UmbraDB
+  state that a binary route serves as it is. `AppendOnlyFile` (appended at a block), `RewrittenTailFile` (a stable part
+  up to a mark that only moves forward, and a tail replaced whole at each block) and `InPlaceFile` (any range changed,
+  kept in memory). The `etag` is the SHA-256 of the bytes, kept incrementally so a block hashes only its new bytes (the
+  file changed in place is hashed again whole); each file keeps the size and `etag` of the last 20 heights; `snapshot()`
+  serves one state whatever is written meanwhile; `close()` waits for a write in progress. On disk, a record per file
+  written last by rename at each height that changed the file (a block that adds nothing writes nothing to disk; a start
+  reports the last height that changed the file, and the module gives again the blocks after it): a start finds the
+  state before or after a block whatever step of its write failed, cuts back data past the record, and refuses data
+  shorter than it or not hashing to its `etag`. The date map's writer and reader (T0, then per day a pair of unsigned
+  LEB128 counters, block times in whole seconds rounded down); the writer gives a block's bytes as a step that the
+  module commits once they are appended, so a block given again after a failed append gives the same bytes; the reader
+  imports nothing of Node.js, for a Web wallet. The client documents `docs/private-sync/common/public-files.md` and
+  `docs/private-sync/common/date-map.md`, and the date map's vectors in `test/private-sync/vectors/date-map/`, Mainnet's
+  chain among them. The private sync libraries import nothing from the rest of UmbraDB
   (`test/private-sync/boundary.test.ts`).
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
