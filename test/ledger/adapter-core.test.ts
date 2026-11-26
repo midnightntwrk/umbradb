@@ -10,6 +10,7 @@ import {
   networkIdOf,
   type RawEvent,
   type RawLedgerPackage,
+  type RawParameters,
   type RawState,
   type RawTransaction,
   type RawTransactionResult,
@@ -296,8 +297,9 @@ function fakePackage(
   let made = 0;
   class State implements RawState {
     constructor(readonly name: string) {}
-    get parameters() {
-      return { of: this.name, serialize: () => Uint8Array.of(7), free() {} };
+    // Parameters the adapter cannot read: it carries why, and the apply goes on.
+    get parameters(): RawParameters {
+      return { of: this.name, serialize: () => Uint8Array.of(7), free() {} } as unknown as RawParameters;
     }
     apply(verified: object, context: object): [RawState, RawTransactionResult] {
       const { name, outcome } = verified as { name: string; outcome: RawTransactionResult };
@@ -473,6 +475,14 @@ describe("apply, on a package that records what it is handed", () => {
     const { adapter, recorded } = fakePackage([{ malformedAt: [T] }]);
     adapter.apply(adapter.emptyState(), input([regular(0)]));
     expect(recorded.post).toEqual({ state: `blank ${NETWORK_ID}`, time: T, fullness: ZERO });
+  });
+
+  it("applies a block whose parameters it cannot read, carrying the parameters' bytes and why it did not read them", () => {
+    const { adapter } = fakePackage([{}]);
+    const { output } = adapter.apply(adapter.emptyState(), input([regular(0)]));
+    expect(output.results).toEqual([{ outcome: "success", segments: [{ segment: 0, success: true }, { segment: 1, success: true }] }]);
+    expect(output.parameters).toEqual(Uint8Array.of(7));
+    expect(output.parameterValues).toEqual({ unread: expect.stringMatching(/serialize/) });
   });
 
   it("does not ask the ledger about a transaction the chain reports failed, nor count its cost", () => {

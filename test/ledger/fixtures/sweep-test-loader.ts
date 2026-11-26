@@ -190,7 +190,7 @@ export async function loadLedger(ledger: LedgerName, _options: LedgerPackageOpti
       applied = Number(input.height);
       return {
         state: state(Number(input.height)),
-        output: { results: [], events: [], logs: [], parameters: Uint8Array.of(0) },
+        output: { results: [], events: [], logs: [], parameters: Uint8Array.of(0), parameterValues: { unread: "a test output" } },
       };
     },
     stateRoot: (handle) => rootOf(heightOf(handle)),
@@ -381,7 +381,7 @@ function extendedPackage(ledger: LedgerName, data: FixtureData): LedgerPackage {
       applied = Number(input.height);
       return {
         state: build(applied),
-        output: { results: [], events: [], logs: [], parameters: Uint8Array.of(0) },
+        output: { results: [], events: [], logs: [], parameters: Uint8Array.of(0), parameterValues: { unread: "a test output" } },
       };
     },
     stateRoot: (handle) => rootOf(heightOf(handle), dag),

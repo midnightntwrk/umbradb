@@ -169,7 +169,17 @@ import type { CheckedConfig } from "../../config/validate.js";
 import type { BlockWriteHandle, ReadHandle } from "../../db/api.js";
 import { UmbraError } from "../../db/errors.js";
 import { firstRegularAtParentTime, parentTimestampMs } from "../../ledger/replay.js";
-import type { ChainOutcome, LedgerEvent, LedgerName, NodeBatch, StateSummary, TransactionResult, VmLog } from "../../ledger/types.js";
+import type {
+  ChainOutcome,
+  LedgerEvent,
+  LedgerName,
+  LedgerParameterValues,
+  NodeBatch,
+  StateSummary,
+  TransactionResult,
+  UnreadParameterValues,
+  VmLog,
+} from "../../ledger/types.js";
 import { type AppliedState, type ContractKeys, convertsFromV8, isEvictionRefused } from "../../ledger/worker/engine.js";
 import type { LedgerHost } from "../../ledger/worker/host.js";
 import { traceAdd, traceChain, tracedRead, traceMark, traceSteps, tracing } from "../../trace/trace.js";
@@ -239,6 +249,8 @@ export interface LedgerStateItem extends StateSummary {
   readonly stateRoot: Uint8Array;
   /** The ledger parameters after the block, in the ledger's tagged serialization. */
   readonly parameters: Uint8Array;
+  /** What the ledger adapter read of {@link parameters}, or why it did not (`core-ledger-parameters` reads it). */
+  readonly parameterValues: LedgerParameterValues | UnreadParameterValues;
   /**
    * The keys persisted for each contract the block's transactions call or deploy, in byte order, while
    * `core-contract-states` is active (that module stores them); none otherwise.
@@ -825,6 +837,7 @@ export function itemsOf(applied: AppliedState): {
     stateKey: applied.stateKey,
     stateRoot: applied.stateRoot,
     parameters: applied.output.parameters,
+    parameterValues: applied.output.parameterValues,
     contracts: Object.freeze([...applied.contracts]),
     ...applied.summary,
   });
