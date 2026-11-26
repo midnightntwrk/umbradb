@@ -217,7 +217,10 @@ export function notFound(state: ServedState, what: NotServed): RouteRefusal {
 /** What a request names of the state: its height, and its genesis when it sends one. */
 export interface HeightAsked {
   readonly height: number;
-  /** 64 lower-case hex digits, the genesis the wallet's files are of; never required. */
+  /**
+   * 64 lower-case hex digits, the genesis the wallet's files are of. The query and masks routes require it; a route a
+   * wallet reads before it knows the genesis (a height's manifest) asks without it.
+   */
   readonly genesis?: string;
 }
 

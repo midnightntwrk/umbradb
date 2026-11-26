@@ -60,6 +60,8 @@ async function outcome(run: () => Promise<unknown>): Promise<RouteRefusal | "ans
 }
 
 const refuse = () => new BadRequest("not this table's setup");
+/** The genesis of the vector manifests, which every query and masks request names. */
+const G = shieldedMainnet().genesis;
 
 describe("the query route", () => {
   it("declares POST /:height/query/:name with the profile's limits", () => {
@@ -79,7 +81,7 @@ describe("the query route", () => {
     for (const name of ["commitments", "paths"]) {
       const [plan] = planCalls(m, name, [{ table: 1, row: 9 }]);
       const { body, requests } = await assembleCall(plan!, standInScheme);
-      const file = await route.handle({ height: m.height, name }, body);
+      const file = await route.handle({ genesis: G, height: m.height, name }, body);
       const layout = callLayout(m, name);
       expect([file.contentType, file.size]).toEqual([OCTET_STREAM, layout.answerBodyBytes]);
       const bytes = await file.read(0, file.size);
@@ -100,7 +102,7 @@ describe("the query route", () => {
     const m = shieldedMainnet();
     const module = new Module(stateOf([m]));
     const route = queryRoute(module, standInAnswerer(module, refuse), toError, { retryAfter: { heightAhead: 7 } });
-    const call = (height: number, name: string, body: Uint8Array, genesis?: string) => outcome(() => route.handle({ height, name, ...(genesis ? { genesis } : {}) }, body));
+    const call = (height: number, name: string, body: Uint8Array, genesis?: string) => outcome(() => route.handle({ height, name, genesis: genesis ?? G }, body));
     const good = (await assembleCall(planCalls(m, "commitments", [])[0]!, standInScheme)).body;
     const pick = (r: RouteRefusal | "answered") => (r === "answered" ? r : [r.code, r.message, r.headers]);
     expect(pick(await call(m.height + 1, "commitments", good))).toEqual(["height-ahead", expect.any(String), { "retry-after": "7" }]);
@@ -138,11 +140,11 @@ describe("the query route", () => {
       toError,
     );
     const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
-    const gone = (await outcome(() => route.handle({ height: m.height, name: "commitments" }, body))) as RouteRefusal;
+    const gone = (await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal;
     expect([gone.code, gone.body?.latest, gone.body?.manifest]).toEqual(["height-gone", m.height + 1, "/mod-shielded/3605001/manifest"]);
     module.state = stateOf([m]);
     then = stateOf([]);
-    expect(((await outcome(() => route.handle({ height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("not-ready");
+    expect(((await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("not-ready");
   });
 
   it("lets any other failure of a seam through as the server's, and refuses an answer buffer of another length", async () => {
@@ -150,9 +152,9 @@ describe("the query route", () => {
     const module = new Module(stateOf([m]));
     const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
     const failing = queryRoute(module, { answer: async () => Promise.reject(new TypeError("the add-on failed")) }, toError);
-    await expect(failing.handle({ height: m.height, name: "commitments" }, body)).rejects.toThrow(TypeError);
+    await expect(failing.handle({ genesis: G, height: m.height, name: "commitments" }, body)).rejects.toThrow(TypeError);
     const short = queryRoute(module, { answer: async () => new Uint8Array(10) }, toError);
-    await expect(short.handle({ height: m.height, name: "commitments" }, body)).rejects.toThrow("table 0 of commitments answered 10 bytes, not 32 answers of 5700 bytes");
+    await expect(short.handle({ genesis: G, height: m.height, name: "commitments" }, body)).rejects.toThrow("table 0 of commitments answered 10 bytes, not 32 answers of 5700 bytes");
     // One table refusing and another failing: the first in table order decides.
     const fifty = shielded50Million();
     const mixed = queryRoute(
@@ -161,7 +163,7 @@ describe("the query route", () => {
       toError,
     );
     const fiftyBody = new Uint8Array(callLayout(fifty, "commitments").bodyBytes);
-    expect(((await outcome(() => mixed.handle({ height: fifty.height, name: "commitments" }, fiftyBody))) as RouteRefusal).code).toBe("bad-call");
+    expect(((await outcome(() => mixed.handle({ genesis: G, height: fifty.height, name: "commitments" }, fiftyBody))) as RouteRefusal).code).toBe("bad-call");
     // A seam that throws rather than rejects is read the same way.
     const throwing = queryRoute(
       module,
@@ -172,17 +174,17 @@ describe("the query route", () => {
       },
       toError,
     );
-    expect(((await outcome(() => throwing.handle({ height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("bad-call");
+    expect(((await outcome(() => throwing.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("bad-call");
   });
 
   it("lets a state with no manifest of a height inside its window through as the server's failure, on both routes", async () => {
     const m = shieldedMainnet();
     const holed = new Module({ ...stateOf([m]), manifest: () => undefined });
     const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
-    await expect(queryRoute(holed, standInAnswerer(holed, refuse), toError).handle({ height: m.height, name: "commitments" }, body)).rejects.toThrow(
+    await expect(queryRoute(holed, standInAnswerer(holed, refuse), toError).handle({ genesis: G, height: m.height, name: "commitments" }, body)).rejects.toThrow(
       "mod-shielded has no manifest of height 3605000, inside its window 3605000 to 3605000",
     );
-    await expect(masksRoute(holed, standInMasksSource(IPIR_SP_1), toError).handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(
+    await expect(masksRoute(holed, standInMasksSource(IPIR_SP_1), toError).handle({ genesis: G, height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(
       /no manifest of height 3605000/,
     );
   });
@@ -193,29 +195,29 @@ describe("the query route", () => {
     const answerer = standInAnswerer(module, refuse);
     const route = queryRoute(module, answerer, toError);
     for (const length of [0, callLayout(m, "commitments").bodyBytes]) {
-      await expect(route.handle({ height: m.height, name: "commitments" }, new Uint8Array(length))).rejects.toThrow(
+      await expect(route.handle({ genesis: G, height: m.height, name: "commitments" }, new Uint8Array(length))).rejects.toThrow(
         "commitments is split into 9 tables at height 3605000, more than the 8 this query route is declared for",
       );
     }
     expect(answerer.calls).toEqual([]);
     // The other names of the height are answered, and a route declared for 9 tables answers this one.
     const paths = (await assembleCall(planCalls(m, "paths", [])[0]!, standInScheme)).body;
-    expect((await route.handle({ height: m.height, name: "paths" }, paths)).size).toBe(callLayout(m, "paths").answerBodyBytes);
+    expect((await route.handle({ genesis: G, height: m.height, name: "paths" }, paths)).size).toBe(callLayout(m, "paths").answerBodyBytes);
     const wide = queryRoute(module, answerer, toError, { maxTables: 9 });
     expect(wide.maxRequestBytes).toBe(callLimits(IPIR_SP_1, 9).maxRequestBytes);
     const body = (await assembleCall(planCalls(m, "commitments", [])[0]!, standInScheme)).body;
-    expect((await wide.handle({ height: m.height, name: "commitments" }, body)).size).toBe(callLayout(m, "commitments").answerBodyBytes);
+    expect((await wide.handle({ genesis: G, height: m.height, name: "commitments" }, body)).size).toBe(callLayout(m, "commitments").answerBodyBytes);
   });
 
   it("refuses to answer from a manifest of another profile than the route's", async () => {
     const m = tinyShielded();
     const module = new Module(servedState({ module: "mod-shielded", genesis: m.genesis, prefix: "/mod-shielded", manifests: [m] }));
     const route = queryRoute(module, standInAnswerer(module, refuse), toError);
-    await expect(route.handle({ height: m.height, name: "commitments" }, new Uint8Array(0))).rejects.toThrow(
+    await expect(route.handle({ genesis: m.genesis, height: m.height, name: "commitments" }, new Uint8Array(0))).rejects.toThrow(
       "mod-shielded's manifest of height 100 is of the profile tiny, its routes of ipir-sp-1",
     );
     const masks = masksRoute(module, standInMasksSource(TINY), toError);
-    await expect(masks.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(/of the profile tiny/);
+    await expect(masks.handle({ genesis: m.genesis, height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(/of the profile tiny/);
   });
 });
 
@@ -231,11 +233,11 @@ describe("the masks route", () => {
     const route = masksRoute(module, standInMasksSource(IPIR_SP_1), toError);
     const read = async (name: string, table: number, block: number) => {
       const result = await outcome(async () => {
-        const file = await route.handle({ height: m.height, name, table, block });
+        const file = await route.handle({ genesis: G, height: m.height, name, table, block });
         return file;
       });
       if (result !== "answered") return result.code;
-      const file = await route.handle({ height: m.height, name, table, block });
+      const file = await route.handle({ genesis: G, height: m.height, name, table, block });
       return file.read(0, file.size);
     };
     expect(await read("commitments", 2, 19)).toEqual(standInMasks(IPIR_SP_1, { name: "commitments", table: 2, block: 19, height: m.height }));
@@ -249,7 +251,7 @@ describe("the masks route", () => {
       [
         ["commitments", 3, 0],
         ["commitments", 0, 20],
-      ].map(async ([name, table, block]) => ((await outcome(() => route.handle({ height: m.height, name: name as string, table: table as number, block: block as number }))) as RouteRefusal).message),
+      ].map(async ([name, table, block]) => ((await outcome(() => route.handle({ genesis: G, height: m.height, name: name as string, table: table as number, block: block as number }))) as RouteRefusal).message),
     );
     expect(messages).toEqual(["that name has no such table at this height", "that table serves no such column block at this height"]);
   });
@@ -258,37 +260,39 @@ describe("the masks route", () => {
     const m = shieldedMainnet();
     const module = new Module(stateOf([m]));
     const short = masksRoute(module, { masks: async () => new Uint8Array(14_847) }, toError);
-    await expect(short.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(
+    await expect(short.handle({ genesis: G, height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(
       "the masks of block 0 of table 0 of commitments at height 3605000 are 14847 bytes, not 14848",
     );
     const none = masksRoute(module, { masks: async () => "x" as never }, toError);
-    await expect(none.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(/are no bytes, not 14848/);
+    await expect(none.handle({ genesis: G, height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(/are no bytes, not 14848/);
     const left = masksRoute(module, { masks: async () => Promise.reject(new HeightLeft("gone")) }, toError);
-    expect(((await outcome(() => left.handle({ height: m.height, name: "commitments", table: 0, block: 0 }))) as RouteRefusal).code).toBe("height-gone");
+    expect(((await outcome(() => left.handle({ genesis: G, height: m.height, name: "commitments", table: 0, block: 0 }))) as RouteRefusal).code).toBe("height-gone");
     // The masks source has no requests to refuse: a BadRequest from it is a failure of the server.
     const odd = masksRoute(module, { masks: async () => Promise.reject(new BadRequest("?")) }, toError);
-    await expect(odd.handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(BadRequest);
+    await expect(odd.handle({ genesis: G, height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(BadRequest);
     const gone = masksRoute(module, standInMasksSource(IPIR_SP_1), toError);
-    expect(((await outcome(() => gone.handle({ height: m.height - 1, name: "commitments", table: 0, block: 0 }))) as RouteRefusal).code).toBe("height-gone");
+    expect(((await outcome(() => gone.handle({ genesis: G, height: m.height - 1, name: "commitments", table: 0, block: 0 }))) as RouteRefusal).code).toBe("height-gone");
   });
 });
 
 describe("the routes' input", () => {
-  it("reads a height, a name, a table and a block as counts, and a genesis as 64 lower-case hex digits", () => {
-    expect(QUERY_INPUT.safeParse({ height: 5, name: "paths" }).success).toBe(true);
-    expect(QUERY_INPUT.safeParse({ height: 5, name: "paths", genesis: "ab".repeat(32) }).success).toBe(true);
+  it("reads a height, a name, a table and a block as counts, and requires a genesis of 64 lower-case hex digits", () => {
+    const genesis = "ab".repeat(32);
+    expect(QUERY_INPUT.safeParse({ height: 5, name: "paths", genesis }).success).toBe(true);
     for (const bad of [
-      { height: -1, name: "paths" },
-      { height: 1.5, name: "paths" },
-      { height: 5, name: "" },
-      { height: 5, name: "x".repeat(65) },
+      { height: 5, name: "paths" },
+      { height: -1, name: "paths", genesis },
+      { height: 1.5, name: "paths", genesis },
+      { height: 5, name: "", genesis },
+      { height: 5, name: "x".repeat(65), genesis },
       { height: 5, name: "paths", genesis: "AB".repeat(32) },
       { height: 5, name: "paths", genesis: "ab" },
     ]) {
       expect(QUERY_INPUT.safeParse(bad).success).toBe(false);
     }
-    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 3 }).success).toBe(true);
-    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: -1, block: 3 }).success).toBe(false);
-    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 0.5 }).success).toBe(false);
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 3, genesis }).success).toBe(true);
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 3 }).success).toBe(false);
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: -1, block: 3, genesis }).success).toBe(false);
+    expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 0.5, genesis }).success).toBe(false);
   });
 });

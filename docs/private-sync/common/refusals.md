@@ -37,7 +37,7 @@ For example ([refusals.json](../../../test/private-sync/vectors/calls/refusals.j
 | `not-found` | Reads the manifest: what it lists is what the server serves. Not retried | "this module serves no table of that name at this height" |
 | `bad-call` | A bug of the client: builds the call again from the manifest of the height the route names | "the body is not one padded call of this name at this height: 32 requests of 40228 bytes, 1287296 in all; the latest height is 3605000" |
 
-**The `genesis` parameter.** A route names a height and nothing else of the wallet's state, so a server can tell a wallet of another chain only when the wallet says which chain it follows: the optional `genesis` query parameter, the 64 lower-case hex digits of the manifest's `genesis` its files are of. The genesis is public, so the parameter tells the server nothing. Without it, a wallet of an old chain gets `height-gone` or `height-ahead` and sees the new `genesis` when it reads the manifest.
+**The `genesis` parameter.** A route names a height and nothing else of the wallet's state, so a server tells a wallet of another chain by the chain the wallet says it follows: the `genesis` query parameter, the 64 lower-case hex digits of the manifest's `genesis` its files are of, which both routes require. The genesis is public, so the parameter tells the server nothing. A request without it is refused `400 invalid-request` by UmbraDB before the route runs. Without the parameter an undeployed chain that restarts would leave a wallet of the old chain three cases, not two: `height-gone` below the new window, `height-ahead` above it, and inside it an answer from the new chain's tables, which the wallet would decode with the old chain's masks (the setup identifier is the same on both chains). With it, once a height is published, the wallet gets `chain-changed` at any height.
 
 ## UmbraDB's own errors on these routes
 
@@ -45,7 +45,7 @@ UmbraDB answers these itself, in its envelope `{ "error": { "code", "message" } 
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid-request` | A parameter the route cannot read: a height, table or block that is not a whole number from 0, a `genesis` that is not 64 lower-case hex digits, a query parameter the route does not take |
+| 400 | `invalid-request` | A parameter the route cannot read: a height, table or block that is not a whole number from 0, a `genesis` missing or not 64 lower-case hex digits, a query parameter the route does not take |
 | 404 | `not-found` | A path no route has (a module that is not enabled), and a name, table or block the module does not serve (above) |
 | 405 | `method-not-allowed` | A `GET` to the query route or a `POST` to the masks route; `Allow` names the method |
 | 412 | `precondition-failed` | The masks route with an `If-Match` naming a tag: the masks have none |

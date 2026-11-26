@@ -1,6 +1,6 @@
 # TEST PROFILE tiny: masks at height 80, which the window (81 to 100) has left (410).
 REQUEST
-GET /mod-shielded/80/masks/commitments/0/0 HTTP/1.1
+GET /mod-shielded/80/masks/commitments/0/0?genesis=9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a HTTP/1.1
 Host: umbradb.example
 
 BODY 0

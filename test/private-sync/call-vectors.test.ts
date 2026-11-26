@@ -227,8 +227,9 @@ describe("refusals.json", () => {
     const window = (module: SyncModule, era?: number) =>
       stateOf(module, genesis, windowOf(module === "mod-shielded" ? shieldedMainnet() : dustMainnet(), 3_604_981, 3_605_000), era);
     type Case = { why: string; module: SyncModule; window: { oldest: number; latest: number } | null; eraFirstHeight?: number; request: { method: "GET" | "POST"; path: string; bodyBytes: number } };
-    const q = (height: number, name: string, bodyBytes: number, search = ""): Case["request"] => ({ method: "POST", path: `/mod-shielded/${height}/query/${name}${search}`, bodyBytes });
-    const k = (module: SyncModule, height: number, name: string, table: number, block: number, search = ""): Case["request"] => ({
+    const own = `?genesis=${genesis}`;
+    const q = (height: number, name: string, bodyBytes: number, search = own): Case["request"] => ({ method: "POST", path: `/mod-shielded/${height}/query/${name}${search}`, bodyBytes });
+    const k = (module: SyncModule, height: number, name: string, table: number, block: number, search = own): Case["request"] => ({
       method: "GET",
       path: `/${module}/${height}/masks/${name}/${table}/${block}${search}`,
       bodyBytes: 0,
@@ -238,6 +239,7 @@ describe("refusals.json", () => {
       { why: "No height published since the server started: a call", module: "mod-shielded", window: null, request: q(3_605_000, "commitments", 1_287_296) },
       { why: "No height published since the server started: masks", module: "mod-shielded", window: null, request: k("mod-shielded", 3_605_000, "commitments", 0, 0) },
       { why: "The request names another genesis", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 1_287_296, `?genesis=${"f".repeat(64)}`) },
+      { why: "A call that names no genesis: refused by the core before the route runs", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 1_287_296, "") },
       { why: "A Dust height below the era's first (here 3,604,995)", module: "mod-dust", window: open, eraFirstHeight: 3_604_995, request: k("mod-dust", 3_604_990, "first-coins", 0, 0) },
       { why: "The height a window of 20 has just left: a call", module: "mod-shielded", window: open, request: q(3_604_980, "commitments", 1_287_296) },
       { why: "The height a window of 20 has just left: masks", module: "mod-shielded", window: open, request: k("mod-shielded", 3_604_980, "paths", 0, 1) },
@@ -275,6 +277,7 @@ describe("refusals.json", () => {
       [503, "not-ready"],
       [503, "not-ready"],
       [410, "chain-changed"],
+      [400, "invalid-request"],
       [410, "era-changed"],
       [410, "height-gone"],
       [410, "height-gone"],
@@ -304,6 +307,8 @@ describe("the HTTP exchanges of the calls and refusals", () => {
   });
 
   const head = (line: string, ...more: string[]) => [line, "Host: umbradb.example", ...more];
+  /** The genesis parameter of the tiny manifests, which every query and masks request carries. */
+  const own = `?genesis=${tinyShielded().genesis}`;
   const post = (target: string, body: Uint8Array): Side => ({
     head: head(`POST ${target} HTTP/1.1`, "Content-Type: application/octet-stream", `Content-Length: ${body.byteLength}`),
     body,
@@ -317,37 +322,37 @@ describe("the HTTP exchanges of the calls and refusals", () => {
     "call.txt": {
       about:
         "TEST PROFILE tiny (ring 16, 8 requests a call), the stand-in scheme: a whole call to commitments at height 100 (8 requests of 86 bytes, row 3 then 7 dummies) answered with its 8 answers of 48 bytes (200).",
-      request: async () => post("/mod-shielded/100/query/commitments", await wholeCall()),
+      request: async () => post(`/mod-shielded/100/query/commitments${own}`, await wholeCall()),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "masks.txt": {
       about: "TEST PROFILE tiny: one column block's masks (20 bytes under tiny; 14,848 under ipir-sp-1), whole (200), with no ETag.",
-      request: async () => get("/mod-shielded/100/masks/commitments/0/2"),
+      request: async () => get(`/mod-shielded/100/masks/commitments/0/2${own}`),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "masks-range.txt": {
       about: "TEST PROFILE tiny: bytes 4 to 11 of the same block's masks, by Range (206).",
-      request: async () => get("/mod-shielded/100/masks/commitments/0/2", "Range: bytes=4-11"),
+      request: async () => get(`/mod-shielded/100/masks/commitments/0/2${own}`, "Range: bytes=4-11"),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "not-ready.txt": {
       about: "TEST PROFILE tiny: no height published since the server started (503, Retry-After); the body is not read.",
-      request: async () => post("/mod-shielded/100/query/commitments", new Uint8Array(0)),
+      request: async () => post(`/mod-shielded/100/query/commitments${own}`, new Uint8Array(0)),
       state: () => void (modules["mod-shielded"].state = stateOf("mod-shielded", tinyShielded().genesis, [])),
     },
     "height-gone.txt": {
       about: "TEST PROFILE tiny: masks at height 80, which the window (81 to 100) has left (410).",
-      request: async () => get("/mod-shielded/80/masks/commitments/0/0"),
+      request: async () => get(`/mod-shielded/80/masks/commitments/0/0${own}`),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "height-ahead.txt": {
       about: "TEST PROFILE tiny: a call at height 101, above the latest, 100 (409, Retry-After); the body is not read.",
-      request: async () => post("/mod-shielded/101/query/commitments", new Uint8Array(0)),
+      request: async () => post(`/mod-shielded/101/query/commitments${own}`, new Uint8Array(0)),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "era-changed.txt": {
       about: "TEST PROFILE tiny: Dust masks at height 90, before the era served, which starts at 95 (410).",
-      request: async () => get("/mod-dust/90/masks/first-coins/0/0"),
+      request: async () => get(`/mod-dust/90/masks/first-coins/0/0${own}`),
       state: () => void (modules["mod-dust"].state = dustWindow()),
     },
     "chain-changed.txt": {
@@ -357,12 +362,12 @@ describe("the HTTP exchanges of the calls and refusals", () => {
     },
     "bad-call.txt": {
       about: "TEST PROFILE tiny: a body one byte short of a call to commitments at height 100 (400).",
-      request: async () => post("/mod-shielded/100/query/commitments", (await wholeCall()).subarray(1)),
+      request: async () => post(`/mod-shielded/100/query/commitments${own}`, (await wholeCall()).subarray(1)),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "not-found.txt": {
       about: "TEST PROFILE tiny: a call to nullifiers, a name the manifest of height 100 does not have (404, the core's envelope).",
-      request: async () => post("/mod-shielded/100/query/nullifiers", new Uint8Array(0)),
+      request: async () => post(`/mod-shielded/100/query/nullifiers${own}`, new Uint8Array(0)),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
   };

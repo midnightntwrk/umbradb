@@ -1,6 +1,6 @@
 # TEST PROFILE tiny: no height published since the server started (503, Retry-After); the body is not read.
 REQUEST
-POST /mod-shielded/100/query/commitments HTTP/1.1
+POST /mod-shielded/100/query/commitments?genesis=9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a HTTP/1.1
 Host: umbradb.example
 Content-Type: application/octet-stream
 Content-Length: 0

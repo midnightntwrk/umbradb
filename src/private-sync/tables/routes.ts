@@ -16,8 +16,9 @@
  *   `ipir-sp-1`, served whole or by `Range` as any file of the core; 404 for a name with no table, a table at or
  *   above `tables`, or a block at or above `cols` / `ring`. The masks of `nullifiers` are served as any other name's:
  *   a sync does not download them, a wallet reading where a coin was spent does.
- * - Both routes take an optional `genesis` parameter (64 lower-case hex digits): a request that names another genesis
- *   than the server's is `410 chain-changed`.
+ * - Both routes require a `genesis` parameter (64 lower-case hex digits), the genesis the wallet's files are of: a
+ *   request that names another than the server's is `410 chain-changed`, and one without it is the core's `400`. A
+ *   wallet of a restarted chain is so never answered from the new chain's tables at a height both chains have.
  *
  * **The seams to the IPIR+SP scheme** are interfaces the scheme's layer fills; nothing here imports it:
  * {@link TableAnswerer} for the server's answers, {@link MasksSource} for the masks, and `RequestScheme`
@@ -110,16 +111,15 @@ export interface RouteOptions {
   readonly maxTables?: number;
 }
 
-/** A height, a name, and the wallet's genesis when it sends one. */
+/** A height, a name, and the genesis the wallet's files are of. */
 const height = z.int().min(0).describe("The height the call is made at: one of the window's.");
 const name = z.string().min(1).max(64).describe("A name with a table: commitments, nullifiers, paths, first-coins, generation-paths.");
 const genesis = z
   .string()
   .regex(/^[0-9a-f]{64}$/, "64 lower-case hex digits")
-  .optional()
-  .describe("The genesis hash the wallet's files are of; another than the server's is 410 chain-changed.");
+  .describe("The genesis hash the wallet's files are of, required; another than the server's is 410 chain-changed.");
 
-/** The query route's input: its path's parameters and the optional `genesis`. */
+/** The query route's input: its path's parameters and `genesis`. */
 export const QUERY_INPUT = z.object({ height, name, genesis });
 /** The masks route's input. */
 export const MASKS_INPUT = z.object({
@@ -154,9 +154,9 @@ export interface MasksRoute {
 }
 
 /** The manifest of the height asked, or the refusal as the caller's error. */
-function resolveOrRefuse(state: ServedState, input: { height: number; genesis?: string | undefined }, toError: ToError, options: RouteOptions): Manifest {
+function resolveOrRefuse(state: ServedState, input: { height: number; genesis: string }, toError: ToError, options: RouteOptions): Manifest {
   try {
-    return resolveHeight(state, { height: input.height, ...(input.genesis === undefined ? {} : { genesis: input.genesis }) }, options.retryAfter);
+    return resolveHeight(state, { height: input.height, genesis: input.genesis }, options.retryAfter);
   } catch (error) {
     if (error instanceof RouteRefused) throw toError(error.refusal);
     throw error;

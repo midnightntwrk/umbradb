@@ -8,7 +8,7 @@ A table's masks are public: a wallet needs them to decode an answer, and downloa
 - The answer is one column block's masks: 14,848 bytes under `ipir-sp-1`, two masks of 29 bits for each of the block's 2,048 columns, with no header.
 - It is served as any file route of UmbraDB (see [binary-routes.md](binary-routes.md)): whole (`200`, sent chunked) or one byte range by `Range` (`206`).
 - **No `ETag`.** The height in the path names one state of the block, so the bytes at a path never change. Send no `If-Match`: one naming a tag fails with `412`, since there is no tag to match; `If-Match: *` passes. (UmbraDB still sends `Cache-Control: no-store` on every answer of a route.)
-- The optional `genesis` parameter and the refusals are those of the query route: see [refusals.md](refusals.md).
+- The `genesis` parameter, required, and the refusals are those of the query route (`…/masks/<name>/<table>/<block>?genesis=<64 hex digits>`): see [refusals.md](refusals.md).
 
 ## Which blocks a wallet downloads
 
@@ -25,7 +25,7 @@ At the vector manifests ([masks.json](../../../test/private-sync/vectors/calls/m
 | Dust, Mainnet | 5 (74,240 bytes) | none |
 | Shielded, 50 million outputs | 76 (1,128,448 bytes) | 42 (623,616 bytes) |
 
-For example, at Mainnet's height 3,605,000 a shielded wallet downloads `3605000/masks/commitments/0/0`, `3605000/masks/paths/0/0`, `3605000/masks/paths/0/1` after the module's prefix; at 50 million outputs a nullifier read downloads 42 blocks, every block of the 2 nullifier tables.
+For example, at Mainnet's height 3,605,000 a shielded wallet downloads `3605000/masks/commitments/0/0`, `3605000/masks/paths/0/0`, `3605000/masks/paths/0/1` after the module's prefix, each with its `genesis` parameter; at 50 million outputs a nullifier read downloads 42 blocks, every block of the 2 nullifier tables.
 
 ## Test vectors
 

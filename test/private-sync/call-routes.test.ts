@@ -133,8 +133,10 @@ async function send(method: "GET" | "POST", path: string, body?: Uint8Array, hea
   });
   return { status: response.status, headers: Object.fromEntries(response.headers), body: new Uint8Array(await response.arrayBuffer()) };
 }
-const query = (module: string, height: number | string, name: string, body: Uint8Array, search = "") => send("POST", `/${module}/${height}/query/${name}${search}`, body);
-const masksOf = (module: string, height: number | string, name: string, table: number, block: number, search = "", headers: Record<string, string> = {}) =>
+/** The `genesis` parameter every query and masks request carries: the server's own unless a test names another. */
+const OWN = `?genesis=${GENESIS}`;
+const query = (module: string, height: number | string, name: string, body: Uint8Array, search = OWN) => send("POST", `/${module}/${height}/query/${name}${search}`, body);
+const masksOf = (module: string, height: number | string, name: string, table: number, block: number, search = OWN, headers: Record<string, string> = {}) =>
   send("GET", `/${module}/${height}/masks/${name}/${table}/${block}${search}`, undefined, headers);
 const json = (answer: Answer): unknown => JSON.parse(Buffer.from(answer.body).toString("utf8"));
 
@@ -318,6 +320,20 @@ describe("each refusal through the listener, on the query route and on the masks
     expectRefusal(await query("mod-shielded", 1000, "commitments", body), "height-gone", LATEST, LATEST_MANIFEST);
   });
 
+  it("a wallet of a restarted chain: without its genesis the request is 400, with it chain-changed, at a height the new window holds", async () => {
+    reset();
+    // The old chain's wallet holds a call built at a height the new chain's window also has.
+    const { body } = await callBody(shieldedMainnet(), "commitments");
+    for (const answer of [await query("mod-shielded", LATEST, "commitments", body, ""), await masksOf("mod-shielded", LATEST, "commitments", 0, 0, "")]) {
+      expect([answer.status, (json(answer) as { error: { code: string; message: string } }).error]).toEqual([
+        400,
+        { code: "invalid-request", message: expect.stringMatching(/^input\/genesis: /) },
+      ]);
+    }
+    expectRefusal(await query("mod-shielded", LATEST, "commitments", body, `?genesis=${OTHER_GENESIS}`), "chain-changed", LATEST, LATEST_MANIFEST);
+    expect(seams["mod-shielded"].calls).toEqual([]);
+  });
+
   it("chain-changed: 410 when the request names another genesis, before the height; the server's own genesis passes", async () => {
     reset();
     const { body } = await callBody(shieldedMainnet(), "commitments");
@@ -379,7 +395,7 @@ describe("the core's own answers on these routes, as the client documents state 
     expect([answer.status, JSON.parse(answer.body as string)]).toEqual([413, { error: { code: "request-too-large", message: `the request body is larger than ${limit} bytes` } }]);
     expect(seams["mod-shielded"].calls).toEqual([]);
     // At the limit the body is read, and refused by its length at the height.
-    const atLimit = await api.answer({ method: "POST", path: `/mod-shielded/${LATEST}/query/commitments`, body: new Uint8Array(limit) });
+    const atLimit = await api.answer({ method: "POST", path: `/mod-shielded/${LATEST}/query/commitments`, query: new URLSearchParams({ genesis: GENESIS }), body: new Uint8Array(limit) });
     expect([atLimit.status, (JSON.parse(atLimit.body as string) as { code: string }).code]).toEqual([400, "bad-call"]);
   });
 
@@ -415,7 +431,7 @@ describe("the masks route through the listener", () => {
       const parts = [...masksToDownload(manifest), ...(manifest.names.nullifiers === undefined ? [] : nullifierReadMasks(manifest))];
       expect(parts.length).toBeGreaterThan(0);
       for (const part of parts) {
-        const answer = await send("GET", `/${module}/${part.route}`);
+        const answer = await send("GET", `/${module}/${part.route}${OWN}`);
         expect([answer.status, answer.headers["content-type"], answer.headers["accept-ranges"], answer.headers.etag]).toEqual([200, "application/octet-stream", "bytes", undefined]);
         expect(answer.body).toEqual(standInMasks(IPIR_SP_1, { name: part.name, table: part.table, block: part.block, height: manifest.height }));
       }
@@ -425,10 +441,10 @@ describe("the masks route through the listener", () => {
   it("answers a Range with 206 and the bytes asked; If-Match * passes and a tag fails, the masks having no ETag", async () => {
     reset();
     const whole = standInMasks(IPIR_SP_1, { name: "paths", table: 0, block: 1, height: LATEST });
-    const part = await masksOf("mod-shielded", LATEST, "paths", 0, 1, "", { range: "bytes=100-199" });
+    const part = await masksOf("mod-shielded", LATEST, "paths", 0, 1, OWN, { range: "bytes=100-199" });
     expect([part.status, part.headers["content-range"], part.body]).toEqual([206, "bytes 100-199/14848", whole.subarray(100, 200)]);
-    expect((await masksOf("mod-shielded", LATEST, "paths", 0, 1, "", { "if-match": "*" })).status).toBe(200);
-    const tagged = await masksOf("mod-shielded", LATEST, "paths", 0, 1, "", { "if-match": `"${"0".repeat(64)}"` });
+    expect((await masksOf("mod-shielded", LATEST, "paths", 0, 1, OWN, { "if-match": "*" })).status).toBe(200);
+    const tagged = await masksOf("mod-shielded", LATEST, "paths", 0, 1, OWN, { "if-match": `"${"0".repeat(64)}"` });
     expect([tagged.status, (json(tagged) as { error: { code: string } }).error.code]).toEqual([412, "precondition-failed"]);
   });
 });

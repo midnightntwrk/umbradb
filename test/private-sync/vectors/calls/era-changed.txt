@@ -1,6 +1,6 @@
 # TEST PROFILE tiny: Dust masks at height 90, before the era served, which starts at 95 (410).
 REQUEST
-GET /mod-dust/90/masks/first-coins/0/0 HTTP/1.1
+GET /mod-dust/90/masks/first-coins/0/0?genesis=9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a HTTP/1.1
 Host: umbradb.example
 
 BODY 0

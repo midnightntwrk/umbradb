@@ -8,7 +8,7 @@ This document is written by `scripts/private-sync/calls-documents.ts` from the c
 
 - `POST /<module>/<height>/query/<name>`: the module (`mod-shielded` or `mod-dust`), a height of the window (`oldestHeight` to `height` of the latest manifest), and a name with a table in that height's manifest: `commitments`, `nullifiers`, `paths` for `mod-shielded`; `paths`, `first-coins`, `generation-paths` for `mod-dust`.
 - The body is the call's bytes, sent with `Content-Type: application/octet-stream` and its `Content-Length`.
-- An optional query parameter `genesis`, the 64 lower-case hex digits of the genesis the wallet's files are of. A server of another chain then answers `410 chain-changed` (see [refusals.md](refusals.md)).
+- A query parameter `genesis`, required: the 64 lower-case hex digits of the genesis the wallet's files are of, the manifest's `genesis` (`…/query/commitments?genesis=<64 hex digits>`). A server of another chain answers `410 chain-changed`; a request without it is `400 invalid-request` (see [refusals.md](refusals.md)).
 - The answer is `200`, `Content-Type: application/octet-stream`, with its `Content-Length` and no `ETag`.
 
 ## The body and the answer
