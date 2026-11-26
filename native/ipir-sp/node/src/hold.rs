@@ -1,5 +1,6 @@
-//! A hold point for tests: pool work passes it after what it took at its call and before it compiles or answers, so
-//! that a test can keep work in flight while the JavaScript thread does something else (`testHold`, `testHolds`).
+//! A hold point for tests: pool work passes it after what it took at its call and before it builds, compiles or
+//! answers, so that a test can keep work in flight while the JavaScript thread does something else (`testHold`,
+//! `testHolds`).
 //! Outside tests every kind of work is `run`, and the point costs one atomic load.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +13,8 @@ pub enum Work {
     Answers = 0,
     /// `compileBlock`'s and `prepareBlock`'s work.
     BlockJobs = 1,
+    /// `build`'s and `endBuild`'s work.
+    Builds = 2,
 }
 
 /// What a kind of work does at its hold point.
@@ -45,12 +48,12 @@ const RUN: Kind = Kind {
     done: 0,
 };
 
-static KINDS: Mutex<[Kind; 2]> = Mutex::new([RUN, RUN]);
+static KINDS: Mutex<[Kind; 3]> = Mutex::new([RUN, RUN, RUN]);
 static CHANGED: Condvar = Condvar::new();
 /// Whether any kind is not `run`: the hold point's fast path.
 static SET: AtomicBool = AtomicBool::new(false);
 
-fn kinds() -> MutexGuard<'static, [Kind; 2]> {
+fn kinds() -> MutexGuard<'static, [Kind; 3]> {
     KINDS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

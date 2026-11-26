@@ -12,8 +12,9 @@
 //!   detach an array once the call has returned. One call copies at most [`COPY_LIMIT_CELLS`] cells (256 MiB): a
 //!   larger table is built block by block (`beginBuild`, `addBuildCells` with one or more blocks at a time,
 //!   `endBuild`).
-//! - `build` and `endBuild` run on the build pool, or on the main pool when their options ask for it, and settle their
-//!   promise from there, so no libuv thread waits on them;
+//! - `build` and `endBuild` run on the build pool, or on the main pool when their options ask for it, one after another
+//!   on each pool in the order they were called, and settle their promise from there, so no libuv thread waits on
+//!   them;
 //! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on the main pool, one
 //!   after another for one table (another table's beside them), and settle their promise from there. `compileBlock`
 //!   puts its block in place in the step that settles its promise, on the JavaScript thread: code that runs before
@@ -368,6 +369,7 @@ fn queue_build<'env>(
         pool,
         "build",
         move || {
+            hold::point(hold::Work::Builds);
             let started = Instant::now();
             let (table, masks) = Table::build(rows as usize, capacity as usize, blocks, backend)
                 .map_err(core_error)?;
@@ -1092,6 +1094,8 @@ pub struct TestHold {
     pub answers: Option<String>,
     /// `compileBlock`'s and `prepareBlock`'s work.
     pub block_jobs: Option<String>,
+    /// `build`'s and `endBuild`'s work.
+    pub builds: Option<String>,
 }
 
 /// For tests only: makes pool work wait at its hold point (after what it took at its call, before it compiles or
@@ -1102,6 +1106,7 @@ pub fn test_hold(options: TestHold) -> Result<()> {
     for (work, mode) in [
         (hold::Work::Answers, options.answers),
         (hold::Work::BlockJobs, options.block_jobs),
+        (hold::Work::Builds, options.builds),
     ] {
         if let Some(mode) = mode {
             let mode = hold::Mode::from_name(&mode)
@@ -1124,6 +1129,8 @@ pub struct TestHolds {
     pub block_jobs_waiting: u32,
     /// `compileBlock`'s and `prepareBlock`'s work ended on the pool (their promise is settled after).
     pub block_jobs_done: f64,
+    /// `build`'s and `endBuild`'s work waiting at its hold point.
+    pub builds_waiting: u32,
 }
 
 /// For tests only: the pool work waiting at its hold point, and the block work ended.
@@ -1132,11 +1139,13 @@ pub struct TestHolds {
 pub fn test_holds() -> TestHolds {
     let (answers_waiting, _) = hold::counts(hold::Work::Answers);
     let (block_jobs_waiting, block_jobs_done) = hold::counts(hold::Work::BlockJobs);
+    let (builds_waiting, _) = hold::counts(hold::Work::Builds);
     TestHolds {
         answers_in_flight: ANSWERS_IN_FLIGHT.load(Ordering::SeqCst) as u32,
         answers_waiting: answers_waiting as u32,
         block_jobs_waiting: block_jobs_waiting as u32,
         block_jobs_done: block_jobs_done as f64,
+        builds_waiting: builds_waiting as u32,
     }
 }
 

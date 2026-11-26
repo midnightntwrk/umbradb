@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { type IpirSpAddon, IpirSpError, load } from "../../../src/private-sync/ipir-sp/index.js";
 import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js";
 import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
@@ -11,9 +11,11 @@ import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./
 /**
  * The add-on's two pools: full builds on the build pool (a quarter of the cores, its threads named and at a lower
  * priority, read back from the system: nice 10 on Linux, the utility QoS class on macOS), answers and a block's
- * compile on the main pool; a build that holds no libuv thread; the same bytes from either pool; a build's error and
- * panic reaching its promise; builds counted while they run; the build pool's size. Skipped, with the reason, when the
- * add-on is not built (`npm run build:native`). No test here times anything.
+ * compile on the main pool; a build that holds no libuv thread; a pool's builds one after
+ * another; the same bytes from either pool; a build's error and panic reaching its promise; builds counted while they
+ * wait and run; the build pool's size. The add-on's test-only hold keeps builds at their start while a test acts, so no
+ * test depends on how long a build takes. Skipped, with the reason, when the add-on is not built (`npm run
+ * build:native`). No test here times anything.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -31,6 +33,8 @@ interface Testing {
   testWitnessBuild(rows: number, capacity: number, cells: Uint16Array, options?: { pool?: string }): Promise<string[]>;
   testWitnessCompile(handle: number, block: number): Promise<string[]>;
   testPanickingBuild(options?: { pool?: string }): Promise<void>;
+  testHold(options: { builds?: string }): void;
+  testHolds(): { buildsWaiting: number };
 }
 
 const isBuildThread = (name: string): boolean => /^ipir-sp-build-\d+$/.test(name);
@@ -54,6 +58,21 @@ async function until(ready: () => boolean, giveUp: () => boolean, what: string):
 describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
   const ipir = addon as IpirSpAddon;
   const testing = (): Testing => createRequire(import.meta.url)(ADDON_FILE) as Testing;
+  afterEach(() => testing().testHold({ builds: "run" }));
+
+  /** Holds builds at their start, and waits until the first of the build pool's queue is held there. */
+  function holdBuilds(): { release(): void; untilHeld(): Promise<void> } {
+    testing().testHold({ builds: "hold" });
+    return {
+      release: () => testing().testHold({ builds: "run" }),
+      untilHeld: () =>
+        until(
+          () => testing().testHolds().buildsWaiting === 1,
+          () => false,
+          "a build held at its start",
+        ),
+    };
+  }
 
   it("has a build pool of a quarter of the cores whose threads run at a lower priority than the main pool's", () => {
     const { main, build } = ipir.pools();
@@ -97,19 +116,18 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
     const w = await wallet({ rows, cols: 2 * RING, masks: raw.publishedMasks(handle).bytes });
     const call = w.call(rowsRead(rows));
     const others = tableCells(rows, 6 * RING, 33);
-    let ended = 0;
-    const builds = [0, 1].map(() =>
-      ipir.build({ rows, capacity: 6, cells: others }).finally(() => {
-        ended++;
-      }),
-    );
+    const held = holdBuilds();
+    const builds = [0, 1].map(() => ipir.build({ rows, capacity: 6, cells: others }));
+    await held.untilHeld();
     // The call takes the two served blocks when it is made, before the compile can serve the third.
     const [compiled, answered] = await Promise.all([raw.testWitnessCompile(handle, 2), raw.respond(handle, call.bytes)]);
-    expect(ended).toBe(0);
+    // The builds were held all along: the compile and the answer ran beside them.
+    expect(ipir.pools().build).toMatchObject({ running: 1, waiting: 1 });
     expect(compiled.length).toBeGreaterThan(0);
     expect(compiled.filter((name) => !isMainThread(name))).toEqual([]);
     expect(answered.count).toBe(4);
     call.decode(answered.answers).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
+    held.release();
     for (const { table } of await Promise.all(builds)) table.release();
     w.free();
     raw.release(handle);
@@ -123,6 +141,7 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
     const call = w.call(rowsRead(rows));
     const big = tableCells(rows, 4 * RING, 35);
     const settled: string[] = [];
+    const held = holdBuilds();
     // Five builds, one more than libuv's four threads: were each to hold one, the file read below would wait for them.
     const builds = Array.from({ length: 5 }, () =>
       ipir.build({ rows, capacity: 4, cells: big }).then((built) => {
@@ -130,8 +149,10 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
         return built;
       }),
     );
-    const { build } = ipir.pools();
-    expect(build.running + build.waiting).toBe(5);
+    expect(ipir.pools().build.running + ipir.pools().build.waiting).toBe(5);
+    await held.untilHeld();
+    // One build held at its start on the build pool, the four others queued behind it.
+    expect(ipir.pools().build).toMatchObject({ running: 1, waiting: 4 });
     const others = [
       table.respond(call.bytes).then((answers) => {
         settled.push("answer");
@@ -141,8 +162,9 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
       new Promise((resolve) => setTimeout(resolve, 5)).then(() => settled.push("timer")),
     ];
     const [answers] = await Promise.all(others);
-    expect(settled.slice(0, 3).sort()).toEqual(["answer", "file", "timer"]);
+    expect([...settled].sort()).toEqual(["answer", "file", "timer"]);
     call.decode(answers as Uint8Array).forEach((row, i) => expect(row).toEqual(rowOf(small, rows, rowsRead(rows)[i]!)));
+    held.release();
     const built = await Promise.all(builds);
     expect(settled.filter((s) => s === "build")).toHaveLength(5);
     const masks = built[0]!.table.publishedMasks().bytes;
@@ -200,25 +222,23 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
     expect(ipir.pools()).toMatchObject({ main: { running: 0, waiting: 0 }, build: { running: 0, waiting: 0 } });
   });
 
-  it("builds two tables at once, both correct, counting both while they run and none after", async () => {
+  it("runs two builds one after the other, both correct, counting one running and one waiting, and none after", async () => {
     const rows = 2048;
-    const threads = ipir.pools().build.threads;
     const cells = [tableCells(rows, 4 * RING, 37), tableCells(rows, 4 * RING, 38)];
-    let ended = 0;
-    const builds = cells.map((c) =>
-      ipir.build({ rows, capacity: 4, cells: c }).finally(() => {
-        ended++;
+    const held = holdBuilds();
+    const order: number[] = [];
+    const builds = cells.map((c, i) =>
+      ipir.build({ rows, capacity: 4, cells: c }).then((built) => {
+        order.push(i);
+        return built;
       }),
     );
-    const now = ipir.pools().build;
-    expect(now.running + now.waiting).toBe(2);
-    const both = Math.min(2, threads);
-    await until(
-      () => ipir.pools().build.running === both,
-      () => ended > 0,
-      `${both} builds running at once`,
-    );
+    expect(ipir.pools().build.running + ipir.pools().build.waiting).toBe(2);
+    await held.untilHeld();
+    expect(ipir.pools().build).toMatchObject({ running: 1, waiting: 1 });
+    held.release();
     const built = await Promise.all(builds);
+    expect(order).toEqual([0, 1]);
     expect(ipir.pools().build).toMatchObject({ running: 0, waiting: 0 });
     for (const [i, { table }] of built.entries()) {
       const w = await wallet({ rows, cols: 4 * RING, masks: table.publishedMasks().bytes });

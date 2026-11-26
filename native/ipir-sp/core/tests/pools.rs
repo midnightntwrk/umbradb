@@ -1,7 +1,8 @@
 //! The two pools: full builds on the build pool, of a quarter of the cores, named, at a lower priority read back from
 //! the system; nothing of a build on the main pool's threads, and nothing of an answer or a block's compile on the
-//! build pool's; the same bytes from either pool; builds counted while they wait and run; a build's panic leaving the
-//! pool usable; the pool's size fixed at its first use.
+//! build pool's; the same bytes from either pool; builds counted while they wait and run, one running at a time, each
+//! in one of the two counts at every moment; a build's panic leaving the pool usable; the pool's size fixed at its
+//! first use.
 //!
 //! Each test holds the file's lock: some hold every thread of a pool, which the others would wait for.
 
@@ -261,9 +262,8 @@ fn cells_of(rows: usize) -> Vec<u16> {
 }
 
 #[test]
-fn builds_are_counted_while_they_wait_and_run_and_a_panic_leaves_the_pool_usable() {
+fn builds_are_counted_while_they_wait_and_run_one_at_a_time_and_a_panic_leaves_the_pool_usable() {
     let _serial = serial();
-    let threads = pools::status().unwrap()[1].threads;
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let (sent, received) = mpsc::channel();
     {
@@ -291,14 +291,15 @@ fn builds_are_counted_while_they_wait_and_run_and_a_panic_leaves_the_pool_usable
             "both wait for the held pool"
         );
     }
-    // Released: both run (one at a time on a pool of one thread), each waiting for the gate.
+    // Released: the first runs and waits for the gate; the second waits behind it, whatever the pool's size.
     let started = Instant::now();
     loop {
         let build = &pools::status().unwrap()[1];
-        if (build.running, build.waiting) == (2.min(threads), 2 - 2.min(threads)) {
+        if (build.running, build.waiting) == (1, 1) {
             break;
         }
         assert!(started.elapsed() < STUCK, "{build:?}");
+        assert!(build.running <= 1, "two builds ran at once: {build:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
     {
@@ -306,11 +307,14 @@ fn builds_are_counted_while_they_wait_and_run_and_a_panic_leaves_the_pool_usable
         *open.lock().unwrap() = true;
         changed.notify_all();
     }
-    let mut done: Vec<i32> = (0..2)
+    let done: Vec<i32> = (0..2)
         .map(|_| received.recv_timeout(STUCK).unwrap())
         .collect();
-    done.sort_unstable();
-    assert_eq!(done, [0, 1]);
+    assert_eq!(
+        done,
+        [0, 1],
+        "the builds ended in the order they were queued"
+    );
     // `done` runs once a build no longer counts.
     let build = &pools::status().unwrap()[1];
     assert_eq!((build.running, build.waiting), (0, 0));
@@ -332,6 +336,52 @@ fn builds_are_counted_while_they_wait_and_run_and_a_panic_leaves_the_pool_usable
     assert_equals_upstream(&table, rows, &cells, 5);
     let build = &pools::status().unwrap()[1];
     assert_eq!((build.running, build.waiting), (0, 0));
+}
+
+#[test]
+fn a_build_is_counted_as_waiting_or_running_at_every_moment_until_it_ends() {
+    let _serial = serial();
+    const BUILDS: usize = 4000;
+    let finished = Arc::new(AtomicUsize::new(0));
+    let (sent, received) = mpsc::channel();
+    {
+        // Nothing starts until every build is queued.
+        let _held = hold(Some(pools::build_pool().unwrap()));
+        for _ in 0..BUILDS {
+            let (f, s) = (finished.clone(), sent.clone());
+            pools::spawn_build(
+                Pool::Build,
+                // A build's work ends before it stops counting as running.
+                move || f.fetch_add(1, Ordering::SeqCst),
+                move |_| s.send(()).unwrap(),
+            )
+            .unwrap();
+        }
+        let build = &pools::status().unwrap()[1];
+        assert_eq!(build.running + build.waiting, BUILDS);
+    }
+    // While the builds start and end one after another, every reading of the two counts holds each build not ended:
+    // the builds whose work has not finished, read after the counts, are at most the counts' sum.
+    let mut readings = 0usize;
+    loop {
+        let build = &pools::status().unwrap()[1];
+        let unfinished = BUILDS - finished.load(Ordering::SeqCst);
+        assert!(
+            build.running + build.waiting >= unfinished,
+            "a build was counted neither waiting nor running: {build:?} with {unfinished} builds not ended"
+        );
+        assert!(build.running <= 1, "{build:?}");
+        readings += 1;
+        if unfinished == 0 {
+            break;
+        }
+    }
+    for _ in 0..BUILDS {
+        received.recv_timeout(STUCK).unwrap();
+    }
+    let build = &pools::status().unwrap()[1];
+    assert_eq!((build.running, build.waiting), (0, 0));
+    eprintln!("{readings} readings of the counts while {BUILDS} builds ran");
 }
 
 #[test]

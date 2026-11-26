@@ -9,14 +9,16 @@
 //!   build gives way to answers on the same cores.
 //!
 //! [`spawn_build`] queues a build on either pool, and every parallel part it starts stays there: a [`crate::Table`]'s
-//! build names no pool. [`status`] gives each pool's size, its threads' priority as the system reports it, and the
-//! builds waiting and running on it.
+//! build names no pool. A pool's builds run one after another, in the order queued, so a thread that waits inside one
+//! build's parallel loop never takes up the next build on its own stack. [`status`] gives each pool's size, its
+//! threads' priority as the system reports it, and the builds waiting and running on it.
 
+use crate::lane::Lane;
 use crate::priority::{self, Priority};
 use crate::Error;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub use crate::priority::{thread_priority, BUILD_NICE};
@@ -68,15 +70,16 @@ pub struct PoolStatus {
     pub lowered: bool,
     /// Why a thread's priority could not be lowered, when one could not: the pool then runs at the priority it had.
     pub warning: Option<String>,
-    /// Builds running on it ([`spawn_build`]).
+    /// Builds running on it ([`spawn_build`]): at most one, since a pool's builds run one after another.
     pub running: usize,
     /// Builds queued on it and not started.
     pub waiting: usize,
 }
 
-/// The build pool and what its threads found when they started.
+/// The build pool, its lane of builds, and what its threads found when they started.
 struct BuildPool {
-    pool: rayon::ThreadPool,
+    pool: &'static rayon::ThreadPool,
+    lane: Arc<Lane>,
     threads: usize,
     priority: String,
     lowered: bool,
@@ -89,17 +92,35 @@ struct MainPool {
     priority: String,
 }
 
-struct Counts {
-    waiting: AtomicUsize,
-    running: AtomicUsize,
-}
+/// A pool's builds waiting and running, in one word so that a build is counted in one of them at every moment: the
+/// waiting ones in the high 32 bits, the running ones in the low 32.
+struct Counts(AtomicU64);
+
+/// One build waiting, in [`Counts`].
+const WAITING: u64 = 1 << 32;
 
 impl Counts {
     const fn new() -> Self {
-        Self {
-            waiting: AtomicUsize::new(0),
-            running: AtomicUsize::new(0),
-        }
+        Self(AtomicU64::new(0))
+    }
+
+    fn queued(&self) {
+        self.0.fetch_add(WAITING, Ordering::SeqCst);
+    }
+
+    /// One less waiting and one more running, in one step.
+    fn started(&self) {
+        self.0.fetch_sub(WAITING - 1, Ordering::SeqCst);
+    }
+
+    fn ended(&self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// (running, waiting), read in one step.
+    fn read(&self) -> (usize, usize) {
+        let both = self.0.load(Ordering::SeqCst);
+        ((both & (WAITING - 1)) as usize, (both >> 32) as usize)
     }
 }
 
@@ -109,6 +130,8 @@ static SIZE: OnceLock<usize> = OnceLock::new();
 static BUILD: OnceLock<&'static BuildPool> = OnceLock::new();
 /// Held while the build pool is made, so that it is made once.
 static MAKING: Mutex<()> = Mutex::new(());
+/// The lane of the builds sent to the main pool.
+static MAIN_BUILDS: OnceLock<Arc<Lane>> = OnceLock::new();
 static MAIN: OnceLock<MainPool> = OnceLock::new();
 /// Whether [`take_warning`] gave the build pool's warning already.
 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -151,7 +174,7 @@ pub fn set_build_threads(threads: usize) -> Result<(), Error> {
 
 /// The build pool, made at its first use. Fails when its threads cannot be started (a later call tries again).
 pub fn build_pool() -> Result<&'static rayon::ThreadPool, Error> {
-    Ok(&build_state()?.pool)
+    Ok(build_state()?.pool)
 }
 
 fn build_state() -> Result<&'static BuildPool, Error> {
@@ -165,6 +188,14 @@ fn build_state() -> Result<&'static BuildPool, Error> {
     let state: &'static BuildPool = Box::leak(Box::new(make_build_pool()?));
     let _ = BUILD.set(state);
     Ok(state)
+}
+
+/// The lane of `pool`'s builds.
+fn lane(pool: Pool) -> Result<&'static Arc<Lane>, Error> {
+    match pool {
+        Pool::Main => Ok(MAIN_BUILDS.get_or_init(Lane::new)),
+        Pool::Build => Ok(&build_state()?.lane),
+    }
 }
 
 /// What one build thread found when it started: whether its priority was lowered, and its priority then.
@@ -189,6 +220,7 @@ fn make_build_pool() -> Result<BuildPool, Error> {
                 "the build pool's threads could not be started: {e}"
             ))
         })?;
+    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(pool));
     // A broadcast runs on every thread after its start handler: every thread has then set its priority.
     pool.broadcast(|_| ());
     let started: Vec<Started> = lock(&started).iter().flatten().cloned().collect();
@@ -199,6 +231,7 @@ fn make_build_pool() -> Result<BuildPool, Error> {
             format!("the build pool's threads run at the priority they had: lowering it failed ({reason})")
         });
     Ok(BuildPool {
+        lane: Lane::with(move |job| pool.spawn(job)),
         threads,
         priority: describe(started.iter().map(|(_, priority)| *priority)),
         lowered: started.len() == threads
@@ -252,15 +285,8 @@ fn main_state() -> &'static MainPool {
 pub fn status() -> Result<[PoolStatus; 2], Error> {
     let build = build_state()?;
     let main = main_state();
-    let counts = |pool: Pool| {
-        let c = pool.counts();
-        (
-            c.running.load(Ordering::SeqCst),
-            c.waiting.load(Ordering::SeqCst),
-        )
-    };
-    let (main_running, main_waiting) = counts(Pool::Main);
-    let (build_running, build_waiting) = counts(Pool::Build);
+    let (main_running, main_waiting) = Pool::Main.counts().read();
+    let (build_running, build_waiting) = Pool::Build.counts().read();
     Ok([
         PoolStatus {
             pool: Pool::Main,
@@ -298,9 +324,10 @@ pub fn current() -> Pool {
     }
 }
 
-/// Queues `work` on `pool` and returns at once. `work` runs on one of the pool's threads, and every parallel part it
-/// starts runs on the pool too; then `done` gets its result, or its panic, on the same thread, once [`status`] no
-/// longer counts it as running. Queues nothing and fails when the build pool's threads cannot be started.
+/// Queues `work` on `pool` and returns at once. A pool's builds run one after another, in the order queued: `work`
+/// runs on one of the pool's threads once the builds queued before it on that pool have ended, and every parallel
+/// part it starts runs on the pool too; then `done` gets its result, or its panic, on the same thread, once [`status`]
+/// no longer counts it as running. Queues nothing and fails when the build pool's threads cannot be started.
 ///
 /// Called on a thread of no pool (the add-on calls it on the JavaScript thread): `Pool::Main` queues `work` with
 /// `rayon::spawn`, which a thread of another pool would send to that pool instead.
@@ -309,24 +336,16 @@ pub fn spawn_build<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(std::thread::Result<T>) + Send + 'static,
 ) -> Result<(), Error> {
-    let target = match pool {
-        Pool::Main => None,
-        Pool::Build => Some(build_state()?),
-    };
+    let lane = lane(pool)?;
     let counts = pool.counts();
-    let job = move || {
-        counts.waiting.fetch_sub(1, Ordering::SeqCst);
-        counts.running.fetch_add(1, Ordering::SeqCst);
+    counts.queued();
+    lane.queue(move || {
+        counts.started();
         let result = catch_unwind(AssertUnwindSafe(work));
-        counts.running.fetch_sub(1, Ordering::SeqCst);
+        counts.ended();
         // A panic of `done` is dropped: one escaping a job of rayon's global pool would end the process.
         let _ = catch_unwind(AssertUnwindSafe(|| done(result)));
-    };
-    counts.waiting.fetch_add(1, Ordering::SeqCst);
-    match target {
-        None => rayon::spawn(job),
-        Some(state) => state.pool.spawn(job),
-    }
+    });
     Ok(())
 }
 

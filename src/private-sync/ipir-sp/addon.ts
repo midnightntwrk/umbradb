@@ -89,7 +89,8 @@ export interface IpirSpSizes {
 /**
  * The add-on's two pools of threads. `main`: rayon's global pool, sized to the cores (`RAYON_NUM_THREADS` as rayon
  * reads it), where answers, a block's compile and a build sent there run. `build`: a quarter of the cores (or
- * {@link LoadOptions.buildThreads}), its threads at a lower priority, where full builds run by default.
+ * {@link LoadOptions.buildThreads}), its threads at a lower priority, where full builds run by default. A pool's builds
+ * run one after another, in the order they were asked for.
  */
 export type IpirSpPoolName = "main" | "build";
 
@@ -105,7 +106,7 @@ export interface IpirSpPool {
   readonly lowered: boolean;
   /** Why its threads' priority could not be lowered, when it could not; the pool then runs at the priority it had. */
   readonly warning?: string;
-  /** Builds running on it. */
+  /** Builds running on it: at most one, since a pool's builds run one after another. */
   readonly running: number;
   /** Builds queued on it and not started. */
   readonly waiting: number;
@@ -394,9 +395,10 @@ export class IpirSpAddon {
 
   /**
    * Allocates a table of `rows` rows for `capacity` column blocks and compiles the blocks its cells hold, off the
-   * JavaScript thread, on the build pool unless `input.pool` is `main`; no thread of Node's own waits for it. The
-   * cells, in one array or block by block ({@link IpirSpBuildInput}), are copied when they are given; nothing reads
-   * them afterwards. Resolves to the table and each served block's masks.
+   * JavaScript thread, on the build pool unless `input.pool` is `main`; no thread of Node's own waits for it. A pool's
+   * builds run one after another, in the order asked for. The cells, in one array or block by block
+   * ({@link IpirSpBuildInput}), are copied when they are given; nothing reads them afterwards. Resolves to the table
+   * and each served block's masks.
    */
   async build(input: IpirSpBuildInput): Promise<IpirSpBuilt> {
     const rows = whole(input.rows, "rows");
