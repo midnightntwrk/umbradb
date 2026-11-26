@@ -4,7 +4,7 @@
  *
  * | Bytes | Hold |
  * |---|---|
- * | 0 to 7 | T0, u64 little-endian, seconds since 1970-01-01 UTC: the time of the block holding the files' first entry (genesis for `mod-shielded`, the era's first block for `mod-dust`) |
+ * | 0 to 7 | T0, u64 little-endian, seconds since 1970-01-01 UTC, rounded down: the time of the block holding the files' first entry (genesis for `mod-shielded`, the era's first block for `mod-dust`) |
  * | Then, per day j = 0, 1, … | A pair of unsigned LEB128 integers, one per counter of the module: for day 0 the counters themselves, for each later day their growth since the day before |
  *
  * - **Pointer j** is the counters before the first block whose time is on or after T0 + 86,400 j: the first entry of
@@ -22,10 +22,12 @@
  * - **A wallet** with date D reads the whole file and takes pointer j = ⌊(D − T0) / 86,400⌋, kept within 0 and the
  *   days − 1 (`entries` in the manifest).
  *
- * It follows from the chain alone, so every server writes the same bytes.
+ * A block's time is whole seconds since 1970-01-01 UTC, rounded down: a block time with a fraction of a second is given
+ * without it. It follows from the chain alone, so every server writes the same bytes. The reader imports nothing of
+ * Node.js, so a Web wallet can import this file as it is.
  */
 
-import { checkWhole } from "./public-file.js";
+import { checkWhole } from "./checks.js";
 import { decodeLeb128, encodeLeb128 } from "./leb128.js";
 
 /** Seconds in a day of the date map. */
@@ -117,13 +119,16 @@ export class DateMapWriter {
   }
 
   /**
-   * The step of the next block in chain order: its time (seconds since 1970-01-01 UTC) and the counters before it.
+   * The step of the next block in chain order: its time (whole seconds since 1970-01-01 UTC, rounded down) and the
+   * counters before it.
    * The first block writes T0 and day 0; a later one a pair for each day whose start it is the first block on or after;
    * most blocks write nothing. The writer is not changed until the step is committed, so a block given again before
    * that gives the same bytes.
    */
   block(time: number, before: DateMapCounters): DateMapStep {
-    checkWhole(time, "a block's time");
+    if (typeof time !== "number" || !Number.isSafeInteger(time) || time < 0) {
+      throw new RangeError(`a block's time is whole seconds since 1970-01-01 UTC, rounded down, not ${String(time)}`);
+    }
     const counters = checkCounters(before);
     const state = this.#state;
     const seen = state?.seen ?? [0, 0];

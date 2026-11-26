@@ -163,6 +163,15 @@ describe("the date map, written", () => {
     await file.close();
   });
 
+  it("takes a block's time in whole seconds, rounded down: a block a millisecond before a day's start stays in the day before", () => {
+    const writer = new DateMapWriter();
+    given(writer, 1_000, [0, 0]);
+    const beforeDay1 = 87_399_999; // milliseconds
+    expect(() => writer.block(beforeDay1 / 1_000, [1, 1])).toThrow(/whole seconds since 1970-01-01 UTC, rounded down/);
+    expect(hex(given(writer, Math.floor(beforeDay1 / 1_000), [1, 1]))).toBe("");
+    expect(hex(given(writer, Math.floor(87_400_000 / 1_000), [2, 1]))).toBe("0201");
+  });
+
   it("writes a pair of zeros for each day with no block, so a pair's index stays its day", () => {
     const writer = new DateMapWriter();
     given(writer, 0, [0, 0]);

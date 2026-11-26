@@ -3,13 +3,14 @@
 A wallet that knows its date (when it was created, or the date a restore starts from) syncs from that date on instead
 of from the start: the date map gives, for each day, where each of its module's files was at the day's first block.
 It is `GET …/file/date-map` of each sync module, an append-only public file ([public-files.md](public-files.md)),
-read whole. The server's code is `src/private-sync/tables/files/date-map.ts`.
+read whole. The server's code is `src/private-sync/tables/files/date-map.ts`; its reader (`decodeDateMap`,
+`dateMapDay`, `dateMapPointer`) imports nothing of Node.js, so a Web wallet can import that file as it is.
 
 ## Format
 
 | Bytes | Hold |
 |---|---|
-| 0 to 7 | **T0**: u64, little-endian, seconds since 1970-01-01 UTC. The time of the module's first block: genesis for `mod-shielded`, the ledger era's first block for `mod-dust` |
+| 0 to 7 | **T0**: u64, little-endian, seconds since 1970-01-01 UTC, rounded down. The time of the module's first block: genesis for `mod-shielded`, the ledger era's first block for `mod-dust` |
 | Then, per day j = 0, 1, … | A **pair** of unsigned LEB128 integers, one per counter of the module: for day 0 the counters themselves (0 and 0), for each later day their growth since the day before |
 
 | Module | First counter | Second counter |
@@ -22,6 +23,8 @@ read whole. The server's code is `src/private-sync/tables/files/date-map.ts`.
   refused, as is a value past 2^64 − 1. A pair took 2 to 5 bytes on Mainnet's chain up to height 3,610,536.
 - **The days.** The pair's index is its day: day j starts at T0 + 86,400 j. A day with no block has a pair of zeros.
   The manifest's `date-map.entries` is the count of days, and its `etag` the file's.
+- **A block's time** is whole seconds since 1970-01-01 UTC, rounded down: a block at 12:00:00.999 is at 12:00:00, so
+  two servers place every block in the same day.
 - A file shorter than T0 and one pair, or one that ends inside a pair, is not a date map.
 
 ## The pointer of a day

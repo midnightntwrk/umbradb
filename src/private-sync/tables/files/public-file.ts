@@ -30,8 +30,11 @@
  * Imports nothing of UmbraDB: the core's `BinaryFile` is matched by shape.
  */
 
+import { checkWhole } from "./checks.js";
 import type { HashMeter } from "./hash.js";
 import { type FileIo, nodeFileIo } from "./io.js";
+
+export { checkWhole } from "./checks.js";
 
 /** How many published heights a file keeps the state of: the generation window. */
 export const WINDOW_HEIGHTS = 20;
@@ -167,12 +170,6 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export function checkName(name: string): string {
   if (typeof name !== "string" || !NAME.test(name)) throw new TypeError(`a public file's name is lower-case letters, digits and dashes, not ${JSON.stringify(name)}`);
   return name;
-}
-
-/** `value`, checked to be a whole number from `min` that JavaScript holds exactly. */
-export function checkWhole(value: number, what: string, min = 0): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) throw new RangeError(`${what} is a whole number from ${min}, not ${String(value)}`);
-  return value;
 }
 
 /** Checks `start` and `end` against a state of `size` bytes. */
