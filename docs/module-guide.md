@@ -782,7 +782,10 @@ configSchema: z.object({
 - **A Dust event's values.** In the item (not in `core_ledger_state.events`), a `LedgerEvent` of a Dust kind applied
   with ledger 9 or later also has `dust` (`DustEventFields`, types of the package entry): a spend's `DustSpend`, a first
   coin's `DustFirstCoin`, a generation update's `DustGenerationUpdate`; null for every other kind and for every event of
-  ledger 8, whose Dust state the fork to ledger 9 wiped. The two Dust modules below store them.
+  ledger 8, whose Dust state the fork to ledger 9 wiped. They are the event as it is: where the ledger makes two values
+  agree, both are there (a first coin's `owner` and `recordOwner`, `initialNonce` and `recordInitialNonce`, its `seq`;
+  an update's `pathLength`, its carried `generationLeaf` and its `computedLeaf`, its `dtime` null if its record has
+  none). The apply fails only on a value of another form. The two Dust modules below store them.
 - **Earlier states.** The core entry's `retainStates` (default 0) keeps the states of that many blocks before the
   latest. With `ledger-state` required, `retainedStatesOf(p).load(height, read)` loads the state after `height` and
   gives its key and root; outside the window it rejects with `state-not-retained`, which your code may catch.
@@ -802,11 +805,15 @@ configSchema: z.object({
     `creation_time`, `commitment_index`, `commitment`, `generation_index`, `night_value`, `dtime`, `generation_leaf`)
     and `core_dust_generations.updates` (`generation_index`, `dtime`, `night_value`, `owner`, `initial_nonce`,
     `generation_leaf`), both indexed by `(generation_index, height)`. Its `block` item `dust-generations`, read with
-    `dustGenerationsItemOf(block)`, is `{ firstCoins, updates }` (`DustGenerations`).
+    `dustGenerationsItemOf(block)`, is `{ firstCoins, updates }` (`DustGenerations`), rows of what the tables store
+    (`DustFirstCoinRow`, `DustGenerationUpdateRow`, each with `transaction` and `eventIndex`).
   A first coin's `commitment` and `generation_leaf` are computed by the ledger adapter with the block's package; an
   update's `generation_index` is read from its insertion path. Each module checks what it stores against what
   `core-ledger-state` extracted of the same event (a spend's nullifier, commitment and position; a first coin's
-  generation index) and fails the block on a difference.
+  generation index) and fails the block on a difference. `core-dust-generations` also fails the block on an event
+  whose values disagree as the ledger never makes them (a first coin's record with another owner or initial nonce, a
+  `seq` other than 0; an update without a `dtime`, with a path of another length than 32, or with a leaf other than its
+  record's hash), naming the event and the field; a server without it applies such a block.
 - **Contract logs.** Require `contract-logs`, not a provider: the operator picks one, and one may hand over to the
   other at a height. `core-contract-logs-full` (needs `vm-logs`; from 0 or a restored backup) stores the logs the ledger
   emitted while applying the block. `core-contract-logs-fast` (development only; any start height) reads them from the

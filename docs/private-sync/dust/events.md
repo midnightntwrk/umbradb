@@ -53,7 +53,9 @@ and the new coin's position.
 ## A first coin
 
 The first Dust coin of a Night output, and the generation record the same event appends for that Night. The coin's
-owner is the record's owner, and its initial nonce the record's nonce. Its `seq` is always 0 and is not stored.
+owner is the record's owner, and its initial nonce the record's nonce. Its `seq` is always 0 and is not stored. The
+event carries the coin's and the record's owner and nonce, and the `seq`, separately; `core-dust-generations` checks
+that they agree before it stores the row (below, "What a stored row holds to").
 
 | Column | Holds | From the ledger's event |
 |---|---|---|
@@ -81,10 +83,29 @@ its leaf changes. The tree is not append-only: a wallet that holds a record's le
 | `night_value` | The record's Night value, in stars | `update.leaf.1.value` |
 | `owner` | The record's owner | `update.leaf.1.owner` |
 | `initial_nonce` | The record's nonce | `update.leaf.1.nonce` |
-| `generation_leaf` | The record's new leaf, as the event carries it; it equals the record's hash (below) | `update.leaf.0` |
+| `generation_leaf` | The record's new leaf, as the event carries it; checked to equal the record's hash (below) | `update.leaf.0` |
 
 - The index: the path has 32 entries from the leaf up, and entry k goes right (`goes_left` false) exactly where bit k
   of the index is set.
+
+## What a stored row holds to
+
+The ledger makes some of an event's values agree with each other. `core-dust-generations` checks them for every first
+coin and generation update before it stores the block's rows; an event that breaks one stops the module at that block,
+which is then not stored, with a message naming the event and the field. So every stored row holds to them:
+
+| Row | Holds to | Field of the ledger's event that breaks it |
+|---|---|---|
+| First coin | The record's owner is the coin's | `generation.owner` |
+| First coin | The record's nonce is the coin's initial nonce | `generation.nonce` |
+| First coin | The coin's `seq` is 0 | `output.seq` |
+| Generation update | The record has a `dtime` | `update.leaf.1.dtime` |
+| Generation update | The path has the generation tree's 32 entries | `update.path` |
+| Generation update | The carried leaf is the record's hash | `update.leaf.0` |
+
+The ledger adapter, which reads each event for every server, only checks each value's form (an integer in its range,
+a field element, 32 bytes, a time in whole seconds), so a server without `core-dust-generations` applies such a block as
+the ledger gives it.
 
 ## The generation leaf
 

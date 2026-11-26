@@ -27,15 +27,19 @@ adheres to [Semantic Versioning](https://semver.org/).
   `docs/private-sync/shielded/output-ciphertext.md`.
 - A Dust event's values: a `LedgerEvent` of a Dust kind applied with ledger 9 or later has `dust`
   (`DustEventFields`: `DustSpend`, `DustFirstCoin`, `DustGenerationUpdate`), read by the ledger adapter with the block's
-  package, null for every other event and for every event of ledger 8. A first coin's commitment and its generation
-  record's leaf, which the event does not carry, are computed; an update's generation index is read from its path, and
-  its carried leaf must equal its record's hash. A field the package gives in another form fails the apply, naming it.
+  package, null for every other event and for every event of ledger 8. What the event does not carry is computed: a
+  first coin's commitment, a generation record's leaf; an update's generation index is read from its path. A field the
+  package gives in another form fails the apply, naming it. Where the ledger makes two of an event's values agree (a
+  first coin's owner and initial nonce and its record's, its `seq`; an update's `dtime`, path length, carried and
+  computed leaf), both are carried as the event has them, and the apply does not check them.
 - Two core modules, off by default, store those values (they need `core-ledger-state` and start only at 0 or from a
   backup): `core-dust-spends` (`core_dust_spends.spends`; item `dust-spends`, `dustSpendsItemOf`, `DustSpendRow`) and
   `core-dust-generations` (`core_dust_generations.first_coins` and `.updates`; item `dust-generations`,
-  `dustGenerationsItemOf`, `DustGenerations`), each row keyed as its event's row of `core_ledger_state.events`; a block
-  of ledger 8 has none. The formats are in `docs/private-sync/dust/events.md`, with a vector under
-  `test/private-sync/vectors/dust-events/`. The exported surface is 105 names, 47 values and 58 types.
+  `dustGenerationsItemOf`, `DustGenerations`, `DustFirstCoinRow`, `DustGenerationUpdateRow`), each row keyed as its
+  event's row of `core_ledger_state.events`; a block of ledger 8 has none. `core-dust-generations` fails a block whose
+  first coin or update disagrees with itself as the ledger never makes it, naming the event and the field, so such a
+  block stops only a server that runs it. The formats are in `docs/private-sync/dust/events.md`, with a vector under
+  `test/private-sync/vectors/dust-events/`. The exported surface is 107 names, 47 values and 60 types.
 
 - API documentation: the core setting `apiDocs` serves an OpenAPI 3.1 document of every route at `/openapi.json` and an
   AsyncAPI 3.0 document of the WebSocket topics at `/asyncapi.json` (`"spec"`), or those and vendored Swagger UI and
