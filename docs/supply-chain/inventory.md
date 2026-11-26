@@ -231,12 +231,14 @@ applied (`native/ipir-sp/patches/`), checked against a fresh archive of that com
 features, with every feature as upstream's workflow does, and upstream's degree-2,048 round trip) and the checks of the
 patches (`native/ipir-sp/checks/`, UmbraDB's own crate, whose dependencies are all among the lock's packages). UmbraDB's
 other crates there are the wallet's client (`client/`, `wasm/`) and the server's tables with their N-API add-on
-(`core/`, `node/`); only the add-on brings packages of its own: the napi crates and 9 more (below). Nothing under
-`native/` is in the npm package. Their crates.io graph is pinned by the workspace's `Cargo.lock`: upstream's own lock at
-that commit less the packages of the crate not copied, 295 crates.io packages, each with its checksum (97 of them with
-default features, test and benchmark dependencies included; the rest come with optional features). Renovate is kept off
-the workspace, so these pins move only with a new copy; the workflow's `advisories` job reports published advisories
-against the lock weekly, without blocking (Trivy, the release `supply-chain.yml` pins).
+(`core/`, `node/`); only the add-on brings packages of its own: the napi crates and 9 more (below). `core/` also names
+`libc` (0.2.186, already in the graph through upstream's crates) for the two system calls that lower and read back a
+build thread's priority. Nothing under `native/` is in the npm package. Their crates.io graph is pinned by the
+workspace's `Cargo.lock`: upstream's own lock at that commit less the packages of the crate not copied, 295 crates.io
+packages, each with its checksum (97 of them with default features, test and benchmark dependencies included; the rest
+come with optional features). Renovate is kept off the workspace, so these pins move only with a new copy; the
+workflow's `advisories` job reports published advisories against the lock weekly, without blocking (Trivy, the release
+`supply-chain.yml` pins).
 
 | Component | Version/Pin | Pinning | Source | Purpose | Update-watch |
 |---|---|---|---|---|---|
