@@ -22,6 +22,7 @@ import {
   serializedCiphertext,
   storedOutputProblems,
   transactionOutputs,
+  unstoredOutputProblems,
 } from "./evidence-checks.js";
 
 // A zswap output's preimage evidence, as each vendored package exposes it (`vendor/ledger/<version>/patches/*-ledger-
@@ -120,6 +121,29 @@ for (const ledger of LEDGERS) {
       ]);
       expect(storedOutputProblems({ ...storedOf(event), commitment: "00".repeat(32) }, theirs)).toEqual([
         expect.stringMatching(/the transaction has 0 outputs of that commitment/),
+      ]);
+    });
+
+    it("the other way round: each output of an applied offer has one stored row; one missing, one twice, or one of a failed segment is found", { timeout: LONG }, () => {
+      const { bytes } = outputToKeys(raw);
+      const { output } = adapter.apply(adapter.emptyState(), block([bytes]));
+      const event = output.events.find((candidate) => candidate.kind === "zswap-output") as LedgerEvent;
+      const theirs = transactionOutputs(raw, bytes);
+      const at = { height: 1n, tx: event.transaction };
+      const applied = () => true;
+      expect(unstoredOutputProblems(at, theirs, applied, [storedOf(event)])).toEqual([]);
+      expect(unstoredOutputProblems(at, theirs, applied, [])).toEqual([
+        expect.stringMatching(/of segment 0 at 1\/0: 0 stored rows/),
+        expect.stringMatching(/0 outputs stored at 1\/0, where the transaction's applied offers have 1/),
+      ]);
+      expect(unstoredOutputProblems(at, theirs, applied, [storedOf(event), storedOf(event)])).toEqual([
+        expect.stringMatching(/: 2 stored rows/),
+        expect.stringMatching(/2 outputs stored at 1\/0, where the transaction's applied offers have 1/),
+      ]);
+      // Segment 0 failed: its output is not stored, and a row for it is one too many.
+      expect(unstoredOutputProblems(at, theirs, () => false, [])).toEqual([]);
+      expect(unstoredOutputProblems(at, theirs, () => false, [storedOf(event)])).toEqual([
+        expect.stringMatching(/1 outputs stored at 1\/0, where the transaction's applied offers have 0/),
       ]);
     });
 

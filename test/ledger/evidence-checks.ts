@@ -347,3 +347,28 @@ export function storedOutputProblems(stored: StoredOutput, outputs: readonly Tra
   }
   return [];
 }
+
+/**
+ * What is wrong the other way round, for one transaction at `at` whose outputs are `outputs` and whose stored zswap
+ * outputs are `stored`: every output of an offer whose segment applied (`applied`: the guaranteed offer's segment 0, a
+ * fallible offer's own) has exactly one stored row of its commitment, and no other row is stored for the transaction.
+ * None when both hold.
+ */
+export function unstoredOutputProblems(
+  at: { readonly height: bigint; readonly tx: number },
+  outputs: readonly TransactionOutput[],
+  applied: (segment: number) => boolean,
+  stored: readonly StoredOutput[],
+): string[] {
+  const where = `${at.height}/${at.tx}`;
+  const expected = outputs.filter((output) => applied(output.segment));
+  const problems: string[] = [];
+  for (const output of expected) {
+    const rows = stored.filter((row) => row.commitment === output.commitment).length;
+    if (rows !== 1) problems.push(`the output ${output.commitment} of segment ${output.segment} at ${where}: ${rows} stored rows`);
+  }
+  if (stored.length !== expected.length) {
+    problems.push(`${stored.length} outputs stored at ${where}, where the transaction's applied offers have ${expected.length}`);
+  }
+  return problems;
+}
