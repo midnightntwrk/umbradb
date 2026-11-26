@@ -2,6 +2,7 @@
 
 use crate::backend::{AnswerBackend, CpuBackend, TableChange, CPU};
 use crate::lane::Lane;
+use crate::pools::{self, Pool, Witness};
 use crate::request::{self, CheckedRequest};
 use crate::{Error, ANSWER_MAGIC, MASKS_MAGIC};
 use ipir_native_client::wire::{down, encode, packed_len};
@@ -50,6 +51,8 @@ pub struct Table {
     lane: Arc<Lane>,
     /// Set when the backend panicked when told of a change: its state may lag the table's, so the CPU answers.
     backend_failed: AtomicBool,
+    /// The pool whose threads built it ([`pools::current`] when it was built).
+    built_on: Pool,
     state: RwLock<State>,
 }
 
@@ -404,6 +407,8 @@ pub struct TableInfo {
     pub pending: Vec<usize>,
     /// Blocks compiled aside and not served yet: (number, index), by number.
     pub prepared: Vec<(u64, usize)>,
+    /// The pool that built it: the build pool when it was built on one of its threads, the main pool otherwise.
+    pub pool: Pool,
 }
 
 impl Table {
@@ -411,12 +416,35 @@ impl Table {
     /// its first blocks, each `rows × RING` column-major (cell (row, col) of a block at `col * rows + row`), at least
     /// one and at most `capacity`. The other blocks' cells are zeros. Returns the table and each served block's masks.
     ///
-    /// Runs on the current rayon pool: called inside `ThreadPool::install`, all of its work stays in that pool.
+    /// Runs on the current rayon pool: called inside `ThreadPool::install`, or in a job of [`pools::spawn_build`], all
+    /// of its work stays in that pool.
     pub fn build(
         rows: usize,
         capacity: usize,
         blocks: Vec<Vec<u16>>,
         backend: Arc<dyn AnswerBackend>,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        Self::build_with(rows, capacity, blocks, backend, None)
+    }
+
+    /// [`Table::build`], noting in `witness` the threads that compiled the blocks' hints. For tests only.
+    #[doc(hidden)]
+    pub fn build_witnessed(
+        rows: usize,
+        capacity: usize,
+        blocks: Vec<Vec<u16>>,
+        backend: Arc<dyn AnswerBackend>,
+        witness: &Witness,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        Self::build_with(rows, capacity, blocks, backend, Some(witness))
+    }
+
+    fn build_with(
+        rows: usize,
+        capacity: usize,
+        blocks: Vec<Vec<u16>>,
+        backend: Arc<dyn AnswerBackend>,
+        witness: Option<&Witness>,
     ) -> Result<(Self, Vec<Vec<u8>>), Error> {
         if capacity == 0 {
             return Err(Error::invalid(
@@ -433,7 +461,7 @@ impl Table {
                 ))
             })?
             .into_native();
-        Self::assemble(setup, true, blocks, backend)
+        Self::assemble(setup, true, blocks, backend, witness)
     }
 
     /// [`Table::build_on_setup`] on upstream's `NativePublicSetup::new` of the profile at `rows × cols`, with `seed`
@@ -471,7 +499,7 @@ impl Table {
                 blocks.len()
             )));
         }
-        Self::assemble(setup, false, blocks, backend)
+        Self::assemble(setup, false, blocks, backend, None)
     }
 
     fn assemble(
@@ -479,6 +507,7 @@ impl Table {
         growable: bool,
         blocks: Vec<Vec<u16>>,
         backend: Arc<dyn AnswerBackend>,
+        witness: Option<&Witness>,
     ) -> Result<(Self, Vec<Vec<u8>>), Error> {
         let p = setup.profile();
         let (rows, d) = (p.rows(), p.packing().d());
@@ -533,7 +562,7 @@ impl Table {
             .take(served)
             .enumerate()
             .map(|(index, slot)| {
-                compile_cells(&setup, &context, index, slot.cells.clone()).map(Arc::new)
+                compile_cells(&setup, &context, index, slot.cells.clone(), witness).map(Arc::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let masks = compiled.iter().map(|block| block.masks.clone()).collect();
@@ -548,6 +577,7 @@ impl Table {
             preparing: Arc::new(AtomicUsize::new(0)),
             lane: Lane::new(),
             backend_failed: AtomicBool::new(false),
+            built_on: pools::current(),
             state: RwLock::new(State {
                 slots: Vec::new(),
                 served: 0,
@@ -687,8 +717,26 @@ impl Table {
     /// It is [`Table::begin_compile`], [`Table::compile_aside`] and [`Table::put_compiled`] one after another, which a
     /// caller that compiles on another thread calls apart.
     pub fn compile_block(&self, index: usize) -> Result<CompiledBlock, Error> {
+        self.compile_block_with(index, None)
+    }
+
+    /// [`Table::compile_block`], noting in `witness` the threads that compiled the block's hints. For tests only.
+    #[doc(hidden)]
+    pub fn compile_block_witnessed(
+        &self,
+        index: usize,
+        witness: &Witness,
+    ) -> Result<CompiledBlock, Error> {
+        self.compile_block_with(index, Some(witness))
+    }
+
+    fn compile_block_with(
+        &self,
+        index: usize,
+        witness: Option<&Witness>,
+    ) -> Result<CompiledBlock, Error> {
         let job = self.begin_compile(index)?;
-        let aside = self.compile_aside(job)?;
+        let aside = self.compile_aside_with(job, witness)?;
         self.put_compiled(aside)
     }
 
@@ -738,10 +786,18 @@ impl Table {
     /// Compiles the cells a [`CompileJob`] took, on the calling thread and the current rayon pool, without the table's
     /// lock: answers and writes go on meanwhile. Nothing of the table changes.
     pub fn compile_aside(&self, job: CompileJob) -> Result<CompiledAside, Error> {
+        self.compile_aside_with(job, None)
+    }
+
+    fn compile_aside_with(
+        &self,
+        job: CompileJob,
+        witness: Option<&Witness>,
+    ) -> Result<CompiledAside, Error> {
         if job.table != self.number {
             return Err(Error::invalid("this compile is another table's"));
         }
-        let block = compile_cells(&self.setup, &self.context, job.index, job.cells)?;
+        let block = compile_cells(&self.setup, &self.context, job.index, job.cells, witness)?;
         Ok(CompiledAside {
             table: self.number,
             version: job.version,
@@ -926,6 +982,7 @@ impl Table {
             &self.context,
             index,
             Arc::new(new),
+            None,
         )?);
         let mut state = self.write_state();
         let id = NEXT_PREPARED.fetch_add(1, Ordering::Relaxed);
@@ -1198,6 +1255,7 @@ impl Table {
                 .iter()
                 .map(|(&id, prepared)| (id, prepared.block.index))
                 .collect(),
+            pool: self.built_on,
         }
     }
 
@@ -1264,12 +1322,13 @@ fn check_plaintexts(
 
 /// Compiles one block alone by the calls upstream's build makes for it: its hints (each column's polynomials dotted
 /// with the prepared query polynomials), then its packing state (`NativePreprocessed::build_two_mask`), then its
-/// published masks.
+/// published masks. `witness` notes the threads that compute the hints (tests only).
 fn compile_cells(
     setup: &NativePublicSetup,
     context: &HintContext,
     index: usize,
     cells: Arc<Vec<u16>>,
+    witness: Option<&Witness>,
 ) -> Result<ServedBlock, Error> {
     let start = Instant::now();
     let p = setup.profile();
@@ -1277,6 +1336,9 @@ fn compile_cells(
     let hints = (0..d)
         .into_par_iter()
         .map(|col| {
+            if let Some(witness) = witness {
+                witness.note();
+            }
             let coeffs: Vec<Vec<u64>> = cells[col * rows..(col + 1) * rows]
                 .chunks_exact(d)
                 .map(|poly| poly.iter().map(|&x| u64::from(x)).collect())

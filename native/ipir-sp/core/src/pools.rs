@@ -1,0 +1,352 @@
+//! The two pools of threads a server's tables work on.
+//!
+//! - **The main pool** is rayon's global pool: sized to the cores (or to `RAYON_NUM_THREADS`, as rayon reads it), at
+//!   the process's priority. Answers, a block's compile, and a build its caller sends there run on it.
+//! - **The build pool** is a second rayon pool for full builds, made at its first use and kept for the process: half
+//!   the cores, at least one, unless [`set_build_threads`] chose its size first; its threads are named
+//!   [`BUILD_THREAD_PREFIX`] and their index, and each lowers its own priority when it starts ([`Priority`]), so that a
+//!   build gives way to answers on the same cores.
+//!
+//! [`spawn_build`] queues a build on either pool, and every parallel part it starts stays there: a [`crate::Table`]'s
+//! build names no pool. [`status`] gives each pool's size, its threads' priority as the system reports it, and the
+//! builds waiting and running on it.
+
+use crate::priority::{self, Priority};
+use crate::Error;
+use std::collections::BTreeSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+pub use crate::priority::{thread_priority, BUILD_NICE};
+
+/// One of the two pools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pool {
+    /// rayon's global pool, where answers run.
+    Main,
+    /// The pool of full builds, at a lower priority.
+    Build,
+}
+
+impl Pool {
+    /// `main` or `build`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pool::Main => "main",
+            Pool::Build => "build",
+        }
+    }
+
+    /// The pool named `name` (`main` or `build`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "main" => Some(Pool::Main),
+            "build" => Some(Pool::Build),
+            _ => None,
+        }
+    }
+
+    fn counts(self) -> &'static Counts {
+        &COUNTS[self as usize]
+    }
+}
+
+/// The name of the build pool's threads, followed by the thread's index (`ipir-sp-build-0`, …).
+pub const BUILD_THREAD_PREFIX: &str = "ipir-sp-build-";
+
+/// What a pool is now ([`status`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolStatus {
+    pub pool: Pool,
+    pub threads: usize,
+    /// Its threads' priority as the system reported it (the build pool's as each thread started, the main pool's at the
+    /// first [`status`]): `nice 10`, `qos utility`, … ([`Priority`]); `mixed: …` with each value when they differ.
+    pub priority: String,
+    /// Whether this crate lowered its threads' priority (the build pool's, on Linux and macOS).
+    pub lowered: bool,
+    /// Why a thread's priority could not be lowered, when one could not: the pool then runs at the priority it had.
+    pub warning: Option<String>,
+    /// Builds running on it ([`spawn_build`]).
+    pub running: usize,
+    /// Builds queued on it and not started.
+    pub waiting: usize,
+}
+
+/// The build pool and what its threads found when they started.
+struct BuildPool {
+    pool: rayon::ThreadPool,
+    threads: usize,
+    priority: String,
+    lowered: bool,
+    warning: Option<String>,
+}
+
+/// The main pool's size and its threads' priority, read once.
+struct MainPool {
+    threads: usize,
+    priority: String,
+}
+
+struct Counts {
+    waiting: AtomicUsize,
+    running: AtomicUsize,
+}
+
+impl Counts {
+    const fn new() -> Self {
+        Self {
+            waiting: AtomicUsize::new(0),
+            running: AtomicUsize::new(0),
+        }
+    }
+}
+
+static COUNTS: [Counts; 2] = [Counts::new(), Counts::new()];
+/// The build pool's size, fixed by [`set_build_threads`] or by the pool's first use.
+static SIZE: OnceLock<usize> = OnceLock::new();
+static BUILD: OnceLock<&'static BuildPool> = OnceLock::new();
+/// Held while the build pool is made, so that it is made once.
+static MAKING: Mutex<()> = Mutex::new(());
+static MAIN: OnceLock<MainPool> = OnceLock::new();
+/// Whether [`take_warning`] gave the build pool's warning already.
+static WARNED: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The build pool's size when none is set: half the cores the system gives this process, at least one.
+pub fn default_build_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
+}
+
+/// Sets the build pool's size. It is fixed once: by the first call, or by the pool's first use (a build or [`status`])
+/// with [`default_build_threads`]. A call with the size in force succeeds; another size, or one outside 1 to rayon's
+/// limit, is refused.
+pub fn set_build_threads(threads: usize) -> Result<(), Error> {
+    let max = rayon::max_num_threads();
+    if threads == 0 || threads > max {
+        return Err(Error::invalid(format!(
+            "the build pool's size is a whole number of threads from 1 to {max}, got {threads}"
+        )));
+    }
+    let set = *SIZE.get_or_init(|| threads);
+    if set != threads {
+        return Err(Error::invalid(format!(
+            "the build pool has {set} threads already: its size is set once, before the pool's first use"
+        )));
+    }
+    Ok(())
+}
+
+/// The build pool, made at its first use. Fails when its threads cannot be started (a later call tries again).
+pub fn build_pool() -> Result<&'static rayon::ThreadPool, Error> {
+    Ok(&build_state()?.pool)
+}
+
+fn build_state() -> Result<&'static BuildPool, Error> {
+    if let Some(state) = BUILD.get() {
+        return Ok(state);
+    }
+    let _making = lock(&MAKING);
+    if let Some(state) = BUILD.get() {
+        return Ok(state);
+    }
+    let state: &'static BuildPool = Box::leak(Box::new(make_build_pool()?));
+    let _ = BUILD.set(state);
+    Ok(state)
+}
+
+/// What one build thread found when it started: whether its priority was lowered, and its priority then.
+type Started = (Result<bool, String>, Priority);
+
+fn make_build_pool() -> Result<BuildPool, Error> {
+    let threads = *SIZE.get_or_init(default_build_threads);
+    let started: Arc<Mutex<Vec<Option<Started>>>> = Arc::new(Mutex::new(vec![None; threads]));
+    let record = started.clone();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|index| format!("{BUILD_THREAD_PREFIX}{index}"))
+        .start_handler(move |index| {
+            let lowered = priority::lower_current_thread();
+            lock(&record)[index] = Some((lowered, priority::thread_priority()));
+        })
+        // A build's own panics are caught in `spawn_build`; nothing else may end the process from this pool.
+        .panic_handler(|_| {})
+        .build()
+        .map_err(|e| {
+            Error::failed(format!(
+                "the build pool's threads could not be started: {e}"
+            ))
+        })?;
+    // A broadcast runs on every thread after its start handler: every thread has then set its priority.
+    pool.broadcast(|_| ());
+    let started: Vec<Started> = lock(&started).iter().flatten().cloned().collect();
+    let warning = started
+        .iter()
+        .find_map(|(lowered, _)| lowered.as_ref().err())
+        .map(|reason| {
+            format!("the build pool's threads run at the priority they had: lowering it failed ({reason})")
+        });
+    Ok(BuildPool {
+        threads,
+        priority: describe(started.iter().map(|(_, priority)| *priority)),
+        lowered: started.len() == threads
+            && started
+                .iter()
+                .all(|(lowered, _)| matches!(lowered, Ok(true))),
+        warning,
+        pool,
+    })
+}
+
+/// One priority for threads that agree, `mixed: …` otherwise.
+fn describe(priorities: impl IntoIterator<Item = Priority>) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for priority in priorities {
+        let text = priority.to_string();
+        if !seen.contains(&text) {
+            seen.push(text);
+        }
+    }
+    match seen.len() {
+        0 => Priority::Unknown.to_string(),
+        1 => seen.remove(0),
+        _ => format!("mixed: {}", seen.join(", ")),
+    }
+}
+
+fn main_state() -> &'static MainPool {
+    MAIN.get_or_init(|| {
+        // On a thread of no pool, rayon's calls reach its global pool, whatever pool the caller is on.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| MainPool {
+                    threads: rayon::current_num_threads(),
+                    priority: describe(rayon::broadcast(|_| priority::thread_priority())),
+                })
+                .join()
+                .unwrap_or(MainPool {
+                    threads: 0,
+                    priority: Priority::Unknown.to_string(),
+                })
+        })
+    })
+}
+
+/// Each pool now: the main pool, then the build pool (made by this call if it was not).
+///
+/// The first call reads the main pool's priority on each of its threads, from a thread of its own, and waits for each
+/// to be free once; it is made from a thread of no pool (the add-on calls it on the JavaScript thread), since a thread
+/// of the main pool would wait for itself.
+pub fn status() -> Result<[PoolStatus; 2], Error> {
+    let build = build_state()?;
+    let main = main_state();
+    let counts = |pool: Pool| {
+        let c = pool.counts();
+        (
+            c.running.load(Ordering::SeqCst),
+            c.waiting.load(Ordering::SeqCst),
+        )
+    };
+    let (main_running, main_waiting) = counts(Pool::Main);
+    let (build_running, build_waiting) = counts(Pool::Build);
+    Ok([
+        PoolStatus {
+            pool: Pool::Main,
+            threads: main.threads,
+            priority: main.priority.clone(),
+            lowered: false,
+            warning: None,
+            running: main_running,
+            waiting: main_waiting,
+        },
+        PoolStatus {
+            pool: Pool::Build,
+            threads: build.threads,
+            priority: build.priority.clone(),
+            lowered: build.lowered,
+            warning: build.warning.clone(),
+            running: build_running,
+            waiting: build_waiting,
+        },
+    ])
+}
+
+/// The build pool's warning ([`PoolStatus::warning`]), the first time it is asked for, so that it is reported once.
+pub fn take_warning() -> Option<String> {
+    let warning = BUILD.get()?.warning.clone()?;
+    (!WARNED.swap(true, Ordering::SeqCst)).then_some(warning)
+}
+
+/// The pool the calling thread is a thread of: the build pool's, or else the main pool (rayon's global pool, or a
+/// pool a caller made).
+pub fn current() -> Pool {
+    match BUILD.get() {
+        Some(state) if state.pool.current_thread_index().is_some() => Pool::Build,
+        _ => Pool::Main,
+    }
+}
+
+/// Queues `work` on `pool` and returns at once. `work` runs on one of the pool's threads, and every parallel part it
+/// starts runs on the pool too; then `done` gets its result, or its panic, on the same thread, once [`status`] no
+/// longer counts it as running. Queues nothing and fails when the build pool's threads cannot be started.
+///
+/// Called on a thread of no pool (the add-on calls it on the JavaScript thread): `Pool::Main` queues `work` with
+/// `rayon::spawn`, which a thread of another pool would send to that pool instead.
+pub fn spawn_build<T: Send + 'static>(
+    pool: Pool,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(std::thread::Result<T>) + Send + 'static,
+) -> Result<(), Error> {
+    let target = match pool {
+        Pool::Main => None,
+        Pool::Build => Some(build_state()?),
+    };
+    let counts = pool.counts();
+    let job = move || {
+        counts.waiting.fetch_sub(1, Ordering::SeqCst);
+        counts.running.fetch_add(1, Ordering::SeqCst);
+        let result = catch_unwind(AssertUnwindSafe(work));
+        counts.running.fetch_sub(1, Ordering::SeqCst);
+        // A panic of `done` is dropped: one escaping a job of rayon's global pool would end the process.
+        let _ = catch_unwind(AssertUnwindSafe(|| done(result)));
+    };
+    counts.waiting.fetch_add(1, Ordering::SeqCst);
+    match target {
+        None => rayon::spawn(job),
+        Some(state) => state.pool.spawn(job),
+    }
+    Ok(())
+}
+
+/// The names of the threads that ran a piece of work's own parallel parts: a block's hints, column by column. A thread
+/// with no name is `rayon-<index>` (rayon's global pool names none) or `unnamed`. For tests only.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct Witness(Mutex<BTreeSet<String>>);
+
+impl Witness {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Notes the calling thread.
+    pub(crate) fn note(&self) {
+        let thread = std::thread::current();
+        let name = match (thread.name(), rayon::current_thread_index()) {
+            (Some(name), _) => name.to_string(),
+            (None, Some(index)) => format!("rayon-{index}"),
+            (None, None) => "unnamed".to_string(),
+        };
+        lock(&self.0).insert(name);
+    }
+
+    /// The names noted, sorted.
+    pub fn threads(&self) -> Vec<String> {
+        lock(&self.0).iter().cloned().collect()
+    }
+}

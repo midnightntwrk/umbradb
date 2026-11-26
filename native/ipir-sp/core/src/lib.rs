@@ -39,17 +39,28 @@
 //!
 //! A build ([`Table::build`]) and a block's compile run on the current rayon pool: nothing on their path names the
 //! global pool, so a caller chooses the pool by calling them inside `ThreadPool::install`.
+//!
+//! Two pools ([`pools`]): answers and a block's compile run on rayon's global pool, the main pool; full builds go to
+//! a second pool of half the cores whose threads run at a lower priority ([`pools::spawn_build`]), so that a build
+//! gives way to answers. A table's bytes are the same whichever pool built it.
+//!
+//! `unsafe` code is denied but in one private module: the two system calls a thread's priority takes on Linux and on
+//! macOS.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod backend;
 mod error;
 mod lane;
+pub mod pools;
+mod priority;
 mod request;
 mod table;
 
 pub use backend::{backend, backends, AnswerBackend, AnswerFailure, CpuBackend, TableChange, CPU};
 pub use error::{Error, ErrorKind};
+pub use pools::{Pool, PoolStatus};
+pub use priority::Priority;
 pub use request::CheckedRequest;
 pub use table::{
     Answers, BlockTiming, CompileJob, CompiledAside, CompiledBlock, MatrixWords, PrepareJob,
