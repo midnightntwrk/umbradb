@@ -361,13 +361,53 @@ pub fn vectors() -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// Whether the environment variable `name` is set to something other than empty or `0`.
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| !value.is_empty() && value != "0")
+}
+
+/// Whether the GPU's tests must find a GPU (`UMBRADB_IPIR_SP_GPU_REQUIRED=1`): each then fails, instead of being skipped,
+/// where the `wgpu` backend did not pass its probe.
+pub fn gpu_required() -> bool {
+    env_flag("UMBRADB_IPIR_SP_GPU_REQUIRED")
+}
+
+/// `settings` with what the environment asks of the tests' probes: `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1` lets the probe
+/// pick a software adapter (Mesa's lavapipe in the workflow), so the GPU's code runs where no GPU is.
+pub fn test_settings(mut settings: ipir_sp_core::Settings) -> ipir_sp_core::Settings {
+    if env_flag("UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU") {
+        settings.testing.allow_software = true;
+    }
+    settings
+}
+
 /// The answer backends of the tests' process, probed once with the default setting (`cuda,wgpu,cpu`).
 pub fn probed() -> &'static ipir_sp_core::Backends {
     static PROBED: std::sync::OnceLock<ipir_sp_core::Backends> = std::sync::OnceLock::new();
     PROBED.get_or_init(|| {
-        ipir_sp_core::Backends::probe(ipir_sp_core::Settings::default())
+        ipir_sp_core::Backends::probe(test_settings(ipir_sp_core::Settings::default()))
             .expect("the default setting is valid")
     })
+}
+
+/// The `wgpu` backend of the tests' process, or `None` where it did not pass its probe: printed with the reason, or a
+/// failure where a GPU is required ([`gpu_required`]).
+#[cfg(feature = "wgpu")]
+pub fn gpu_or_skip() -> Option<&'static Arc<ipir_sp_core::gpu::WgpuBackend>> {
+    let backend = probed().wgpu();
+    if backend.is_none() {
+        let reason = probed()
+            .report()
+            .backend("wgpu")
+            .and_then(|b| b.reason.clone())
+            .unwrap_or_default();
+        assert!(
+            !gpu_required(),
+            "UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the wgpu backend did not pass its probe: {reason}"
+        );
+        eprintln!("skipped: the wgpu backend did not pass its probe here ({reason})");
+    }
+    backend
 }
 
 /// The backends to test, in the order a server tries them: every one that passed its probe. Each one absent is
@@ -375,6 +415,14 @@ pub fn probed() -> &'static ipir_sp_core::Backends {
 pub fn present() -> Vec<String> {
     use ipir_sp_core::probe::BackendState;
     let mut names = Vec::new();
+    if gpu_required() && cfg!(feature = "wgpu") {
+        let wgpu = probed().report().backend("wgpu").expect("a known backend");
+        assert!(
+            matches!(wgpu.state, BackendState::Picked | BackendState::Usable),
+            "UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the wgpu backend did not pass its probe: {:?}",
+            wgpu.reason
+        );
+    }
     for backend in &probed().report().backends {
         match backend.state {
             BackendState::Picked | BackendState::Usable => names.push(backend.name.clone()),

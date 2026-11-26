@@ -166,19 +166,18 @@ fn a_build_names_a_backend_that_passed() {
 #[cfg(feature = "wgpu")]
 #[test]
 fn a_device_that_refuses_a_buffer_fails_the_probe_and_the_next_backend_answers() {
-    if probed().wgpu().is_none() {
-        eprintln!("skipped: the wgpu backend did not pass its probe here");
+    if gpu_or_skip().is_none() {
         return;
     }
     // A device that refuses buffers above 16 MiB: the probe's table needs one of 32 MiB for its compiled matrix.
     let limit: u64 = 16 << 20;
-    let backends = Backends::probe(Settings {
+    let backends = Backends::probe(test_settings(Settings {
         testing: Testing {
             device_buffer_bytes: Some(limit),
             ..Testing::default()
         },
         ..Settings::default()
-    })
+    }))
     .unwrap();
     let report = backends.report();
     let wgpu = report.backend("wgpu").unwrap();

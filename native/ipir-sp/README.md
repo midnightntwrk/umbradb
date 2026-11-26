@@ -81,17 +81,21 @@ feature on for every crate of one command, so the commands stay apart:
   add-on and places it; arguments after `native` go to `cargo build` (`./build.sh native --no-default-features
   --features fast-block-compile`: no GPU backend). After a change to `core`, its example `write_vectors` writes the
   server's vectors again (`cargo run --locked --release -p ipir-sp-core --example write_vectors`).
-- The GPU backend's tests (`core/tests/gpu.rs`, and every backend in `core/tests/backends.rs`) run on the machine's
-  GPU, which the shared machine's heavy lock covers; on a host without a GPU they are skipped with the probe's reason
-  and the CPU's are run. `core/tests/kernels.rs` parses and validates every WGSL kernel without a device. The large
-  shapes of `core/tests/backends.rs` run behind `UMBRADB_IPIR_SP_LARGE=1` (1.2 GB of cells at the largest).
+- The GPU backend's tests (`core/tests/gpu.rs`, `gpu_lost.rs`, and every backend in `core/tests/backends.rs`) run on
+  the machine's GPU, which the shared machine's heavy lock covers; on a host without a GPU they are skipped with the
+  probe's reason and the CPU's are run. `UMBRADB_IPIR_SP_GPU_REQUIRED=1` makes each of them fail there instead, in Rust
+  and in the TypeScript tests, and `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1` lets their probes pick a software adapter
+  (Mesa's lavapipe, llvmpipe). `core/tests/kernels.rs` parses and validates every WGSL kernel without a device. The
+  large shapes of `core/tests/backends.rs` run behind `UMBRADB_IPIR_SP_LARGE=1` (1.2 GB of cells at the largest).
 
 The workflow `.github/workflows/ipir-sp.yml` runs the copy check, the sources check, upstream's tests in both builds,
 the native server's tests in both builds, the checks in both builds, the client's tests, `build.sh --check`, the
 client's TypeScript tests, `core`'s tests with each feature on and off, and the add-on's build with and without the GPU
 backend, each with its TypeScript tests (GitHub's runners have no GPU: there the probe of `wgpu` fails, the CPU answers,
-and the GPU's tests are skipped with that reason), on every change under this folder or the TypeScript that uses it, and
-reports published advisories against `Cargo.lock` (weekly too, without blocking).
+and the GPU's tests are skipped with that reason), and, in a job of its own, the GPU's tests on a software Vulkan
+adapter (Mesa's lavapipe) with both variables above set, so that the kernels and the GPU's failure paths run in the
+gate, on every change under this folder or the TypeScript that uses it, and reports published advisories against
+`Cargo.lock` (weekly too, without blocking).
 
 ## Changing the vendored crates
 

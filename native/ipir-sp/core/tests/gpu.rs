@@ -1,7 +1,9 @@
 //! The `wgpu` backend on this machine's GPU: the first pass and the packing product against upstream's unrounded
 //! values, a table cut into chunks, a table allocated for its capacity, a block set while calls run, calls at once,
 //! the release, the negative controls, refusals, and every failure of the device ending on the CPU with the CPU's
-//! bytes. Each test is skipped, with the reason, where `wgpu` did not pass its probe (a host without a GPU).
+//! bytes. Each test is skipped, with the reason, where `wgpu` did not pass its probe (a host without a GPU), and fails
+//! there instead with `UMBRADB_IPIR_SP_GPU_REQUIRED=1` (the workflow's job on a software adapter sets it, with
+//! `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1`).
 
 #![cfg(feature = "wgpu")]
 
@@ -15,25 +17,16 @@ use ipir_sp_core::{AnswerBackend, Backends, CpuBackend, Run, Settings, Table};
 use reinspiring::native_kernel::PreparedU16Query;
 use std::sync::Arc;
 
-/// The tests' `wgpu` backend, or `None` (printed) when it did not pass its probe here.
+/// The tests' `wgpu` backend, or `None` (printed) when it did not pass its probe here; a failure instead where a GPU is
+/// required (`UMBRADB_IPIR_SP_GPU_REQUIRED`).
 fn wgpu() -> Option<&'static Arc<WgpuBackend>> {
-    let backend = probed().wgpu();
-    if backend.is_none() {
-        eprintln!(
-            "skipped: the wgpu backend did not pass its probe here ({})",
-            probed()
-                .report()
-                .backend("wgpu")
-                .and_then(|b| b.reason.clone())
-                .unwrap_or_default()
-        );
-    }
-    backend
+    gpu_or_skip()
 }
 
-/// The backends of a process of its own, probed with `settings`; its `wgpu` must pass.
+/// The backends of a process of its own, probed with `settings` (and the environment's switches); its `wgpu` must
+/// pass.
 fn process(settings: Settings) -> Backends {
-    let backends = Backends::probe(settings).unwrap();
+    let backends = Backends::probe(test_settings(settings)).unwrap();
     assert!(backends.wgpu().is_some(), "{}", backends.report().summary());
     backends
 }
@@ -517,13 +510,13 @@ fn the_probe_fails_on_answers_that_differ_and_the_cpu_is_picked() {
     if wgpu().is_none() {
         return;
     }
-    let backends = Backends::probe(Settings {
+    let backends = Backends::probe(test_settings(Settings {
         testing: Testing {
             kernel_fault: true,
             ..Testing::default()
         },
         ..Settings::default()
-    })
+    }))
     .unwrap();
     let report = backends.report();
     let wgpu = report.backend("wgpu").unwrap();

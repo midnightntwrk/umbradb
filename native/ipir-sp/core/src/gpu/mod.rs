@@ -248,6 +248,18 @@ impl WgpuBackend {
         self.inner.uploads_freed.notify_all();
     }
 
+    /// For tests only: destroys the device, as a driver reset or a removed card loses it. Every table on it fails at its
+    /// next call, and no table is placed on it again.
+    #[doc(hidden)]
+    pub fn destroy_device(&self) {
+        self.inner.gpu.device.destroy();
+        // The device reports its loss through its callback as it is polled.
+        let _ = self.inner.gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
+    }
+
     /// The copies of tables' steps to the device since the backend was opened.
     pub fn upload_counts(&self) -> UploadCounts {
         lock(&self.inner.uploads).counts
