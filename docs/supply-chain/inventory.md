@@ -234,6 +234,7 @@ with optional features). Renovate is kept off the workspace, so these pins move 
 | Component | Version/Pin | Pinning | Source | Purpose | Update-watch |
 |---|---|---|---|---|---|
 | `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` (`native/ipir-sp/vendor/ipir-sp/`) | 0.1.0-rc.3, 0.1.3-rc.1, 0.1.0-rc.1, 0.1.0-rc.8, 0.1.0-rc.4 | exact commit `791b5287a26e4fe021f6f1a8fe70b7ab23849787`; the copy compared file by file in CI | github.com/valargroup/ipir-sp (also on crates.io at these versions) | The IPIR+SP scheme: ring packing, the server's answer, the wallet's request and decoding | `valargroup/ipir-sp` commits; the crates' crates.io releases |
+| YPIR's bit-packing helpers, in `ipir-native-client/src/bits.rs` | YPIR `a73e550a` (the file compared) | part of the copied commit | github.com/menonsamir/ypir, MIT, "Copyright (c) 2024, Samir Menon" (`native/ipir-sp/vendor/LICENSE-YPIR-MIT`; upstream does not name it) | Packs the wire formats' coefficients into bytes | with a new copy of upstream |
 | `valar-spiral-rs` | 0.5.3-rc.1 | exact (`=`) in the workspace manifest, checksum in `Cargo.lock` | crates.io | The lattice arithmetic (NTT, polynomials, sampling) the crates build on: Valar's fork of `spiral-rs` | upstream's pin |
 | The crates.io graph of the five crates | 295 packages | exact versions and checksums in `Cargo.lock` | crates.io | Their dependencies (`rayon`, `rand`, `sha2`, `serde`, …) | with a new copy of upstream |
 | Rust toolchain | 1.92.0 | `native/ipir-sp/rust-toolchain.toml` (upstream pins 1.89.0) | rustup | Builds and tests the workspace | Rust releases |
@@ -252,7 +253,9 @@ with optional features). Renovate is kept off the workspace, so these pins move 
   Apache-2.0 (midnightntwrk). Lean/mathlib: Apache-2.0.
 - **Vendored ledger builds:** `midnight-ledger` and the translation crate Apache-2.0 (midnightntwrk); the patches
   are UmbraDB's (Apache-2.0); their crate dependencies are listed in each patched `Cargo.lock`.
-- **Vendored IPIR+SP crates:** `MIT OR Apache-2.0` (each crate's `license`; texts in `native/ipir-sp/vendor/`). Their
-  295 crates.io packages: all permissive, most `MIT OR Apache-2.0` (166), then MIT (39), Unicode-3.0 (18), and
-  Apache-2.0, BSD, ISC, Zlib, BSL-1.0 and Unlicense alternatives (as each crate's `license` reads in `cargo metadata
-  --all-features`). Two offer LGPL-2.1-or-later only as one choice beside MIT and Apache-2.0.
+- **Vendored IPIR+SP crates:** `MIT OR Apache-2.0` (each crate's `license`; texts in `native/ipir-sp/vendor/`), and
+  in one file of `ipir-native-client` (`src/bits.rs`) code of YPIR, MIT, Copyright (c) 2024, Samir Menon
+  (`native/ipir-sp/vendor/LICENSE-YPIR-MIT`, named in `NOTICE`). Their 295 crates.io packages: all permissive, most
+  `MIT OR Apache-2.0` (166), then MIT (39), Unicode-3.0 (18), and Apache-2.0, BSD, ISC, Zlib, BSL-1.0 and Unlicense
+  alternatives (as each crate's `license` reads in `cargo metadata --all-features`). Two offer LGPL-2.1-or-later only
+  as one choice beside MIT and Apache-2.0.

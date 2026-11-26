@@ -12,3 +12,7 @@ This repository includes source code from IPIR+SP (https://github.com/valargroup
 simplepir-kernel, Copyright 2026 inspiring contributors, licensed under the MIT License or the Apache License,
 Version 2.0, at your option. They are in native/ipir-sp/vendor/ipir-sp/, with the licence texts and their origin in
 native/ipir-sp/vendor/ (LICENSE-MIT, LICENSE-APACHE, ORIGIN.md). They are not part of the npm package.
+
+The file native/ipir-sp/vendor/ipir-sp/ipir-native-client/src/bits.rs of those crates holds code ported from YPIR
+(https://github.com/menonsamir/ypir), Copyright (c) 2024, Samir Menon, licensed under the MIT License; its licence text
+is native/ipir-sp/vendor/LICENSE-YPIR-MIT.

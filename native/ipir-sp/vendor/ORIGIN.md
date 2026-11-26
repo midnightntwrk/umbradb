@@ -25,8 +25,27 @@ published packages hold the same sources as the commit was not checked.
 
 `LICENSE-MIT` and `LICENSE-APACHE` next to this file are the files `inspiring` and `ipir-native-client` ship
 (identical in both), for the three crates that ship none. The copyright line, "inspiring contributors", is the only one
-upstream wrote. Upstream's `LICENSE-APACHE` is the Apache License 2.0 notice, written twice, not the licence's full
-text; the full text of the same licence is this repository's `LICENSE`.
+upstream wrote for its own code; the repository's `NOTICE` gives it for all five crates, as these files do. Upstream's
+`LICENSE-APACHE` is the Apache License 2.0 notice, written twice, not the licence's full text; the full text of the same
+licence is this repository's `LICENSE`.
+
+### Code of another project in the copy
+
+`ipir-native-client/src/bits.rs` ("Bit-packing helpers ported from YPIR") holds code of YPIR
+(`https://github.com/menonsamir/ypir`, `src/bits.rs`), which is under the MIT licence with its own copyright line,
+"Copyright (c) 2024, Samir Menon": `write_bits` is YPIR's with its comments removed, and `read_bits` differs in style
+only. Upstream names neither that licence nor its holder. The MIT licence asks that its notice go with every copy, so
+`LICENSE-YPIR-MIT` next to this file is YPIR's `LICENSE` (at `a73e550a`) and the repository's `NOTICE` names it.
+`ipir-sp/src/bits.rs` only re-exports that file.
+
+The rest of the copy was searched for code of another origin (2026-11-26): for the words that name one ("ported",
+"adapted", "based on", "derived from", "copied from", "taken from", "borrowed"), for copyright, licence and SPDX lines,
+and by comparing every Rust file, as runs of equal lines and as shared token sequences, with YPIR (`a73e550a`), Google's
+InsPIRe reference (`google/private-membership`, `research/InsPIRe`, at `25b2fa3e`, MIT, which `inspiring/README.md`
+says the crate is cross-checked against) and `valar-spiral-rs` 0.5.3-rc.1. Nothing else was found. The modules that
+say they follow the shape of YPIR's or InsPIRe's code (`simplepir-kernel/src/chunked.rs` and `avx512.rs`,
+`inspiring/src/automorph.rs`) share isolated lines with them (signatures, `spiral-rs` calls, one public test seed), not
+code.
 
 ## What was copied and what was left out
 
@@ -89,5 +108,5 @@ and is not checked. The workflow runs it beside the copy check.
 ## Taking a new copy
 
 To move to a newer upstream commit: archive the five folders of the new commit as above, remove the paths left out,
-update the commit in this file, in `check-copy.sh` and in `check-sources.sh`, start `../Cargo.lock` again from upstream's root lock at that
-commit (pruned the same way), and run the crates' tests.
+update the commit in this file, in `check-copy.sh` and in `check-sources.sh`, start `../Cargo.lock` again from
+upstream's root lock at that commit (pruned the same way), and run the crates' tests.

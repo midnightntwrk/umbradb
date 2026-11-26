@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,9 +8,10 @@ import { afterAll, describe, expect, it } from "vitest";
 // The checks the workflow `ipir-sp.yml` runs around the vendored IPIR+SP crates (native/ipir-sp/vendor/ORIGIN.md):
 // `check-sources.sh`, which fails when cargo could take a package of the workspace from anywhere but crates.io, run on
 // small workspaces made here (its comparison with upstream's lock needs upstream's commit, so it is not run here), and
-// what `check-copy.sh` compares.
+// what `check-copy.sh` compares; and the licence records of code in the copy that comes from another project.
 
-const VENDOR = fileURLToPath(new URL("../../../native/ipir-sp/vendor/", import.meta.url));
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const VENDOR = join(ROOT, "native/ipir-sp/vendor/");
 const REGISTRY = "registry+https://github.com/rust-lang/crates.io-index";
 const CHECKSUM = "a".repeat(64);
 const GIT = "git+https://example.org/rand.git#0123";
@@ -175,5 +176,39 @@ describe("check-copy.sh compares every path of the copy", () => {
     expect(code).not.toMatch(/\bdiff\b[^\n]*\s-x\s/);
     expect(code).not.toMatch(/\bdiff\b[^\n]*--exclude/);
     expect(code).not.toMatch(/\bfind\b[^\n]*!\s*-name/);
+  });
+});
+
+describe("code of another project in the copy is named with its licence", () => {
+  const filesUnder = (dir: string): string[] =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      return statSync(path).isDirectory() ? filesUnder(path) : [path];
+    });
+  const copy = join(VENDOR, "ipir-sp");
+  /** Each file of the copy that says it was ported, adapted, copied or taken from a named project, with the name. */
+  const borrowed = filesUnder(copy).flatMap((file) => {
+    const named = /\b(?:ported|adapted|copied|taken) from ([A-Z][A-Za-z0-9-]+)/.exec(readFileSync(file, "utf8"));
+    return named === null ? [] : [{ file: file.slice(copy.length + 1), project: named[1] ?? "" }];
+  });
+  const notice = readFileSync(join(ROOT, "NOTICE"), "utf8").replace(/\s+/g, " ");
+  const origin = readFileSync(join(VENDOR, "ORIGIN.md"), "utf8").replace(/\s+/g, " ");
+
+  it("finds the one such file, YPIR's bit packing", () => {
+    expect(borrowed).toEqual([{ file: "ipir-native-client/src/bits.rs", project: "YPIR" }]);
+  });
+
+  it("NOTICE and ORIGIN.md name each such file and its project, and the copy carries YPIR's licence and notice", () => {
+    for (const { file, project } of borrowed) {
+      expect(notice).toContain(`native/ipir-sp/vendor/ipir-sp/${file}`);
+      expect(notice).toContain(project);
+      expect(origin).toContain(`\`${file}\``);
+      expect(origin).toContain(project);
+    }
+    const licence = readFileSync(join(VENDOR, "LICENSE-YPIR-MIT"), "utf8");
+    expect(licence.split("\n").slice(0, 3)).toEqual(["MIT License", "", "Copyright (c) 2024, Samir Menon"]);
+    expect(licence).toContain("The above copyright notice and this permission notice shall be included in all");
+    expect(notice).toContain("Copyright (c) 2024, Samir Menon");
+    expect(notice).toContain("native/ipir-sp/vendor/LICENSE-YPIR-MIT");
   });
 });

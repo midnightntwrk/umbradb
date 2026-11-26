@@ -16,8 +16,11 @@ crates of `valargroup/ipir-sp` (`https://github.com/valargroup/ipir-sp`) at comm
 | `simplepir-kernel` | 0.1.0-rc.4 | The server's first-dimension kernels (a client does not need it) |
 
 All five crates are licensed `MIT OR Apache-2.0`, as each crate's `Cargo.toml` declares; the licence texts are in
-`native/ipir-sp/vendor/`. Their lattice arithmetic comes from `valar-spiral-rs` 0.5.3-rc.1 on crates.io (Valar's fork
-of `spiral-rs`), also pinned by upstream.
+`native/ipir-sp/vendor/`. One file of `ipir-native-client`, `src/bits.rs` (the bit packing of the wire formats), holds
+code ported from YPIR, under the MIT licence with its own copyright line ("Copyright (c) 2024, Samir Menon"), which
+upstream does not name: a client that ships the crate carries that notice as well
+(`native/ipir-sp/vendor/LICENSE-YPIR-MIT`). Their lattice arithmetic comes from `valar-spiral-rs` 0.5.3-rc.1 on
+crates.io (Valar's fork of `spiral-rs`), also pinned by upstream.
 
 A client written in Rust can take the same crates from crates.io, where each is published at the version above. Pin
 `ipir-native-client` exactly (`=0.1.0-rc.1`); its published manifest pins `reinspiring =0.1.3-rc.1`, which pins
