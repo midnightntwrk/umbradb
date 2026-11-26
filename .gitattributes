@@ -5,3 +5,6 @@ vendor/ledger/** -text
 # plus the patches, which are applied with `git apply`.
 native/ipir-sp/vendor/ipir-sp/** -text
 native/ipir-sp/patches/** -text
+# The IPIR+SP client's test vectors (docs/private-sync/ipir-sp/wasm-client.md): the client's Rust test compares them
+# byte for byte with what the code writes.
+test/private-sync/vectors/ipir-sp-client/** -text

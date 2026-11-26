@@ -2,46 +2,91 @@
 # Builds the wallet's WebAssembly (wasm/, crate ipir-sp-wasm) with the toolchain rust-toolchain.toml pins; rustup
 # installs it, with the wasm32-unknown-unknown target, on first use.
 #
-#   ./build.sh wasm      build it and write wasm/ipir-sp-client.wasm and wasm/ipir-sp-client.wasm.sha256 (both
-#                        committed)
+#   ./build.sh wasm      build it and write wasm/ipir-sp-client.wasm, wasm/ipir-sp-client.wasm.sha256 and the
+#                        TypeScript layer's copy of the digest (src/private-sync/ipir-sp/client/wasm-digest.ts), all
+#                        committed
 #   ./build.sh --check   build it again from nothing, in a target folder of its own (target/check/, removed first), and
-#                        compare it with the committed file and digest; exit 1 if either differs
+#                        compare it with the committed file, its digest file and the layer's digest; exit 1 if any
+#                        differs
 #
 # The build is reproducible: the committed Cargo.lock (`--locked`), the profile `wasm` of Cargo.toml (fat LTO, one
 # codegen unit, `panic = "abort"`, symbols stripped), and this folder, the cargo registry's sources and the rustup
 # home remapped out of the binary (`--remap-path-prefix`), so the same sources and toolchain give the same bytes in
-# any folder.
+# any folder. What else of the builder's setup could reach the bytes is kept out: cargo runs with an environment of its
+# own (none of the caller's RUSTUP_TOOLCHAIN, RUSTFLAGS, CARGO_PROFILE_*, CARGO_BUILD_*, CARGO_TARGET_*, RUSTC_WRAPPER,
+# CARGO_INCREMENTAL, ...) and a CARGO_HOME of its own, inside the target folder: it shares the caller's downloaded
+# index and packages, unpacks the sources itself, and has no configuration file, so no Cargo configuration of the user
+# or the machine (a source replacement, a profile override, a linker) reaches the build. What remains is listed in
+# docs/private-sync/ipir-sp/wasm-client.md, "Rebuilding it".
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 WASM="wasm/ipir-sp-client.wasm"
 DIGEST="$WASM.sha256"
+DIGEST_TS="../../src/private-sync/ipir-sp/client/wasm-digest.ts"
 
 usage() {
   echo "usage: $0 wasm | --check" >&2
   exit 2
 }
 
-# Builds the WebAssembly into the target folder $1 and prints the path of the result. The flags go through
-# CARGO_ENCODED_RUSTFLAGS (separated by 0x1f), which no other RUSTFLAGS setting overrides and which keeps a path with
-# spaces whole.
+# Both spellings of a folder: as given, and with its symbolic links resolved (cargo may report either).
+spellings() {
+  echo "$1"
+  if [[ -d "$1" ]]; then (cd "$1" && pwd -P); fi
+}
+
+# Builds the WebAssembly into the target folder $1 and prints the path of the result.
 build_wasm() {
-  local flags=(
-    --cfg 'getrandom_backend="custom"'
-    "--remap-path-prefix=$HERE=/ipir-sp"
-    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/crates"
-    "--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
-  )
+  local target="$1"
+  local caller_home="${CARGO_HOME:-$HOME/.cargo}"
+  local rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+  mkdir -p "$caller_home/registry/index" "$caller_home/registry/cache" "$target"
+  # The build's own CARGO_HOME: the caller's registry index and downloaded packages, sources unpacked here, no
+  # config.toml.
+  local home="$target/cargo-home"
+  rm -rf "$home"
+  mkdir -p "$home/registry/src"
+  ln -s "$caller_home/registry/index" "$home/registry/index"
+  ln -s "$caller_home/registry/cache" "$home/registry/cache"
+  # The later remapping wins where two match: the registry's sources, inside this folder, after the folder.
+  local flags=(--cfg 'getrandom_backend="custom"')
+  local path
+  while IFS= read -r path; do flags+=("--remap-path-prefix=$path=/ipir-sp"); done < <(spellings "$HERE")
+  while IFS= read -r path; do flags+=("--remap-path-prefix=$path=/crates"); done < <(spellings "$home/registry/src")
+  while IFS= read -r path; do flags+=("--remap-path-prefix=$path=/rustup"); done < <(spellings "$rustup_home")
+  # The flags go through CARGO_ENCODED_RUSTFLAGS (separated by 0x1f), which no other RUSTFLAGS setting overrides and
+  # which keeps a path with spaces whole.
   local encoded
   encoded="$(printf '%s\037' "${flags[@]}")"
-  CARGO_ENCODED_RUSTFLAGS="${encoded%$'\037'}" CARGO_TARGET_DIR="$1" \
+  # The caller's network settings pass, as they change where files come from, not what they are.
+  local passed=()
+  local name
+  for name in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY all_proxy ALL_PROXY SSL_CERT_FILE \
+    SSL_CERT_DIR RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT TMPDIR; do
+    if [[ -n "${!name:-}" ]]; then passed+=("$name=${!name}"); fi
+  done
+  env -i PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$rustup_home" CARGO_HOME="$home" CARGO_TARGET_DIR="$target" \
+    CARGO_ENCODED_RUSTFLAGS="${encoded%$'\037'}" ${passed[@]+"${passed[@]}"} \
     cargo build --locked --profile wasm --target wasm32-unknown-unknown -p ipir-sp-wasm >&2
-  echo "$1/wasm32-unknown-unknown/wasm/ipir_sp_wasm.wasm"
+  echo "$target/wasm32-unknown-unknown/wasm/ipir_sp_wasm.wasm"
 }
 
 sha256() {
   shasum -a 256 "$1" | cut -d' ' -f1
+}
+
+# The TypeScript layer's copy of the digest $1.
+digest_ts() {
+  cat <<EOF
+/**
+ * The SHA-256 of the committed WebAssembly, \`native/ipir-sp/wasm/ipir-sp-client.wasm\`, compiled into the layer so that
+ * a load checks the bytes against a value the caller's code carries, not one read from beside the file. Written by
+ * \`native/ipir-sp/build.sh wasm\` with the file and its \`.sha256\`; \`build.sh --check\` compares all three.
+ */
+export const IPIR_CLIENT_WASM_SHA256 = "$1";
+EOF
 }
 
 [[ $# -eq 1 ]] || usage
@@ -49,10 +94,13 @@ case "$1" in
   wasm)
     built="$(build_wasm "$HERE/target")"
     digest="$(sha256 "$built")"
-    # Copy then rename, so that a reader never sees half a file.
+    # Copy then rename, so that a reader never sees half a file; the linker's output is executable, the file is data.
     cp "$built" "$WASM.tmp"
+    chmod 644 "$WASM.tmp"
     mv -f "$WASM.tmp" "$WASM"
     echo "$digest  ipir-sp-client.wasm" > "$DIGEST"
+    digest_ts "$digest" > "$DIGEST_TS.tmp"
+    mv -f "$DIGEST_TS.tmp" "$DIGEST_TS"
     echo "$digest  $WASM ($(wc -c < "$WASM" | tr -d ' ') bytes)"
     ;;
   --check)
@@ -66,11 +114,15 @@ case "$1" in
       echo "$WASM does not match $DIGEST" >&2
       exit 1
     fi
+    if ! digest_ts "$committed" | cmp -s - "$DIGEST_TS"; then
+      echo "$DIGEST_TS does not hold the digest of $DIGEST" >&2
+      exit 1
+    fi
     if [[ "$digest" != "$committed" ]] || ! cmp -s "$built" "$WASM"; then
       echo "the rebuilt WebAssembly differs from the committed $WASM" >&2
       exit 1
     fi
-    echo "the rebuilt WebAssembly equals the committed $WASM"
+    echo "the rebuilt WebAssembly equals the committed $WASM, its digest file and the layer's digest"
     ;;
   *)
     usage
