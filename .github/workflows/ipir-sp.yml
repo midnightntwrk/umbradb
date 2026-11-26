@@ -1,14 +1,15 @@
 name: IPIR+SP crates
 
 # The IPIR+SP Cargo workspace (native/ipir-sp/README.md). `copy` checks that the vendored crates are upstream's pinned
-# commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out, and that every package of the workspace's lock is
-# one of its crates or comes from crates.io with a checksum; `test` runs the vendored crates' own tests in release with
-# the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins, with their default features
-# and then with every feature as upstream's own workflow runs them (the native server's and client's tests and
-# upstream's recorded wire vectors compile only then), and upstream's degree-2,048 round trip; `advisories`
-# reports published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package,
-# so the workflow runs when the workspace or this file changes, and weekly, so that a new advisory against the unchanged
-# lock, or an upstream that no longer serves the pinned commit, shows without a change.
+# commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out, with the patches of native/ipir-sp/patches/
+# applied, and that every package of the workspace's lock is one of its crates or comes from crates.io with a checksum;
+# `test` runs the vendored crates' own tests in release with the locked dependency graph, on the toolchain
+# native/ipir-sp/rust-toolchain.toml pins, with their default features and then with every feature as upstream's own
+# workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
+# upstream's degree-2,048 round trip, and the checks of the patches (native/ipir-sp/checks/); `advisories` reports
+# published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package, so the
+# workflow runs when the workspace or this file changes, and weekly, so that a new advisory against the unchanged lock,
+# or an upstream that no longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -44,9 +45,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compare with a fresh archive of the pinned commit
+      - name: Compare with a fresh archive of the pinned commit plus the patches
         # The script fetches only the pinned commit, by its hash, so a moved branch or tag upstream cannot change what
-        # is compared.
+        # is compared, and applies the patches to it with `git apply` (native/ipir-sp/patches/apply.sh).
         run: native/ipir-sp/vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
 
       - name: Where the workspace's packages come from
@@ -102,6 +103,12 @@ jobs:
       - name: Upstream's degree-2,048 round trip
         # `#[ignore]`d as a long cryptographic check; upstream's workflow runs it by name, in release.
         run: cargo test --locked --release -p reinspiring --test native_flow native_paper_degree_roundtrip -- --ignored
+
+      - name: Checks of the local patches
+        # A command of its own: the checks turn on ipir-sp's feature `native-reinspiring`, which would change which of
+        # upstream's tests run above. The full-size tables are `#[ignore]`d (checks/run-all.sh runs them); `python3`
+        # runs upstream's certificate script.
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-checks
 
   advisories:
     name: published advisories against the lock (reported, not blocking)
