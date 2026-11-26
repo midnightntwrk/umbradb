@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AnswerGate, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
+import { AnswerGate, FollowError, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
 import { BadRequest, changesSince, HeightLeft, type Manifest, masksToDownload, requestBytes } from "../../../../src/private-sync/tables/index.js";
 import { SMALL, TestChain } from "./chain.js";
 import { DUST_NAMES, expectFollowedEqualsWhole, follow, manifestOf, requestsFor, SHIELDED_NAMES, startFollower } from "./harness.js";
@@ -237,18 +237,25 @@ describe("the seams of the query and masks routes", () => {
     await expect(follower.answer({ name: "commitments", table: 0, height: 31 }, call)).rejects.toMatchObject({ kind: "closed" });
   });
 
-  it("passes on an engine failure that is not a refusal", async () => {
+  it("gives the engine's bound of answers in flight as its own error of kind busy, and passes any other failure on", async () => {
     const chain = new TestChain("engine-failure", SHIELDED_NAMES, 30);
+    let kind = "busy";
     const engine = new StandInEngine({
       profile: p,
       answerHook: () => {
-        throw new StandInError("busy", "answers in flight at their bound");
+        throw new StandInError(kind, "made to fail");
       },
     });
     const follower = await startFollower(chain, engine, p);
-    const error = await follower.answer({ name: "commitments", table: 0, height: 30 }, requestsFor(p, 256)).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(StandInError);
-    expect(error).not.toBeInstanceOf(BadRequest);
+    const ask = (): Promise<unknown> => follower.answer({ name: "commitments", table: 0, height: 30 }, requestsFor(p, 256)).catch((e: unknown) => e);
+    const busy = await ask();
+    expect(busy).toBeInstanceOf(FollowError);
+    expect(busy).toMatchObject({ kind: "busy", cause: { kind: "busy" } });
+    kind = "failed";
+    const failed = await ask();
+    expect(failed).toBeInstanceOf(StandInError);
+    expect(failed).not.toBeInstanceOf(BadRequest);
+    expect(failed).not.toBeInstanceOf(FollowError);
     follower.close();
   });
 

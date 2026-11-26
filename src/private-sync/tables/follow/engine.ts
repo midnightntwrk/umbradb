@@ -115,5 +115,14 @@ export interface TableEngine {
 
 /** Whether an engine's error is the scheme refusing a request (the wallet's mistake, not the server's). */
 export function isRefused(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { kind?: unknown }).kind === "refused";
+  return kindOf(error) === "refused";
+}
+
+/** Whether an engine's error is its bound of answers in flight: nothing was answered, and the call may be made again. */
+export function isBusy(error: unknown): boolean {
+  return kindOf(error) === "busy";
+}
+
+function kindOf(error: unknown): unknown {
+  return typeof error === "object" && error !== null ? (error as { kind?: unknown }).kind : undefined;
 }

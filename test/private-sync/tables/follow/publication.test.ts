@@ -155,23 +155,52 @@ describe("the gate in front of the CPU's answers", () => {
     follower.close();
   });
 
-  it("lets every call of the module still waiting in at its publication, whatever the limit, at the height it read", async () => {
+  it("keeps its limit at a publication: the calls inside answer the height they read, the waiting ones are refused as gone", async () => {
     const chain = new TestChain("admit", SHIELDED_NAMES, 1).grow(1);
+    const compile = deferred();
+    const compiling = deferred();
+    let holding = false;
     const slow = deferred();
-    let slowing = true;
-    const engine = new StandInEngine({ profile: p, answerHook: () => (slowing ? slow.promise : undefined) });
-    const gate = new AnswerGate({ limit: 1 });
+    let inside = 0;
+    let most = 0;
+    const engine = new StandInEngine({
+      profile: p,
+      compileHook: () => {
+        if (!holding) return undefined;
+        compiling.resolve();
+        return compile.promise;
+      },
+      answerHook: async () => {
+        most = Math.max(most, ++inside);
+        await slow.promise;
+        inside--;
+      },
+    });
+    const gate = new AnswerGate({ limit: 2 });
     const follower = await startFollower(chain, engine, p, { gate });
     const call = requestsFor(p, 256);
     const before = await referenceAnswers(chain, viewsOf(follower), 1, call);
-    const calls = Array.from({ length: 5 }, () => follower.answer({ name: "commitments", table: 0, height: 1 }, call));
-    await tick();
-    expect(gate.state()).toMatchObject({ inside: 1, waiting: 4 });
-    follower.publish(await follower.prepare(2, chain.changesAt(2)));
-    expect(gate.state()).toMatchObject({ inside: 5, waiting: 0 });
-    slowing = false;
+    const outcome = (answer: Promise<Uint8Array>): Promise<string> =>
+      answer.then(
+        (bytes) => Buffer.from(bytes).toString("hex"),
+        (error: unknown) => (error instanceof HeightLeft ? "gone" : `failed: ${String(error)}`),
+      );
+    const first = outcome(follower.answer({ name: "commitments", table: 0, height: 1 }, call));
+    holding = true;
+    const preparing = follower.prepare(2, chain.changesAt(2));
+    await compiling.promise;
+    const waiting = Array.from({ length: 4 }, () => outcome(follower.answer({ name: "commitments", table: 0, height: 1 }, call)));
+    expect(gate.state()).toEqual({ limit: 2, inside: 1, waiting: 4, blocks: 1 });
+    compile.resolve();
+    const prepared = await preparing;
+    // The compiles' end let one more in, to the limit.
+    expect(gate.state()).toEqual({ limit: 2, inside: 2, waiting: 3, blocks: 0 });
+    follower.publish(prepared);
+    expect(gate.state()).toEqual({ limit: 2, inside: 2, waiting: 0, blocks: 0 });
     slow.resolve();
-    for (const answer of await Promise.all(calls)) expect(Buffer.from(answer).toString("hex")).toBe(before.get("commitments/0"));
+    expect(await first).toBe(before.get("commitments/0"));
+    expect(await Promise.all(waiting)).toEqual([before.get("commitments/0"), "gone", "gone", "gone"]);
+    expect(most).toBe(2);
     follower.close();
   });
 
@@ -199,27 +228,38 @@ describe("the gate in front of the CPU's answers", () => {
     follower.close();
   });
 
-  it("is one gate for both sync modules, and a call that throws at once leaves it", async () => {
-    const gate = new AnswerGate();
+  it("is one gate for both sync modules: at one's publication its calls go in up to the limit while the other compiles", async () => {
+    const gate = new AnswerGate({ limit: 2 });
     const a = {};
     const b = {};
+    // Module b's block compiles: nobody goes in.
     gate.blockStarted();
     const order: string[] = [];
-    const one = gate.run(a, async () => void order.push("a"));
-    const two = gate.run(b, async () => void order.push("b"));
+    const hold = deferred();
+    const one = gate.run(a, async () => {
+      order.push("a1");
+      await hold.promise;
+    });
+    const two = gate.run(b, async () => void order.push("b1"));
     const three = gate.run(a, () => {
       throw new Error("at once");
     });
-    expect(gate.state()).toEqual({ limit: 2, inside: 0, waiting: 3, blocks: 1 });
-    gate.admitAll(b);
-    await two;
-    expect(order).toEqual(["b"]);
-    gate.blockEnded();
-    await one;
+    const four = gate.run(a, async () => void order.push("a3"));
+    expect(gate.state()).toEqual({ limit: 2, inside: 0, waiting: 4, blocks: 1 });
+    // Module a publishes: its first two go in (the second throws at once and leaves), the third is refused.
+    gate.published(a, () => new Error("gone"));
+    expect(order).toEqual(["a1"]);
     await expect(three).rejects.toThrow(/at once/);
-    expect(order).toEqual(["b", "a"]);
+    await expect(four).rejects.toThrow(/gone/);
+    expect(gate.state()).toEqual({ limit: 2, inside: 1, waiting: 1, blocks: 1 });
+    gate.published(a, () => new Error("never"));
+    gate.blockEnded();
+    await two;
+    expect(order).toEqual(["a1", "b1"]);
+    hold.resolve();
+    await one;
+    await tick();
     expect(gate.state()).toEqual({ limit: 2, inside: 0, waiting: 0, blocks: 0 });
     expect(() => gate.blockEnded()).toThrow(/had not started/);
-    gate.admitAll(a);
   });
 });

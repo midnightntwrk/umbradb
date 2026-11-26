@@ -18,8 +18,10 @@
  *   (`stale`) and discarded, nothing served, and the follower goes on.
  * - **The seams.** `answer(at, requests)`: table `at.table` of `at.name` answers when `at.height` is the height served,
  *   with the blocks served when the call is made (through the process's gate for a table the CPU answers); a request
- *   the scheme refuses is `BadRequest`; any other height, or an answer the tables changed under, is `HeightLeft`; any
- *   other failure is rethrown, a failure of the server. `masks(at)`: the block's masks from memory, or `HeightLeft`.
+ *   the scheme refuses is `BadRequest`; any other height, an answer the tables changed under, or a call still waiting
+ *   at the gate past its limit when the height is published, is `HeightLeft`; the engine's bound of answers in flight
+ *   is `FollowError` of kind `busy`, which a route answers with 503 and `Retry-After`; any other failure is rethrown, a
+ *   failure of the server. `masks(at)`: the block's masks from memory, or `HeightLeft`.
  *   This follower answers the height it serves only: a module run on it alone publishes a window of one height.
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
@@ -33,7 +35,7 @@
 import { BadRequest, type BlockAt, HeightLeft, type MasksSource, type TableAnswerer, type TableAt } from "../routes.js";
 import { MAX_CALL_TABLES } from "../call.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
-import { isRefused, type EnginePool, type TableEngine } from "./engine.js";
+import { isBusy, isRefused, type EnginePool, type TableEngine } from "./engine.js";
 import { FollowError } from "./errors.js";
 import { now } from "./fill.js";
 import { AnswerGate } from "./gate.js";
@@ -228,8 +230,9 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   }
 
   /**
-   * Serves a prepared height, synchronously: the calls still waiting at the gate for this module go in first (they read
-   * the height before), then every table of every name is served. A background build may start after. Refused
+   * Serves a prepared height, synchronously: the calls still waiting at the gate for this module go in first, up to the
+   * gate's limit (they read the height before; the others are refused as `HeightLeft`), then every table of every name
+   * is served. A background build may start after. Refused
    * (`stale`), with nothing served and the preparation discarded, when it is not the height prepared and waiting, or a
    * name no longer serves the state it was planned on.
    */
@@ -247,7 +250,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     }
     this.#waiting = undefined;
     const started = now();
-    this.gate.admitAll(this);
+    const before = this.#height;
+    this.gate.published(this, () => new HeightLeft(`height ${before} was replaced by ${prepared.height} while the call waited at the gate`));
     try {
       for (const p of prepared.prepared) this.#name(p.name).serve(p);
     } catch (error) {
@@ -289,6 +293,9 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
         answered = await table.table.answer(requests);
       } catch (error) {
         if (isRefused(error)) throw new BadRequest("the scheme refused a request of the call", { cause: error });
+        if (isBusy(error)) {
+          throw new FollowError("busy", `${at.name} table ${at.table}: the engine has as many answers in flight as it takes; ask again later`, { cause: error });
+        }
         throw error;
       }
       if (answered.generation !== table.generation) throw new HeightLeft(`the tables of ${at.name} changed while the call waited`);
