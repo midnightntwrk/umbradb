@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { AnswerGate, type ModuleFollower, type NameView } from "../../../../src/private-sync/tables/follow/index.js";
 import { HeightLeft } from "../../../../src/private-sync/tables/index.js";
+import { seeded } from "../random.js";
 import { SMALL, TestChain } from "./chain.js";
 import { deferred, follow, requestsFor, SHIELDED_NAMES, startFollower, wholeTables } from "./harness.js";
 import { StandInEngine } from "./stand-in-engine.js";
@@ -15,7 +16,6 @@ import { StandInEngine } from "./stand-in-engine.js";
 
 const p = SMALL;
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The reference answers of `call` at `height`: each name's tables built whole at the followed shape of that height. */
 async function referenceAnswers(chain: TestChain, views: ReadonlyMap<string, NameView>, height: number, call: Uint8Array): Promise<Map<string, string>> {
@@ -34,43 +34,64 @@ const viewsOf = (follower: ModuleFollower): Map<string, NameView> => new Map(fol
 describe("one publication for a module", () => {
   it("answers every call made during 30 heights with the tables of the height it read, or refuses it as gone", async () => {
     const chain = new TestChain("publication", SHIELDED_NAMES, 40).grow(30);
-    const engine = new StandInEngine({ profile: p, compileHook: () => pause(1), answerHook: () => pause(Math.random() < 0.5 ? 0 : 2) });
+    // Every interleaving is forced: calls before a height's preparation, while its blocks compile (held), and after its
+    // publication; some answers held inside the engine across the publication. The choices come from a seeded stream.
+    const draw = seeded(0x18f0110);
+    let compiles = deferred();
+    let compiling = deferred();
+    const heldAnswers: (() => void)[] = [];
+    const engine = new StandInEngine({
+      profile: p,
+      compileHook: () => {
+        compiling.resolve();
+        return compiles.promise;
+      },
+      answerHook: () => (draw.next() < 0.5 ? undefined : new Promise<void>((resolve) => heldAnswers.push(resolve))),
+    });
+    compiles.resolve();
     const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 3 }) });
     const call = requestsFor(p, 256);
     const views = new Map<number, Map<string, NameView>>([[40, viewsOf(follower)]]);
-    const results: { height: number; key: string; answer?: string; gone?: boolean }[] = [];
-    let running = true;
-    const caller = (async () => {
-      const inFlight: Promise<void>[] = [];
-      while (running) {
-        for (const name of follower.names) {
+    const results: Promise<{ height: number; key: string; answer?: string; gone?: boolean }>[] = [];
+    const ask = (): void => {
+      for (const name of follower.names) {
+        for (let n = draw.int(0, 2); n > 0; n--) {
           // The module's state read and the call made in one turn, as the query route's handler does.
           const height = follower.height;
-          inFlight.push(
+          results.push(
             follower.answer({ name, table: 0, height }, call).then(
-              (answer) => void results.push({ height, key: `${name}/0`, answer: Buffer.from(answer).toString("hex") }),
+              (answer) => ({ height, key: `${name}/0`, answer: Buffer.from(answer).toString("hex") }),
               (error: unknown) => {
                 if (!(error instanceof HeightLeft)) throw error;
-                results.push({ height, key: `${name}/0`, gone: true });
+                return { height, key: `${name}/0`, gone: true };
               },
             ),
           );
         }
-        await tick();
       }
-      await Promise.all(inFlight);
-    })();
+    };
     for (let h = 41; h <= chain.height; h++) {
-      await follow(follower, chain, h);
+      ask();
+      await tick();
+      compiles = deferred();
+      compiling = deferred();
+      const preparing = follower.prepare(h, chain.changesAt(h));
+      await compiling.promise;
+      ask();
+      compiles.resolve();
+      follower.publish(await preparing);
       views.set(h, viewsOf(follower));
-      await pause(2);
+      for (const release of heldAnswers.splice(0)) release();
+      ask();
+      await tick();
     }
-    running = false;
-    await caller;
-    const answered = results.filter((r) => r.answer !== undefined);
+    for (const release of heldAnswers.splice(0)) release();
+    const settled = await Promise.all(results);
+    const answered = settled.filter((r) => r.answer !== undefined);
     expect(answered.length).toBeGreaterThan(100);
+    expect(settled.some((r) => r.gone === true)).toBe(true);
     const heights = new Set(answered.map((r) => r.height));
-    expect(heights.size).toBeGreaterThan(20);
+    expect(heights.size).toBe(31);
     for (const height of heights) {
       const reference = await referenceAnswers(chain, views.get(height)!, height, call);
       for (const r of answered.filter((a) => a.height === height)) expect(r.answer, `${r.key} read at ${height}`).toBe(reference.get(r.key));
@@ -94,7 +115,8 @@ describe("one publication for a module", () => {
     void answer.finally(() => {
       settled = true;
     });
-    await pause(5);
+    await tick();
+    // The compiles are held: the call waits at the gate.
     expect(settled).toBe(false);
     expect(follower.gate.state()).toMatchObject({ waiting: 1, blocks: 1 });
     hold.resolve();
@@ -110,17 +132,25 @@ describe("the gate in front of the CPU's answers", () => {
     const chain = new TestChain("limit", SHIELDED_NAMES, 1);
     let inside = 0;
     let most = 0;
+    const held: (() => void)[] = [];
     const engine = new StandInEngine({
       profile: p,
       answerHook: async () => {
         most = Math.max(most, ++inside);
-        await pause(2);
+        await new Promise<void>((resolve) => held.push(resolve));
         inside--;
       },
     });
     const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 2 }) });
     const call = requestsFor(p, 256);
-    await Promise.all(Array.from({ length: 12 }, () => follower.answer({ name: "commitments", table: 0, height: 1 }, call)));
+    const calls = Promise.all(Array.from({ length: 12 }, () => follower.answer({ name: "commitments", table: 0, height: 1 }, call)));
+    // Let the calls go one hold at a time: two are inside at every step.
+    for (let answered = 0; answered < 12; answered++) {
+      await tick();
+      expect(inside).toBe(Math.min(2, 12 - answered));
+      held.shift()!();
+    }
+    await calls;
     expect(most).toBe(2);
     expect(follower.gate.state()).toEqual({ limit: 2, inside: 0, waiting: 0, blocks: 0 });
     follower.close();
@@ -144,7 +174,8 @@ describe("the gate in front of the CPU's answers", () => {
     await tick();
     const order: number[] = [];
     const calls = Array.from({ length: 4 }, (_, i) => follower.answer({ name: "commitments", table: 0, height: 1 }, call).then(() => void order.push(i)));
-    await pause(5);
+    await tick();
+    // The compiles are held: no call went in.
     expect(entered).toEqual([]);
     hold.resolve();
     const prepared = await preparing;

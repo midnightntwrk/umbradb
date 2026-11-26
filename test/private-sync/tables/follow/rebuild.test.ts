@@ -79,7 +79,8 @@ describe("a capacity step in the background", () => {
     const preparing = follower.prepare(3, chain.changesAt(3)).finally(() => {
       done = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setImmediate(resolve));
+    // The build is held: the height waits for it.
     expect(done).toBe(false);
     // Waiting for the build is not a block's compile: the gate lets calls through meanwhile.
     expect(follower.gate.state().blocks).toBe(0);
@@ -88,7 +89,7 @@ describe("a capacity step in the background", () => {
     release.resolve();
     const published = follower.publish(await preparing);
     expect(published.names[0]).toMatchObject({ switched: true });
-    expect(published.names[0]!.waitMs).toBeGreaterThan(5);
+    expect(published.names[0]!.waitMs).toBeGreaterThan(0);
     expect(follower.view("commitments").count).toBe(7000);
     await expectFollowedEqualsWhole(follower, chain, p);
     follower.close();
