@@ -151,7 +151,6 @@ interface TableSet {
   readonly masks: Uint8Array[][];
   readonly changed: number[][];
   readonly generations: number[];
-  readonly backends: string[];
   readonly build: BuildTiming;
 }
 
@@ -376,11 +375,14 @@ export class FollowedName {
     };
   }
 
-  /** The table that answers table k now, its generation, and its backend; `undefined` past the tables. */
+  /**
+   * The table that answers table k now, its generation, and its backend read now (a device's table whose device
+   * failed is answered by the CPU from then on); `undefined` past the tables.
+   */
   table(k: number): { readonly table: EngineTable; readonly generation: number; readonly backend: string } | undefined {
     const set = this.#current;
     const table = set.engineTables[k];
-    return table === undefined ? undefined : { table, generation: set.generations[k]!, backend: set.backends[k]! };
+    return table === undefined ? undefined : { table, generation: set.generations[k]!, backend: table.info().backend };
   }
 
   /** A served block's masks now, from memory; `undefined` past the tables or the served blocks. */
@@ -648,7 +650,6 @@ export class FollowedName {
         set.masks[work.table]![b.block] = b.masks;
         set.changed[work.table]![b.block] = p.height;
       }
-      set.backends[work.table] = table.info().backend;
     });
     set.count = p.plan.count;
     set.served = p.plan.served;
@@ -835,7 +836,6 @@ function emptySet(height: number, count: number): TableSet {
     masks: [],
     changed: [],
     generations: [],
-    backends: [],
     build: { height, pool: "main", buildMs: [], fillMs: 0, wallMs: 0 },
   };
 }
@@ -1000,7 +1000,6 @@ async function buildSet(probe: BuildProbe, allocation: Allocation, height: numbe
     masks: built.map((b) => b.masks),
     changed: built.map(() => new Array<number>(served).fill(height)),
     generations: built.map((b) => b.generation),
-    backends: built.map((b) => b.table.info().backend),
     build: { height, pool, buildMs: built.map((b) => b.buildMs), fillMs, wallMs: now() - started },
   };
 }

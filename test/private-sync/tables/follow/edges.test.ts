@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defaultMargin, ModuleFollower, type RecordSource } from "../../../../src/private-sync/tables/follow/index.js";
+import { bucketParts, defaultMargin, ITEMS_BETWEEN_YIELDS, ModuleFollower, prefixesOf, type RecordSource } from "../../../../src/private-sync/tables/follow/index.js";
 import { HeightLeft } from "../../../../src/private-sync/tables/index.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
 import { expectFollowedEqualsWhole, follow, requestsFor, startFollower } from "./harness.js";
@@ -74,6 +74,39 @@ describe("a source that gives the wrong items", () => {
     expect(follower.view("paths").tables).toBe(2);
     await expectFollowedEqualsWhole(follower, chain, p);
     follower.close();
+  });
+});
+
+describe("a piece of nullifiers longer than one turn takes", () => {
+  const count = 2 * ITEMS_BETWEEN_YIELDS + 6_000;
+  const nullifiers = Array.from({ length: count }, (_, i) => ({ prefix: Math.imul(i + 1, 2654435761) >>> 0, record: new Uint8Array(36) }));
+  const onePiece: RecordSource = { count: () => count, read: (_h, first, end) => [nullifiers.slice(first, end)] };
+
+  it("is read for its prefixes with the event loop let in inside it", async () => {
+    let turns = 0;
+    let spinning = true;
+    const spin = (): void => {
+      turns++;
+      if (spinning) setImmediate(spin);
+    };
+    setImmediate(spin);
+    const prefixes = await prefixesOf(onePiece, 1, count);
+    spinning = false;
+    // At 65,536 and 131,072 items, and after the piece.
+    expect(turns).toBeGreaterThanOrEqual(3);
+    expect(prefixes[count - 1]).toBe(nullifiers[count - 1]!.prefix);
+  });
+
+  it("is filled into a block with the event loop let in inside it", async () => {
+    let busy = 0;
+    const prefixes = Uint32Array.from(nullifiers, (n) => n.prefix);
+    // Every nullifier at slot 0 of its bucket: block 0's chain range is the whole piece.
+    const placed = { slots: new Uint32Array(count), loads: new Uint32Array(256), fullest: 1 };
+    const parts = bucketParts({ profile: p, recordBytes: 36, rows: 256, tables: 1, table: 0, blocks: 1, count, source: onePiece, height: 1, onBusy: () => void busy++, prefixes, placed });
+    let blocks = 0;
+    for await (const part of parts) blocks += part.length / (256 * p.ring);
+    expect(blocks).toBe(1);
+    expect(busy).toBe(3);
   });
 });
 

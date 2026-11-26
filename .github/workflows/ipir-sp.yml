@@ -17,9 +17,10 @@ name: IPIR+SP crates
 # The runners have no GPU: in `addon` the probe of the `wgpu` backend fails, the CPU answers, the "no adapter" fall back
 # runs for real and the GPU's own tests are skipped with the probe's reason; `gpu-software` installs a software Vulkan
 # adapter (Mesa's lavapipe) and runs the GPU's tests on it, failing, not skipping, when no adapter passes the probe.
-# Nothing here is in the npm package, so the workflow runs when the workspace, the TypeScript over it or its tests, the
-# test vectors its crates read back, or this file changes, and weekly, so that a new advisory against the unchanged
-# lock, or an upstream that no longer serves the pinned commit, shows without a change.
+# Nothing here is in the npm package, so the workflow runs when the workspace, the TypeScript over it or its tests (the
+# table layer's files among them, whose layout the tables following the chain take), the test vectors its crates read
+# back, or this file changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no
+# longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -29,7 +30,7 @@ on:
     paths:
       - "native/ipir-sp/**"
       - "src/private-sync/ipir-sp/**"
-      - "src/private-sync/tables/follow/**"
+      - "src/private-sync/tables/**"
       - "test/private-sync/ipir-sp/**"
       - "test/private-sync/tables/follow/**"
       - "test/private-sync/follow-routes.test.ts"
@@ -45,7 +46,7 @@ on:
     paths:
       - "native/ipir-sp/**"
       - "src/private-sync/ipir-sp/**"
-      - "src/private-sync/tables/follow/**"
+      - "src/private-sync/tables/**"
       - "test/private-sync/ipir-sp/**"
       - "test/private-sync/tables/follow/**"
       - "test/private-sync/follow-routes.test.ts"

@@ -259,6 +259,45 @@ describe("the gate in front of the CPU's answers", () => {
     follower.close();
   });
 
+  it("reads a table's backend at each call: a table whose device failed goes through the gate", async () => {
+    const chain = new TestChain("device-lost", SHIELDED_NAMES, 1).grow(1);
+    let backend = "device";
+    const hold = deferred();
+    const compiling = deferred();
+    let holding = false;
+    let entered = 0;
+    const engine = new StandInEngine({
+      profile: p,
+      get backend() {
+        return backend;
+      },
+      compileHook: () => {
+        if (!holding) return undefined;
+        compiling.resolve();
+        return hold.promise;
+      },
+      answerHook: () => void entered++,
+    });
+    const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 1 }) });
+    holding = true;
+    const preparing = follower.prepare(2, chain.changesAt(2));
+    await compiling.promise;
+    const call = requestsFor(p, 256);
+    await follower.answer({ name: "commitments", table: 0, height: 1 }, call);
+    expect(entered).toBe(1);
+    // The device failed: the CPU answers the table from now on, so its calls wait at the gate while a block compiles.
+    backend = "cpu";
+    const waiting = follower.answer({ name: "commitments", table: 0, height: 1 }, call);
+    await tick();
+    expect(entered).toBe(1);
+    expect(follower.gate.state()).toMatchObject({ waiting: 1, blocks: 1 });
+    hold.resolve();
+    follower.publish(await preparing);
+    await waiting;
+    expect(entered).toBe(2);
+    follower.close();
+  });
+
   it("is one gate for both sync modules: at one's publication its calls go in up to the limit while the other compiles", async () => {
     const gate = new AnswerGate({ limit: 2 });
     const a = {};

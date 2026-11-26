@@ -51,7 +51,11 @@ export interface FollowerOptions {
   readonly profile?: Profile;
   /** The process's gate, shared by both sync modules; one of its own when not given. */
   readonly gate?: AnswerGate;
-  /** The pool of the start's builds: `main` (the default) before any route opens. */
+  /**
+   * The pool of the start's builds. `main` (the default) uses every core, for the first sync module of a process
+   * before any route answers. Pass `build` for a start beside other answers (the second sync module of a process, or
+   * a follower started again after it stopped), so that its full builds do not slow them.
+   */
   readonly pool?: EnginePool;
   /**
    * Hears of a background build that failed (a later publication tries again, after a backoff by height), of a next
@@ -321,12 +325,12 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     return masks;
   }
 
-  /** The bytes the tables hold now, per name and table, and those of a layout built in the background. */
+  /** The bytes the tables hold now, per name and table, and those of a layout built in the background; none once closed. */
   memory(): FollowerMemory {
     const names: Record<string, { tables: readonly number[]; building: readonly number[] }> = {};
     let total = 0;
     for (const [name, followed] of this.#names) {
-      const m = followed.memory();
+      const m = this.#closed ? { tables: [], building: [] } : followed.memory();
       names[name] = m;
       for (const bytes of [...m.tables, ...m.building]) total += bytes;
     }

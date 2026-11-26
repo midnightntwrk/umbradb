@@ -17,8 +17,8 @@ import type { Profile } from "../profile.js";
 import { recordGeometry, recordsPerBlock } from "../shape.js";
 import type { Nullifier, RecordSource, SourcePiece } from "./source.js";
 
-/** Items a fill writes before it yields to the event loop, inside one piece of the source. */
-const ITEMS_BETWEEN_YIELDS = 65_536;
+/** Items a fill reads before it yields to the event loop, inside one piece of the source. */
+export const ITEMS_BETWEEN_YIELDS = 65_536;
 
 /** Lets the event loop run: queued I/O and timers go before the fill goes on. */
 export const yieldToLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -171,6 +171,7 @@ export async function* bucketParts(fill: BucketFill): AsyncGenerator<Uint16Array
       let i = lows[b]!;
       let started = now();
       for await (const piece of itemsOf(fill, lows[b]!, highs[b]! + 1)) {
+        let since = 0;
         for (const n of piece as readonly Nullifier[]) {
           const prefix = prefixes[i]!;
           if (n.prefix !== prefix) throw new RangeError(`the source's nullifier ${i} has the prefix ${n.prefix}, not ${prefix}`);
@@ -180,6 +181,12 @@ export async function* bucketParts(fill: BucketFill): AsyncGenerator<Uint16Array
             write(cells, rows, Math.floor(prefix / shift), (slot % g.recordsPerRow) * g.cellsPerRecord, n.record);
           }
           i++;
+          if (++since === ITEMS_BETWEEN_YIELDS) {
+            fill.onBusy?.(now() - started);
+            await yieldToLoop();
+            started = now();
+            since = 0;
+          }
         }
         fill.onBusy?.(now() - started);
         await yieldToLoop();
@@ -190,15 +197,20 @@ export async function* bucketParts(fill: BucketFill): AsyncGenerator<Uint16Array
   }
 }
 
-/** The prefixes of the source's first `count` nullifiers at `height`, in chain order. */
+/** The prefixes of the source's first `count` nullifiers at `height`, in chain order, yielding as a fill does. */
 export async function prefixesOf(source: RecordSource, height: number, count: number): Promise<Uint32Array> {
   const prefixes = new Uint32Array(count);
   let i = 0;
   if (count > 0) {
     for await (const piece of source.read(height, 0, count)) {
+      let since = 0;
       for (const n of piece as readonly Nullifier[]) {
         if (i >= count) break;
         prefixes[i++] = n.prefix;
+        if (++since === ITEMS_BETWEEN_YIELDS) {
+          await yieldToLoop();
+          since = 0;
+        }
       }
       await yieldToLoop();
     }
