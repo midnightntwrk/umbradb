@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LEDGER_ORDER, LedgerEras, ledgerMajor } from "../../src/backbone/core-block-commit/ledger-eras.js";
+import { DUST_WIPING_FORKS, LEDGER_ORDER, LedgerEras, ledgerMajor } from "../../src/backbone/core-block-commit/ledger-eras.js";
 import type { LedgerName } from "../../src/ledger/types.js";
 
 /**
@@ -128,14 +128,28 @@ describe("the ledger eras kept current block by block", () => {
     expect([eras.ledgerAt(104n), eras.currentEraStart()]).toEqual(["v9", 103n]);
   });
 
-  it("takes a height again: the same version changes nothing; another drops what it held from that height on", () => {
+  it("takes a height again: the same version drops what it held above that height; another drops what it held from that height on", () => {
     const eras = new LedgerEras();
     for (let height = 10n; height <= 20n; height++) eras.observe(height, height < 15n ? "v8" : "v9");
-    eras.observe(17n, "v9");
+    eras.observe(20n, "v9");
     expect(plain(eras)).toEqual([
       ["v8", 10n, 14n],
       ["v9", 15n, 20n],
     ]);
+    // Heights 18 to 20 may be made again: they are no longer held, nor answered for.
+    eras.observe(17n, "v9");
+    expect(plain(eras)).toEqual([
+      ["v8", 10n, 14n],
+      ["v9", 15n, 17n],
+    ]);
+    expect([eras.lastHeight, eras.ledgerAt(18n), eras.inCurrentEra(18n), eras.inCurrentEra(17n)]).toEqual([17n, undefined, false, true]);
+    eras.observe(18n, "v9");
+    expect(eras.lastHeight).toBe(18n);
+    // The same version at the last height of an earlier run drops the later runs.
+    eras.observe(14n, "v8");
+    expect(plain(eras)).toEqual([["v8", 10n, 14n]]);
+    expect(eras.currentEraStart()).toBe(10n);
+    for (let height = 15n; height <= 17n; height++) eras.observe(height, "v9");
     eras.observe(15n, "v8");
     expect(plain(eras)).toEqual([["v8", 10n, 15n]]);
     eras.observe(12n, "v9");
@@ -145,6 +159,28 @@ describe("the ledger eras kept current block by block", () => {
     ]);
     eras.observe(10n, "v9");
     expect(plain(eras)).toEqual([["v9", 10n, 10n]]);
+  });
+
+  it("starts an era only at a fork that empties the Dust state: from v8 to v9, not at a later major's first block", async () => {
+    expect(DUST_WIPING_FORKS).toEqual([{ from: 8, to: 9 }]);
+    const eras = new LedgerEras();
+    for (let height = 0n; height <= 9n; height++) eras.observe(height, "v8");
+    for (let height = 10n; height <= 19n; height++) eras.observe(height, "v9");
+    // A later major the table does not name carries the Dust state over: a run, not an era.
+    for (let height = 20n; height <= 29n; height++) eras.observe(height, "v10");
+    expect(plain(eras)).toEqual([
+      ["v8", 0n, 9n],
+      ["v9", 10n, 19n],
+      ["v10", 20n, 29n],
+    ]);
+    expect([eras.eraStart(5n), eras.eraStart(15n), eras.eraStart(25n), eras.currentEraStart()]).toEqual([0n, 10n, 10n, 10n]);
+    expect([eras.inCurrentEra(10n), eras.inCurrentEra(29n), eras.inCurrentEra(9n)]).toEqual([true, true, false]);
+    // Read from the stored blocks, the same.
+    const read = await LedgerEras.read(chain([["v8", 0n, 9n], ["v9-rc5", 10n, 19n], ["v10", 20n, 29n]]));
+    expect([read.eraStart(25n), read.currentEraStart()]).toEqual([10n, 10n]);
+    // A chain that starts in v9 and moves to v10: one era, from its first block.
+    const later = await LedgerEras.read(chain([["v9", 100n, 109n], ["v10", 110n, 119n]]));
+    expect(later.currentEraStart()).toBe(100n);
   });
 
   it("refuses a gap, a height below the first, a version that moves back and one it does not know", () => {

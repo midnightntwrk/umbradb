@@ -4,10 +4,11 @@
  * current block by block. It answers the ledger version at a height, a version's first height, and the era a height
  * is in. A module that holds one requires `blocks`.
  *
- * **An era** is a run of blocks of one ledger major version: `v8`, then `v9` in any of its builds (`v9-rc3`, `v9-rc5`,
- * `v9`). The node's fork from ledger 8 to 9 wipes the on-chain Dust state (`midnight-node`
- * `ledger/helpers/unsafe/src/fork/fork_8_to_9.rs`), so Dust commitment positions and generation indexes start again
- * from 0 at the first ledger-9 block; an upgrade within v9 carries the state over and starts no era. A chain that starts
+ * **An era** is the heights since the Dust state last started from empty: from the first block held, or from the first
+ * block after a fork that empties it. The forks that do are named in {@link DUST_WIPING_FORKS}: today the node's fork
+ * from ledger 8 to 9 (`midnight-node` `ledger/helpers/unsafe/src/fork/fork_8_to_9.rs`), so Dust commitment positions
+ * and generation indexes start again from 0 at the first ledger-9 block. Any other change of version, an upgrade
+ * within v9 or a later major the table does not name, carries the state over and starts no era. A chain that starts
  * in ledger 9 has one era, from its first block.
  *
  * **Rebuilt from the database** ({@link LedgerEras.read}) without a query that scans the table: `ledger_version` has no
@@ -18,9 +19,10 @@
  * refuses a version older than one it read below it; one that moved back and forward again between two reads is not
  * seen (where `core-ledger-state` runs, its worker refuses such a chain at the block that moves back).
  *
- * **Kept current** ({@link LedgerEras.observe}): each block's version, in height order. A height told again with the
- * version it has changes nothing; with another (a block made again differently) it drops what it held from that height
- * on. A height after a gap, or a version older than the one before, throws: the helper is read again then.
+ * **Kept current** ({@link LedgerEras.observe}): each block's version, in height order. A height told again is a block
+ * made again, so what was held above it may be made again too: with the version it has, the helper drops what it held
+ * above that height; with another, what it held from that height on. A height after a gap, or a version older than the
+ * one before, throws: the helper is read again then.
  *
  * The way a module holds it, at `on-compute` (which reads at h − 1):
  *
@@ -50,6 +52,19 @@ export interface LedgerRun {
 
 /** The ledger versions in chain order: a chain's version never moves back along it. */
 export const LEDGER_ORDER: readonly LedgerName[] = Object.freeze(["v8", "v9-rc3", "v9-rc5", "v9", "v10"]);
+
+/**
+ * The forks that empty the Dust state, as the ledger majors before and after them: a block whose version has major `to`
+ * right after one of major `from` starts an era. Only the fork from ledger 8 to 9 does today; a later fork that empties
+ * it is added here, by its majors, when its ledger is.
+ */
+export const DUST_WIPING_FORKS: readonly { readonly from: number; readonly to: number }[] = Object.freeze([Object.freeze({ from: 8, to: 9 })]);
+
+/** Whether a block of `after` right after one of `before` starts an era ({@link DUST_WIPING_FORKS}). */
+function wipesDust(before: LedgerName, after: LedgerName): boolean {
+  const [from, to] = [ledgerMajor(before), ledgerMajor(after)];
+  return DUST_WIPING_FORKS.some((fork) => fork.from === from && fork.to === to);
+}
 
 /** The major version of `ledger`: 8 for `v8`, 9 for every build of v9. */
 export function ledgerMajor(ledger: LedgerName): number {
@@ -120,7 +135,7 @@ export class LedgerEras {
 
   /**
    * Block `height` is of ledger `ledger` (see the module comment). The next height extends the last run or starts
-   * another; a height already held is checked, and what is held from it on is dropped when its version differs.
+   * another. A height already held drops what is held above it, and also the height itself when its version differs.
    * Throws for a height after a gap and for a version older than the one before it.
    */
   observe(height: bigint, ledger: LedgerName): void {
@@ -132,7 +147,10 @@ export class LedgerEras {
     }
     if (height < this.#runs[0]!.first) throw new RangeError(`block ${height} is below the first height held, ${this.#runs[0]!.first}`);
     if (height <= lastRun.last) {
-      if (this.ledgerAt(height) === ledger) return;
+      if (this.ledgerAt(height) === ledger) {
+        this.#dropFrom(height + 1n);
+        return;
+      }
       this.#dropFrom(height);
     } else if (height !== lastRun.last + 1n) {
       throw new RangeError(`block ${height} follows ${lastRun.last} with a gap: read the eras again`);
@@ -185,13 +203,15 @@ export class LedgerEras {
     return this.#runs.find((run) => run.ledger === ledger)?.first;
   }
 
-  /** The first height of the era `height` is in (its ledger major's first height held); undefined for a height not held. */
+  /**
+   * The first height of the era `height` is in: the first height of the run after the last fork that empties the Dust
+   * state at or below it ({@link DUST_WIPING_FORKS}), or the first height held; undefined for a height not held.
+   */
   eraStart(height: bigint): bigint | undefined {
     const at = this.#runs.findIndex((run) => run.first <= height && height <= run.last);
     if (at < 0) return undefined;
-    const major = ledgerMajor(this.#runs[at]!.ledger);
     let first = at;
-    while (first > 0 && ledgerMajor(this.#runs[first - 1]!.ledger) === major) first -= 1;
+    while (first > 0 && !wipesDust(this.#runs[first - 1]!.ledger, this.#runs[first]!.ledger)) first -= 1;
     return this.#runs[first]!.first;
   }
 
