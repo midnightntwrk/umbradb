@@ -123,8 +123,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
 - The private sync manifest in the table layer: each sync module's names and fields described once, as data; a
-  strict parser (it refuses, among others, a group table wider than 8 column blocks) and a canonical writer, so two
-  servers at one height write the same bytes; every rule a wallet derives from a manifest (a record's place, the
+  strict parser (it refuses, among others, a group table wider than 8 column blocks, more tables than a call has
+  requests, and a file longer than 2^53 − 1 bytes) and a canonical writer, so two servers at one height write the
+  same bytes; every rule a wallet derives from a manifest (a record's place, the
   masks it downloads, the call, the setup inputs, file entries and byte ranges, the Dust spend file's chunks, where a
   wallet of a known date starts); and what a returning wallet reads again since its copy, a group table only in the
   half of each group that gained leaves (a group's record is two column blocks, leaves 0 to 127 in the first and 128

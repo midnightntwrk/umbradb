@@ -340,6 +340,25 @@ describe("the parser's refusals", () => {
     expect(parseManifest("mod-shielded", at).names.paths!.cols).toBe(16384);
   });
 
+  it("refuses more tables than a call has requests: each table needs one of the call's 32", () => {
+    for (const tables of [4_294_967_295, 2 ** 53 - 1, 33]) {
+      refused("mod-shielded", vector("shielded-mainnet.json").replace('"entries":38053,"tables":1', `"entries":38053,"tables":${tables}`), new RegExp(`^commitments\\.tables: ${tables} tables are more than the 32 requests of a call`, "m"));
+    }
+    const most = json("shielded-mainnet.json");
+    most.commitments.tables = 32;
+    expect(parseManifest("mod-shielded", most).names.commitments!.tables).toBe(32);
+    const m = parseManifest("mod-shielded", vector("shielded-mainnet.json"));
+    expect(() => writeManifest({ ...m, names: { ...m.names, paths: { ...m.names.paths!, tables: 33 } } })).toThrow(/paths\.tables: 33 tables are more than/);
+  });
+
+  it("refuses a name whose file would pass 2^53 − 1 bytes", () => {
+    const value = json("dust-mainnet.json");
+    value["first-coins-changes"].entries = 2 ** 53 - 1;
+    refused("mod-dust", value, /^first-coins-changes: 9007199254740991 entries of 8 bytes pass 2\^53 − 1 bytes/m);
+    value["first-coins-changes"].entries = Math.floor(Number.MAX_SAFE_INTEGER / 8);
+    expect(parseManifest("mod-dust", value).names["first-coins-changes"]!.entries).toBe(1_125_899_906_842_623);
+  });
+
   it("refuses a group table's columns that are not whole units of two blocks", () => {
     const value = json("shielded-mainnet.json");
     value.paths.cols = 6144;

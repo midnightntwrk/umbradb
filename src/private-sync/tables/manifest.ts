@@ -15,7 +15,9 @@
  *   mistyped field, a field the name must not have, and values that contradict each other (a shape the profile does
  *   not admit, a group table wider than 8 column blocks, columns that cannot hold the records, `changed` of the wrong
  *   length, a name without the name its count comes from). `cols` is the columns served; a larger `cols` than the
- *   records need is accepted, up to the width a table of the name may have.
+ *   records need is accepted, up to the width a table of the name may have. It also refuses what a wallet could not
+ *   compute with exactly or at all: more tables than a call has requests (`profile.callRequests`: each table gets at
+ *   least one), and a file longer than 2^53 − 1 bytes.
  * - **The nullifier file in two parts.** `nullifiers` holds each nullifier's first 4 bytes and `nullifiers-next` its
  *   next 3, one entry per entry of `nullifiers`; the second part has no `entries` of its own. A wallet compares the 7
  *   bytes with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a
@@ -24,7 +26,7 @@
 
 import { z } from "zod";
 
-import { groupCount, recordsInTable } from "./placement.js";
+import { fullGroups, groupCount, recordsInTable } from "./placement.js";
 import { IPIR_SP_1, isShape, type Profile } from "./profile.js";
 import { colsFor, GROUP_TABLE_MAX_BLOCKS, maxColsFor, recordGeometry } from "./shape.js";
 import { namedTable, type NamedTable } from "./capacity.js";
@@ -344,6 +346,12 @@ function treeSizeIn(json: Record<string, any>, description: NameDescription): nu
   return json[tree.name]?.[tree.field];
 }
 
+/** The full groups of a group table's tree, its file's entries; `undefined` when the tree's size is absent. */
+function fullGroupsIn(json: Record<string, any>, description: NameDescription): number | undefined {
+  const size = treeSizeIn(json, description);
+  return size === undefined ? undefined : fullGroups(size);
+}
+
 /** The problems of a structurally valid manifest's values: the checks that relate one field to another. */
 function valueProblems(module: SyncModule, json: Record<string, any>, profile: Profile): string[] {
   const problems: string[] = [];
@@ -360,8 +368,23 @@ function valueProblems(module: SyncModule, json: Record<string, any>, profile: P
   }
   for (const d of manifestNames(module)) {
     const e = json[d.name];
+    if (e === undefined || d.fileBytes === undefined) continue;
+    // Every byte of a file is addressed exactly: its length must be a safe integer.
+    const entries = d.tree !== undefined ? fullGroupsIn(json, d) : d.entriesOf !== undefined ? json[d.entriesOf]?.entries : e.entries;
+    if (entries !== undefined && !Number.isSafeInteger(entries * d.fileBytes)) {
+      problems.push(`${d.name}: ${entries} entries of ${d.fileBytes} bytes pass 2^53 − 1 bytes`);
+    }
+  }
+  for (const d of manifestNames(module)) {
+    const e = json[d.name];
     const table = tableOfName(d);
     if (e === undefined || table === undefined) continue;
+    // A call sends ⌈callRequests / N⌉ requests to each of the N tables: more tables than requests would leave one
+    // without any, and a call's length is bounded only through N.
+    if (e.tables > profile.callRequests) {
+      problems.push(`${d.name}.tables: ${e.tables} tables are more than the ${profile.callRequests} requests of a call`);
+      continue;
+    }
     const shape = { rows: e.rows, cols: e.cols };
     if (!isShape(profile, shape)) {
       problems.push(`${d.name}: ${e.rows} × ${e.cols} is not a table of ${profile.name} (multiples of ${profile.ring}, at most ${profile.maxRows} rows and ${profile.maxCells} cells)`);

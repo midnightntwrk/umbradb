@@ -94,7 +94,7 @@ const FIELDS: readonly (readonly [string, string])[] = [
   ["`<name>.tableBytes`", "The size of one record of `query/<name>`; absent when the name has no table"],
   ["`<name>.entries`", "The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size, and for `nullifiers-next`, which has one entry per entry of `nullifiers`"],
   ["`<name>.leaves`", "Only for the Dust `paths`: the Dust commitment tree's size"],
-  ["`<name>.tables`", "N: how many balanced tables the name is split into"],
+  ["`<name>.tables`", "N: how many balanced tables the name is split into; at most `callRequests`, so that a call has a request for each"],
   ["`<name>.rows`, `<name>.cols`", `The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records. A group table is at most ${GROUP_TABLE_MAX_BLOCKS} column blocks wide (${n(GROUP_TABLE_MAX_BLOCKS * IPIR_SP_1.ring)} columns, 4 groups a row)`],
   ["`<name>.root`, `<name>.openRoot`", "For a group table: the tree's root, and the root of the group still filling"],
   ["`<name>.changed`", "For a table whose records change in place: per table, per served column block, the last height at which any cell of the block changed, a record appended to it or one changed in place; a block no record has written yet carries the height its unit was first served"],
