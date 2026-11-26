@@ -61,7 +61,7 @@ function referenceColumns(network: string, kind: string, row: Row): Row {
   if (kind === "dust-initial-utxo") {
     const generation = poc.generation as Record<string, unknown>;
     return {
-      initial_value: String(pkg.initialValue), owner: element(poc.owner), nonce: element(pkg.nonce), initial_nonce: String(generation.nonce),
+      initial_value: String(pkg.initialValue), owner: element(poc.owner), nonce: element(pkg.nonce), initial_nonce: String(pkg.backingNight),
       creation_time: String(pkg.ctime), commitment_index: String(poc.position), commitment: String(poc.commitment),
       generation_index: String(poc.generationIndex), night_value: String(generation.value),
       dtime: generation.dtime === null ? null : String(generation.dtime),

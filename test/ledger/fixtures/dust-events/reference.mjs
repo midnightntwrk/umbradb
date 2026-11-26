@@ -9,7 +9,8 @@
 //   node test/ledger/fixtures/dust-events/reference.mjs <a checkout of that branch>
 //
 // Per event, `poc` is what the decoder returns, and `package` what the decoder leaves out, read from the same package's
-// event content: a first coin's initial value, nonce and creation time, and an update's Night value and carried leaf.
+// event content: a first coin's initial value, nonce, creation time, seq and backing Night (its output's initial
+// nonce), and an update's Night value, carried leaf and number of path entries.
 // Integers are decimal text, bytes lowercase hexadecimal, times whole seconds since the Unix epoch.
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -42,14 +43,20 @@ for (const network of ["preprod", "mainnet"]) {
       values.push({
         ...at,
         poc: plain(decoder.firstCoin(bytes)),
-        package: { initialValue: String(output.initialValue), nonce: String(output.nonce), ctime: seconds(output.ctime), seq: output.seq },
+        package: {
+          initialValue: String(output.initialValue),
+          nonce: String(output.nonce),
+          ctime: seconds(output.ctime),
+          seq: output.seq,
+          backingNight: output.backingNight,
+        },
       });
     } else {
       const update = content.update;
       values.push({
         ...at,
         poc: plain(decoder.update(bytes)),
-        package: { value: String(update.annotation.value), leafHash: update.leafHash },
+        package: { value: String(update.annotation.value), leafHash: update.leafHash, pathLength: update.path.length },
       });
     }
   }

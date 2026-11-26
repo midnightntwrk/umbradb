@@ -257,7 +257,7 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
           owner: element(poc.owner),
           recordOwner: element(generation.owner),
           nonce: element(pkg.nonce),
-          initialNonce: String(generation.nonce),
+          initialNonce: String(pkg.backingNight),
           recordInitialNonce: String(generation.nonce),
           seq: String(pkg.seq),
           creationTime: String(pkg.ctime),
@@ -278,6 +278,7 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
           nightValue: text(dust.nightValue),
           generationLeaf: hex(dust.generationLeaf),
           computedLeaf: hex(dust.computedLeaf),
+          pathLength: String(dust.pathLength),
         },
         reference: {
           owner: element(poc.owner),
@@ -287,6 +288,7 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
           generationLeaf: String(pkg.leafHash),
           // The ledger's leaf is its record's hash.
           computedLeaf: String(pkg.leafHash),
+          pathLength: String(pkg.pathLength),
         },
       };
   }
