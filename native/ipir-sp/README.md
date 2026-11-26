@@ -1,9 +1,9 @@
 # IPIR+SP
 
 This folder is a Cargo workspace for IPIR+SP, the private information retrieval scheme of the Zcash wallet services
-(`valargroup/ipir-sp`). It is UmbraDB's first native code. Today it holds the five upstream crates, copied unchanged
-into `vendor/ipir-sp/`; `vendor/ORIGIN.md` gives the commit, the licences, what was left out and how to check the
-copy.
+(`valargroup/ipir-sp`). It is UmbraDB's first native code. Today it holds the five upstream crates, copied into
+`vendor/ipir-sp/` with the local patches of `patches/` applied; `vendor/ORIGIN.md` gives the commit, the licences,
+what was left out and how to check the copy, and `patches/README.md` what each patch changes and why.
 
 | Path | What it is |
 |---|---|
@@ -11,9 +11,10 @@ copy.
 | `Cargo.lock` | Upstream's lock at the copied commit, less the packages of the crate not copied (`vendor/ORIGIN.md`) |
 | `rust-toolchain.toml` | Rust 1.92.0, with clippy, rustfmt and the `wasm32-unknown-unknown` target |
 | `vendor/ORIGIN.md`, `vendor/LICENSE-MIT`, `vendor/LICENSE-APACHE`, `vendor/LICENSE-YPIR-MIT` | Where the copy comes from, and its licence texts (the last for the code of YPIR in `ipir-native-client/src/bits.rs`) |
-| `vendor/check-copy.sh` | Compares the copy with a fresh archive of the upstream commit |
+| `vendor/check-copy.sh` | Compares the copy with a fresh archive of the upstream commit plus the patches |
 | `vendor/check-sources.sh` | Checks that every package of `Cargo.lock` is a crate of the workspace or comes from crates.io with a checksum, with no `[patch]`, `[replace]` or Cargo configuration in the way |
-| `vendor/ipir-sp/` | `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` |
+| `vendor/ipir-sp/` | `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel`, patched |
+| `patches/` | The numbered patches, their list (`README.md`) and `apply.sh`, which builds `vendor/ipir-sp/` from upstream |
 
 Nothing here is in the npm package (`package.json`'s `files` names no path under `native/`), and nothing in
 UmbraDB's TypeScript uses it yet.
@@ -44,5 +45,7 @@ against `Cargo.lock` (weekly too, without blocking).
 
 ## Changing the vendored crates
 
-The copied files are never edited by hand: `vendor/check-copy.sh` fails on any change. The vendored crates keep
-upstream's formatting and their own warnings.
+The copied files are never edited by hand: they change only through a numbered patch in `patches/`, which
+`patches/apply.sh` applies to a fresh archive of upstream (`patches/README.md`). `vendor/check-copy.sh` fails on any
+other change, and on a patch file that no longer matches the copy. The vendored crates keep upstream's formatting and
+their own warnings.
