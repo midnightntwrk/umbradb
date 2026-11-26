@@ -8,9 +8,15 @@
 //! no request too.
 //!
 //! The import cannot report failure, so each draw is checked here: the buffer is zeroed before the host is called,
-//! and a draw of 16 bytes or more that comes back all zero, or equal to the previous such draw, is refused. A host that
-//! returns without writing, or gives the same bytes each time, cannot give two requests the same secret: the request
-//! fails instead ("OS entropy unavailable") and the instance stays usable. Only the previous draw's SHA-256 is kept.
+//! and a draw of 16 bytes or more that comes back all zero, or equal to the previous such draw, is refused. This
+//! guards against a host that writes nothing or repeats itself at once; it is not a test of the source: a host that
+//! cycles through two values, or a seeded generator that is not cryptographic, passes it. Only the previous draw's
+//! SHA-256 is kept. A refused draw for a request fails that request ("OS entropy unavailable"); the instance stays
+//! usable. A refused draw inside the upstream crates (their NTT tables) cannot be reported and aborts the call, so
+//! `client_new`, the call that builds those tables, first draws twice through the same check and refuses with an error
+//! when either draw is refused: a host that writes nothing, or gives the same bytes twice, gets that error and no
+//! client, and the instance stays usable. A host that fails only later, inside the upstream crates' own draw, still
+//! makes that call trap.
 //!
 //! | export | does |
 //! |---|---|
@@ -18,9 +24,17 @@
 //! | `request_bytes(rows)`, `response_bytes(cols)`, `masks_bytes(cols)` | the profile's lengths; 0 for a count it refuses |
 //! | `client_new(rows, cols, masks, masks_len) → client` | expand the table's setup, load and cache its masks |
 //! | `request_new(client, row, out, out_len) → state` | a request for `row` with fresh randomness, its bytes to `out` |
-//! | `decode(client, state, answer, answer_len, out, out_len) → status` | the row's cells, `u16` little-endian, to `out` |
+//! | `decode(client, state, answer, answer_len, out, out_len) → status` | the row's cells, `u16` little-endian, to `out`; a decoded state is freed |
 //! | `request_free(state)`, `client_free(client)` | release (freeing a client frees its request states) |
 //! | `error_ptr()`, `error_len()` | the last failure's message (UTF-8) |
+//!
+//! The module also exports what the toolchain adds and nothing calls: the functions `__getrandom_custom` and
+//! `__getrandom_v03_custom` (the two `getrandom` versions' entries to the draw above, which must be linked by those
+//! names; a host that calls them draws from its own import and moves the stored digest) and the globals `__data_end`
+//! and `__heap_base`. The TypeScript layer refuses a module whose exports are not exactly these and the ones above.
+//!
+//! A request state holds the request's secret until it is freed: by `request_free`, by `client_free` of its client, or
+//! by a `decode` that succeeds. Upstream erases the secret and the decoding's products when the state is dropped.
 //!
 //! A client and a request state are opaque, non-zero `u32` handles into tables inside the module, never addresses, and
 //! a handle is never given twice. So a freed or unknown handle, a state given as a client, or a state used with
@@ -76,6 +90,14 @@ mod entropy {
         fresh
     }
 
+    /// Whether the host's source passes the check of [`draw`] twice in a row: two draws of 32 bytes, the second
+    /// compared with the first. Called before the upstream crates draw where a refusal would abort.
+    pub(crate) fn host_ready() -> bool {
+        let mut probe = [0u8; 32];
+        // SAFETY: `probe` is 32 writable bytes.
+        unsafe { draw(probe.as_mut_ptr(), probe.len()) && draw(probe.as_mut_ptr(), probe.len()) }
+    }
+
     // getrandom 0.2 (rand 0.8 and the crates on it: spiral-rs's NTT tables).
     fn host(dest: &mut [u8]) -> Result<(), getrandom02::Error> {
         if unsafe { draw(dest.as_mut_ptr(), dest.len()) } {
@@ -106,6 +128,14 @@ mod entropy {
     }
 }
 
+/// Outside the WebAssembly (the crate's own tests) there is no host to check.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod entropy {
+    pub(crate) fn host_ready() -> bool {
+        true
+    }
+}
+
 /// A request's state, with the handle of the client that made it.
 struct Request {
     client: u32,
@@ -128,6 +158,8 @@ impl Handles {
         }
     }
 
+    /// A new handle. After 2^32 - 1 handles an instance refuses every call that makes one; no test reaches that, as it
+    /// would take that many calls.
     fn take(&mut self) -> Result<u32, String> {
         if self.next == 0 {
             return Err("this instance has given out every handle; load a new one".into());
@@ -278,6 +310,12 @@ pub extern "C" fn masks_bytes(cols: u32) -> u32 {
 pub unsafe extern "C" fn client_new(rows: u32, cols: u32, masks: *const u8, masks_len: u32) -> u32 {
     let result = (|| -> Result<u32, String> {
         let masks = unsafe { input(masks, masks_len, "the masks")? };
+        // Expanding the setup draws inside the upstream crates, where a refused draw aborts: check the host first.
+        if !entropy::host_ready() {
+            return Err("the host's random source (env.fill_random) wrote nothing, or gave the same bytes twice: \
+                        no table was opened"
+                .into());
+        }
         let client = TableSetup::new(rows as usize, cols as usize)
             .and_then(|setup| Client::new(setup, masks))
             .map_err(|e| e.to_string())?;
@@ -338,7 +376,12 @@ pub extern "C" fn request_free(state: u32) {
 }
 
 /// Decodes the answer (`answer_len` bytes at `answer`) to the request of `state`, made by `client`, and writes the
-/// row's cells to `out` (`2 × cols` bytes, `u16` little-endian). Returns 0, or -1.
+/// row's cells to `out` (`2 × cols` bytes, `u16` little-endian). Returns 0, or -1. On 0 the state is freed, so its
+/// secret goes as soon as its answer is decoded; after -1 it stays, and `request_free` frees it.
+///
+/// The checks bind the answer to the table's setup and to this request (its SHA-256), and the state to the masks it was
+/// prepared with; nothing authenticates the answer's body or the masks' contents, so a forged body or masks of another
+/// table of the same setup decode with 0 to other cells. The cells are unauthenticated until the caller checks them.
 ///
 /// # Safety
 /// `answer` addresses `answer_len` readable bytes; `out` addresses `out_len` writable bytes, apart from them.
@@ -376,6 +419,9 @@ pub unsafe extern "C" fn decode(
         for (to, cell) in out.chunks_exact_mut(2).zip(cells) {
             to.copy_from_slice(&cell.to_le_bytes());
         }
+        // Decoded: the state's work is done. Dropping the last reference erases its secret.
+        drop(request);
+        with_handles(|handles| handles.requests.remove(&state));
         Ok(())
     })();
     outcome(result).map_or(-1, |()| 0)
