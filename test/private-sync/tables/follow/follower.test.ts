@@ -191,13 +191,13 @@ describe("a failure while a height is prepared", () => {
     await expect(follower.prepare(20)).rejects.toThrow(RangeError);
     await expect(follower.prepare(21, { spends: {} })).rejects.toThrow(/no name spends/);
     const first = follower.prepare(21, chain.changesAt(21));
-    await expect(follower.prepare(22)).rejects.toThrow(/already being prepared/);
+    await expect(follower.prepare(22)).rejects.toMatchObject({ kind: "pending" });
     const prepared = await first;
     follower.discard(prepared);
     expect(follower.height).toBe(20);
     expect(() => follower.publish({ ...prepared, height: 20 })).toThrow(RangeError);
     follower.close();
-    await expect(follower.prepare(21)).rejects.toThrow(/closed/);
+    await expect(follower.prepare(21)).rejects.toMatchObject({ kind: "closed" });
   });
 
   it("stops the follower when a table refuses its serve after another was served", async () => {
@@ -209,9 +209,9 @@ describe("a failure while a height is prepared", () => {
     const paths = follower.name("paths").table(0)!.table;
     paths.serve([await paths.prepareBlock(block)]);
     expect(() => follower.publish(prepared)).toThrow(/no prepared block|changed since/);
-    await expect(follower.answer({ name: "commitments", table: 0, height: 20 }, requestsFor(p, 256))).rejects.toThrow(/stopped after a failure/);
-    await expect(follower.masks({ name: "commitments", table: 0, block: 0, height: 20 })).rejects.toThrow(/stopped/);
-    await expect(follower.prepare(22)).rejects.toThrow(/stopped/);
+    await expect(follower.answer({ name: "commitments", table: 0, height: 20 }, requestsFor(p, 256))).rejects.toMatchObject({ kind: "stopped" });
+    await expect(follower.masks({ name: "commitments", table: 0, block: 0, height: 20 })).rejects.toMatchObject({ kind: "stopped" });
+    await expect(follower.prepare(22)).rejects.toMatchObject({ kind: "stopped" });
     follower.close();
   });
 });
@@ -234,7 +234,7 @@ describe("the seams of the query and masks routes", () => {
     await follow(follower, chain, 31);
     await expect(follower.answer({ name: "commitments", table: 0, height: 30 }, call)).rejects.toBeInstanceOf(HeightLeft);
     follower.close();
-    await expect(follower.answer({ name: "commitments", table: 0, height: 31 }, call)).rejects.toThrow(/closed/);
+    await expect(follower.answer({ name: "commitments", table: 0, height: 31 }, call)).rejects.toMatchObject({ kind: "closed" });
   });
 
   it("passes on an engine failure that is not a refusal", async () => {

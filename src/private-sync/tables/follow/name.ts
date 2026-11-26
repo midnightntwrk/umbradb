@@ -17,7 +17,11 @@
  *   layout is served at that height for every table of the name, every block's `changed` that height; the old
  *   tables are released (an answer in flight keeps one until it ends). If a block does not fit before the build is
  *   ready, its height waits for the build; with none under way, a build sized for the block runs on the main pool
- *   from the height published, and the height waits for it.
+ *   from the height published, and the height waits for it. That layout belongs to the preparation until it is
+ *   served: a preparation discarded, or one that fails, releases it and leaves the name as it was.
+ * - **A preparation is served only on the state it was planned on**: the height, records and served blocks of the
+ *   tables it was placed on, and for a switch the layout built and the chain blocks kept for it. Otherwise it is
+ *   `stale` and nothing of it is served.
  */
 
 import { planBucketBuild, planBuild } from "../capacity.js";
@@ -25,6 +29,7 @@ import { recordsInTable } from "../placement.js";
 import type { Profile } from "../profile.js";
 import { bucketCapacity, colsFor, recordGeometry } from "../shape.js";
 import type { EnginePool, EnginePrepared, EngineTable, TableEngine } from "./engine.js";
+import { FollowError } from "./errors.js";
 import { bucketParts, bucketSlots, type BucketSlots, keyedParts, now, prefixesOf } from "./fill.js";
 import { type BlockPlan, groupsOfLeaves, type NameLayout, type NameState, planBlock, roomLeft } from "./plan.js";
 import { type BlockChanges, joinedChanges, type RecordSource } from "./source.js";
@@ -139,6 +144,19 @@ export interface PlacedName {
   readonly set: unknown;
 }
 
+/**
+ * What a chain block was planned on: the tables served then, their height, records and served blocks, and for a switch
+ * to the layout built in the background, that build and the chain blocks kept for it.
+ */
+interface PlannedOn {
+  readonly current: TableSet;
+  readonly height: number;
+  readonly count: number;
+  readonly served: number;
+  readonly pending: Pending | undefined;
+  readonly kept: number;
+}
+
 interface Placed extends PlacedName {
   readonly started: number;
   readonly set: TableSet;
@@ -148,6 +166,9 @@ interface Placed extends PlacedName {
   readonly placeMs: number;
   readonly waitMs: number;
   readonly build: BuildTiming | undefined;
+  readonly on: PlannedOn;
+  /** A layout built for this block on the main pool: the preparation's until it is served, released otherwise. */
+  readonly owned: TableSet | undefined;
 }
 
 /** A chain block of a name prepared and not served yet. */
@@ -165,6 +186,10 @@ interface Prepared extends PreparedName {
   readonly blocks: readonly (readonly EnginePrepared[])[];
   readonly changes: BlockChanges;
   readonly replaces: TableSet | undefined;
+  readonly on: PlannedOn;
+  readonly owned: TableSet | undefined;
+  /** Whether it was served or discarded: either happens once. */
+  done: boolean;
 }
 
 /** A layout being built in the background, from the height it started at. */
@@ -340,15 +365,19 @@ export class FollowedName {
   /**
    * The first half of {@link FollowedName.prepare}: the runs of chain block `height`'s changes on the tables that will
    * serve it, after waiting for a layout the block needs (a build under way, or one sized for it on the main pool).
-   * Nothing is compiled yet.
+   * Nothing is compiled yet, and nothing of the name changes: a layout built for the block is the placement's, given
+   * back by {@link FollowedName.drop} or a failed compile.
    */
   async place(height: number, changes: BlockChanges): Promise<PlacedName> {
-    if (this.#closed) throw new Error(`${this.name} is closed`);
+    if (this.#closed) throw new FollowError("closed", `${this.name} is closed`);
     if (!(height > this.#current.height)) throw new RangeError(`${this.name}: height ${height} is not after ${this.#current.height}`);
     const started = now();
-    let set = this.#current;
+    const base = this.#current;
+    let on: PlannedOn = { current: base, height: base.height, count: base.count, served: base.served, pending: undefined, kept: 0 };
+    let set = base;
     let planned = changes;
     let replaces: TableSet | undefined;
+    let owned: TableSet | undefined;
     let waitMs = 0;
     let build: BuildTiming | undefined;
     const pending = this.#pending;
@@ -356,7 +385,8 @@ export class FollowedName {
       if (pending?.result === undefined || this.#pending !== pending) return false;
       set = pending.result;
       planned = joinedChanges([...pending.kept, changes]);
-      replaces = this.#current;
+      replaces = base;
+      on = { ...on, pending, kept: pending.kept.length };
       return true;
     };
     fromPending();
@@ -367,33 +397,58 @@ export class FollowedName {
       const waited = now();
       if (pending !== undefined && pending.result === undefined) {
         await pending.promise;
+        this.#stillOn(on, height);
         if (fromPending()) plan = planBlock(this.#profile, this.#state(set), planned);
       }
       if (plan.kind === "full") {
-        // No layout under way holds the block: one sized for it, from the height published, on the main pool.
-        const base = this.#current;
+        // No layout under way holds the block: one sized for it, from the height served, on the main pool.
         const extra = changes.nullifiers ?? [];
         const allocation = allocate(this.#probe(), base.count + added(this.layout, changes), base.tables, this.#prefixes.subarray(0, base.count), extra.map((n) => n.prefix));
         const fresh = await buildSet(this.#probe(), allocation, base.height, base.count, this.#prefixes, "main");
-        this.#replacePending({ height: base.height, kept: [], promise: Promise.resolve(), result: fresh });
+        try {
+          this.#stillOn(on, height);
+        } catch (error) {
+          releaseSet(fresh);
+          throw error;
+        }
+        owned = fresh;
         build = fresh.build;
         set = fresh;
         planned = changes;
-        replaces = this.#current;
+        replaces = base;
+        on = { ...on, pending: undefined, kept: 0 };
         placed = now();
         plan = planBlock(this.#profile, this.#state(set), planned);
         placeMs += now() - placed;
-        if (plan.kind === "full") throw new Error(`${this.name}: chain block ${height} does not fit a layout built for it`);
+        if (plan.kind === "full") {
+          releaseSet(fresh);
+          throw new Error(`${this.name}: chain block ${height} does not fit a layout built for it`);
+        }
       }
       waitMs = now() - waited;
     }
-    const placedName: Placed = { name: this.name, height, started, set, plan, changes, replaces, placeMs, waitMs, build };
+    const placedName: Placed = { name: this.name, height, started, set, plan, changes, replaces, placeMs, waitMs, build, on, owned };
     return placedName;
+  }
+
+  /** After a wait: throws when the name was closed or serves another state than the one a block is being placed on. */
+  #stillOn(on: PlannedOn, height: number): void {
+    if (this.#closed) throw new FollowError("closed", `${this.name} was closed while chain block ${height} waited for a layout`);
+    const c = this.#current;
+    if (c !== on.current || c.height !== on.height || c.count !== on.count) {
+      throw new FollowError("stale", `${this.name}: its tables changed while chain block ${height} waited for a layout`);
+    }
+  }
+
+  /** Gives back what a placement holds (a layout built for its block) when it will not be compiled. */
+  drop(placedName: PlacedName): void {
+    const owned = (placedName as Placed).owned;
+    if (owned !== undefined) releaseSet(owned);
   }
 
   /** The second half of {@link FollowedName.prepare}: every changed block compiled aside, all dispatched together. */
   async compile(placedName: PlacedName): Promise<PreparedName> {
-    const { height, started, set, plan: fits, changes, replaces, placeMs, waitMs, build } = placedName as Placed;
+    const { height, started, set, plan: fits, changes, replaces, placeMs, waitMs, build, on, owned } = placedName as Placed;
     const settled = await Promise.allSettled(
       fits.tables.map((work) =>
         Promise.allSettled(work.blocks.map((b) => set.engineTables[work.table]!.prepareBlock(b.block, { runs: b.runs }))),
@@ -410,8 +465,10 @@ export class FollowedName {
       if (outcome.status === "rejected") failure ??= outcome.reason;
       blocks.push(mine);
     }
+    if (failure === undefined && this.#closed) failure = new FollowError("closed", `${this.name} was closed while chain block ${height} compiled`);
     if (failure !== undefined) {
       fits.tables.forEach((work, i) => blocks[i]!.forEach((p) => discardQuietly(set.engineTables[work.table]!, p)));
+      if (owned !== undefined) releaseSet(owned);
       throw failure;
     }
     const timing: NameTiming = {
@@ -425,27 +482,55 @@ export class FollowedName {
       switched: replaces !== undefined,
       ...(build === undefined ? {} : { build }),
     };
-    const prepared: Prepared = { name: this.name, height, timing, set, plan: fits, blocks, changes, replaces };
+    const prepared: Prepared = { name: this.name, height, timing, set, plan: fits, blocks, changes, replaces, on, owned, done: false };
     return prepared;
   }
 
-  /** Drops a prepared chain block: nothing of it is served. */
+  /**
+   * Drops a prepared chain block: nothing of it is served, and a layout built for it is released. Once served or
+   * discarded, nothing more happens.
+   */
   discard(prepared: PreparedName): void {
     const p = prepared as Prepared;
+    if (p.done) return;
+    p.done = true;
     p.plan.tables.forEach((work, i) => p.blocks[i]!.forEach((b) => discardQuietly(p.set.engineTables[work.table]!, b)));
+    if (p.owned !== undefined) releaseSet(p.owned);
+  }
+
+  /**
+   * Throws `stale` unless the name still serves the state `prepared` was planned on (the height, records and served
+   * blocks of its tables; for a switch to the layout built in the background, that layout and the chain blocks kept
+   * for it), and it was neither served nor discarded. Changes nothing.
+   */
+  check(prepared: PreparedName): void {
+    const p = prepared as Prepared;
+    const stale = (why: string): FollowError => new FollowError("stale", `${this.name}: chain block ${p.height} was prepared for tables that changed since (${why})`);
+    if (p.done) throw stale("it was served or discarded already");
+    if (this.#closed) throw new FollowError("closed", `${this.name} is closed`);
+    const c = this.#current;
+    if (c !== p.on.current || c.height !== p.on.height || c.count !== p.on.count || c.served !== p.on.served) {
+      throw stale(`planned at height ${p.on.height}, the name serves ${c.height}`);
+    }
+    if (p.replaces !== undefined && p.owned === undefined) {
+      const pending = this.#pending;
+      if (pending === undefined || pending !== p.on.pending || pending.result !== p.set || pending.kept.length !== p.on.kept) {
+        throw stale("the layout it switches to, or the chain blocks kept for it, changed");
+      }
+    }
   }
 
   /**
    * Serves a prepared chain block, synchronously: every table's prepared blocks put in place, the counts, masks and
-   * `changed` heights updated, and on a switch the new layout put in place of the old, which is released. Throws when
-   * a table refuses its serve; the tables served before it stay served, and the follower stops.
+   * `changed` heights updated, and on a switch the new layout put in place of the old, which is released. Throws
+   * `stale`, changing nothing, when the name no longer serves the state it was planned on ({@link FollowedName.check}).
+   * Throws when a table refuses its serve; the tables served before it stay served, and the follower stops.
    */
   serve(prepared: PreparedName): void {
+    this.check(prepared);
     const p = prepared as Prepared;
+    p.done = true;
     const set = p.set;
-    if (p.replaces !== undefined ? p.replaces !== this.#current : set !== this.#current) {
-      throw new Error(`${this.name}: chain block ${p.height} was prepared for tables that changed since`);
-    }
     p.plan.tables.forEach((work, i) => {
       const list = p.blocks[i]!;
       if (list.length === 0) return;
@@ -469,7 +554,9 @@ export class FollowedName {
     if (p.replaces !== undefined) {
       for (const heights of set.changed) heights.fill(p.height);
       this.#current = set;
-      this.#pending = undefined;
+      // A layout built for the block replaces a layout built in the background, which is released (or, still running,
+      // released when it ends).
+      this.#replacePending(undefined, set);
       releaseSet(p.replaces);
     } else if (this.#pending !== undefined) {
       this.#pending.kept.push(p.changes);
@@ -485,9 +572,10 @@ export class FollowedName {
     this.#prefixes[this.#prefixCount++] = prefix;
   }
 
-  #replacePending(next: Pending | undefined): void {
+  /** Puts `next` in place of the layout being built; the old one's tables are released unless `keep` is them. */
+  #replacePending(next: Pending | undefined, keep?: TableSet): void {
     const old = this.#pending;
-    if (old?.result !== undefined && old.result !== next?.result) releaseSet(old.result);
+    if (old?.result !== undefined && old.result !== next?.result && old.result !== keep) releaseSet(old.result);
     this.#pending = next;
   }
 

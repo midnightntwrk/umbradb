@@ -90,7 +90,7 @@ describe("a preparation and an answer the tables moved under", () => {
     const first = await name.prepare(3, chain.changesAt(3));
     const second = await name.prepare(3, chain.changesAt(3));
     name.serve(first);
-    expect(() => name.serve(second)).toThrow(/prepared for tables that changed since/);
+    expect(() => name.serve(second)).toThrow(expect.objectContaining({ kind: "stale" }));
     name.discard(second);
     follower.close();
   });

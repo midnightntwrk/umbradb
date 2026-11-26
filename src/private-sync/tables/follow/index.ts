@@ -5,6 +5,7 @@
  * the {@link TableEngine} it is given.
  */
 
+export * from "./errors.js";
 export * from "./engine.js";
 export * from "./source.js";
 export * from "./plan.js";

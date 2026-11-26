@@ -6,12 +6,16 @@
  * - **`prepare(height, changes)`** compiles every changed block of every table of every name aside, all dispatched
  *   together, once every name has placed its changes (waiting, if a block does not fit, for the layout it needs);
  *   nothing served changes. It resolves when the last compile ends, with the height's timings. A failure
- *   serves nothing: every block prepared is discarded and the follower stays at the height before, so the same chain
- *   block can be given again.
+ *   serves nothing: it is told once every name's placement has ended, every block prepared is discarded, every layout
+ *   built for the block released, and the follower stays at the height before, so the same chain block can be given
+ *   again. **One height at a time**: a second `prepare` while one runs, or while a height prepared is neither
+ *   published nor discarded, is refused (`pending`).
  * - **`publish(prepared)`** is one synchronous call that serves every table of every name. The sync module replaces
  *   its `Served` state in the same turn of the JavaScript thread: a call that read the state before that turn is
  *   answered with the tables of the height it read, one that read it after with the new ones. A height whose work
- *   takes longer than its budget is published when its work ends; nothing is skipped.
+ *   takes longer than its budget is published when its work ends; nothing is skipped. Every name is checked first: a
+ *   preparation that is not the one waiting, or whose names no longer serve the state it was planned on, is refused
+ *   (`stale`) and discarded, nothing served, and the follower goes on.
  * - **The seams.** `answer(at, requests)`: table `at.table` of `at.name` answers when `at.height` is the height served,
  *   with the blocks served when the call is made (through the process's gate for a table the CPU answers); a request
  *   the scheme refuses is `BadRequest`; any other height, or an answer the tables changed under, is `HeightLeft`; any
@@ -25,6 +29,7 @@
 import { BadRequest, type BlockAt, HeightLeft, type MasksSource, type TableAnswerer, type TableAt } from "../routes.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { isRefused, type EnginePool, type TableEngine } from "./engine.js";
+import { FollowError } from "./errors.js";
 import { now } from "./fill.js";
 import { AnswerGate } from "./gate.js";
 import { FollowedName, type NameOptions, type NameTiming, type NameView, type PreparedName } from "./name.js";
@@ -80,6 +85,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   readonly #names: Map<string, FollowedName>;
   #height: number;
   #preparing = false;
+  /** The height prepared and neither published nor discarded yet. */
+  #waiting: PreparedHeight | undefined;
   #failure: unknown;
   #closed = false;
 
@@ -140,56 +147,84 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   }
 
   #usable(): void {
-    if (this.#closed) throw new Error("the follower is closed");
-    if (this.#failure !== undefined) throw new Error("the follower stopped after a failure while serving a height", { cause: this.#failure });
+    if (this.#closed) throw new FollowError("closed", "the follower is closed");
+    if (this.#failure !== undefined) throw new FollowError("stopped", "the follower stopped after a failure while serving a height", { cause: this.#failure });
   }
 
   /**
-   * Prepares chain block `height`: `changes` by name (a name absent changed nothing). One preparation at a time,
-   * for a height above the one served.
+   * Prepares chain block `height`: `changes` by name (a name absent changed nothing). One height at a time, for a
+   * height above the one served: refused (`pending`) while another is being prepared, or is prepared and neither
+   * published nor discarded.
    */
   async prepare(height: number, changes: Readonly<Record<string, BlockChanges>> = {}): Promise<PreparedHeight> {
     this.#usable();
-    if (this.#preparing) throw new Error("a height is already being prepared");
+    if (this.#preparing) throw new FollowError("pending", `height ${height} cannot be prepared: a height is already being prepared`);
+    if (this.#waiting !== undefined) {
+      throw new FollowError("pending", `height ${height} cannot be prepared: height ${this.#waiting.height} is prepared and neither published nor discarded`);
+    }
     if (!Number.isSafeInteger(height) || height <= this.#height) throw new RangeError(`height ${height} is not after the ${this.#height} served`);
     for (const name of Object.keys(changes)) this.#name(name);
     this.#preparing = true;
     const startedAt = now();
     const names = [...this.#names.values()];
-    let settled: PromiseSettledResult<PreparedName>[];
+    let prepared: PreparedName[];
     try {
-      // Placing may wait for a build a block needs; the gate holds new calls only while the blocks compile.
-      const placed = await Promise.all(names.map((n) => n.place(height, changes[n.name] ?? {})));
+      // Placing may wait for a build a block needs; every name's placement ends before the preparation goes on or
+      // fails, so a build a placement waits for is never left behind. The gate holds new calls only while the blocks
+      // compile.
+      const placings = await Promise.allSettled(names.map((n) => n.place(height, changes[n.name] ?? {})));
+      const placed = placings.flatMap((s, i) => (s.status === "fulfilled" ? [{ name: names[i]!, placed: s.value }] : []));
+      const refused = placings.find((s) => s.status === "rejected");
+      if (refused !== undefined || this.#closed) {
+        for (const p of placed) p.name.drop(p.placed);
+        throw refused?.reason ?? new FollowError("closed", `the follower was closed while height ${height} was prepared`);
+      }
+      let settled: PromiseSettledResult<PreparedName>[];
       this.gate.blockStarted();
       try {
-        settled = await Promise.allSettled(placed.map((p, i) => names[i]!.compile(p)));
+        settled = await Promise.allSettled(placed.map((p) => p.name.compile(p.placed)));
       } finally {
         this.gate.blockEnded();
+      }
+      const failed = settled.find((s) => s.status === "rejected");
+      prepared = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
+      if (failed !== undefined || this.#closed) {
+        for (const p of prepared) this.#name(p.name).discard(p);
+        throw failed?.reason ?? new FollowError("closed", `the follower was closed while height ${height} was prepared`);
       }
     } finally {
       this.#preparing = false;
     }
-    const failed = settled.find((s) => s.status === "rejected");
-    const prepared = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
-    if (failed !== undefined) {
-      for (const p of prepared) this.#name(p.name).discard(p);
-      throw failed.reason;
-    }
-    return { height, startedAt, prepareMs: now() - startedAt, names: prepared.map((p) => p.timing), prepared };
+    const waiting: PreparedHeight = { height, startedAt, prepareMs: now() - startedAt, names: prepared.map((p) => p.timing), prepared };
+    this.#waiting = waiting;
+    return waiting;
   }
 
-  /** Drops a prepared height: nothing of it is served. */
+  /** Drops a prepared height: nothing of it is served, and the next height may be prepared. */
   discard(prepared: PreparedHeight): void {
     for (const p of prepared.prepared) this.#names.get(p.name)?.discard(p);
+    if (this.#waiting === prepared) this.#waiting = undefined;
   }
 
   /**
    * Serves a prepared height, synchronously: the calls still waiting at the gate for this module go in first (they read
-   * the height before), then every table of every name is served. A background build may start after.
+   * the height before), then every table of every name is served. A background build may start after. Refused
+   * (`stale`), with nothing served and the preparation discarded, when it is not the height prepared and waiting, or a
+   * name no longer serves the state it was planned on.
    */
   publish(prepared: PreparedHeight): PublishedHeight {
     this.#usable();
     if (prepared.height <= this.#height) throw new RangeError(`height ${prepared.height} is not after the ${this.#height} served`);
+    if (prepared !== this.#waiting) {
+      throw new FollowError("stale", `height ${prepared.height} is not the height prepared and waiting: it was published or discarded already, or prepared elsewhere`);
+    }
+    try {
+      for (const p of prepared.prepared) this.#name(p.name).check(p);
+    } catch (error) {
+      this.discard(prepared);
+      throw error;
+    }
+    this.#waiting = undefined;
     const started = now();
     this.gate.admitAll(this);
     try {
@@ -255,10 +290,11 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     await Promise.all([...this.#names.values()].map((n) => n.settled()));
   }
 
-  /** Releases every table. */
+  /** Releases every table, those of a height prepared and not published included. */
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#waiting !== undefined) this.discard(this.#waiting);
     for (const name of this.#names.values()) name.close();
   }
 }
