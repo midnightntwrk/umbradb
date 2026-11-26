@@ -13,5 +13,12 @@ description = "Checks of UmbraDB's patches to the vendored IPIR+SP crates"
 ipir-sp = { path = "../vendor/ipir-sp/ipir-sp", features = ["native-reinspiring"] }
 reinspiring = { path = "../vendor/ipir-sp/reinspiring" }
 rand_chacha = "0.3.1"
+rayon = "1"
 serde_json = "1.0"
 sha2 = "0.10"
+
+[features]
+# The faster block compile of patch 0002 (../patches/README.md), on by default as in the product's build.
+# `--no-default-features` builds upstream's compile; the checks pass in both builds.
+default = ["fast-block-compile"]
+fast-block-compile = ["ipir-sp/fast-block-compile"]

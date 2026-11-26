@@ -1235,6 +1235,7 @@ version = "0.0.0"
 dependencies = [
  "ipir-sp",
  "rand_chacha 0.3.1",
+ "rayon",
  "reinspiring",
  "serde_json",
  "sha2",
