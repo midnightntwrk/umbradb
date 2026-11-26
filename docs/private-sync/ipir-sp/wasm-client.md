@@ -9,8 +9,8 @@ with it, and how to rebuild it byte for byte. The setup it expands is the one of
 
 | | |
 |---|---|
-| File | `native/ipir-sp/wasm/ipir-sp-client.wasm`, 183,479 bytes |
-| SHA-256 | `b38f06c9c51be0d174441a667dafe640cb6893fd15df427bdf64052fefe7e95a` (`ipir-sp-client.wasm.sha256` beside it) |
+| File | `native/ipir-sp/wasm/ipir-sp-client.wasm`, 184,031 bytes |
+| SHA-256 | `45d7d6a9cad2a3f5cbfc53b7df566d047bfeae1ebbab4d0a6912782d6f59389c` (`ipir-sp-client.wasm.sha256` beside it) |
 | Imports | `env.fill_random` only |
 | Exports | `memory`, the twelve functions below, and four names the toolchain adds ("Everything the module exports") |
 | Built by | `native/ipir-sp/build.sh wasm`, checked by `native/ipir-sp/build.sh --check` |
