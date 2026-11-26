@@ -1,0 +1,119 @@
+/**
+ * The seam to the tables' engine: what the follower needs of the server's IPIR+SP add-on. `IpirSpAddon` and
+ * `IpirSpTable` (`../../ipir-sp/`) fit it as they are (a type-level test checks it); a sync module calls the add-on's
+ * `load()` and passes it in. The tests of the default run pass a stand-in kept under `test/`.
+ *
+ * What the follower relies on (`docs/private-sync/ipir-sp/server-addon.md`): every array a call is given is copied
+ * before the call returns; `prepareBlock` puts nothing in place; `serve` puts one table's prepared blocks in place
+ * together, synchronously, all or none; an answer takes the table's served blocks when it is called and says the
+ * generation it was made at; a table's generation is raised by each serve.
+ */
+
+/** The pools a full build runs on: `main`, where answers and a block's compile run, or `build`, at a lower priority. */
+export type EnginePool = "main" | "build";
+
+/** What a table is built from: its served blocks' cells, column-major, in parts of whole blocks given in order. */
+export interface EngineBuildInput {
+  readonly rows: number;
+  /** Column blocks allocated. */
+  readonly capacity: number;
+  /** Each part is copied when it is given, so the iterable may hand the same array again with the next part. */
+  readonly blocks: AsyncIterable<Uint16Array>;
+  readonly pool?: EnginePool;
+}
+
+/** A built table and each served block's masks. */
+export interface EngineBuilt {
+  readonly table: EngineTable;
+  readonly blockMasks: readonly Uint8Array[];
+  /** The table's generation those masks belong to. */
+  readonly generation: number;
+  /** The build's time on its pool, in milliseconds. */
+  readonly buildMs: number;
+}
+
+/** A run of cells along one row of a table, inside the block prepared: cell i at column `col + i`. */
+export interface EngineRun {
+  readonly row: number;
+  readonly col: number;
+  readonly cells: Uint16Array;
+}
+
+/** A block compiled aside and not served yet. */
+export interface EnginePrepared {
+  readonly id: number;
+  /** The number of the table it was prepared for. */
+  readonly table: number;
+  readonly block: number;
+  /** The block's masks once it is served. */
+  readonly masks: Uint8Array;
+  readonly hintsMs: number;
+  readonly packingMs: number;
+  readonly compileMs: number;
+}
+
+/** What a serve did. */
+export interface EngineServed {
+  /** Column blocks served after it. */
+  readonly blocks: number;
+  /** The table's generation after it. */
+  readonly generation: number;
+}
+
+/** A call's answers, laid end to end, with the generation of the table they were made at. */
+export interface EngineAnswers {
+  readonly answers: Uint8Array;
+  readonly generation: number;
+}
+
+/** A block's masks with the generation they were read at. */
+export interface EngineMasks {
+  readonly bytes: Uint8Array;
+  readonly generation: number;
+}
+
+/** What a table holds. */
+export interface EngineTableInfo {
+  /** Column blocks served. */
+  readonly blocks: number;
+  readonly generation: number;
+  /** The backend that answers it: `cpu`, or a device's. */
+  readonly backend: string;
+  /** Bytes of the cells allocated for the whole capacity. */
+  readonly cellsBytes: number;
+  /** Bytes of the served blocks' compiled state. */
+  readonly packingBytes: number;
+}
+
+/** One table of the engine. */
+export interface EngineTable {
+  readonly rows: number;
+  /** Column blocks allocated. */
+  readonly capacity: number;
+  /** Compiles a block aside, off the JavaScript thread, from its cells as served now with `runs` written over them. */
+  prepareBlock(block: number, edits?: { readonly runs?: readonly EngineRun[] }): Promise<EnginePrepared>;
+  /** Serves prepared blocks of this table together, at once, on the calling thread; a refusal serves none. */
+  serve(prepared: readonly EnginePrepared[]): EngineServed;
+  /** Drops a prepared block. */
+  discard(prepared: EnginePrepared): boolean;
+  /**
+   * Answers a call with the blocks served when it is called. A request the scheme refuses rejects with an error whose
+   * `kind` is `refused`.
+   */
+  answer(call: Uint8Array): Promise<EngineAnswers>;
+  /** A served block's masks. */
+  masks(block: number): EngineMasks;
+  info(): EngineTableInfo;
+  /** Frees the table; an answer in flight keeps it until it ends. */
+  release(): void;
+}
+
+/** The engine: tables built on a pool. */
+export interface TableEngine {
+  build(input: EngineBuildInput): Promise<EngineBuilt>;
+}
+
+/** Whether an engine's error is the scheme refusing a request (the wallet's mistake, not the server's). */
+export function isRefused(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { kind?: unknown }).kind === "refused";
+}
