@@ -15,3 +15,31 @@ the published masks (`request-and-answer.md`).
   iterable (or an async iterable) of parts, each one or more whole column blocks, and copies each part when it is
   given, before it asks for the next; the iterable may hand the same array again with the next part's cells. So a
   table of 2 GiB never needs one array of 2 GiB, nor more than one part of it at a time.
+
+## The cells a compile takes, and when its block is put in place
+
+- **A compile and a preparation take the block's cells when they are called.** `compileBlock(block)` compiles the
+  block's cells as written at the call; `prepareBlock(block, { cells?, runs? })` compiles the cells given, or the
+  block's cells as written at the call, with the runs written over them. A write made after the call, even on the
+  same tick, does not reach the compile; it stays pending (`info().pending`) until the block is compiled again, and
+  it makes `serve` refuse a prepared block of that block ("prepare it again").
+- **`compileBlock` puts its block in place in the step that settles its promise**, on the JavaScript thread. Code
+  that runs before that step (answers called, `masks()`, `publishedMasks()`, `info()`) sees the block's old state;
+  code after it sees the new one. When later cells of the block were served while it compiled (another compile, or a
+  prepared block), it is dropped instead: its result says `dropped: true`, and its masks are the block's served now.
+- **`prepareBlock` puts nothing in place.** `serve(prepared)` puts a set of prepared blocks in place together, at
+  once and on the calling thread: an answer called before it sees none of them, one called after sees all.
+- **A build** puts its table in place when its promise resolves; before that there is no table.
+
+## Pairing an answer with the masks that decode it
+
+- **Every table has a generation**: 1 when it is built, raised by one at each change of what its answers see (a block
+  put in place by `compileBlock`, a set of blocks served by `serve`). A write, a preparation, a discard and a dropped
+  compile do not raise it.
+- **An answer says the generation it was made at** (`answer(call).generation`): the generation when `respond` or
+  `answer` was called, whatever is put in place before it runs. **The masks say the generation they were read at**
+  (`masks(block)`, `publishedMasks()`: `{ bytes, generation }`, read in one step), and so do `build`'s,
+  `compileBlock`'s and `serve`'s results.
+- **The masks of generation g decode the answers of generation g.** A caller that labels an answer (with a chain
+  height, say) labels it with the generation the answer reports, not with the one it saw before or after the call.
+  A block whose cells did not change keeps its masks from one generation to the next (`server-notes.md`).

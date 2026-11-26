@@ -110,6 +110,8 @@ export interface IpirSpBuilt {
   readonly table: IpirSpTable;
   /** Each served block's masks, in order ({@link IpirSpSizes.blockMasksBytes} each, no header). */
   readonly blockMasks: readonly Uint8Array[];
+  /** The table's generation, which those masks belong to: 1. */
+  readonly generation: number;
   /** The build's time on the pool, in milliseconds. */
   readonly buildMs: number;
 }
@@ -130,6 +132,7 @@ export interface LoadOptions {
 interface AddonBuilt {
   handle: number;
   blockMasks: Uint8Array[];
+  generation: number;
   buildMs: number;
 }
 
@@ -277,6 +280,7 @@ export class IpirSpAddon {
     return {
       table: new IpirSpTable(this.#module, built.handle, rows, capacity, this.#onWarning),
       blockMasks: built.blockMasks.map(plain),
+      generation: built.generation,
       buildMs: built.buildMs,
     };
   }

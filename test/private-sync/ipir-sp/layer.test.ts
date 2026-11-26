@@ -97,7 +97,7 @@ function working(extra: Fake = {}): Fake {
     about: () => ABOUT,
     setup: (rows: number) => ({ profile: PROFILE, rows, setupId: new Uint8Array(32) }),
     sizes: () => ({ requestBytes: 1, responseBytes: 2, masksBytes: 3, blockMasksBytes: 4 }),
-    build: async () => ({ handle: 7, blockMasks: [new Uint8Array([1])], buildMs: 5 }),
+    build: async () => ({ handle: 7, blockMasks: [new Uint8Array([1])], generation: 1, buildMs: 5 }),
     beginBuild: (rows: number, capacity: number) => {
       seenBuilds.push(`begin ${rows} ${capacity}`);
       return 3;
@@ -108,7 +108,7 @@ function working(extra: Fake = {}): Fake {
     },
     endBuild: async (builder: number) => {
       seenBuilds.push(`end ${builder}`);
-      return { handle: 7, blockMasks: [new Uint8Array([6])], buildMs: 8 };
+      return { handle: 7, blockMasks: [new Uint8Array([6])], generation: 1, buildMs: 8 };
     },
     discardBuild: (builder: number) => {
       seenBuilds.push(`discard ${builder}`);
@@ -119,6 +119,8 @@ function working(extra: Fake = {}): Fake {
       block,
       masks: new Uint8Array([2]),
       blocks: block + 1,
+      generation: 2,
+      dropped: false,
       hintsMs: 1,
       packingMs: 2,
       compileMs: 3,
@@ -126,12 +128,13 @@ function working(extra: Fake = {}): Fake {
     respond: async (_h: number, call: Uint8Array) => ({
       answers: call.map((b) => b + 1),
       count: call.length,
+      generation: 3,
       backend: "cpu",
       warnings: [],
     }),
     // The add-on gives Node Buffers; the layer gives plain Uint8Arrays over the same bytes.
-    masks: () => Buffer.from([3]),
-    publishedMasks: () => new Uint8Array([4]),
+    masks: () => ({ bytes: Buffer.from([3]), generation: 3 }),
+    publishedMasks: () => ({ bytes: new Uint8Array([4]), generation: 3 }),
     release: () => {
       const was = !released;
       released = true;
@@ -145,6 +148,7 @@ function working(extra: Fake = {}): Fake {
             rows: 2048,
             capacity: 2,
             blocks: 1,
+            generation: 3,
             setupId: new Uint8Array(32),
             backend: "cpu",
             growable: true,
@@ -157,7 +161,7 @@ function working(extra: Fake = {}): Fake {
       seenEdits.push(edits);
       return { prepared: 9, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3 };
     },
-    serveBlocks: (_h: number, prepared: number[]) => ({ blocks: 2, served: prepared }),
+    serveBlocks: (_h: number, prepared: number[]) => ({ blocks: 2, generation: 4, served: prepared }),
     discardPrepared: (_h: number, prepared: number) => prepared === 9,
     tableCount: () => (released ? 0 : 1),
     ...extra,
@@ -264,17 +268,18 @@ describe("the layer's objects over the add-on", () => {
     expect(addon.tableCount()).toBe(1);
     const built = await addon.build({ rows: 2048, capacity: 2, cells: new Uint16Array(1), backend: "cpu" });
     expect(built.blockMasks).toEqual([new Uint8Array([1])]);
+    expect(built.generation).toBe(1);
     expect(built.buildMs).toBe(5);
     const { table } = built;
     expect([table.rows, table.capacity, table.blocks, table.released]).toEqual([2048, 2, 1, false]);
     expect(table.write(0, 1, new Uint16Array([5]))).toEqual([0]);
-    expect(await table.compileBlock(1)).toMatchObject({ block: 1, blocks: 2 });
+    expect(await table.compileBlock(1)).toMatchObject({ block: 1, blocks: 2, generation: 2, dropped: false });
     expect(await table.respond(new Uint8Array([1, 2]))).toEqual(new Uint8Array([2, 3]));
-    expect(await table.answer(new Uint8Array([1]))).toMatchObject({ count: 1, backend: "cpu", warnings: [] });
-    expect(table.masks(0)).toEqual(new Uint8Array([3]));
-    expect(table.masks(0).constructor).toBe(Uint8Array);
-    expect(table.publishedMasks()).toEqual(new Uint8Array([4]));
-    expect(table.info().pending).toEqual([]);
+    expect(await table.answer(new Uint8Array([1]))).toMatchObject({ count: 1, generation: 3, backend: "cpu", warnings: [] });
+    expect(table.masks(0)).toEqual({ bytes: new Uint8Array([3]), generation: 3 });
+    expect(table.masks(0).bytes.constructor).toBe(Uint8Array);
+    expect(table.publishedMasks()).toEqual({ bytes: new Uint8Array([4]), generation: 3 });
+    expect(table.info()).toMatchObject({ pending: [], generation: 3 });
     table.release();
     table.release();
     expect(table.released).toBe(true);
@@ -305,7 +310,7 @@ describe("the layer's objects over the add-on", () => {
     await table.prepareBlock(0);
     await table.prepareBlock(0, { runs: [] });
     expect(seenEdits).toEqual([{ cells, runs: [run] }, {}, {}]);
-    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, served: [9, 4] });
+    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4] });
     expect(table.discard(prepared)).toBe(true);
     expect(table.discard(8)).toBe(false);
     expect(table.info().prepared).toEqual([]);

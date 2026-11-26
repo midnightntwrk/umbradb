@@ -11,6 +11,15 @@
 //! the table's lock ([`Table::serve`]), so an answer sees all of them or none. An answer works on the served blocks
 //! of the moment it was asked ([`Table::snapshot`], [`Table::respond_at`]).
 //!
+//! A compile and a preparation take the cells they compile when they are asked for, and the work runs apart:
+//! [`Table::begin_compile`], [`Table::compile_aside`] and [`Table::put_compiled`]; [`Table::begin_prepare`] and
+//! [`Table::finish_prepare`]. A caller that compiles on another thread takes the cells on its own thread, so a write
+//! that follows does not reach the compile, and puts the block in place where it chooses.
+//!
+//! Every change of what answers see raises the table's generation ([`Table::generation`]); an answer
+//! ([`Answers::generation`]) and a snapshot's masks ([`Snapshot::block_masks`], [`Snapshot::published_masks`]) carry
+//! the generation they were read at, so a caller pairs an answer with the masks that decode it.
+//!
 //! Every table's setup is the one without the column count, with 32 zero bytes as seed and snapshot (the wallet's
 //! crate, `ipir-sp-client`): it depends on the rows alone, so a block's compiled state and masks are the same whatever
 //! the table's width, and a table grows by a block without touching the others. A table's answers, masks and compiled
@@ -42,8 +51,8 @@ pub use backend::{backend, backends, AnswerBackend, AnswerFailure, CpuBackend, T
 pub use error::{Error, ErrorKind};
 pub use request::CheckedRequest;
 pub use table::{
-    Answers, BlockTiming, CompiledBlock, MatrixWords, PreparedBlock, Run, ServedBlock, ServedSet,
-    Snapshot, Table, TableInfo, TableView,
+    Answers, BlockTiming, CompileJob, CompiledAside, CompiledBlock, MatrixWords, PrepareJob,
+    PreparedBlock, Run, ServedBlock, ServedSet, Snapshot, Table, TableInfo, TableView,
 };
 
 use ipir_sp_client::{check_shape, profile, TableSetup};

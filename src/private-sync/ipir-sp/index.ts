@@ -7,7 +7,8 @@
  *   `build({ rows, capacity, cells | blocks, backend? })` → `{ table, blockMasks, buildMs }`, `tableCount()`.
  * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
  *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
- *   `answer(call)`, with the backend and the warnings), `masks(block)`, `publishedMasks()`, `info()`, `release()`.
+ *   `answer(call)`, with the generation, the backend and the warnings), `masks(block)` and `publishedMasks()` (with
+ *   their generation), `info()`, `release()`.
  *
  * Every array a call is given is read during the call only: the add-on copies what it needs before the call returns
  * (`docs/private-sync/ipir-sp/server-addon.md`).
@@ -35,6 +36,7 @@ export {
   type IpirSpAnswers,
   type IpirSpBlockEdits,
   type IpirSpCompiled,
+  type IpirSpMasks,
   type IpirSpPrepared,
   type IpirSpRun,
   type IpirSpServed,

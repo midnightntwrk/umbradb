@@ -10,12 +10,19 @@
 //!   detach an array once the call has returned. One call copies at most [`COPY_LIMIT_CELLS`] cells (256 MiB): a
 //!   larger table is built block by block (`beginBuild`, `addBuildCells` with one or more blocks at a time,
 //!   `endBuild`).
-//! - `build`, `endBuild` and `compileBlock` run on rayon's pool (one per process, sized to the cores) and settle their
-//!   promise from there, so no libuv thread waits on them;
+//! - `build` and `endBuild` run on rayon's pool (one per process, sized to the cores) and settle their promise from
+//!   there, so no libuv thread waits on them;
+//! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on rayon's pool, and
+//!   settle their promise from there. `compileBlock` puts its block in place in the step that settles its promise, on
+//!   the JavaScript thread: code that runs before that step sees the old block, code after it the new one;
 //! - `respond` takes the table's served blocks when it is called, then answers on a libuv thread, which waits while
 //!   rayon's pool works, so no worker of the pool waits for anything but the work;
-//! - `prepareBlock` compiles a block aside on rayon's pool; `serveBlocks` serves prepared blocks together, at once,
-//!   on the calling thread (it only swaps them in under the table's lock).
+//! - `serveBlocks` serves prepared blocks together, at once, on the calling thread (it only swaps them in under the
+//!   table's lock).
+//!
+//! Every change of what a table's answers see raises its generation: `respond`, `masks` and `publishedMasks` say the
+//! generation they were made or read at, and `compileBlock` and `serveBlocks` the one they made, so that a caller
+//! pairs an answer with the masks that decode it.
 //!
 //! An error's message starts with its kind in brackets: `[refused]` (a request the scheme refuses: nothing was
 //! answered), `[invalid]` (a use the table does not allow, a released handle) or `[failed]` (the code failed). Every
@@ -31,6 +38,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
@@ -205,6 +214,8 @@ pub struct Built {
     pub handle: u32,
     /// Each served block's masks, in order (`blockMasksBytes` each, no header).
     pub block_masks: Vec<Buffer>,
+    /// The table's generation: 1.
+    pub generation: f64,
     /// The build, wall time from the pool's start on it.
     pub build_ms: f64,
 }
@@ -241,10 +252,12 @@ fn settle_build(
             let build_ms = ms(started.elapsed());
             deferred.resolve(Box::new(move |_env| {
                 let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+                let generation = table.generation() as f64;
                 tables().insert(handle, Arc::new(table));
                 Ok(Built {
                     handle,
                     block_masks: masks.into_iter().map(Buffer::from).collect(),
+                    generation,
                     build_ms,
                 })
             }))
@@ -453,43 +466,55 @@ pub struct Compiled {
     pub masks: Buffer,
     /// The count of served blocks after the compile.
     pub blocks: u32,
+    /// The table's generation after the compile.
+    pub generation: f64,
+    /// True when later cells of the block were served while it compiled: it was dropped, and `masks` are the block's
+    /// served now.
+    pub dropped: bool,
     pub hints_ms: f64,
     pub packing_ms: f64,
     pub compile_ms: f64,
 }
 
-/// Compiles block `block` from its cells as written: again, or for the first time when it is the first block past
-/// the served ones, which serves it. Runs on rayon's pool; answers go on with the block's old state until it is in
-/// place. The compiled state it replaces is dropped (freed once no answer uses it).
+type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
+
+/// Compiles block `block` from its cells as written when this is called: again, or for the first time when it is the
+/// first block past the served ones, which serves it. Cells written after the call do not reach it. Runs on rayon's
+/// pool; the block is put in place in the step that settles the promise, on the JavaScript thread, and answers go on
+/// with the block's old state until then. The compiled state it replaces is dropped (freed once no answer uses it).
 #[napi(ts_return_type = "Promise<Compiled>")]
 pub fn compile_block<'env>(env: &'env Env, handle: u32, block: u32) -> Result<Object<'env>> {
     let table = table(handle)?;
-    let (deferred, promise) = env.create_deferred()?;
-    rayon::spawn(
-        move || match guarded("compile", || table.compile_block(block as usize)) {
-            Ok(compiled) => {
-                drop(compiled.previous);
-                let (index, masks, blocks, timing) = (
-                    compiled.index,
-                    compiled.masks,
-                    compiled.served,
-                    compiled.timing,
-                );
+    let job = guarded("compile", || table.begin_compile(block as usize))?;
+    let (deferred, promise) = env.create_deferred::<Compiled, Resolver<Compiled>>()?;
+    rayon::spawn(move || {
+        match guarded("compile", || {
+            hold::point(hold::Work::BlockJobs);
+            table.compile_aside(job)
+        }) {
+            Ok(aside) => {
+                hold::done(hold::Work::BlockJobs);
                 deferred.resolve(Box::new(move |_env| {
+                    let compiled = guarded("compile", || table.put_compiled(aside))?;
+                    drop(compiled.previous);
                     Ok(Compiled {
-                        block: index as u32,
-                        masks: masks.into(),
-                        blocks: blocks as u32,
-                        hints_ms: ms(timing.hints),
-                        packing_ms: ms(timing.packing),
-                        compile_ms: ms(timing.total),
+                        block: compiled.index as u32,
+                        masks: compiled.masks.into(),
+                        blocks: compiled.served as u32,
+                        generation: compiled.generation as f64,
+                        dropped: compiled.dropped,
+                        hints_ms: ms(compiled.timing.hints),
+                        packing_ms: ms(compiled.timing.packing),
+                        compile_ms: ms(compiled.timing.total),
                     })
-                })
-                    as Box<dyn FnOnce(Env) -> Result<Compiled> + Send>)
+                }))
             }
-            Err(error) => deferred.reject(error),
-        },
-    );
+            Err(error) => {
+                hold::done(hold::Work::BlockJobs);
+                deferred.reject(error)
+            }
+        }
+    });
     Ok(promise)
 }
 
@@ -498,6 +523,8 @@ pub struct Answers {
     /// The answers laid end to end, in the requests' order.
     pub answers: Buffer,
     pub count: u32,
+    /// The table's generation they were made at: the masks of that generation decode them.
+    pub generation: f64,
     /// The backend that answered.
     pub backend: String,
     pub warnings: Vec<String>,
@@ -523,6 +550,7 @@ impl Task for RespondTask {
         Ok(Answers {
             answers: output.bytes.into(),
             count: output.count as u32,
+            generation: output.generation as f64,
             backend: output.backend,
             warnings: output.warnings,
         })
@@ -572,9 +600,10 @@ pub struct Prepared {
     pub compile_ms: f64,
 }
 
-/// Compiles block `block` aside, without serving it, from its new cells or the runs written into it (`edits`). The
-/// cells and the runs are copied before the call returns; the block is compiled on rayon's pool. Answers do not see
-/// the block, and the table's cells do not change, until `serveBlocks`.
+/// Compiles block `block` aside, without serving it, from its new cells or the runs written into it (`edits`), over
+/// its cells as written when this is called. The cells and the runs are copied before the call returns, and a write
+/// after it does not reach the block; it is compiled on rayon's pool. Answers do not see the block, and the table's
+/// cells do not change, until `serveBlocks`.
 #[napi(ts_return_type = "Promise<Prepared>")]
 pub fn prepare_block<'env>(
     env: &'env Env,
@@ -586,24 +615,25 @@ pub fn prepare_block<'env>(
     let (cells, runs) = edits.map_or((None, Vec::new()), |e| {
         (e.cells, e.runs.unwrap_or_default())
     });
-    let cells: Option<Vec<u16>> = cells.map(|cells| cells.to_vec());
-    let runs: Vec<(usize, usize, Vec<u16>)> = runs
-        .into_iter()
-        .map(|run| (run.row as usize, run.col as usize, run.cells.to_vec()))
-        .collect();
-    let (deferred, promise) = env.create_deferred()?;
+    let job = guarded("compile", || {
+        let runs: Vec<Run<'_>> = runs
+            .iter()
+            .map(|run| Run {
+                row: run.row as usize,
+                col: run.col as usize,
+                cells: &run.cells,
+            })
+            .collect();
+        table.begin_prepare(block as usize, cells.as_deref(), &runs)
+    })?;
+    drop((cells, runs));
+    let (deferred, promise) = env.create_deferred::<Prepared, Resolver<Prepared>>()?;
     rayon::spawn(move || {
         let result = guarded("compile", || {
-            let runs: Vec<Run<'_>> = runs
-                .iter()
-                .map(|(row, col, cells)| Run {
-                    row: *row,
-                    col: *col,
-                    cells,
-                })
-                .collect();
-            table.prepare_block(block as usize, cells.as_deref(), &runs)
+            hold::point(hold::Work::BlockJobs);
+            table.finish_prepare(job)
         });
+        hold::done(hold::Work::BlockJobs);
         match result.and_then(|p| {
             u32::try_from(p.id)
                 .map(|id| (id, p))
@@ -618,8 +648,7 @@ pub fn prepare_block<'env>(
                     packing_ms: ms(p.timing.packing),
                     compile_ms: ms(p.timing.total),
                 })
-            })
-                as Box<dyn FnOnce(Env) -> Result<Prepared> + Send>),
+            })),
             Err(error) => deferred.reject(error),
         }
     });
@@ -630,6 +659,8 @@ pub fn prepare_block<'env>(
 pub struct ServedBlocks {
     /// The count of served blocks after it.
     pub blocks: u32,
+    /// The table's generation after it.
+    pub generation: f64,
     /// The blocks served, in increasing order.
     pub served: Vec<u32>,
 }
@@ -644,6 +675,7 @@ pub fn serve_blocks(handle: u32, prepared: Vec<u32>) -> Result<ServedBlocks> {
     let served = guarded("serve", || table.serve(&ids))?;
     Ok(ServedBlocks {
         blocks: served.served as u32,
+        generation: served.generation as f64,
         served: served.indexes.into_iter().map(|i| i as u32).collect(),
     })
 }
@@ -654,20 +686,38 @@ pub fn discard_prepared(handle: u32, prepared: u32) -> Result<bool> {
     Ok(table(handle)?.discard(u64::from(prepared)))
 }
 
-/// A served block's masks (`blockMasksBytes`, no header).
-#[napi]
-pub fn masks(handle: u32, block: u32) -> Result<Buffer> {
-    let table = table(handle)?;
-    let masks = guarded("masks", || table.block_masks(block as usize))?;
-    debug_assert_eq!(masks.len(), BLOCK_MASKS_BYTES);
-    Ok(masks.into())
+/// Masks with the generation they belong to.
+#[napi(object)]
+pub struct Masks {
+    pub bytes: Buffer,
+    /// The table's generation they were read at: they decode the answers of that generation.
+    pub generation: f64,
 }
 
-/// The table's published masks file for its served blocks, as a wallet's client loads it.
+/// A served block's masks (`blockMasksBytes`, no header), with their generation, read in one step.
 #[napi]
-pub fn published_masks(handle: u32) -> Result<Buffer> {
+pub fn masks(handle: u32, block: u32) -> Result<Masks> {
     let table = table(handle)?;
-    Ok(guarded("masks", || Ok(table.published_masks()))?.into())
+    let snapshot = table.snapshot();
+    let masks = guarded("masks", || snapshot.block_masks(block as usize))?;
+    debug_assert_eq!(masks.len(), BLOCK_MASKS_BYTES);
+    Ok(Masks {
+        bytes: masks.into(),
+        generation: snapshot.generation() as f64,
+    })
+}
+
+/// The table's published masks file for its served blocks, as a wallet's client loads it, with its generation, read
+/// in one step.
+#[napi]
+pub fn published_masks(handle: u32) -> Result<Masks> {
+    let table = table(handle)?;
+    let snapshot = table.snapshot();
+    let bytes = guarded("masks", || Ok(snapshot.published_masks()))?;
+    Ok(Masks {
+        bytes: bytes.into(),
+        generation: snapshot.generation() as f64,
+    })
 }
 
 /// Removes a table from the registry; it is freed once no answer is in flight. False if there was none.
@@ -685,6 +735,8 @@ pub struct TableInfo {
     pub capacity: u32,
     /// Column blocks served: the first ones.
     pub blocks: u32,
+    /// The table's generation: raised by every change of what answers see.
+    pub generation: f64,
     pub setup_id: Buffer,
     pub backend: String,
     pub growable: bool,
@@ -706,6 +758,7 @@ pub fn info(handle: u32) -> Option<TableInfo> {
         rows: info.rows as u32,
         capacity: info.capacity as u32,
         blocks: info.served as u32,
+        generation: info.generation as f64,
         setup_id: info.setup_id.to_vec().into(),
         backend: info.backend,
         growable: info.growable,
@@ -720,4 +773,58 @@ pub fn info(handle: u32) -> Option<TableInfo> {
 #[napi]
 pub fn table_count() -> u32 {
     tables().len() as u32
+}
+
+/// How a kind of pool work behaves at its hold point, for tests only: `run` (the default), `hold` (wait there until
+/// set to `run` again) or `panic`.
+#[doc(hidden)]
+#[napi(object)]
+pub struct TestHold {
+    /// `respond`'s work.
+    pub answers: Option<String>,
+    /// `compileBlock`'s and `prepareBlock`'s work.
+    pub block_jobs: Option<String>,
+}
+
+/// For tests only: makes pool work wait at its hold point (after what it took at its call, before it compiles or
+/// answers), panic there, or run.
+#[doc(hidden)]
+#[napi]
+pub fn test_hold(options: TestHold) -> Result<()> {
+    for (work, mode) in [
+        (hold::Work::Answers, options.answers),
+        (hold::Work::BlockJobs, options.block_jobs),
+    ] {
+        if let Some(mode) = mode {
+            let mode = hold::Mode::from_name(&mode)
+                .ok_or_else(|| invalid(format!("a hold is run, hold or panic, not {mode:?}")))?;
+            hold::set(work, mode);
+        }
+    }
+    Ok(())
+}
+
+/// Counts of pool work, for tests only.
+#[doc(hidden)]
+#[napi(object)]
+pub struct TestHolds {
+    /// `respond`'s work waiting at its hold point.
+    pub answers_waiting: u32,
+    /// `compileBlock`'s and `prepareBlock`'s work waiting at its hold point.
+    pub block_jobs_waiting: u32,
+    /// `compileBlock`'s and `prepareBlock`'s work ended on the pool (their promise is settled after).
+    pub block_jobs_done: f64,
+}
+
+/// For tests only: the pool work waiting at its hold point, and the block work ended.
+#[doc(hidden)]
+#[napi]
+pub fn test_holds() -> TestHolds {
+    let (answers_waiting, _) = hold::counts(hold::Work::Answers);
+    let (block_jobs_waiting, block_jobs_done) = hold::counts(hold::Work::BlockJobs);
+    TestHolds {
+        answers_waiting: answers_waiting as u32,
+        block_jobs_waiting: block_jobs_waiting as u32,
+        block_jobs_done: block_jobs_done as f64,
+    }
 }

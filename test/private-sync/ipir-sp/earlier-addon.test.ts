@@ -38,7 +38,7 @@ interface ThisAddon {
     seed: Uint8Array,
     snapshot: Uint8Array,
   ): Promise<{ handle: number }>;
-  publishedMasks(handle: number): Uint8Array;
+  publishedMasks(handle: number): { bytes: Uint8Array };
   respond(handle: number, call: Uint8Array): Promise<{ answers: Uint8Array }>;
   info(handle: number): { setupId: Uint8Array } | null;
   release(handle: number): boolean;
@@ -58,7 +58,7 @@ describe.skipIf(addon === undefined || EARLIER === undefined)(`this add-on and a
     const mine = await ours.buildOnUpstreamSetup(rows, cols, cells, seed, snapshot);
     const id = ours.info(mine.handle)!.setupId;
     expect(Buffer.from(earlier.tableInfo(theirs.handle)!.setupId).equals(Buffer.from(id))).toBe(true);
-    expect(Buffer.compare(Buffer.from(ours.publishedMasks(mine.handle)), Buffer.from(theirs.masks))).toBe(0);
+    expect(Buffer.compare(Buffer.from(ours.publishedMasks(mine.handle).bytes), Buffer.from(theirs.masks))).toBe(0);
     // 32 requests of the profile's magic and this setup, with random key and query words: every payload of these
     // lengths is canonical, so both servers answer them.
     const each = 36 + 27_648 + (49 * rows) / 8;

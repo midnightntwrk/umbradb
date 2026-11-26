@@ -64,7 +64,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     for (const vector of tableVectors()) {
       const cells = tableCells(vector.rows, vector.cols);
       const { table, blockMasks } = await ipir.build({ rows: vector.rows, capacity: vector.cols / RING, cells });
-      const masks = table.publishedMasks();
+      const masks = table.publishedMasks().bytes;
       expect(masks).toEqual(vectorFile(vector.masks));
       expect(blockMasks).toHaveLength(vector.cols / RING);
       const w = await wallet({ rows: vector.rows, cols: vector.cols, masks });
@@ -84,7 +84,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     const rows = 2048;
     const cells = tableCells(rows, 2 * RING, 31);
     const reference = await ipir.build({ rows, capacity: 3, cells: cells.slice() });
-    const wanted = reference.table.publishedMasks();
+    const wanted = reference.table.publishedMasks().bytes;
 
     // A build whose array is changed on the same tick, then one whose array is detached and its memory reused.
     const changed = cells.slice();
@@ -100,7 +100,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     expect(reused[0]).toBe(0xaaaa);
     for (const built of [one, two]) {
       expect(built.blockMasks).toEqual(reference.blockMasks);
-      expect(built.table.publishedMasks()).toEqual(wanted);
+      expect(built.table.publishedMasks().bytes).toEqual(wanted);
       const w = await wallet({ rows, cols: 2 * RING, masks: wanted });
       const call = w.call(rowsRead(rows));
       call
@@ -160,7 +160,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     }
     const byBlocks = await ipir.build({ rows, capacity: 4, blocks: parts() });
     expect(byBlocks.blockMasks).toEqual(whole.blockMasks);
-    expect(byBlocks.table.publishedMasks()).toEqual(whole.table.publishedMasks());
+    expect(byBlocks.table.publishedMasks().bytes).toEqual(whole.table.publishedMasks().bytes);
     expect(byBlocks.table.info()).toMatchObject({ capacity: 4, blocks: 3 });
     // Several blocks in one part, from a plain array of parts.
     const twoAndOne = await ipir.build({
@@ -197,7 +197,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
         expect(built.ticks).toBeGreaterThan(0);
         const { table } = built.value;
         expect(table.info().backend).toBe(backend);
-        const w = await wallet({ rows, cols, masks: table.publishedMasks() });
+        const w = await wallet({ rows, cols, masks: table.publishedMasks().bytes });
         const picked = Array.from({ length: 32 }, (_, i) => (i * 977 + 5) % rows);
         const call = w.call(picked);
         const answered = await ticksDuring(table.answer(call.bytes));
@@ -219,7 +219,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
       it("a request the scheme refuses refuses its whole call", async () => {
         const rows = 2048;
         const { table } = await ipir.build({ rows, capacity: 1, cells: tableCells(rows, RING), backend });
-        const w = await wallet({ rows, cols: RING, masks: table.publishedMasks() });
+        const w = await wallet({ rows, cols: RING, masks: table.publishedMasks().bytes });
         const call = w.call(Array.from({ length: 32 }, (_, i) => i));
         const one = call.bytes.length / 32;
         const bad = call.bytes.slice();
@@ -256,7 +256,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
         expect(blockMasks).toHaveLength(2);
         expect(table.info()).toMatchObject({ rows, capacity: 6, blocks: 2, growable: true, pending: [] });
         expect(table.info().cellsBytes).toBe(6 * RING * rows * 2);
-        let w = await wallet({ rows, cols: 2 * RING, masks: table.publishedMasks() });
+        let w = await wallet({ rows, cols: 2 * RING, masks: table.publishedMasks().bytes });
         expect((await table.respond(w.call([3]).bytes)).length).toBe(responseBytes(2 * RING));
         w.free();
         // The third block's records, written row by row (a record is a run of cells along a row).
@@ -267,12 +267,12 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
         await expect(table.compileBlock(3)).rejects.toMatchObject({ kind: "invalid" });
         const compiled = await table.compileBlock(2);
         expect(compiled).toMatchObject({ block: 2, blocks: 3 });
-        expect(compiled.masks).toEqual(table.masks(2));
+        expect(compiled.masks).toEqual(table.masks(2).bytes);
         expect(compiled.compileMs).toBeGreaterThan(0);
         expect(table.blocks).toBe(3);
-        expect(table.masks(0)).toEqual(blockMasks[0]);
-        expect(table.masks(1)).toEqual(blockMasks[1]);
-        const masks = table.publishedMasks();
+        expect(table.masks(0).bytes).toEqual(blockMasks[0]);
+        expect(table.masks(1).bytes).toEqual(blockMasks[1]);
+        const masks = table.publishedMasks().bytes;
         expect(masks.length).toBe(masksBytes(3 * RING));
         w = await wallet({ rows, cols: 3 * RING, masks });
         const call = w.call(rowsRead(rows));
@@ -292,7 +292,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
           cells: cells.subarray(0, 2 * rows * RING),
           backend,
         });
-        const oldMasks = table.publishedMasks();
+        const oldMasks = table.publishedMasks().bytes;
         // Once served: block 1 with a record written by a run, block 2 from whole new cells.
         const after = cells.slice();
         const record = Uint16Array.from({ length: 49 }, (_, i) => 0xc000 + i);
@@ -308,16 +308,16 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
         const before = await wallet({ rows, cols: 2 * RING, masks: oldMasks });
         const early = before.call(read);
         const answering = table.respond(early.bytes);
-        expect(table.serve([two, one])).toEqual({ blocks: 3, served: [1, 2] });
+        expect(table.serve([two, one])).toMatchObject({ blocks: 3, generation: 2, served: [1, 2] });
         const old = await answering;
         expect(old.length).toBe(read.length * responseBytes(2 * RING));
         early.decode(old).forEach((row, i) => expect(row).toEqual(rowOf(cells.subarray(0, 2 * rows * RING), rows, read[i]!)));
         // After it, both new blocks at once.
         expect(table.info()).toMatchObject({ blocks: 3, prepared: [] });
-        expect(table.masks(0)).toEqual(blockMasks[0]);
-        expect(table.masks(1)).toEqual(one.masks);
-        expect(table.masks(2)).toEqual(two.masks);
-        const now = await wallet({ rows, cols: 3 * RING, masks: table.publishedMasks() });
+        expect(table.masks(0).bytes).toEqual(blockMasks[0]);
+        expect(table.masks(1).bytes).toEqual(one.masks);
+        expect(table.masks(2).bytes).toEqual(two.masks);
+        const now = await wallet({ rows, cols: 3 * RING, masks: table.publishedMasks().bytes });
         const late = now.call(read);
         late.decode(await table.respond(late.bytes)).forEach((row, i) => expect(row).toEqual(rowOf(after, rows, read[i]!)));
         // A block written after it was prepared is refused, and stays prepared until discarded.
@@ -365,8 +365,8 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
       ipir.build({ rows, capacity: 2, cells: tableCells(rows, 2 * RING, 2) }),
     ]);
     expect(ipir.tableCount()).toBe(before + 2);
-    const wa = await wallet({ rows, cols: RING, masks: a.table.publishedMasks() });
-    const wb = await wallet({ rows, cols: 2 * RING, masks: b.table.publishedMasks() });
+    const wa = await wallet({ rows, cols: RING, masks: a.table.publishedMasks().bytes });
+    const wb = await wallet({ rows, cols: 2 * RING, masks: b.table.publishedMasks().bytes });
     const [ca, cb] = [wa.call(rowsRead(rows)), wb.call(rowsRead(rows))];
     const [ra, rb] = await Promise.all([a.table.respond(ca.bytes), b.table.respond(cb.bytes)]);
     ca.decode(ra).forEach((row, i) => expect(row).toEqual(rowOf(tableCells(rows, RING, 1), rows, rowsRead(rows)[i]!)));

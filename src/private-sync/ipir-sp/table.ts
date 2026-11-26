@@ -1,6 +1,11 @@
 /**
  * A table the add-on holds, as an object: its cells written in place, one block compiled alone, a call of requests
  * answered off the JavaScript thread, its masks, and `release()`.
+ *
+ * Every change of what the table's answers see raises its generation (1 after the build): a block put in place by
+ * {@link IpirSpTable.compileBlock}, a set of prepared blocks served by {@link IpirSpTable.serve}. An answer
+ * ({@link IpirSpTable.answer}) and the masks ({@link IpirSpTable.masks}, {@link IpirSpTable.publishedMasks}) say the
+ * generation they were made or read at: the masks of a generation decode the answers of that generation.
  */
 
 import { addonError, IpirSpError } from "./errors.js";
@@ -14,6 +19,8 @@ export interface IpirSpTableInfo {
   readonly capacity: number;
   /** Column blocks served (the first ones): answers cover `blocks × 2,048` columns. */
   readonly blocks: number;
+  /** The table's generation: raised by every change of what answers see. */
+  readonly generation: number;
   /** The setup identifier (32 bytes). */
   readonly setupId: Uint8Array;
   /** The backend that answers it. */
@@ -61,6 +68,8 @@ export interface IpirSpPrepared {
 export interface IpirSpServed {
   /** The count of served blocks after it. */
   readonly blocks: number;
+  /** The table's generation after it. */
+  readonly generation: number;
   /** The blocks served, in increasing order. */
   readonly served: readonly number[];
 }
@@ -72,6 +81,13 @@ export interface IpirSpCompiled {
   readonly masks: Uint8Array;
   /** The count of served blocks after it. */
   readonly blocks: number;
+  /** The table's generation after it. */
+  readonly generation: number;
+  /**
+   * True when later cells of the block were served while it compiled (another compile, or a prepared block): it was
+   * dropped, and `masks` are those of the block served now.
+   */
+  readonly dropped: boolean;
   /** The compile's hints, packing and whole, in milliseconds. */
   readonly hintsMs: number;
   readonly packingMs: number;
@@ -83,9 +99,19 @@ export interface IpirSpAnswers {
   /** The answers laid end to end, in the requests' order. */
   readonly answers: Uint8Array;
   readonly count: number;
+  /** The table's generation they were made at: the masks of that generation decode them. */
+  readonly generation: number;
   /** The backend that answered. */
   readonly backend: string;
   readonly warnings: readonly string[];
+}
+
+/** Masks with the generation they belong to, read in one step. */
+export interface IpirSpMasks {
+  /** A block's masks (14,848 bytes, no header), or the masks file a wallet's client loads. */
+  readonly bytes: Uint8Array;
+  /** The table's generation they were read at: they decode the answers of that generation. */
+  readonly generation: number;
 }
 
 /** The add-on's table functions (`native/ipir-sp/node/src/lib.rs`). Internal. */
@@ -93,8 +119,8 @@ export interface TableModule {
   write(handle: number, row: number, col: number, cells: Uint16Array): number[];
   compileBlock(handle: number, block: number): Promise<IpirSpCompiled>;
   respond(handle: number, call: Uint8Array): Promise<IpirSpAnswers>;
-  masks(handle: number, block: number): Uint8Array;
-  publishedMasks(handle: number): Uint8Array;
+  masks(handle: number, block: number): IpirSpMasks;
+  publishedMasks(handle: number): IpirSpMasks;
   prepareBlock(
     handle: number,
     block: number,
@@ -193,9 +219,10 @@ export class IpirSpTable {
   }
 
   /**
-   * Compiles block `block` from its cells as written, off the JavaScript thread: again, or for the first time when it
-   * is the first block past the served ones, which serves it. Answers go on with the block's old state until the new
-   * one is in place.
+   * Compiles block `block` from its cells as written when this is called, off the JavaScript thread: again, or for
+   * the first time when it is the first block past the served ones, which serves it. A write after the call does not
+   * reach it. The block is put in place in the step that settles the promise: until then answers, `masks()` and
+   * `publishedMasks()` give the block's old state, and the table's generation is raised with it.
    */
   compileBlock(block: number): Promise<IpirSpCompiled> {
     whole(block, "block");
@@ -209,13 +236,17 @@ export class IpirSpTable {
    * Answers a call: requests laid end to end, each of this table's request length. Resolves to the answers laid end
    * to end, in the same order, made with the blocks the table serves when this is called (a block served after does
    * not reach it). Rejects with an {@link IpirSpError} of kind `refused`, answering nothing, when the
-   * scheme refuses a request of the call. Runs off the JavaScript thread.
+   * scheme refuses a request of the call. Runs off the JavaScript thread. {@link IpirSpTable.answer} says the
+   * generation the answers were made at.
    */
   async respond(call: Uint8Array): Promise<Uint8Array> {
     return (await this.answer(call)).answers;
   }
 
-  /** As {@link IpirSpTable.respond}, with the count, the backend that answered and the warnings (also reported). */
+  /**
+   * As {@link IpirSpTable.respond}, with the count, the generation the answers were made at, the backend that answered
+   * and the warnings (also reported).
+   */
   async answer(call: Uint8Array): Promise<IpirSpAnswers> {
     if (!(call instanceof Uint8Array)) throw new IpirSpError("invalid", "a call is a Uint8Array");
     const answers = await this.#await((handle) => this.#module.respond(handle, call));
@@ -224,9 +255,11 @@ export class IpirSpTable {
   }
 
   /**
-   * Compiles block `block` aside, off the JavaScript thread, from its new cells or the runs written into it, without
-   * serving it: answers do not see it, and the table's cells do not change, until {@link IpirSpTable.serve}. The
-   * cells and the runs are copied before this returns: the arrays may be changed, reused or detached once it has.
+   * Compiles block `block` aside, off the JavaScript thread, from its new cells or the runs written into it over its
+   * cells as written when this is called, without serving it: answers do not see it, and the table's cells do not
+   * change, until {@link IpirSpTable.serve}. The cells and the runs are copied before this returns: the arrays may be
+   * changed, reused or detached once it has. A write to the block after the call does not reach it (and makes
+   * {@link IpirSpTable.serve} refuse it).
    */
   prepareBlock(block: number, edits: IpirSpBlockEdits = {}): Promise<IpirSpPrepared> {
     whole(block, "block");
@@ -253,8 +286,8 @@ export class IpirSpTable {
 
   /**
    * Serves prepared blocks together, at once and on the calling thread: an answer called before sees none of them,
-   * one called after sees all of them. All are checked first; a refusal (kind `invalid`) serves none and keeps them
-   * prepared.
+   * one called after sees all of them, and the table's generation is raised once. All are checked first; a refusal
+   * (kind `invalid`) serves none and keeps them prepared.
    */
   serve(prepared: readonly (number | IpirSpPrepared)[]): IpirSpServed {
     const ids = prepared.map((p) => whole(typeof p === "number" ? p : p.id, "a prepared block's number"));
@@ -267,15 +300,17 @@ export class IpirSpTable {
     return this.#call((handle) => this.#module.discardPrepared(handle, id));
   }
 
-  /** A served block's masks (no header). */
-  masks(block: number): Uint8Array {
+  /** A served block's masks (no header), with the generation they were read at. */
+  masks(block: number): IpirSpMasks {
     whole(block, "block");
-    return plain(this.#call((handle) => this.#module.masks(handle, block)));
+    const masks = this.#call((handle) => this.#module.masks(handle, block));
+    return { bytes: plain(masks.bytes), generation: masks.generation };
   }
 
-  /** The masks file of the served blocks, as a wallet's client loads it. */
-  publishedMasks(): Uint8Array {
-    return plain(this.#call((handle) => this.#module.publishedMasks(handle)));
+  /** The masks file of the served blocks, as a wallet's client loads it, with the generation it was read at. */
+  publishedMasks(): IpirSpMasks {
+    const masks = this.#call((handle) => this.#module.publishedMasks(handle));
+    return { bytes: plain(masks.bytes), generation: masks.generation };
   }
 
   info(): IpirSpTableInfo {

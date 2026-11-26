@@ -77,7 +77,7 @@ describe("the server's vectors", () => {
       });
       expect(Buffer.from(table.info().setupId).toString("hex")).toBe(vectors.setupId);
       const masksFile = (served: number): Uint8Array => {
-        const masks = table.publishedMasks();
+        const masks = table.publishedMasks().bytes;
         expect(masks.length).toBe(served === build.served ? build.masksFileBytes : grow.masksFileBytes);
         return masks;
       };

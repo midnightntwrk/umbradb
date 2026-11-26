@@ -41,7 +41,7 @@ describe.skipIf(addon === undefined)(`the add-on at the shapes of the test list$
         const blocks = Array.from({ length: cols / RING }, (_, b) => cells.subarray(b * rows * RING, (b + 1) * rows * RING));
         const input = cells.length > MAX_CELLS_AT_ONCE ? { blocks } : { cells };
         const { table, blockMasks } = await ipir.build({ rows, capacity: cols / RING, ...input, backend });
-        const masks = table.publishedMasks();
+        const masks = table.publishedMasks().bytes;
         expect(masks.length).toBe(masksBytes(cols));
         // The masks file is the served blocks' first masks, then their second masks.
         const half = 7424;

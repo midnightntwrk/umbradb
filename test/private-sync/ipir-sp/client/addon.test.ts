@@ -30,7 +30,7 @@ async function answerByAddon(
     const all = await table.respond(call);
     const each = all.length / requests.length;
     return {
-      masks: table.publishedMasks(),
+      masks: table.publishedMasks().bytes,
       answers: requests.map((_, i) => all.subarray(i * each, (i + 1) * each)),
     };
   } finally {
