@@ -41,6 +41,11 @@ export {
   type DustGenerations,
   dustGenerationsItemOf,
 } from "./backbone/core-dust-generations/core-dust-generations.js";
+export {
+  CORE_DUST_SPENDS,
+  type DustSpendRow,
+  dustSpendsItemOf,
+} from "./backbone/core-dust-spends/core-dust-spends.js";
 export type { DustRow } from "./backbone/dust-events.js";
 export { CORE_LEDGER_STATE, retainedStatesOf } from "./backbone/core-ledger-state/core-ledger-state.js";
 export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
