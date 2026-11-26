@@ -13,8 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).
 - `core_ledger_state.events` stores each zswap output's preimage evidence (`core-ledger-state` migration `002`). A
-  database synced by an earlier build holds zswap outputs without it and must be synced again: `002` refuses it
-  (its constraint `events_evidence_of_zswap_output` fails), so startup does not complete. The four vendored ledger
+  database synced by an earlier build must be synced again: `002` refuses one whose `core_ledger_state.events` holds
+  any row, with a message that says so, so startup does not complete (`migration-failed`). The four vendored ledger
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added

@@ -18,8 +18,9 @@
  *
  * A database an earlier build wrote recorded another `001` (and, before one migration per part, another `002`), so
  * startup refuses it before any migration runs (`migration-checksum-changed`). A database whose `001` is this one but
- * that has no `002` holds zswap outputs without their evidence: `002` refuses it when it holds one (its constraints do
- * not hold), and it is synced again.
+ * that has no `002` wrote its event rows without the evidence columns, and those rows entered the table's digests so:
+ * `002` refuses it when `core_ledger_state.events` holds any row, whatever its kind, with a message that says to sync
+ * it again from an empty database, and applies only to an empty table.
  */
 
 import type { BlockWriteHandle, ReadHandle } from "../../db/api.js";
@@ -56,8 +57,8 @@ const kinds = EVENT_KINDS.map((kind) => `'${kind}'`).join(", ");
  * `core-ledger-state`'s migrations: `001`, which creates every table of the part, and `002`, which adds a zswap
  * output's preimage evidence to `core_ledger_state.events` (its kind and, for a ciphertext, its bytes), with the
  * constraints that keep them consistent: a known kind; a kind exactly on zswap outputs; a ciphertext exactly with
- * `ciphertext` evidence; 224 bytes. Each applied once, recorded under `core-ledger-state`, never changed; a later
- * version adds its own after them.
+ * `ciphertext` evidence; 224 bytes. `002` first refuses a table that holds any row (see the module comment). Each
+ * applied once, recorded under `core-ledger-state`, never changed; a later version adds its own after them.
  */
 export const CORE_LEDGER_STATE_MIGRATIONS: readonly { readonly id: string; readonly sql: string }[] = Object.freeze([
   {
@@ -121,7 +122,17 @@ CREATE TABLE ${UNREFERENCED_TABLE} (
   },
   {
     id: "002",
-    sql: `ALTER TABLE ${EVENTS_TABLE}
+    sql: `DO $refuse$
+BEGIN
+  IF EXISTS (SELECT 1 FROM ${EVENTS_TABLE}) THEN
+    RAISE EXCEPTION USING ERRCODE = 'object_not_in_prerequisite_state', MESSAGE =
+      '${EVENTS_TABLE} holds rows a build before this version wrote, without the zswap output evidence columns this ' ||
+      'migration adds, so its digests would differ from those of a database synced from empty by this version: ' ||
+      'this database must be synced again from an empty one';
+  END IF;
+END
+$refuse$;
+ALTER TABLE ${EVENTS_TABLE}
   ADD COLUMN evidence text,
   ADD COLUMN ciphertext bytea,
   ADD CONSTRAINT events_evidence_kind CHECK (evidence IN ('ciphertext', 'public', 'none')),

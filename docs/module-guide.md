@@ -728,7 +728,7 @@ configSchema: z.object({
     `Poseidon(k, 0)`); elements 1–5 encrypt the coin's nonce, token type and value.
   The table's constraints keep them consistent (`evidence` set exactly for zswap outputs, `ciphertext` exactly for
   `ciphertext` evidence, 224 bytes). A database synced by a build without these columns is synced again: the
-  migration that adds them refuses one that holds a zswap output.
+  migration that adds them refuses one whose events table holds any row.
 - **Earlier states.** The core entry's `retainStates` (default 0) keeps the states of that many blocks before the
   latest. With `ledger-state` required, `retainedStatesOf(p).load(height, read)` loads the state after `height` and
   gives its key and root; outside the window it rejects with `state-not-retained`, which your code may catch.

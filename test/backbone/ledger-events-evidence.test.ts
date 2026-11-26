@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CORE_LEDGER_STATE_MIGRATIONS, EVENTS_TABLE, insertEvents } from "../../src/backbone/core-ledger-state/sql.js";
+import { CORE_LEDGER_STATE_MIGRATIONS, EVENT_KINDS, EVENTS_TABLE, insertEvents } from "../../src/backbone/core-ledger-state/sql.js";
 import type { Database } from "../../src/db/api.js";
 import type { LedgerEvent } from "../../src/ledger/types.js";
 import { BACKENDS } from "../db/backends.js";
@@ -9,8 +9,9 @@ import { BACKENDS } from "../db/backends.js";
  * - `insertEvents` writes each event's `evidence` and `ciphertext`, read back as written;
  * - the table refuses a row whose evidence and kind, or ciphertext and evidence, disagree, an unknown evidence kind and
  *   a ciphertext of another length than 224 bytes;
- * - on a database with `001` only, `002` applies where no zswap output is stored and refuses one that holds a zswap
- *   output without its evidence (such a database is synced again).
+ * - on a database with `001` only, `002` applies where the events table is empty, and refuses one that holds any row,
+ *   whatever its kind, with a message that says to sync the database again: rows written before `002` entered the
+ *   table's digest chain without the two columns, which a database synced from empty by this version never has.
  */
 
 const migration = (id: string): { readonly sql: string } => {
@@ -102,18 +103,28 @@ describe.each(BACKENDS)("a zswap output's evidence in core_ledger_state.events o
     });
   });
 
-  it("applies 002 to a database holding no zswap output, and refuses one holding an output without its evidence", async () => {
-    const before002 = (kind: string): string =>
-      `INSERT INTO ${EVENTS_TABLE} (height, tx_index, event_index, kind, logical_segment, physical_segment, bytes)
-       VALUES (5, 0, 0, '${kind}', 0, 0, '\\x00')`;
+  it("applies 002 to a database whose events table is empty, and refuses one holding a row of any kind, saying to sync again", async () => {
     await withDatabase(SCHEMA_001, async (_db, exec) => {
-      await exec(before002("zswap-input"));
       await exec(M002.sql);
       await exec(row(1, "zswap-output", "'none'", "NULL"));
     });
-    await withDatabase(SCHEMA_001, async (_db, exec) => {
-      await exec(before002("zswap-output"));
-      await expect(exec(M002.sql)).rejects.toThrow(/events_evidence_of_zswap_output/);
-    });
+    const before002 = (kind: string): string =>
+      `INSERT INTO ${EVENTS_TABLE} (height, tx_index, event_index, kind, logical_segment, physical_segment, bytes)
+       VALUES (5, 0, 0, '${kind}', 0, 0, '\\x00')`;
+    for (const kind of EVENT_KINDS) {
+      await withDatabase(SCHEMA_001, async (db, exec) => {
+        await exec(before002(kind));
+        await expect(exec(M002.sql), kind).rejects.toThrow(
+          /core_ledger_state\.events holds rows a build before this version wrote.*this database must be synced again from an empty one/,
+        );
+        // Nothing of 002 applied: the table has no evidence column.
+        const columns = await db.read((read) =>
+          read.query(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = 'core_ledger_state' AND table_name = 'events' AND column_name = 'evidence'`,
+          ),
+        );
+        expect(columns, kind).toEqual([]);
+      });
+    }
   });
 });
