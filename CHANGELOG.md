@@ -126,9 +126,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   strict parser and a canonical writer, so two servers at one height write the same bytes; every rule a wallet
   derives from a manifest (a record's place, the masks it downloads, the call, the setup inputs, file entries and
   byte ranges, the Dust spend file's chunks, where a wallet of a known date starts); and what a returning wallet
-  reads again since its copy. The client document `docs/private-sync/common/manifest.md` is written from the code
-  and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
-  `test/private-sync/vectors/manifest/`.
+  reads again since its copy. The public nullifier file is in two parts, `nullifiers` and `nullifiers-next` (7 bytes
+  a nullifier, a match being a spend), and the 36-byte nullifier record is found in its bucket by bytes 4 to 31 of
+  the nullifier; the nullifier table is read only for a wallet's history, so a sync downloads none of its masks. The
+  client document `docs/private-sync/common/manifest.md` is written from the code and the vectors by
+  `scripts/private-sync/manifest-document.ts`, with its vectors in `test/private-sync/vectors/manifest/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
