@@ -2,8 +2,10 @@ name: IPIR+SP crates
 
 # The IPIR+SP Cargo workspace (native/ipir-sp/README.md). `copy` checks that the vendored crates are upstream's pinned
 # commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out, and that every package of the workspace's lock is
-# one of its crates or comes from crates.io with a checksum; `test` runs the vendored crates' own tests in
-# release with the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins; `advisories`
+# one of its crates or comes from crates.io with a checksum; `test` runs the vendored crates' own tests in release with
+# the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins, with their default features
+# and then with every feature as upstream's own workflow runs them (the native server's and client's tests and
+# upstream's recorded wire vectors compile only then), and upstream's degree-2,048 round trip; `advisories`
 # reports published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package,
 # so the workflow runs when the workspace or this file changes, and weekly, so that a new advisory against the unchanged
 # lock, or an upstream that no longer serves the pinned commit, shows without a change.
@@ -56,9 +58,9 @@ jobs:
   test:
     name: cargo test (release)
     runs-on: ubuntu-24.04
-    # A cold release build of the crate graph (thin LTO, one codegen unit) and the tests take minutes; there is no cache,
-    # so nothing restored from an earlier run enters the build.
-    timeout-minutes: 60
+    # Cold release builds of the crate graph (thin LTO, one codegen unit), with default features and with all of them,
+    # and the tests take a while; there is no cache, so nothing restored from an earlier run enters the build.
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -80,10 +82,26 @@ jobs:
           rustc --version
           python3 --version
 
-      - name: Tests of the five vendored crates
+      - name: Tests of the five vendored crates, default features
+        # Keeps the one test that exists only without `cuda` (ipir-sp's tests/backend_errors.rs).
         run: >-
           cargo test --locked --release --no-fail-fast
           -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
+
+      - name: Tests of the five vendored crates with every feature, as upstream runs them
+        # Upstream's command (.github/workflows/inspiring-crate.yml at the pinned commit), in release. A command of its
+        # own, so that these features do not join the run above. `native-reinspiring` compiles ipir-sp's tests of the
+        # native server and client this design answers with (tests/native_flow.rs, tests/offline_online_flow.rs,
+        # tests/reusable_flow.rs) and upstream's recorded wire vectors of the native client
+        # (tests/native_client_fixture.rs); `cuda` compiles the CUDA path, whose tests need an NVIDIA GPU and are
+        # `#[ignore]`d.
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel --all-features
+
+      - name: Upstream's degree-2,048 round trip
+        # `#[ignore]`d as a long cryptographic check; upstream's workflow runs it by name, in release.
+        run: cargo test --locked --release -p reinspiring --test native_flow native_paper_degree_roundtrip -- --ignored
 
   advisories:
     name: published advisories against the lock (reported, not blocking)

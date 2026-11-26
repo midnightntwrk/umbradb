@@ -26,12 +26,19 @@ Requirements: `rustup` (it installs the pinned toolchain on first use), and `pyt
 ```sh
 cargo build --locked --release
 cargo test --locked --release -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
+cargo test --locked --release -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel \
+  --all-features
+cargo test --locked --release -p reinspiring --test native_flow native_paper_degree_roundtrip -- --ignored
 vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
 vendor/check-sources.sh https://github.com/valargroup/ipir-sp.git
 ```
 
 Use `--release`: the tests of the cryptographic code are slow in a debug build. `--locked` keeps `Cargo.lock` as
-committed. The build output goes to `target/`, which git ignores. The workflow `.github/workflows/ipir-sp.yml` runs
+committed. The second command is upstream's own (with every feature): only with `ipir-sp`'s feature
+`native-reinspiring` are the tests of the native server and client, and upstream's recorded wire vectors of the
+native client, compiled; the first keeps the one test that exists only without `cuda`. The third is the degree-2,048
+round trip upstream's workflow runs by name. The CUDA tests need an NVIDIA GPU and stay `#[ignore]`d. Upstream's Python
+suites are kept and not run (`vendor/ORIGIN.md`). The build output goes to `target/`, which git ignores. The workflow `.github/workflows/ipir-sp.yml` runs
 the copy check, the sources check and the tests on every change under this folder, and reports published advisories
 against `Cargo.lock` (weekly too, without blocking).
 

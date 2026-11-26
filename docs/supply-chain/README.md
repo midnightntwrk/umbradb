@@ -125,7 +125,8 @@ The vendored IPIR+SP crates have theirs, **`.github/workflows/ipir-sp.yml`**: on
 it compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`), checks
 that every package of the workspace's `Cargo.lock` is one of its crates or comes from crates.io with a checksum, with no
 `[patch]`, `[replace]` or Cargo configuration in the way (`native/ipir-sp/vendor/check-sources.sh`), and runs the
-crates' tests with `cargo test --locked`. Its `advisories` job scans the workspace's lock files with the Trivy release
+crates' tests with `cargo test --locked`: with their default features, with every feature as upstream's own workflow
+runs them, and upstream's degree-2,048 round trip. Its `advisories` job scans the workspace's lock files with the Trivy release
 `supply-chain.yml` pins for its image scan (version and SHA-256), on every run and weekly with no change; it lists
 matches in the job's summary and as a warning, and blocks nothing.
 

@@ -226,7 +226,8 @@ Source: `native/ipir-sp/vendor/ORIGIN.md`, `native/ipir-sp/Cargo.toml`, `native/
 `native/ipir-sp/rust-toolchain.toml` (`native/ipir-sp/README.md`). The private information retrieval scheme of the
 Zcash wallet services, copied as source rather than depended on: five crates of one commit, unchanged, checked against
 a fresh archive of that commit by `native/ipir-sp/vendor/check-copy.sh` in `.github/workflows/ipir-sp.yml`, which also
-runs their tests. Nothing under `native/` is in the npm package. Their crates.io graph is pinned by the workspace's
+runs their tests (with default features, with every feature as upstream's workflow does, and upstream's degree-2,048
+round trip). Nothing under `native/` is in the npm package. Their crates.io graph is pinned by the workspace's
 `Cargo.lock`: upstream's own lock at that commit less the packages of the crate not copied, 295 crates.io packages,
 each with its checksum (97 of them with default features, test and benchmark dependencies included; the rest come
 with optional features). Renovate is kept off the workspace, so these pins move only with a new copy; the workflow's

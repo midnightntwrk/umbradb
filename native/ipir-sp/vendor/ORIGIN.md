@@ -66,7 +66,10 @@ Every file the commit tracks in the five crate folders, except:
 
 Kept: sources, tests and their fixtures, benches and examples (the manifests name them), the Python reference oracles
 and the security certificate checker under `tools/` (the unit tests of `reinspiring` run
-`tools/python-oracle/native_reference.py` with `python3`), and each crate's README, SECURITY, SPEC and other notes. The
+`tools/python-oracle/native_reference.py` with `python3`), and each crate's README, SECURITY, SPEC and other notes.
+Upstream's Python test suites are kept and not run here: the oracles' tests need packages from PyPI (`sympy`,
+`pytest`, `hypothesis`, which upstream installs with `uv`), and the certificate checker's tests read upstream's
+`bench-results/`, which is not copied. The
 repository's other folders (`nullifier-pir`, `bench-results`, `plans`, `docs`, `scripts`, its CI) are not copied, so
 some links in the copied documents point to files that are not here.
 
@@ -83,8 +86,10 @@ Differences in how the crates are built here, all outside the copied files:
   profile is not carried.
 - `../Cargo.lock` is upstream's root `Cargo.lock` at this commit, less the 20 packages only `nullifier-pir` needed. No
   package was added and no version or checksum changed; `check-sources.sh` (below) shows it.
-- Toolchain 1.92.0 (`../rust-toolchain.toml`) instead of upstream's 1.89.0; the crates build and pass their tests on
-  it.
+- Toolchain 1.92.0 (`../rust-toolchain.toml`) instead of upstream's 1.89.0; on it the crates build and pass the tests
+  the workflow runs: with their default features, with every feature as upstream's own workflow runs them (only then
+  are `ipir-sp`'s tests of the native server and client and upstream's recorded wire vectors of the native client
+  compiled), and upstream's ignored degree-2,048 round trip.
 
 ## Checking the copy
 
