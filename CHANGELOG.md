@@ -88,6 +88,19 @@ adheres to [Semantic Versioning](https://semver.org/).
   each pool's threads, their priority as the system reports it and the builds running and waiting, without waiting for
   either pool. A table is the same on either pool. The add-on's interface version is now 4: build it again (`npm run
   build:native`). `bench/private-sync/build-pools.ts` measures what full builds cost the answers on each pool.
+- The IPIR+SP add-on answers on a GPU. Its answer backends are `cuda` (a known name, not built in this version), `wgpu`
+  (the GPU through Metal on macOS and Vulkan on Linux, running WGSL kernels: a call's requests answered in one scan of
+  the table, the packing, the rounding and the packing of the answers on the device) and `cpu`. At its first use a
+  process probes the backends its setting lists (`load({ backends })`, `cuda,wgpu,cpu` by default): a probe answers a
+  call of 32 requests on a small table and compares the bytes with the CPU's, and the first that passes answers the
+  process's tables. A table that does not fit the device or the memory budget (`load({ memoryBudget })`) goes to the
+  next listed backend, and a table whose device fails, when it is told of a change or when it answers, is answered by
+  the CPU from then on, each answer with a warning; every backend gives the same bytes. A call to a table on a GPU is
+  answered on one of the add-on's threads for device calls, so no worker of the CPU's pool waits for a device.
+  `IpirSpAddon.backends()` gives the probe's report, `IpirSpTable.info()` the table's backend, why it is there and its
+  bytes on the device. The add-on's crate builds `wgpu` by default (Cargo feature `wgpu`);
+  `npm run build:native -- --no-default-features --features fast-block-compile` builds it without. The operator
+  guide's "Answer backends" section has the settings and the log lines.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

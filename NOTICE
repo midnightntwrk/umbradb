@@ -23,5 +23,7 @@ docs/supply-chain/inventory.md (section 10) lists them with their licences. It i
 
 The server's N-API add-on (native/ipir-sp/node/), which `npm run build:native` builds on the machine that runs it,
 links the napi crates of the napi-rs project (napi, napi-sys, napi-derive, napi-derive-backend and napi-build,
-licensed under the MIT License) and the crates.io packages native/ipir-sp/Cargo.lock lists, each under the licence its
-own manifest names. Neither the add-on nor those crates are part of the npm package.
+licensed under the MIT License), the wgpu crates of the gfx-rs project (wgpu, wgpu-core, wgpu-hal, wgpu-types and
+naga, licensed under the MIT License or the Apache License, Version 2.0, at your option) and the crates.io packages
+native/ipir-sp/Cargo.lock lists, each under the licence its own manifest names. Neither the add-on nor those crates
+are part of the npm package.

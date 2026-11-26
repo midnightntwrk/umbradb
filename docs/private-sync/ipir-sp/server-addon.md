@@ -71,6 +71,12 @@ the published masks (`request-and-answer.md`).
   for that table, and the CPU, which keeps every block, answers the table's calls from then on, each answer with a
   warning. The step's result carries a warning too (`warnings`, and the layer's `onWarning`). A build whose backend
   fails when told of the new table fails (`failed`), and leaves nothing behind.
+- **A backend that fails when it answers** (a GPU lost, a buffer it refuses, also while it was copying blocks a step
+  served) is not a refusal: the CPU answers that call, with a warning, and the table is answered by the CPU from then
+  on, as when its backend fails when told. `info()` says which backend answers a table and why (`backendReason`). An
+  answer is never lost to a device, and its bytes do not depend on the backend.
+- **A table on a GPU is answered on the add-on's threads for device calls**, four of them, which wait while the
+  device works; a table on the CPU is answered on the add-on's pool. No worker of that pool waits for a device.
 
 ## Pairing an answer with the masks that decode it
 
