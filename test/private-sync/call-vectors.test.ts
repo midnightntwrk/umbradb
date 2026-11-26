@@ -75,6 +75,30 @@ const seededSource = (seed: number) => {
 };
 
 /**
+ * The figures of `ipir-sp-1` as its formulas give them, written here and not taken from the table layer, so a vector
+ * recorded from the layer is checked against something it did not compute: a request is 36 + 27,648 + ⌈49 × rows / 8⌉
+ * bytes, an answer 36 + 32 + ⌈22 × cols / 8⌉, a full call ⌈32 / N⌉ requests to each table.
+ */
+const BY_HAND = {
+  request: (rows: number) => 36 + 27_648 + Math.ceil((49 * rows) / 8),
+  answer: (cols: number) => 36 + 32 + Math.ceil((22 * cols) / 8),
+  perTable: (tables: number) => Math.ceil(32 / tables),
+  /** [start, end) of each of `counts` requests (or answers) of `size` bytes, end to end in table order. */
+  ranges: (counts: readonly number[], size: number) => Array.from({ length: counts.reduce((a, b) => a + b, 0) }, (_, i) => [i * size, (i + 1) * size]),
+};
+
+/** mulberry32 as plans.json's description states it, written from that text, for a client's check of the dummies. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+/**
  * A planned call as the vector writes it: a short call's `counts` parameter (none for the full call), per table its
  * rows, and how many of them (the first) are the wallet's.
  */
@@ -92,7 +116,7 @@ describe("the JSON vectors of calls and masks", () => {
   it("layouts.json: per vector manifest and name with a table, N, R, both lengths, both totals and each request's and answer's bytes", () => {
     const computed = {
       description:
-        "A call's layout per manifest of test/private-sync/vectors/manifest/ and per name with a table: N tables, R requests to each in the full call, the length of one request and one answer, the full call's body and its answer's body, and the bytes [start, end) of request and answer i of table k, in the call's order (table 0's R requests, then table 1's). `shortCalls`: two short calls of the name, one request to the last table, and half of R to table 0 with one to the last; each with its `counts` parameter, its requests, both lengths and the bytes of each request and answer in its order (table 0's, then table 1's, as many as the counts name).",
+        "A call's layout per manifest of test/private-sync/vectors/manifest/ and per name with a table: N tables, R requests to each in the full call, the length of one request and one answer, the full call's body and its answer's body, and the bytes [start, end) of request and answer i of table k, in the call's order (table 0's R requests, then table 1's). `shortCalls`: two short calls of the name, one request to the last table, and half of R to table 0 with one to the last; each with its `counts` parameter, its requests, both lengths and the bytes of each request and answer in its order (table 0's, then table 1's, as many as the counts name). The figures were recorded from the table layer's code; test/private-sync/call-vectors.test.ts checks each against the profile's formulas written out in the test (a request 36 + 27,648 + ⌈49 × rows / 8⌉ bytes, an answer 36 + 32 + ⌈22 × cols / 8⌉, R = ⌈32 / N⌉, the ranges end to end).",
       layouts: MANIFESTS.map(([file, module, manifest]) => {
         const m = manifest();
         return {
@@ -138,10 +162,26 @@ describe("the JSON vectors of calls and masks", () => {
     };
     const committed = vector("layouts.json", computed) as typeof computed;
     expect(committed).toEqual(computed);
-    // Read as a client: every name of every manifest has its layout.
+    // Read as a client: every name of every manifest has its layout, and every figure is the formulas' (BY_HAND).
     for (const entry of committed.layouts) {
       const m = vectorManifest(entry.module as SyncModule, entry.manifest);
       expect(entry.names.map((n) => n.name)).toEqual(queryNames(m));
+      for (const v of entry.names) {
+        const { tables, rows, cols } = m.names[v.name]!;
+        const r = BY_HAND.perTable(tables!);
+        const [request, answer] = [BY_HAND.request(rows!), BY_HAND.answer(cols!)];
+        const full = Array<number>(tables!).fill(r);
+        expect([v.tables, v.requestsPerTable, v.requests, v.rows, v.cols]).toEqual([tables, r, tables! * r, rows, cols]);
+        expect([v.requestBytes, v.answerBytes, v.bodyBytes, v.answerBodyBytes]).toEqual([request, answer, tables! * r * request, tables! * r * answer]);
+        expect([v.requestRanges, v.answerRanges]).toEqual([BY_HAND.ranges(full, request), BY_HAND.ranges(full, answer)]);
+        for (const short of v.shortCalls) {
+          const counts = short.counts!.split(",").map(Number);
+          const sum = counts.reduce((a, b) => a + b, 0);
+          expect(counts.length === tables && counts.every((c) => c >= 0 && c <= r) && sum > 0).toBe(true);
+          expect([short.requests, short.bodyBytes, short.answerBodyBytes]).toEqual([sum, sum * request, sum * answer]);
+          expect([short.requestRanges, short.answerRanges]).toEqual([BY_HAND.ranges(counts, request), BY_HAND.ranges(counts, answer)]);
+        }
+      }
     }
   });
 
@@ -170,7 +210,7 @@ describe("the JSON vectors of calls and masks", () => {
     }
     const computed = {
       description:
-        "Read sets (each [table, row]) and the calls they give, full or short (`call`). Per call and per table: its rows, in the call's order, and how many of them, the first, are the wallet's; the others are dummies. Each table and row is read once, at most R rows of a table a call, so a table with more than R rows read gives another call. A full call has R rows in every table, the wallet's first, and is sent even for no read. A short call has the wallet's rows alone, names them in its `counts` parameter (none when it is R to every table), and is not sent for no read. The dummies here come from a seeded source so the vector can be checked: mulberry32 seeded with `seed` (a = seed; next: a += 0x6d2b79f5, t = imul(a ^ a >>> 15, a | 1), t ^= t + imul(t ^ t >>> 7, t | 61), ((t ^ t >>> 14) >>> 0) / 2^32), a dummy's row being floor(next() × rows), drawn in the call's order. A wallet draws them from a cryptographic source instead.",
+        "Read sets (each [table, row]) and the calls they give, full or short (`call`). Per call and per table: its rows, in the call's order, and how many of them, the first, are the wallet's; the others are dummies. Each table and row is read once, at most R rows of a table a call, so a table with more than R rows read gives another call. A full call has R rows in every table, the wallet's first, and is sent even for no read. A short call has the wallet's rows alone, names them in its `counts` parameter (none when it is R to every table), and is not sent for no read. The dummies here come from a seeded source so the vector can be checked: mulberry32 seeded with `seed` (a = seed; next: a += 0x6d2b79f5, t = imul(a ^ a >>> 15, a | 1), t ^= t + imul(t ^ t >>> 7, t | 61), ((t ^ t >>> 14) >>> 0) / 2^32), a dummy's row being floor(next() × rows), drawn in the call's order. A wallet draws them from a cryptographic source instead. The calls were recorded from the table layer's planner; test/private-sync/call-vectors.test.ts plans each case again from these rules alone, its dummies drawn with mulberry32 as stated here, and compares every row.",
       cases,
     };
     const committed = vector("plans.json", computed) as typeof computed;
@@ -191,13 +231,31 @@ describe("the JSON vectors of calls and masks", () => {
       }
       const real = c.calls.flatMap((call) => call.rows.flatMap((rows, k) => rows.slice(0, call.real[k]).map((row) => `${k}/${row}`)));
       expect(real.sort()).toEqual(c.reads.map(([k, row]) => `${k}/${row}`).sort());
+      // The calls planned again from the description's rules alone, without the table layer's planner.
+      const tables = m.names[c.name]!.tables!;
+      const rows = m.names[c.name]!.rows!;
+      const r = BY_HAND.perTable(tables);
+      const wanted = Array.from({ length: tables }, (_, k) => [...new Set(c.reads.filter(([t]) => t === k).map(([, row]) => row))]);
+      const needed = Math.max(0, ...wanted.map((own) => Math.ceil(own.length / r)));
+      const next = mulberry32(c.seed ?? 0);
+      const again = Array.from({ length: c.call === "full" ? Math.max(1, needed) : needed }, (_, call) => {
+        const own = wanted.map((list) => list.slice(call * r, (call + 1) * r));
+        const byTable = own.map((list) => (c.call === "full" ? [...list, ...Array.from({ length: r - list.length }, () => Math.floor(next() * rows))] : list));
+        const counts = own.map((list) => list.length);
+        return {
+          ...(c.call === "short" && !counts.every((n) => n === r) ? { counts: counts.join(",") } : {}),
+          rows: byTable,
+          real: counts,
+        };
+      });
+      expect(c.calls).toEqual(again);
     }
   });
 
   it("masks.json: per manifest, the route of every block of masks a wallet downloads at a sync and to read where a coin was spent", () => {
     const computed = {
       description:
-        "Per manifest: the length of one column block's masks, and the route parts (after the module's prefix) of every block a wallet downloads at a sync (`sync`) and of every block it downloads to read where a coin was spent (`history`, the nullifier table's; none for Dust). The list depends on the manifest alone.",
+        "Per manifest: the length of one column block's masks, and the route parts (after the module's prefix) of every block a wallet downloads at a sync (`sync`) and of every block it downloads to read where a coin was spent (`history`, the nullifier table's; none for Dust). The list depends on the manifest alone. Recorded from the table layer's code (`masksToDownload`, `nullifierReadMasks`); the test checks each part's height, name, table and block against the manifest's tables and columns, and the manifest's own vectors test which blocks hold records.",
       masks: MANIFESTS.map(([file, module, manifest]) => {
         const m = manifest();
         return {
@@ -217,6 +275,18 @@ describe("the JSON vectors of calls and masks", () => {
       [5, 0],
       [76, 42],
     ]);
+    for (const v of committed.masks) {
+      const m = vectorManifest(v.module as SyncModule, v.manifest);
+      for (const route of [...v.sync, ...v.history]) {
+        const [height, masks, name, table, block] = route.split("/");
+        const entry = m.names[name!]!;
+        expect([Number(height), masks]).toEqual([m.height, "masks"]);
+        expect(Number(table)).toBeLessThan(entry.tables!);
+        expect(Number(block)).toBeLessThan(entry.cols! / m.profile.ring);
+      }
+      expect(new Set(v.sync).size).toBe(v.sync.length);
+      expect(v.history.every((route) => route.split("/")[2] === "nullifiers")).toBe(true);
+    }
   });
 });
 
@@ -296,7 +366,7 @@ describe("refusals.json", () => {
     }
     const computed = {
       description:
-        "Each refusal of the query and masks routes, served from the vector manifests: the module's state (its window of heights, null before the first height is published; for Dust the era's first height when not the manifest's), the request (its method, its path after the host, and its body's length, all zero bytes), and the answer's status, two of its headers (`Content-Type`, and `Retry-After` when it has one) and its exact JSON body. A body is the refusals' { code, message, latest, manifest }, or for 404 the core's envelope.",
+        "Each refusal of the query and masks routes, served from the vector manifests: the module's state (its window of heights, null before the first height is published; for Dust the era's first height when not the manifest's), the request (its method, its path after the host, and its body's length, all zero bytes), and the answer's status, two of its headers (`Content-Type`, and `Retry-After` when it has one) and its exact JSON body. A body is the refusals' { code, message, latest, manifest }, or for 404 and 400 invalid-request the core's envelope. Recorded from the server's answers; the test checks each status and code against the refusals' table, and each latest, manifest and Retry-After against the case's window, written in the test; the messages are recorded as sent.",
       cases: answered,
     };
     const committed = vector("refusals.json", computed) as typeof computed;
@@ -320,6 +390,20 @@ describe("refusals.json", () => {
       [404, "not-found"],
       [404, "not-found"],
     ]);
+    // Each refusal's body and header from the case's window, written here: latest the window's newest (null before the
+    // first), manifest that height's route (the latest-manifest route before it), Retry-After 5 and 2 by default.
+    for (const c of committed.cases) {
+      const body = c.body as { code?: string; latest?: number | null; manifest?: string; error?: unknown };
+      if (body.code === undefined) {
+        expect([c.headers["content-type"], Object.keys(body)]).toEqual(["application/json; charset=utf-8", ["error"]]);
+        continue;
+      }
+      const latest = c.window === null ? null : c.window.latest;
+      expect(Object.keys(body)).toEqual(["code", "message", "latest", "manifest"]);
+      expect([body.latest, body.manifest]).toEqual([latest, latest === null ? `/${c.module}/manifest` : `/${c.module}/${latest}/manifest`]);
+      const retry = { "not-ready": "5", "height-ahead": "2" }[body.code as string];
+      expect(c.headers).toEqual({ "content-type": "application/json; charset=utf-8", ...(retry === undefined ? {} : { "retry-after": retry }) });
+    }
   });
 });
 

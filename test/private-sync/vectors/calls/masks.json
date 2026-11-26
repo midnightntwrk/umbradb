@@ -1,5 +1,5 @@
 {
-  "description": "Per manifest: the length of one column block's masks, and the route parts (after the module's prefix) of every block a wallet downloads at a sync (`sync`) and of every block it downloads to read where a coin was spent (`history`, the nullifier table's; none for Dust). The list depends on the manifest alone.",
+  "description": "Per manifest: the length of one column block's masks, and the route parts (after the module's prefix) of every block a wallet downloads at a sync (`sync`) and of every block it downloads to read where a coin was spent (`history`, the nullifier table's; none for Dust). The list depends on the manifest alone. Recorded from the table layer's code (`masksToDownload`, `nullifierReadMasks`); the test checks each part's height, name, table and block against the manifest's tables and columns, and the manifest's own vectors test which blocks hold records.",
   "masks": [
     {
       "module": "mod-shielded",
