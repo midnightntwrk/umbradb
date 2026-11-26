@@ -9,3 +9,6 @@ export * from "./engine.js";
 export * from "./source.js";
 export * from "./plan.js";
 export * from "./fill.js";
+export * from "./gate.js";
+export * from "./name.js";
+export * from "./follower.js";
