@@ -156,6 +156,24 @@ describe("one prepared height at a time", () => {
     follower.close();
   });
 
+  it("a name releases the layout built for a block when its tables moved on while it was built", async () => {
+    const chain = new TestChain("name-moved", [commitments(1200)], 1);
+    chain.push({ commitments: { appended: records(3000, 1) } });
+    const held = heldBuilds("main");
+    const follower = await startFollower(chain, held.engine, p, { sizing: { commitments: { chunk: 100, margin: 1 } } });
+    const name = follower.name("commitments");
+    held.hold(true);
+    const big = name.prepare(2, chain.changesAt(2).commitments!);
+    await held.reached;
+    // Behind the follower's back, the name serves another block at height 2 meanwhile.
+    name.serve(await name.prepare(2, { appended: records(2, 9) }));
+    held.release();
+    await expect(big).rejects.toMatchObject({ kind: "stale" });
+    expect(held.engine.tableCount()).toBe(1);
+    expect(name.view()).toMatchObject({ height: 2, count: 1202 });
+    follower.close();
+  });
+
   it("a name refuses to serve a block planned on a height it no longer serves", async () => {
     const chain = new TestChain("name-stale", [{ ...commitments(100), appended: [3, 3] }], 1).grow(2);
     const follower = await startFollower(chain, new StandInEngine({ profile: p }), p);

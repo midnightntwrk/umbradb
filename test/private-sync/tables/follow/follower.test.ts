@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { AnswerGate, FollowError, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
+import { AnswerGate, FollowError, isBusy, isFollowError, isRefused, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
 import { BadRequest, changesSince, HeightLeft, type Manifest, masksToDownload, requestBytes } from "../../../../src/private-sync/tables/index.js";
 import { SMALL, TestChain } from "./chain.js";
 import { DUST_NAMES, expectFollowedEqualsWhole, follow, manifestOf, requestsFor, SHIELDED_NAMES, startFollower } from "./harness.js";
@@ -251,12 +251,42 @@ describe("the seams of the query and masks routes", () => {
     const busy = await ask();
     expect(busy).toBeInstanceOf(FollowError);
     expect(busy).toMatchObject({ kind: "busy", cause: { kind: "busy" } });
+    expect([isFollowError(busy, "busy"), isFollowError(busy, "stale"), isFollowError(busy), isFollowError(new Error("other"))]).toEqual([true, false, true, false]);
+    expect([isBusy(busy), isBusy(undefined), isBusy("busy"), isRefused(null)]).toEqual([true, false, false, false]);
     kind = "failed";
     const failed = await ask();
     expect(failed).toBeInstanceOf(StandInError);
     expect(failed).not.toBeInstanceOf(BadRequest);
     expect(failed).not.toBeInstanceOf(FollowError);
     follower.close();
+  });
+
+  it("reports a failure after a height is served, and the publication stands", async () => {
+    const chain = new TestChain("after-publish", SHIELDED_NAMES, 30).grow(2);
+    const told: string[] = [];
+    const follower = await startFollower(chain, new StandInEngine({ profile: p }), p, { onBuildError: (name, e) => void told.push(`${name}: ${(e as Error).message}`) });
+    const paths = follower.name("paths");
+    paths.afterPublish = () => {
+      throw new Error("made to fail after the serve");
+    };
+    expect((await follow(follower, chain, 31)).height).toBe(31);
+    expect(follower.height).toBe(31);
+    expect(told).toEqual(["paths: made to fail after the serve"]);
+    follower.close();
+    // With no handler, it is written with console.warn.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const unheard = await startFollower(chain, new StandInEngine({ profile: p }), p);
+      unheard.name("paths").afterPublish = () => {
+        throw new Error("made to fail after the serve");
+      };
+      await follow(unheard, chain, 31);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toMatch(/paths: after height 31 was published: made to fail after the serve/);
+      unheard.close();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("reports the bytes every table holds", async () => {
