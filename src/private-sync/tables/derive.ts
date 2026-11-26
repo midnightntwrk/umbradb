@@ -11,6 +11,10 @@
  *   queries at a sync. The list depends on the manifest alone, never on a key: asking only for the blocks its records
  *   are in would tell the server where they are. The nullifier table is not queried at a sync (the two-part file tells
  *   a spend); a wallet that shows where a coin was spent downloads then the masks of every block it serves.
+ * - **Halves of a group.** A group's 8,192-byte record spans two column blocks, its halves side by side: leaves 0 to
+ *   127 in the first, 128 to 255 in the second. A new leaf at position p changes cells of one block, the first when
+ *   p mod 256 < 128 and the second otherwise, so leaves added to a group table change, per table, only the halves
+ *   they fall in. Reading a record still takes both blocks: the lower path needs every leaf of the group.
  * - **Files.** Entry i of a file of fixed-size entries is bytes [i × `fileBytes`, (i + 1) × `fileBytes`). A group-roots
  *   file holds the full groups, ⌊tree size / 256⌋; the group still filling has its root in `openRoot`.
  *   `nullifiers-next` has one entry per entry of `nullifiers`, read over the same entries. The Dust spend file is read
@@ -26,9 +30,11 @@ import { describeName, type Manifest, type NameDescription, type NameEntry, tabl
 import {
   blocksHoldingRecords,
   fullGroups,
+  GROUP_LEAVES,
   groupCount,
   groupOf,
   isOpenGroup,
+  LEAF_BYTES,
   placeRecord,
   type RecordPlace,
   recordsInTable,
@@ -220,6 +226,57 @@ export function setupInputs(manifest: Manifest, name: string, table: number): Se
   return { profile: manifest.profile, rows: t.rows, seed: new Uint8Array(SETUP_SEED_BYTES), snapshot: new Uint8Array(SETUP_SEED_BYTES) };
 }
 
+/**
+ * The leaves of a group one column block of its record holds: `ring` × `cellBytes` / 32 bytes a leaf, 128 under
+ * `ipir-sp-1`, half a group.
+ */
+export function leavesPerBlock(profile: Profile): number {
+  const leaves = (profile.ring * profile.cellBytes) / LEAF_BYTES;
+  if (!Number.isInteger(leaves)) throw new RangeError(`a column block of ${profile.ring * profile.cellBytes} bytes does not hold whole leaves`);
+  return leaves;
+}
+
+/**
+ * The column blocks holding leaves [first, end) of a group table's tree, per table, in order: for each group holding
+ * some of them, only the half or halves they fall in (a leaf at position p is in its group record's first block when
+ * p mod 256 < 128, the second otherwise). These are the blocks a server compiles again when those leaves arrive, and
+ * the masks a wallet whose copy ended at `first` downloads again.
+ */
+export function blocksOfLeaves(manifest: Manifest, name: string, [first, end]: Range): MaskPart[] {
+  const size = treeSize(manifest, name);
+  checkCount(first, "a position");
+  checkCount(end, "a position");
+  if (first > end || end > size) throw new RangeError(`${name}'s tree has ${size} leaves at height ${manifest.height}, no leaves [${first}, ${end})`);
+  const t = tablesOf(manifest, name);
+  const perBlock = leavesPerBlock(manifest.profile);
+  const s = t.geometry.blocksPerRecord;
+  const every = Array.from({ length: s }, (_, h) => h);
+  /** The halves (blocks of the record) of group g that hold some of the leaves. */
+  const halves = (g: number): number[] =>
+    every.filter((h) => {
+      const from = g * GROUP_LEAVES + h * perBlock;
+      return from < end && from + perBlock > first;
+    });
+  const parts: MaskPart[] = [];
+  if (end === first) return parts;
+  const g0 = Math.floor(first / GROUP_LEAVES);
+  const g1 = Math.ceil(end / GROUP_LEAVES);
+  for (let k = 0; k < t.tables; k++) {
+    // Table k's groups among [g0, g1) are its indexes [l0, l1); every group but the first and the last of the range
+    // holds whole groups' leaves, so a unit with three of them or more has every half changed.
+    const l0 = recordsInTable(g0, t.tables, k);
+    const l1 = recordsInTable(g1, t.tables, k);
+    if (l1 <= l0) continue;
+    for (let u = Math.floor(l0 / t.recordsPerBlock); u <= Math.floor((l1 - 1) / t.recordsPerBlock); u++) {
+      const a = Math.max(l0, u * t.recordsPerBlock);
+      const b = Math.min(l1, (u + 1) * t.recordsPerBlock);
+      const touched = b - a > 2 ? every : [...new Set([a, b - 1].flatMap((l) => halves(l * t.tables + k)))].sort((x, y) => x - y);
+      for (const h of touched) parts.push(maskPart(manifest.height, name, k, u * s + h));
+    }
+  }
+  return parts;
+}
+
 /** A group table's tree: its groups, the full ones (the file's entries) and the one still filling. */
 export interface Groups {
   readonly treeSize: number;
@@ -247,6 +304,11 @@ export interface PathPlace {
   readonly leafBytes: Range;
   /** The group's record in the table. */
   readonly place: RecordPlace;
+  /**
+   * The column block holding its leaf: the record's first block for offsets 0 to 127, its second for 128 to 255. A
+   * read takes both blocks' masks all the same.
+   */
+  readonly leafBlock: number;
   /** Whether its group is the one still filling, whose root is `openRoot` rather than a file entry. */
   readonly open: boolean;
   /** The upper siblings: group roots 0 to `fileEntries` − 1 of the file, and `openRoot` when a group is filling. */
@@ -260,12 +322,14 @@ export function pathOf(manifest: Manifest, name: string, position: number): Path
   checkCount(position, "a position");
   if (position >= groups.treeSize) throw new RangeError(`${name}'s tree has ${groups.treeSize} leaves, no position ${position}`);
   const g = groupOf(position);
+  const place = placeKey(manifest, name, g.group);
   return {
     position,
     group: g.group,
     offset: g.offset,
     leafBytes: [g.firstByte, g.lastByte + 1],
-    place: placeKey(manifest, name, g.group),
+    place,
+    leafBlock: place.firstBlock + Math.floor(g.offset / leavesPerBlock(manifest.profile)),
     open: g.group === groups.openGroup,
     fileEntries: groups.fullGroups,
     openGroup: groups.openGroup,

@@ -36,7 +36,7 @@ describe("what changed since the wallet's copy", () => {
     expect(changesSince(d, at(d, H + 1))).toEqual({ dropped: [], names: [] });
   });
 
-  it("appended entries within a block: the new entries, the one block, and the open group's block", () => {
+  it("appended entries within a block: the new entries, the one block, and the open group's half", () => {
     const s = shieldedMainnet();
     const now = at(s, H + 1, {
       commitments: { entries: 38060, etag: h("c1") },
@@ -50,8 +50,8 @@ describe("what changed since the wallet's copy", () => {
         // Both parts of the nullifier file over the same entries; no masks of the nullifier table at a sync.
         { name: "nullifiers", why: "updated", file: { ...entries(4, [38053, 38060]), ifMatch: h("n1") }, masks: [] },
         { name: "nullifiers-next", why: "updated", file: { ...entries(3, [38053, 38060]), ifMatch: h("n1 next") }, masks: [] },
-        // No new full group (148 still), but group 148 gained leaves: its unit's two blocks changed.
-        { name: "paths", why: "updated", masks: masks(H + 1, "paths/0/0", "paths/0/1") },
+        // No new full group (148 still), but group 148, open in the copy, gained leaves 165 to 171: its second half.
+        { name: "paths", why: "updated", masks: masks(H + 1, "paths/0/1") },
       ],
     });
   });
@@ -67,7 +67,8 @@ describe("what changed since the wallet's copy", () => {
       file: { ...entries(36, [83960, 83980]), ifMatch: now.names.commitments!.etag },
       masks: masks(H + 1, "commitments/0/0", "commitments/0/1"),
     });
-    // Leaves 83,960 to 83,979 are in groups 327 (full now: root 327 joins the file) and 328 (open).
+    // Leaves 83,960 to 83,979 are in groups 327 (full now: root 327 joins the file), its second half, and 328 (open),
+    // its first half: both blocks of unit 0, one from each group.
     expect(c.names[1]).toEqual({
       name: "paths",
       why: "updated",
@@ -81,18 +82,71 @@ describe("what changed since the wallet's copy", () => {
     const now = at(copy, H + 1, { commitments: { entries: 83975, cols: 4096 } });
     const c = changesSince(copy, now);
     expect(c.names[0]).toMatchObject({ name: "commitments", file: entries(36, [83968, 83975]), masks: masks(H + 1, "commitments/0/1") });
-    // 83,968 leaves are 328 full groups: the new leaves open group 328, in unit 0; no new full group.
-    expect(c.names[1]).toEqual({ name: "paths", why: "updated", masks: masks(H + 1, "paths/0/0", "paths/0/1") });
+    // 83,968 leaves are 328 full groups: the new leaves open group 328, in unit 0, its first half; no new full group.
+    expect(c.names[1]).toEqual({ name: "paths", why: "updated", masks: masks(H + 1, "paths/0/0") });
   });
 
-  it("a group table whose old unit was full: only the new unit", () => {
+  it("a group table whose old unit was full: only the new unit, the first half of its first group", () => {
     // 2,048 groups fill unit 0 of a 2,048-row table: 524,288 leaves, every group full.
     const copy = at(shieldedMainnet(), H, { commitments: { entries: 524_288, cols: 14336 }, paths: { cols: 4096 } });
     const now = at(copy, H + 1, { commitments: { entries: 524_300 }, paths: { cols: 8192 } });
     expect(changesSince(copy, now).names.find((n) => n.name === "paths")).toEqual({
       name: "paths",
       why: "updated",
-      masks: masks(H + 1, "paths/0/2", "paths/0/3"),
+      masks: masks(H + 1, "paths/0/2"),
+    });
+  });
+
+  describe("a group table read again by the half that gained leaves", () => {
+    const pathsMasks = (copy: Manifest, now: Manifest): readonly MaskPart[] | undefined => changesSince(copy, now).names.find((n) => n.name === "paths")?.masks;
+    /** The shielded Mainnet manifest with `entries` commitments, at `height`. */
+    const tree = (height: number, entries: number, more: Patch["names"] = {}) => at(shieldedMainnet(), height, { commitments: { entries }, ...more });
+
+    it("leaves within one half: that half's block only", () => {
+      // Group 148 starts at leaf 37,888: offsets 0 to 11 are its first half, 165 to 171 its second.
+      expect(pathsMasks(tree(H, 37_888), tree(H + 1, 37_900))).toEqual(masks(H + 1, "paths/0/0"));
+      expect(pathsMasks(tree(H, 38_053), tree(H + 1, 38_060))).toEqual(masks(H + 1, "paths/0/1"));
+    });
+
+    it("the open group of the copy, from its first half into its second: both blocks", () => {
+      expect(pathsMasks(tree(H, 38_000), tree(H + 1, 38_053))).toEqual(masks(H + 1, "paths/0/0", "paths/0/1"));
+    });
+
+    it("across groups in one table: the halves of each group, joined per block", () => {
+      // Group 147's second half (offsets 168 to 255) and group 148's first (0 to 11): blocks 1 and 0 of unit 0.
+      expect(pathsMasks(tree(H, 37_800), tree(H + 1, 37_900))).toEqual(masks(H + 1, "paths/0/0", "paths/0/1"));
+      // A group between the first and the last is whole: every half, whatever the ends.
+      expect(pathsMasks(tree(H, 37_600), tree(H + 1, 37_900))).toEqual(masks(H + 1, "paths/0/0", "paths/0/1"));
+    });
+
+    it("across units: the second half of the last group of unit 0, the first half of unit 1's first group", () => {
+      // Group 2,047 (unit 0) gains offsets 168 to 255; group 2,048 (unit 1) offsets 0 to 43.
+      const copy = tree(H, 524_200, { commitments: { entries: 524_200, cols: 14_336 }, paths: { cols: 4096 } });
+      const now = tree(H + 1, 524_300, { commitments: { entries: 524_300, cols: 14_336 }, paths: { cols: 8192 } });
+      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/0/1", "paths/0/2"));
+    });
+
+    it("several tables: each group's half in its own table", () => {
+      // Two tables: group 147 is table 1's, group 148 table 0's; both at index 73 or 74 of unit 0.
+      const two = { paths: { tables: 2 } };
+      expect(pathsMasks(tree(H, 37_800, two), tree(H + 1, 37_900, two))).toEqual(masks(H + 1, "paths/0/0", "paths/1/1"));
+      // 50 million: group 195,312 (table 0, unit 3) gains its second half and becomes full (root 195,312 joins the
+      // file); group 195,313 (table 1, unit 3) opens with its first half.
+      const fifty = shielded50Million();
+      const now = at(fifty, fifty.height + 1, { commitments: { entries: 50_000_200 } });
+      expect(changesSince(fifty, now).names.find((n) => n.name === "paths")).toEqual({
+        name: "paths",
+        why: "updated",
+        file: { ...entries(32, [195_312, 195_313]), ifMatch: now.names.paths!.etag },
+        masks: masks(fifty.height + 1, "paths/0/7", "paths/1/6"),
+      });
+    });
+
+    it("the Dust commitment tree, its size in paths.leaves", () => {
+      // 933,567 leaves: group 3,646 at offset 191, its second half; 933,700 reaches offset 68 of group 3,647.
+      const d = dustMainnet();
+      const now = at(d, H + 1, { paths: { leaves: 933_700 } });
+      expect(changesSince(d, now).names.find((n) => n.name === "paths")).toMatchObject({ masks: masks(H + 1, "paths/0/0", "paths/0/1") });
     });
   });
 

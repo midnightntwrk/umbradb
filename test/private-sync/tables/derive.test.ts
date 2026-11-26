@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   blocksHolding,
+  blocksOfLeaves,
   callOf,
   dateStart,
   entryRange,
@@ -9,6 +10,7 @@ import {
   fileLength,
   findNullifierRecord,
   groupsOf,
+  leavesPerBlock,
   type Manifest,
   maskRoute,
   masksOf,
@@ -198,6 +200,59 @@ describe("records, blocks and masks of each name", () => {
     expect(() => placeKey(m, "commitments", 38053)).toThrow(/has 38053 records at height 3605000, no key 38053/);
     expect(() => placeKey(m, "nullifiers", 1)).toThrow(/place a nullifier by its prefix/);
     expect(() => pathOf(m, "paths", 38053)).toThrow(/tree has 38053 leaves, no position 38053/);
+  });
+});
+
+describe("a group's two halves", () => {
+  const route = (m: Manifest, ...parts: string[]) => parts.map((p) => `${m.height}/masks/${p}`);
+  const leaves = (m: Manifest, first: number, end: number, name = "paths") => blocksOfLeaves(m, name, [first, end]).map((p) => p.route);
+
+  it("holds 128 leaves a column block: a leaf's block is its record's first for offsets 0 to 127, its second after", () => {
+    const m = shieldedMainnet();
+    expect(leavesPerBlock(m.profile)).toBe(128);
+    expect(pathOf(m, "paths", 30_000)).toMatchObject({ group: 117, offset: 48, leafBlock: 0 });
+    expect(pathOf(m, "paths", 117 * 256 + 127).leafBlock).toBe(0);
+    expect(pathOf(m, "paths", 117 * 256 + 128).leafBlock).toBe(1);
+    // At 50 million, unit 3 of table 0: blocks 6 and 7.
+    const fifty = shielded50Million();
+    expect(pathOf(fifty, "paths", 49_999_999)).toMatchObject({ offset: 127, leafBlock: 6, place: { firstBlock: 6, lastBlock: 7 } });
+    expect(pathOf(fifty, "paths", 49_999_871)).toMatchObject({ group: 195_311, offset: 255, leafBlock: 7, place: { table: 1, unit: 3 } });
+    expect(() => leavesPerBlock({ ...m.profile, ring: 2047 })).toThrow(/does not hold whole leaves/);
+  });
+
+  it("gives the blocks new leaves change, per table, only in the halves they fall in", () => {
+    const m = shieldedMainnet();
+    // Group 148 (leaves 37,888 to 38,143) holds 38,053 leaves: offsets 0 to 164.
+    expect(leaves(m, 37_888, 37_900)).toEqual(route(m, "paths/0/0"));
+    expect(leaves(m, 38_020, 38_053)).toEqual(route(m, "paths/0/1"));
+    expect(leaves(m, 38_000, 38_053)).toEqual(route(m, "paths/0/0", "paths/0/1"));
+    expect(leaves(m, 38_015, 38_016)).toEqual(route(m, "paths/0/0"));
+    expect(leaves(m, 38_016, 38_017)).toEqual(route(m, "paths/0/1"));
+    expect(leaves(m, 0, 38_053)).toEqual(route(m, "paths/0/0", "paths/0/1"));
+    expect(leaves(m, 38_053, 38_053)).toEqual([]);
+    // Two tables: group 147 in table 1, its second half; group 148 in table 0, its first.
+    const two = patched(m, { names: { paths: { tables: 2 } } });
+    expect(leaves(two, 37_800, 37_900)).toEqual(route(two, "paths/0/0", "paths/1/1"));
+    // Leaves of group 148 alone: table 1 gained none.
+    expect(leaves(two, 37_888, 37_900)).toEqual(route(two, "paths/0/0"));
+    // 50 million, two tables: groups 195,308 to 195,312, table 0 holding the even ones. Three of table 0's in unit 3,
+    // the middle one whole: both halves.
+    const fifty = shielded50Million();
+    expect(leaves(fifty, 49_999_000, 50_000_000)).toEqual(route(fifty, "paths/0/6", "paths/0/7", "paths/1/6", "paths/1/7"));
+    // Group 195,311 (table 1) from offset 84, group 195,312 (table 0) to offset 127: table 0's first half only.
+    expect(leaves(fifty, 49_999_700, 50_000_000)).toEqual(route(fifty, "paths/0/6", "paths/1/6", "paths/1/7"));
+    // Generations: 10,410 leaves, group 40 (from leaf 10,240) at offsets 0 to 169.
+    const d = dustMainnet();
+    expect(leaves(d, 10_368, 10_410, "generation-paths")).toEqual(route(d, "generation-paths/0/1"));
+    expect(leaves(d, 10_300, 10_410, "generation-paths")).toEqual(route(d, "generation-paths/0/0", "generation-paths/0/1"));
+  });
+
+  it("refuses leaves past the tree, a range that runs backwards, and a name that is not a group table", () => {
+    const m = shieldedMainnet();
+    expect(() => blocksOfLeaves(m, "paths", [38_000, 38_054])).toThrow(/tree has 38053 leaves at height 3605000, no leaves \[38000, 38054\)/);
+    expect(() => blocksOfLeaves(m, "paths", [100, 50])).toThrow(/no leaves \[100, 50\)/);
+    expect(() => blocksOfLeaves(m, "paths", [-1, 50])).toThrow(RangeError);
+    expect(() => blocksOfLeaves(m, "commitments", [0, 1])).toThrow(/is not a group table/);
   });
 });
 

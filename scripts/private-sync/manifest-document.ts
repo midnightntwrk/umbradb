@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   blockMasksBytes,
+  blocksOfLeaves,
   callOf,
   type Changes,
   changesSince,
@@ -166,6 +167,7 @@ function rulesSection(s: Manifest, d: Manifest, f: Manifest): string {
   const sg = groupsOf(s, "paths");
   const chunks = spendChunks(d);
   const spend = spendEntry(d, chunks.entries - 1);
+  const newLeaves: [number, number] = [treeSize(s, "paths") - 33, treeSize(s, "paths")];
   const rows: string[][] = [
     ["Cells per record, E", "⌈`tableBytes` / `cellBytes`⌉", "`tablesOf(…).geometry`", `\`commitments\`: ${n(c.geometry.cellsPerRecord)}; \`paths\`: ${n(p.geometry.cellsPerRecord)}`],
     ["Blocks per record, S", "⌈E / `ring`⌉", "`tablesOf(…).geometry`", `\`commitments\`: ${c.geometry.blocksPerRecord}; \`paths\`: ${p.geometry.blocksPerRecord}`],
@@ -184,6 +186,8 @@ function rulesSection(s: Manifest, d: Manifest, f: Manifest): string {
     ["Masks of a nullifier read", "Every block every nullifier table serves at the height read, downloaded when the wallet reads where a coin was spent", "`nullifierReadMasks`", `${nullifierReadMasks(s).length} block; at 50 million, ${nullifierReadMasks(f).length}`],
     ["Requests per table in a call", "⌈`callRequests` / N⌉", "`callOf`", `N = 1: ${callOf(s, "commitments").requestsPerTable}; N = 3: ${callOf(f, "commitments").requestsPerTable}`],
     ["Setup of table k", "The profile, `rows`, a seed and a snapshot of 32 zero bytes each (the setup without the column count); the identifier is the IPIR+SP library's", "`setupInputs`", `\`commitments\`: rows ${n(setupInputs(s, "commitments", 0).rows)}`],
+    ["A leaf's block in its group's record", "Leaves 0 to 127 of a group are in its record's first block, 128 to 255 in its second (`ring` × `cellBytes` / 32 = 128 leaves a block). A read takes both blocks' masks: the lower path needs every leaf", "`pathOf`, `leavesPerBlock`", `Position 30,000: offset ${pathOf(s, "paths", 30000).offset}, block ${pathOf(s, "paths", 30000).leafBlock}; position 38,052: block ${pathOf(s, "paths", 38052).leafBlock}`],
+    ["Blocks that new leaves change", "Leaves [a, b) of a group table's tree: per table, for each group holding some of them, only the half or halves they fall in", "`blocksOfLeaves`", `Leaves ${range(newLeaves)}: \`paths\` ${blocksOfLeaves(s, "paths", newLeaves).map((p) => `${p.table}/${p.block}`).join(", ")}`],
     ["Groups, and the group-roots file", "⌈tree size / 256⌉ groups in the table; the file holds the full ones, ⌊tree size / 256⌋; the group still filling has its root in `openRoot`", "`groupsOf`", `Shielded: ${n(sg.groups)} groups, ${n(sg.fullGroups)} in the file, group ${n(sg.openGroup!)} open`],
     ["Entry i of a file", "Bytes [i × `fileBytes`, (i + 1) × `fileBytes`)", "`entryRange`, `fileEntries`, `fileLength`", `\`commitments\` 30,000: ${range(entryRange(s, "commitments", 30000))}; the file: ${n(fileLength(s, "commitments"))} bytes`],
     ["The nullifier file from entry e", "Both parts over entries [e, `nullifiers.entries`): bytes [4e, 4 × entries) of `nullifiers` and [3e, 3 × entries) of `nullifiers-next`", "`nullifierFileFrom`", nullifierFromExample(s)],
@@ -230,7 +234,7 @@ function examplesSection(): string {
         `1. **Mainnet, one table: a shielded output at position ${n(e.commitments.position)}** (\`${e.manifest}\`).`,
         `   - The match is \`commitments\` file bytes ${range(entryRange(m, "commitments", e.commitments.position))}.`,
         `   - Its record: E = ${t.geometry.cellsPerRecord}, ${t.geometry.recordsPerRow} per row, P = ${n(t.recordsPerBlock)}. Table ${at.table}, l = ${n(at.index)}, block ${at.unit}, row ${n(at.row)}, slot ${at.slot}: columns ${n(at.firstColumn)} to ${n(at.lastColumn)}. The request selects row ${n(at.row)} of ${n(t.rows)}; the wallet decodes those ${t.geometry.cellsPerRecord} columns with block ${at.firstBlock}'s masks.`,
-        `   - Its path: group ${n(path.group)} (offset ${path.offset}), \`paths\` record ${n(path.group)}: unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}. The upper siblings come from \`paths\` file entries 0 to ${n(path.fileEntries - 1)} and \`openRoot\` (group ${n(path.openGroup!)}).`,
+        `   - Its path: group ${n(path.group)} (offset ${path.offset}, so its leaf is in block ${path.leafBlock}), \`paths\` record ${n(path.group)}: unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}. The upper siblings come from \`paths\` file entries 0 to ${n(path.fileEntries - 1)} and \`openRoot\` (group ${n(path.openGroup!)}).`,
       ].join("\n"),
     );
   }
@@ -264,7 +268,7 @@ function examplesSection(): string {
       [
         `4. **Dust on Mainnet: a first coin at map index ${n(e["first-coins"].key)}** (\`${e.manifest}\`).`,
         `   - Its \`first-coins\` record: E = ${t.geometry.cellsPerRecord}, ${t.geometry.recordsPerRow} per row, P = ${n(t.recordsPerBlock)}: block ${at.unit}, row ${n(at.row)}, slot ${at.slot}, columns ${n(at.firstColumn)} to ${n(at.lastColumn)}. It gives the coin's commitment position, say ${n(e.paths.position)}.`,
-        `   - The check and its path in one read: commitment group ${n(path.group)}, slot ${path.offset}. Dust \`paths\` serves ${n(pt.rows)} × ${n(pt.cols)} (the rows of its allocation, the columns that hold its ${n(pt.records!)} groups): unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}; the commitment is bytes ${range(path.leafBytes)} of the 8 KB record, and the other 255 give its lower siblings.`,
+        `   - The check and its path in one read: commitment group ${n(path.group)}, slot ${path.offset}. Dust \`paths\` serves ${n(pt.rows)} × ${n(pt.cols)} (the rows of its allocation, the columns that hold its ${n(pt.records!)} groups): unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}; the commitment is bytes ${range(path.leafBytes)} of the 8 KB record, in its ${path.leafBlock === path.place.firstBlock ? "first" : "second"} half (block ${path.leafBlock}), and the other 255 give its lower siblings.`,
         `   - Its generation group ${n(gen.group)} is \`generation-paths\` row ${n(gen.place.row)}, blocks ${gen.place.firstBlock} and ${gen.place.lastBlock}, whose masks the wallet downloads again only when \`changed\` passes its copy.`,
       ].join("\n"),
     );
@@ -303,7 +307,7 @@ function changesSection(): string {
     "A returning wallet holds the manifest it last read. With the one it reads now it works out what to download, from the two manifests alone:",
     "",
     "- **Files**: from the count it holds to `entries` (a group-roots file: to the full groups; `nullifiers-next`: the same entries as `nullifiers`), with `If-Match` the new `etag`. The Dust spend file from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag` changed; a returning wallet needs it only to start again from a date.",
-    "- **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the records that changed. For `commitments` those are the new records; for a group table, the groups holding new leaves, the group that was still filling among them. A block that was full and stayed so is not read again.",
+    "- **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the records that changed. For `commitments` those are the new records. For a group table, the halves of the groups holding new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128 to 255 in the second, so a group still filling in the copy is read again only in the half or halves that gained leaves. A block that was full and stayed so is not read again.",
     "- **Masks of a table carrying `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose `changed` is above the copy's height. For `generation-paths` the group roots of each changed unit u are read again too: entries u × P × N to (u + 1) × P × N − 1, every table's records of that unit, cut at the full groups.",
     "- **No masks of `nullifiers`**: the nullifier table is not read at a sync, whatever changed in it (new nullifiers, a rebuild, a split). A wallet that shows where a coin was spent downloads its masks then, every block it serves at that height (`nullifierReadMasks`).",
     "- **Every mask of a name** when its `rows`, `tables` or the profile changed: a rebuild or a split moves every record. A new block within the same rows changes nothing else.",
@@ -322,7 +326,7 @@ function vectorsSection(): string {
       ["`shielded-mainnet.json`, `dust-mainnet.json`", "The two Mainnet manifests above, in the canonical form"],
       ["`shielded-50-million.json`", "A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2"],
       ["`examples.json`", "The four worked examples: inputs and expected values"],
-      ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket"],
+      ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket, the block of a leaf and the blocks new leaves change"],
       ["`changes.json`", "What changed since a copy: pairs of manifests and what a wallet reads again"],
       ["`refusals.json`", "Manifests a client refuses, each with the field at fault"],
     ],

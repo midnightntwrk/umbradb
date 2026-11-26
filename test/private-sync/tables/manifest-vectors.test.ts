@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   blocksHolding,
+  blocksOfLeaves,
   callOf,
   changesSince,
   dateStart,
@@ -17,6 +18,7 @@ import {
   nullifierReadMasks,
   nullifierRecord,
   parseManifest,
+  pathOf,
   recordsIn,
   setupInputs,
   spendChunks,
@@ -83,6 +85,24 @@ describe("the manifest vectors", () => {
     const { t0, pairs, cases, empty } = v.datePointers;
     for (const c of cases) expect({ date: c.date, ...dateStart(t0, pairs, c.date) }).toEqual(c);
     expect({ date: empty.date, ...dateStart(t0, [], empty.date) }).toEqual(empty);
+  });
+
+  it("derived.json: a group's halves, the block of a leaf and the blocks new leaves change", () => {
+    const { leafBlocks, newLeaves } = vectorJson("derived.json").groupHalves;
+    const modules: Record<string, "mod-shielded" | "mod-dust"> = {
+      "shielded-mainnet.json": "mod-shielded",
+      "shielded-50-million.json": "mod-shielded",
+      "dust-mainnet.json": "mod-dust",
+    };
+    expect(leafBlocks.length).toBeGreaterThanOrEqual(5);
+    for (const v of leafBlocks) {
+      const p = pathOf(vectorManifest(modules[v.manifest]!, v.manifest), v.name, v.position);
+      expect({ ...v, group: p.group, offset: p.offset, table: p.place.table, blocks: [p.place.firstBlock, p.place.lastBlock], leafBlock: p.leafBlock }).toEqual(v);
+    }
+    expect(newLeaves.length).toBeGreaterThanOrEqual(8);
+    for (const v of newLeaves) {
+      expect(blocksOfLeaves(vectorManifest(modules[v.manifest]!, v.manifest), v.name, v.leaves).map((p) => p.route), JSON.stringify(v)).toEqual(v.masks);
+    }
   });
 
   it("derived.json: nullifier records, and the record found in a bucket by bytes 4 to 31 of the nullifier", () => {

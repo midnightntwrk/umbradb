@@ -606,5 +606,132 @@
         }
       }
     ]
+  },
+  "groupHalves": {
+    "description": "A group's record is two column blocks, leaves 0 to 127 in the first and 128 to 255 in the second. leafBlocks: the block holding a position's leaf. newLeaves: the blocks that leaves [first, end) of a group table's tree are in, per table, as mask routes: the masks a wallet whose copy ended at `first` downloads again.",
+    "leafBlocks": [
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "position": 30000,
+        "group": 117,
+        "offset": 48,
+        "table": 0,
+        "blocks": [0, 1],
+        "leafBlock": 0
+      },
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "position": 38052,
+        "group": 148,
+        "offset": 164,
+        "table": 0,
+        "blocks": [0, 1],
+        "leafBlock": 1
+      },
+      {
+        "manifest": "shielded-50-million.json",
+        "name": "paths",
+        "position": 49999999,
+        "group": 195312,
+        "offset": 127,
+        "table": 0,
+        "blocks": [6, 7],
+        "leafBlock": 6
+      },
+      {
+        "manifest": "shielded-50-million.json",
+        "name": "paths",
+        "position": 49999871,
+        "group": 195311,
+        "offset": 255,
+        "table": 1,
+        "blocks": [6, 7],
+        "leafBlock": 7
+      },
+      {
+        "manifest": "dust-mainnet.json",
+        "name": "paths",
+        "position": 700123,
+        "group": 2734,
+        "offset": 219,
+        "table": 0,
+        "blocks": [0, 1],
+        "leafBlock": 1
+      },
+      {
+        "manifest": "dust-mainnet.json",
+        "name": "generation-paths",
+        "position": 9876,
+        "group": 38,
+        "offset": 148,
+        "table": 0,
+        "blocks": [0, 1],
+        "leafBlock": 1
+      }
+    ],
+    "newLeaves": [
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "leaves": [37888, 37900],
+        "masks": ["3605000/masks/paths/0/0"]
+      },
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "leaves": [38020, 38053],
+        "masks": ["3605000/masks/paths/0/1"]
+      },
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "leaves": [38000, 38053],
+        "masks": ["3605000/masks/paths/0/0", "3605000/masks/paths/0/1"]
+      },
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "leaves": [37800, 37900],
+        "masks": ["3605000/masks/paths/0/0", "3605000/masks/paths/0/1"]
+      },
+      {
+        "manifest": "shielded-mainnet.json",
+        "name": "paths",
+        "leaves": [38053, 38053],
+        "masks": []
+      },
+      {
+        "manifest": "shielded-50-million.json",
+        "name": "paths",
+        "leaves": [49999000, 50000000],
+        "masks": ["8861000/masks/paths/0/6", "8861000/masks/paths/0/7", "8861000/masks/paths/1/6", "8861000/masks/paths/1/7"]
+      },
+      {
+        "manifest": "shielded-50-million.json",
+        "name": "paths",
+        "leaves": [49999700, 50000000],
+        "masks": ["8861000/masks/paths/0/6", "8861000/masks/paths/1/6", "8861000/masks/paths/1/7"]
+      },
+      {
+        "manifest": "dust-mainnet.json",
+        "name": "paths",
+        "leaves": [933376, 933567],
+        "masks": ["3605000/masks/paths/0/0", "3605000/masks/paths/0/1"]
+      },
+      {
+        "manifest": "dust-mainnet.json",
+        "name": "paths",
+        "leaves": [933504, 933567],
+        "masks": ["3605000/masks/paths/0/1"]
+      },
+      {
+        "manifest": "dust-mainnet.json",
+        "name": "generation-paths",
+        "leaves": [10368, 10410],
+        "masks": ["3605000/masks/generation-paths/0/1"]
+      }
+    ]
   }
 }

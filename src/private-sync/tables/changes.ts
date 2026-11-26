@@ -8,8 +8,10 @@
  *   also gives back the roots of each changed unit: entries u × P × N to (u + 1) × P × N − 1, every table's records
  *   of unit u, cut at the full groups.
  * - **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the
- *   records that changed. For `commitments` those are the new records; for a group table, the groups holding the new
- *   leaves, the group that was still filling among them. A block that was full and stayed so is not read again.
+ *   records that changed. For `commitments` those are the new records. For a group table, the halves of the groups
+ *   holding the new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128
+ *   to 255 in the second, so a group that was still filling in the copy is read again only in the half or halves
+ *   that gained leaves. A block that was full and stayed so is not read again.
  * - **Masks of a table that carries `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose
  *   `changed` is above the copy's height.
  * - **No masks of `nullifiers`**: a match on the nullifier file's 7 bytes is a spend, so the table is not read at a
@@ -19,9 +21,9 @@
  *   ledger era: the wallet drops its files). A name the copy did not have is read whole; a name gone is dropped.
  */
 
-import { fileEntries, maskRoute, masksOf, type MaskPart, type Range, spendEntry, tablesOf, treeSize } from "./derive.js";
+import { blocksOfLeaves, fileEntries, maskRoute, masksOf, type MaskPart, type Range, spendEntry, tablesOf, treeSize } from "./derive.js";
 import { type Manifest, manifestNames, type NameDescription, tableOfName } from "./manifest.js";
-import { fullGroups, GROUP_LEAVES, recordsInTable } from "./placement.js";
+import { fullGroups, recordsInTable } from "./placement.js";
 
 /** What a wallet reads of `file/<name>`; it reads with `If-Match` the name's `etag`. */
 export type FileRead =
@@ -103,18 +105,6 @@ function everything(now: Manifest, description: NameDescription): NameChanges {
   return { name: description.name, why: "new", ...(file === undefined ? {} : { file }), masks };
 }
 
-/** The keys of the records holding entries [before, after) of a name whose records are appended. */
-function appendedKeys(copy: Manifest, now: Manifest, description: NameDescription): Range | undefined {
-  if (description.tree === undefined) {
-    const before = copy.names[description.name]!.entries!;
-    const after = now.names[description.name]!.entries!;
-    return after > before ? [before, after] : undefined;
-  }
-  const before = treeSize(copy, description.name);
-  const after = treeSize(now, description.name);
-  return after > before ? [Math.floor(before / GROUP_LEAVES), Math.ceil(after / GROUP_LEAVES)] : undefined;
-}
-
 /** Per table, the blocks holding the records of keys [first, end). */
 function blocksOfKeys(now: Manifest, name: string, [first, end]: Range): MaskPart[] {
   const t = tablesOf(now, name);
@@ -173,9 +163,11 @@ function since(copy: Manifest, now: Manifest, description: NameDescription): Nam
       masks = masksOf(now, name);
     } else if (hasChanged) {
       masks = changedBlocks(copy, now, name);
+    } else if (description.tree !== undefined) {
+      masks = blocksOfLeaves(now, name, [treeSize(copy, name), treeSize(now, name)]);
     } else {
-      const keys = appendedKeys(copy, now, description);
-      if (keys !== undefined) masks = blocksOfKeys(now, name, keys);
+      const before = old.entries!;
+      if (entry.entries! > before) masks = blocksOfKeys(now, name, [before, entry.entries!]);
     }
   }
   if (file === undefined && masks.length === 0) return undefined;

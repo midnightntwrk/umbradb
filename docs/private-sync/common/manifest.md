@@ -182,6 +182,8 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 | Masks of a nullifier read | Every block every nullifier table serves at the height read, downloaded when the wallet reads where a coin was spent | `nullifierReadMasks` | 1 block; at 50 million, 42 |
 | Requests per table in a call | ⌈`callRequests` / N⌉ | `callOf` | N = 1: 32; N = 3: 11 |
 | Setup of table k | The profile, `rows`, a seed and a snapshot of 32 zero bytes each (the setup without the column count); the identifier is the IPIR+SP library's | `setupInputs` | `commitments`: rows 2,048 |
+| A leaf's block in its group's record | Leaves 0 to 127 of a group are in its record's first block, 128 to 255 in its second (`ring` × `cellBytes` / 32 = 128 leaves a block). A read takes both blocks' masks: the lower path needs every leaf | `pathOf`, `leavesPerBlock` | Position 30,000: offset 48, block 0; position 38,052: block 1 |
+| Blocks that new leaves change | Leaves [a, b) of a group table's tree: per table, for each group holding some of them, only the half or halves they fall in | `blocksOfLeaves` | Leaves [38,020, 38,053): `paths` 0/1 |
 | Groups, and the group-roots file | ⌈tree size / 256⌉ groups in the table; the file holds the full ones, ⌊tree size / 256⌋; the group still filling has its root in `openRoot` | `groupsOf` | Shielded: 149 groups, 148 in the file, group 148 open |
 | Entry i of a file | Bytes [i × `fileBytes`, (i + 1) × `fileBytes`) | `entryRange`, `fileEntries`, `fileLength` | `commitments` 30,000: [1,080,000, 1,080,036); the file: 1,369,908 bytes |
 | The nullifier file from entry e | Both parts over entries [e, `nullifiers.entries`): bytes [4e, 4 × entries) of `nullifiers` and [3e, 3 × entries) of `nullifiers-next` | `nullifierFileFrom` | From 30,000: [120,000, 152,212) and [90,000, 114,159) |
@@ -196,7 +198,7 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 1. **Mainnet, one table: a shielded output at position 30,000** (`shielded-mainnet.json`).
    - The match is `commitments` file bytes [1,080,000, 1,080,036).
    - Its record: E = 49, 41 per row, P = 83,968. Table 0, l = 30,000, block 0, row 731, slot 29: columns 1,421 to 1,469. The request selects row 731 of 2,048; the wallet decodes those 49 columns with block 0's masks.
-   - Its path: group 117 (offset 48), `paths` record 117: unit 0, row 117, blocks 0 and 1. The upper siblings come from `paths` file entries 0 to 147 and `openRoot` (group 148).
+   - Its path: group 117 (offset 48, so its leaf is in block 0), `paths` record 117: unit 0, row 117, blocks 0 and 1. The upper siblings come from `paths` file entries 0 to 147 and `openRoot` (group 148).
 2. **50 million outputs, three tables: the output at position 49,999,999** (`shielded-50-million.json`). One table would need 2,450,000,000 cells; the manifest gives N = 3 at 20,480 × 40,960, 20 blocks each.
    - The match is `commitments` file bytes [1,799,999,964, 1,800,000,000).
    - Its record: k = 1, l = 16,666,666, P = 839,680: block 19, row 17,384, slot 2, columns 39,010 to 39,058 of table 1.
@@ -205,7 +207,7 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 3. **50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7** (`shielded-50-million.json`). `nullifiers` has N = 2 at 16,384 × 43,008 (14 bucket bits). k = prefix mod 2 = 1; row = prefix >> 18 = 9,998. The answer is the whole bucket, up to 2,373 records of 36 bytes (21 blocks of 113); the wallet finds its record by bytes 4 to 31 of its nullifier. The call: 16 requests to each table, after the masks of every block both tables serve (42). A wallet makes this read only to show where its coin was spent; the two-part file already told it the coin is spent.
 4. **Dust on Mainnet: a first coin at map index 9,876** (`dust-mainnet.json`).
    - Its `first-coins` record: E = 32, 64 per row, P = 131,072: block 0, row 154, slot 20, columns 640 to 671. It gives the coin's commitment position, say 700,123.
-   - The check and its path in one read: commitment group 2,734, slot 219. Dust `paths` serves 12,288 × 4,096 (the rows of its allocation, the columns that hold its 3,647 groups): unit 0, row 2,734, blocks 0 and 1; the commitment is bytes [7,008, 7,040) of the 8 KB record, and the other 255 give its lower siblings.
+   - The check and its path in one read: commitment group 2,734, slot 219. Dust `paths` serves 12,288 × 4,096 (the rows of its allocation, the columns that hold its 3,647 groups): unit 0, row 2,734, blocks 0 and 1; the commitment is bytes [7,008, 7,040) of the 8 KB record, in its second half (block 1), and the other 255 give its lower siblings.
    - Its generation group 38 is `generation-paths` row 38, blocks 0 and 1, whose masks the wallet downloads again only when `changed` passes its copy.
 
 ## What changed since the wallet's copy
@@ -213,7 +215,7 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 A returning wallet holds the manifest it last read. With the one it reads now it works out what to download, from the two manifests alone:
 
 - **Files**: from the count it holds to `entries` (a group-roots file: to the full groups; `nullifiers-next`: the same entries as `nullifiers`), with `If-Match` the new `etag`. The Dust spend file from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag` changed; a returning wallet needs it only to start again from a date.
-- **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the records that changed. For `commitments` those are the new records; for a group table, the groups holding new leaves, the group that was still filling among them. A block that was full and stayed so is not read again.
+- **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the records that changed. For `commitments` those are the new records. For a group table, the halves of the groups holding new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128 to 255 in the second, so a group still filling in the copy is read again only in the half or halves that gained leaves. A block that was full and stayed so is not read again.
 - **Masks of a table carrying `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose `changed` is above the copy's height. For `generation-paths` the group roots of each changed unit u are read again too: entries u × P × N to (u + 1) × P × N − 1, every table's records of that unit, cut at the full groups.
 - **No masks of `nullifiers`**: the nullifier table is not read at a sync, whatever changed in it (new nullifiers, a rebuild, a split). A wallet that shows where a coin was spent downloads its masks then, every block it serves at that height (`nullifierReadMasks`).
 - **Every mask of a name** when its `rows`, `tables` or the profile changed: a rebuild or a split moves every record. A new block within the same rows changes nothing else.
@@ -224,17 +226,22 @@ The cases of `test/private-sync/vectors/manifest/changes.json`, each a copy and 
 | Case | Restart or drop | Files to read | Masks to download |
 |---|---|---|---|
 | Nothing grew |  | none | none |
-| Entries appended within a block; the open group gained leaves |  | `commitments` entries [38,053, 38,060); `nullifiers` entries [38,053, 38,060); `nullifiers-next` entries [38,053, 38,060) | `commitments` 0/0; `paths` 0/0, 0/1 |
+| Entries appended within a block; the open group gained leaves |  | `commitments` entries [38,053, 38,060); `nullifiers` entries [38,053, 38,060); `nullifiers-next` entries [38,053, 38,060) | `commitments` 0/0; `paths` 0/1 |
 | Entries across a block boundary; a group became full |  | `commitments` entries [83,960, 83,980); `paths` entries [327, 328) | `commitments` 0/0, 0/1; `paths` 0/0, 0/1 |
-| A new column block after a full one |  | `commitments` entries [83,968, 83,975) | `commitments` 0/1; `paths` 0/0, 0/1 |
-| A group unit that was full stays unread |  | `commitments` entries [524,288, 524,300) | `commitments` 0/6; `paths` 0/2, 0/3 |
+| A new column block after a full one |  | `commitments` entries [83,968, 83,975) | `commitments` 0/1; `paths` 0/0 |
+| A group unit that was full stays unread |  | `commitments` entries [524,288, 524,300) | `commitments` 0/6; `paths` 0/2 |
+| Leaves within one half of a group: that half's block |  | `commitments` entries [37,888, 37,900) | `commitments` 0/0; `paths` 0/0 |
+| The copy's open group from its first half into its second: both blocks |  | `commitments` entries [38,000, 38,053) | `commitments` 0/0; `paths` 0/0, 0/1 |
+| Leaves across groups: the halves of each, joined per block |  | `commitments` entries [37,800, 37,900); `paths` entries [147, 148) | `commitments` 0/0; `paths` 0/0, 0/1 |
+| Leaves across units: one half of each |  | `commitments` entries [524,200, 524,300); `paths` entries [2,047, 2,048) | `commitments` 0/6; `paths` 0/1, 0/2 |
+| Leaves in two group tables: each group's half in its own table |  | `commitments` entries [50,000,000, 50,000,200); `paths` entries [195,312, 195,313) | `commitments` 0/19, 1/19, 2/19; `paths` 0/7, 1/6 |
 | `changed` newer on one block |  | `first-coins-changes` entries [1,240, 1,241) | `first-coins` 0/0 |
 | A changed generation unit: its masks and its group roots |  | `generation-paths` entries [0, 40) | `generation-paths` 0/0, 0/1 |
 | A changed generation unit in two tables: the unit's roots across both |  | `generation-paths` entries [4,096, 7,812) | `generation-paths` 1/2, 1/3 |
 | New nullifiers: both parts of the file, no masks |  | `nullifiers` entries [50,000,000, 50,000,003); `nullifiers-next` entries [50,000,000, 50,000,003) | none |
 | A split nullifier table: no masks at a sync |  | `nullifiers` entries [38,053, 38,060); `nullifiers-next` entries [38,053, 38,060) | none |
-| A rebuild: the rows changed |  | `commitments` entries [100,000, 100,001) | `commitments` 0/0 (rebuilt); `paths` 0/0, 0/1 |
-| A split: the tables changed |  | `commitments` entries [38,053, 38,054) | `commitments` 0/0, 1/0 (rebuilt); `paths` 0/0, 0/1 |
+| A rebuild: the rows changed |  | `commitments` entries [100,000, 100,001) | `commitments` 0/0 (rebuilt); `paths` 0/1 |
+| A split: the tables changed |  | `commitments` entries [38,053, 38,054) | `commitments` 0/0, 1/0 (rebuilt); `paths` 0/1 |
 | A new ledger era | new era: drop every file | `spends` from chunk 0 (index bytes [0, 8)), skipping 0; `first-coins` entries [0, 3); `date-map` whole | `paths` 0/0, 0/1; `first-coins` 0/0; `generation-paths` 0/0, 0/1 |
 | A new genesis | new genesis: drop every file | `commitments` entries [0, 5); `nullifiers` entries [0, 2); `nullifiers-next` entries [0, 2); `date-map` whole | `commitments` 0/0; `paths` 0/0, 0/1 |
 | A name appeared |  | `paths` entries [0, 148) | `paths` 0/0, 0/1 (new) |
@@ -250,6 +257,6 @@ In `test/private-sync/vectors/manifest/`; `test/private-sync/tables/manifest-vec
 | `shielded-mainnet.json`, `dust-mainnet.json` | The two Mainnet manifests above, in the canonical form |
 | `shielded-50-million.json` | A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2 |
 | `examples.json` | The four worked examples: inputs and expected values |
-| `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket |
+| `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket, the block of a leaf and the blocks new leaves change |
 | `changes.json` | What changed since a copy: pairs of manifests and what a wallet reads again |
 | `refusals.json` | Manifests a client refuses, each with the field at fault |
