@@ -55,17 +55,6 @@ async function until(done: () => boolean, what: string): Promise<void> {
   }
 }
 
-/** Waits for `promise`, counting the ticks of a 2 ms timer meanwhile. */
-async function ticksDuring<T>(promise: Promise<T>): Promise<{ value: T; ticks: number }> {
-  let ticks = 0;
-  const timer = setInterval(() => ticks++, 2);
-  try {
-    return { value: await promise, ticks };
-  } finally {
-    clearInterval(timer);
-  }
-}
-
 describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
   const ipir = addon as IpirSpAddon;
   afterAll(async () => {
@@ -221,10 +210,25 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       expect([a.table.info().backend, b.table.info().backend]).toEqual(["wgpu", "wgpu"]);
       const call = w.call(Array.from({ length: 32 }, (_, i) => (i * 977 + 5) % rows));
       const expected = await cpu.respond(call.bytes);
-      const answered = await ticksDuring(a.table.answer(call.bytes));
-      expect(answered.ticks).toBeGreaterThan(0);
-      expect(answered.value.backend).toBe("wgpu");
-      expect(Buffer.compare(answered.value.answers, expected)).toBe(0);
+      // The call is held on a thread for device calls: meanwhile the JavaScript thread runs a timer, an immediate and
+      // the add-on's synchronous calls, and the call is still unanswered. Were the call to wait on this thread, nothing
+      // here would run until it was answered, and it never would be.
+      hooks().testHold({ answers: "hold" });
+      let settled = false;
+      const pending = a.table.answer(call.bytes).then((answers) => {
+        settled = true;
+        return answers;
+      });
+      await until(() => hooks().testHolds().answersWaiting === 1, "the call held on a thread for device calls");
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      expect(a.table.info().backend).toBe("wgpu");
+      expect(ipir.pools().main.threads).toBeGreaterThan(0);
+      expect(settled).toBe(false);
+      hooks().testHold({ answers: "run" });
+      const answered = await pending;
+      expect(answered.backend).toBe("wgpu");
+      expect(Buffer.compare(answered.answers, expected)).toBe(0);
       const all = await Promise.all(
         Array.from({ length: 16 }, (_, i) =>
           i % 2 === 0 ? a.table.respond(call.bytes) : b.table.respond(other.call.bytes),

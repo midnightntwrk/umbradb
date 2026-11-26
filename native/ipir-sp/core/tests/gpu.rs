@@ -171,9 +171,11 @@ fn a_block_set_while_calls_run_gives_the_answer_before_or_after_never_a_third() 
     if wgpu().is_none() {
         return;
     }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
     let rows = 2048;
     let cells = cells(rows, 2 * RING, 331);
-    let table = table_on("wgpu", rows, 2, &cells);
+    let table = on(&backends, "wgpu", rows, 2, &cells);
     let (call, _) = call_of(rows, 8, 330);
     let before = cpu_answers(&table, &call);
     let record: Vec<u16> = (0..200).map(|i| 0x5000 + i).collect();
@@ -188,37 +190,62 @@ fn a_block_set_while_calls_run_gives_the_answer_before_or_after_never_a_third() 
             }],
         )
         .unwrap();
-    let seen = std::thread::scope(|s| {
-        let callers: Vec<_> = (0..4)
-            .map(|_| {
-                s.spawn(|| {
-                    (0..8)
-                        .map(|_| table.respond(&call).unwrap().bytes)
+    // Sixteen calls made, then the block set while they wait (its copy held), then sixteen more: the set lands while
+    // calls on both sides of it are in flight.
+    wgpu.hold_uploads(true);
+    let made_before: Vec<_> = (0..16).map(|_| table.ask(8)).collect();
+    table.serve(&[prepared.id]).unwrap();
+    let made_after: Vec<_> = (0..16).map(|_| table.ask(8)).collect();
+    let after = cpu_answers(&table, &call);
+    assert_ne!(before, after);
+    // Four threads, as the threads for device calls take the calls: each its share, in the order they were made.
+    let mut shares: Vec<Vec<(bool, ipir_sp_core::AskedCall)>> =
+        (0..4).map(|_| Vec::new()).collect();
+    for (i, asked) in made_before.into_iter().enumerate() {
+        shares[i % 4].push((false, asked));
+    }
+    for (i, asked) in made_after.into_iter().enumerate() {
+        shares[i % 4].push((true, asked));
+    }
+    let seen: Vec<(bool, String, Vec<u8>)> = std::thread::scope(|s| {
+        let callers: Vec<_> = shares
+            .into_iter()
+            .map(|share| {
+                let (table, call) = (&table, &call);
+                s.spawn(move || {
+                    share
+                        .into_iter()
+                        .map(|(made_after, asked)| {
+                            let answers = table.respond_at(asked.snapshot(), call).unwrap();
+                            (made_after, answers.backend, answers.bytes)
+                        })
                         .collect::<Vec<_>>()
                 })
             })
             .collect();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        table.serve(&[prepared.id]).unwrap();
         callers
             .into_iter()
             .flat_map(|c| c.join().unwrap())
-            .collect::<Vec<_>>()
+            .collect()
     });
-    let after = cpu_answers(&table, &call);
-    assert_ne!(before, after);
-    let (old, new) = (
-        seen.iter().filter(|a| **a == before).count(),
-        seen.iter().filter(|a| **a == after).count(),
-    );
-    assert_eq!(
-        old + new,
-        seen.len(),
-        "every answer is the one before or the one after the block was set"
-    );
+    wgpu.hold_uploads(false);
+    for (made_after, backend, bytes) in &seen {
+        assert_eq!(backend, "wgpu");
+        assert!(
+            *bytes
+                == if *made_after {
+                    after.clone()
+                } else {
+                    before.clone()
+                },
+            "a call made {} the set has the answer of {} it",
+            if *made_after { "after" } else { "before" },
+            if *made_after { "after" } else { "before" }
+        );
+    }
+    assert_eq!(seen.len(), 32);
     let last = table.respond(&call).unwrap();
     assert_eq!((last.backend.as_str(), last.bytes == after), ("wgpu", true));
-    eprintln!("calls during the set: {old} before, {new} after");
 }
 
 #[test]
