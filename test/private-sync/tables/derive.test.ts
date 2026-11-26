@@ -1,0 +1,329 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  blocksHolding,
+  callOf,
+  dateStart,
+  entryRange,
+  fileEntries,
+  fileLength,
+  groupsOf,
+  type Manifest,
+  maskRoute,
+  masksOf,
+  masksToDownload,
+  pathOf,
+  placeKey,
+  queryNames,
+  recordsIn,
+  type RecordPlace,
+  requestsPerTable,
+  SETUP_SEED_BYTES,
+  setupInputs,
+  shapeFor,
+  spendChunks,
+  spendEntry,
+  tablesFor,
+  tablesOf,
+  treeSize,
+} from "../../../src/private-sync/tables/index.js";
+import { dustMainnet, patched, shielded50Million, shieldedMainnet, vectorJson, vectorManifest } from "./manifests.js";
+import { seeded } from "./random.js";
+
+/** What a place and its name give, in the examples' terms. */
+function placed(m: Manifest, name: string, at: RecordPlace) {
+  const t = tablesOf(m, name);
+  return {
+    tables: t.tables,
+    rows: t.rows,
+    table: at.table,
+    index: at.index,
+    unit: at.unit,
+    row: at.row,
+    slot: at.slot,
+    columns: [at.firstColumn, at.lastColumn],
+    blocks: [at.firstBlock, at.lastBlock],
+    blocksHoldingRecords: blocksHolding(m, name, at.table),
+    requestsPerTable: callOf(m, name).requestsPerTable,
+  };
+}
+
+describe("the recorded examples, from the library's functions", () => {
+  const { examples, mainnetShapes } = vectorJson("examples.json");
+  const manifestOf = (e: any): Manifest => vectorManifest(e.module, e.manifest);
+
+  it("example 1: Mainnet, one table, the shielded output at position 30,000", () => {
+    const e = examples[0];
+    const m = manifestOf(e);
+    const c = e.commitments;
+    expect({ entryBytes: entryRange(m, "commitments", c.position), ...placed(m, "commitments", placeKey(m, "commitments", c.position)) }).toEqual(c.expect);
+    const p = pathOf(m, "paths", e.paths.position);
+    expect({ group: p.group, offset: p.offset, fileEntries: p.fileEntries, open: p.open, openGroup: p.openGroup, ...placed(m, "paths", p.place) }).toEqual(
+      e.paths.expect,
+    );
+  });
+
+  it("example 2: 50 million outputs, three tables, the output at position 49,999,999", () => {
+    const e = examples[1];
+    const m = manifestOf(e);
+    const c = e.commitments;
+    const t = tablesOf(m, "commitments");
+    expect({
+      cellsOneTable: t.records! * t.geometry.cellsPerRecord,
+      entryBytes: entryRange(m, "commitments", c.position),
+      ...placed(m, "commitments", placeKey(m, "commitments", c.position)),
+    }).toEqual(c.expect);
+    const p = pathOf(m, "paths", e.paths.position);
+    expect({ group: p.group, fileEntries: p.fileEntries, open: p.open, openGroup: p.openGroup, ...placed(m, "paths", p.place) }).toEqual(e.paths.expect);
+    // The call and the masks the design states: 11 requests to each table, 33 in all; 3 × 20 = 60 blocks.
+    expect(callOf(m, "commitments")).toEqual({ tables: 3, requestsPerTable: 11, requests: 33 });
+    expect(masksOf(m, "commitments")).toHaveLength(60);
+  });
+
+  it("example 3: 50 million outputs, one table, where the nullifier at entry 49,999,999 was spent", () => {
+    const e = examples[2];
+    const m = manifestOf(e);
+    const n = e.nullifiers;
+    expect({ entryBytes: entryRange(m, "nullifiers", n.position), ...placed(m, "nullifiers", placeKey(m, "nullifiers", n.position)) }).toEqual(n.expect);
+    expect(callOf(m, "nullifiers")).toEqual({ tables: 1, requestsPerTable: 32, requests: 32 });
+  });
+
+  it("example 4: Dust on Mainnet, the first coin at map index 9,876, its commitment's group and its generation group", () => {
+    const e = examples[3];
+    const m = manifestOf(e);
+    const f = e["first-coins"];
+    expect(placed(m, "first-coins", placeKey(m, "first-coins", f.key))).toEqual(f.expect);
+    const p = pathOf(m, "paths", e.paths.position);
+    expect({ group: p.group, offset: p.offset, leafBytes: [...p.leafBytes], ...placed(m, "paths", p.place) }).toEqual(e.paths.expect);
+    const g = pathOf(m, "generation-paths", e["generation-paths"].position);
+    expect({ group: g.group, ...placed(m, "generation-paths", g.place) }).toEqual(e["generation-paths"].expect);
+  });
+
+  it("the Mainnet shapes: the fewest tables of the shape rule for the records each manifest gives", () => {
+    for (const s of mainnetShapes.shapes) {
+      const m = s.module === "mod-shielded" ? shieldedMainnet() : dustMainnet();
+      const t = tablesOf(m, s.name);
+      expect({ module: s.module, name: s.name, ...tablesFor(m.profile, t.recordBytes, t.records!) }).toEqual(s);
+    }
+    // What the Mainnet manifests serve: the same shapes, but the Dust paths at the allocation's 6,144 rows.
+    expect(tablesOf(dustMainnet(), "paths")).toMatchObject({ tables: 1, rows: 6144, cols: 4096, records: 3647 });
+    expect(shapeFor(dustMainnet().profile, 8192, 3647)).toEqual({ rows: 2048, cols: 8192 });
+  });
+});
+
+describe("records, blocks and masks of each name", () => {
+  it("counts the records of each name from the manifest: entries, or the groups of the tree its description names", () => {
+    const s = shieldedMainnet();
+    const d = dustMainnet();
+    expect([treeSize(s, "paths"), treeSize(d, "paths"), treeSize(d, "generation-paths")]).toEqual([38053, 933567, 10410]);
+    expect(tablesOf(s, "commitments").records).toBe(38053);
+    expect(tablesOf(s, "paths").records).toBe(149);
+    expect(tablesOf(d, "paths").records).toBe(3647);
+    expect(tablesOf(d, "first-coins").records).toBe(10410);
+    expect(tablesOf(d, "generation-paths").records).toBe(41);
+    expect(tablesOf(s, "nullifiers").records).toBeUndefined();
+    expect(() => tablesOf(s, "date-map")).toThrow(/date-map has no table/);
+    expect(() => treeSize(s, "commitments")).toThrow(/is not a group table/);
+    expect(() => tablesOf(d, "nullifiers")).toThrow(/has no name nullifiers/);
+  });
+
+  it("gives records in table k as ⌈(records − k) / N⌉, their sum the records", () => {
+    const m = shielded50Million();
+    expect([0, 1, 2].map((k) => recordsIn(m, "commitments", k))).toEqual([16_666_667, 16_666_667, 16_666_666]);
+    expect([0, 1, 2].map((k) => blocksHolding(m, "commitments", k))).toEqual([20, 20, 20]);
+    expect(() => recordsIn(m, "commitments", 3)).toThrow(/has no table 3 of 3/);
+    expect(() => recordsIn(m, "nullifiers", 0)).toThrow(/bucket table/);
+  });
+
+  it("gives every served block of every nullifier table, none while it is empty", () => {
+    expect([0, 1].map((k) => blocksHolding(shielded50Million(), "nullifiers", k))).toEqual([23, 23]);
+    expect(blocksHolding(patched(shieldedMainnet(), { names: { nullifiers: { entries: 0 } } }), "nullifiers", 0)).toBe(0);
+  });
+
+  it("lists the masks a wallet downloads by route, every block holding records of every name it queries", () => {
+    const s = shieldedMainnet();
+    expect(queryNames(s)).toEqual(["commitments", "nullifiers", "paths"]);
+    expect(masksToDownload(s).map((p) => p.route)).toEqual([
+      "3605000/masks/commitments/0/0",
+      "3605000/masks/nullifiers/0/0",
+      "3605000/masks/paths/0/0",
+      "3605000/masks/paths/0/1",
+    ]);
+    const d = dustMainnet();
+    expect(queryNames(d)).toEqual(["paths", "first-coins", "generation-paths"]);
+    expect(masksToDownload(d).map((p) => `${p.name}/${p.table}/${p.block}`)).toEqual([
+      "paths/0/0",
+      "paths/0/1",
+      "first-coins/0/0",
+      "generation-paths/0/0",
+      "generation-paths/0/1",
+    ]);
+    const fifty = shielded50Million();
+    expect(masksToDownload(fifty)).toHaveLength(60 + 2 * 23 + 24);
+    expect(masksToDownload(fifty, ["paths"]).at(-1)).toEqual({ name: "paths", table: 0, block: 23, route: maskRoute(8861000, "paths", 0, 23) });
+    expect(() => masksToDownload(s, ["date-map"])).toThrow(/has no table/);
+  });
+
+  it("takes no key: the masks depend on the manifest alone, the same for every wallet", () => {
+    expect(masksToDownload.length).toBe(1);
+    expect(masksOf.length).toBe(2);
+    const m = shielded50Million();
+    expect(masksToDownload(m)).toEqual(masksToDownload(shielded50Million()));
+  });
+
+  it("places by key only records that exist at the height", () => {
+    const m = shieldedMainnet();
+    expect(placeKey(m, "commitments", 38052).index).toBe(38052);
+    expect(() => placeKey(m, "commitments", 38053)).toThrow(/has 38053 records at height 3605000, no key 38053/);
+    expect(() => placeKey(m, "nullifiers", 1)).toThrow(/place a nullifier by its prefix/);
+    expect(() => pathOf(m, "paths", 38053)).toThrow(/tree has 38053 leaves, no position 38053/);
+  });
+});
+
+describe("calls and setups", () => {
+  it("sends ⌈32 / N⌉ requests to each table: 32, 16, 11, 7 for N = 1, 2, 3, 5", () => {
+    const base = shieldedMainnet();
+    const got = [1, 2, 3, 5].map((tables) => callOf(patched(base, { names: { commitments: { tables } } }), "commitments"));
+    expect(got).toEqual([
+      { tables: 1, requestsPerTable: 32, requests: 32 },
+      { tables: 2, requestsPerTable: 16, requests: 32 },
+      { tables: 3, requestsPerTable: 11, requests: 33 },
+      { tables: 5, requestsPerTable: 7, requests: 35 },
+    ]);
+    expect(got.map((c) => c.requestsPerTable)).toEqual([1, 2, 3, 5].map((n) => requestsPerTable(base.profile, n)));
+  });
+
+  it("identifies table k's setup by the profile, the rows, and a seed and snapshot of 32 zero bytes", () => {
+    const m = shielded50Million();
+    const zeros = new Uint8Array(SETUP_SEED_BYTES);
+    for (const k of [0, 1, 2]) expect(setupInputs(m, "commitments", k)).toEqual({ profile: m.profile, rows: 20480, seed: zeros, snapshot: zeros });
+    expect(setupInputs(m, "paths", 0).rows).toBe(16384);
+    expect(() => setupInputs(m, "commitments", 3)).toThrow(/no table 3/);
+    // Each call gives its own bytes: a caller that writes into one does not change the next.
+    setupInputs(m, "paths", 0).seed[0] = 1;
+    expect(setupInputs(m, "paths", 0).seed).toEqual(zeros);
+  });
+});
+
+describe("files", () => {
+  it("gives each file's entries and bytes: the group-roots files hold the full groups", () => {
+    const s = shieldedMainnet();
+    const d = dustMainnet();
+    expect([fileEntries(s, "commitments"), fileLength(s, "commitments")]).toEqual([38053, 1_369_908]);
+    expect([fileEntries(s, "nullifiers"), fileLength(s, "nullifiers")]).toEqual([38053, 152_212]);
+    expect([fileEntries(s, "paths"), fileLength(s, "paths")]).toEqual([148, 4736]);
+    expect([fileEntries(d, "paths"), fileLength(d, "paths")]).toEqual([3646, 116_672]);
+    expect([fileEntries(d, "first-coins"), fileLength(d, "first-coins")]).toEqual([10410, 41_640]);
+    expect([fileEntries(d, "first-coins-changes"), fileLength(d, "first-coins-changes")]).toEqual([1240, 9920]);
+    expect([fileEntries(d, "generation-paths"), fileLength(d, "generation-paths")]).toEqual([40, 1280]);
+    expect(fileEntries(d, "date-map")).toBe(19);
+    expect(() => fileLength(d, "spends")).toThrow(/no fixed size/);
+    expect(() => fileLength(s, "date-map")).toThrow(/no fixed size/);
+  });
+
+  it("gives entry i of a fixed-size file as bytes [i × fileBytes, (i + 1) × fileBytes)", () => {
+    const s = shieldedMainnet();
+    expect(entryRange(s, "commitments", 30000)).toEqual([1_080_000, 1_080_036]);
+    expect(entryRange(s, "paths", 147)).toEqual([4704, 4736]);
+    expect(() => entryRange(s, "paths", 148)).toThrow(/has 148 entries at height 3605000, no entry 148/);
+    expect(() => entryRange(dustMainnet(), "spends", 0)).toThrow(/no fixed size/);
+  });
+
+  it("gives the Dust spend file's chunks: Mainnet's 923,157 spends in 226 chunks, 1,557 in the open one, an index of 1,808 bytes", () => {
+    const d = dustMainnet();
+    expect(spendChunks(d)).toEqual({ entries: 923_157, chunks: 226, fullChunks: 225, openEntries: 1557, indexBytes: 1808 });
+    expect(spendEntry(d, 923_156)).toEqual({ entry: 923_156, chunk: 225, indexBytes: [1800, 1808], skip: 1556 });
+    expect(spendEntry(d, 4096)).toEqual({ entry: 4096, chunk: 1, indexBytes: [8, 16], skip: 0 });
+    expect(spendEntry(d, 0)).toEqual({ entry: 0, chunk: 0, indexBytes: [0, 8], skip: 0 });
+    expect(() => spendEntry(d, 923_157)).toThrow(/has 923157 entries/);
+    expect(spendChunks(patched(d, { names: { spends: { entries: 8192 } } }))).toEqual({ entries: 8192, chunks: 2, fullChunks: 2, openEntries: 0, indexBytes: 16 });
+  });
+
+  it("gives the groups of each tree, and the open one when a group is filling", () => {
+    expect(groupsOf(shieldedMainnet(), "paths")).toEqual({ treeSize: 38053, groups: 149, fullGroups: 148, openGroup: 148 });
+    expect(groupsOf(dustMainnet(), "generation-paths")).toEqual({ treeSize: 10410, groups: 41, fullGroups: 40, openGroup: 40 });
+    const full = patched(shieldedMainnet(), { names: { commitments: { entries: 38144 } } });
+    expect(groupsOf(full, "paths")).toEqual({ treeSize: 38144, groups: 149, fullGroups: 149, openGroup: undefined });
+    expect(pathOf(full, "paths", 38143)).toMatchObject({ group: 148, open: false, fileEntries: 149, openGroup: undefined });
+  });
+});
+
+describe("where a wallet of a known date starts", () => {
+  const t0 = 1_762_462_260;
+  const pairs = [
+    [0, 0],
+    [100, 5],
+    [200, 7],
+  ] as const;
+
+  it("sums the pairs up to day ⌊(date − T0) / 86,400⌋, kept within the map", () => {
+    expect(dateStart(t0, pairs, t0)).toEqual({ day: 0, positions: [0, 0] });
+    expect(dateStart(t0, pairs, t0 + 86_399)).toEqual({ day: 0, positions: [0, 0] });
+    expect(dateStart(t0, pairs, t0 + 86_400)).toEqual({ day: 1, positions: [100, 5] });
+    expect(dateStart(t0, pairs, t0 + 2 * 86_400 + 5)).toEqual({ day: 2, positions: [300, 12] });
+    expect(dateStart(t0, pairs, t0 + 400 * 86_400)).toEqual({ day: 2, positions: [300, 12] });
+    expect(dateStart(t0, pairs, t0 - 10 * 86_400)).toEqual({ day: 0, positions: [0, 0] });
+  });
+
+  it("gives the start for a map with no pair, and refuses values that are not counts", () => {
+    expect(dateStart(t0, [], t0 + 86_400)).toEqual({ day: 0, positions: [0, 0] });
+    expect(() => dateStart(-1, pairs, t0)).toThrow(/T0/);
+    expect(() => dateStart(t0, [[0.5, 0]], t0)).toThrow(/a pair's value/);
+  });
+});
+
+describe("generated manifests (fixed seed)", () => {
+  it("every record counted in table k has its place in the blocks holding records of table k; the counts sum to the records", () => {
+    const rng = seeded(0x1616);
+    const shielded = shieldedMainnet();
+    const dust = dustMainnet();
+    /** A shape of N tables for `records`, N at least the fewest plus 0 to 2, with 0 to 2 more units than served. */
+    const layout = (recordBytes: number, records: number) => {
+      const fewest = tablesFor(shielded.profile, recordBytes, records).tables;
+      const a = tablesFor(shielded.profile, recordBytes, records, fewest + rng.int(0, 2));
+      const unit = recordBytes === 8192 ? 4096 : 2048;
+      const cols = Math.min(a.cols + rng.int(0, 2) * unit, Math.floor(shielded.profile.maxCells / a.rows / unit) * unit);
+      return { tables: a.tables, rows: a.rows, cols };
+    };
+    for (let i = 0; i < 200; i++) {
+      const outputs = rng.int(0, 60_000_000);
+      const coins = rng.int(0, 30_000_000);
+      const s = patched(shielded, {
+        names: { commitments: { entries: outputs, ...layout(98, outputs) }, nullifiers: null, paths: layout(8192, Math.ceil(outputs / 256)) },
+      });
+      const fc = layout(64, coins);
+      const gp = layout(8192, Math.ceil(coins / 256));
+      const changed = (l: { tables: number; cols: number }) => Array.from({ length: l.tables }, () => Array<number>(l.cols / 2048).fill(1));
+      const d = patched(dust, {
+        names: {
+          "first-coins": { entries: coins, ...fc, changed: changed(fc) },
+          "generation-paths": { ...gp, changed: changed(gp) },
+        },
+      });
+      for (const [m, name] of [
+        [s, "commitments"],
+        [s, "paths"],
+        [d, "first-coins"],
+        [d, "generation-paths"],
+      ] as const) {
+        const t = tablesOf(m, name);
+        let sum = 0;
+        for (let k = 0; k < t.tables; k++) {
+          const r = recordsIn(m, name, k);
+          sum += r;
+          const blocks = blocksHolding(m, name, k);
+          expect(blocks).toBe(Math.ceil(r / t.recordsPerBlock) * t.geometry.blocksPerRecord);
+          expect(blocks).toBeLessThanOrEqual(t.cols / m.profile.ring);
+          if (r === 0) continue;
+          for (const index of [0, r - 1, rng.int(0, r - 1)]) {
+            const at = placeKey(m, name, index * t.tables + k);
+            expect(at.table).toBe(k);
+            expect(at.lastBlock).toBeLessThan(blocks);
+            expect(at.lastColumn).toBeLessThan(t.cols);
+          }
+        }
+        expect(sum).toBe(t.records);
+      }
+    }
+  });
+});
