@@ -121,8 +121,10 @@ The vendored ledger builds have their own gate, **`.github/workflows/vendored-le
 SHA-256 differs from the recorded `SHA256SUMS` (or the committed `pkg/` does).
 
 The vendored IPIR+SP crates have theirs, **`.github/workflows/ipir-sp.yml`**: on every change under `native/ipir-sp/`
-it compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`) and
-runs the crates' tests with `cargo test --locked`.
+it compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`), checks
+that every package of the workspace's `Cargo.lock` is one of its crates or comes from crates.io with a checksum, with no
+`[patch]`, `[replace]` or Cargo configuration in the way (`native/ipir-sp/vendor/check-sources.sh`), and runs the
+crates' tests with `cargo test --locked`.
 
 ## SLSA posture in one paragraph
 

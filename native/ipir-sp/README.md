@@ -12,6 +12,7 @@ copy.
 | `rust-toolchain.toml` | Rust 1.92.0, with clippy, rustfmt and the `wasm32-unknown-unknown` target |
 | `vendor/ORIGIN.md`, `vendor/LICENSE-MIT`, `vendor/LICENSE-APACHE` | Where the copy comes from, and its licence texts |
 | `vendor/check-copy.sh` | Compares the copy with a fresh archive of the upstream commit |
+| `vendor/check-sources.sh` | Checks that every package of `Cargo.lock` is a crate of the workspace or comes from crates.io with a checksum, with no `[patch]`, `[replace]` or Cargo configuration in the way |
 | `vendor/ipir-sp/` | `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` |
 
 Nothing here is in the npm package (`package.json`'s `files` names no path under `native/`), and nothing in
@@ -26,11 +27,12 @@ Requirements: `rustup` (it installs the pinned toolchain on first use), and `pyt
 cargo build --locked --release
 cargo test --locked --release -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
 vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
+vendor/check-sources.sh https://github.com/valargroup/ipir-sp.git
 ```
 
 Use `--release`: the tests of the cryptographic code are slow in a debug build. `--locked` keeps `Cargo.lock` as
 committed. The build output goes to `target/`, which git ignores. The workflow `.github/workflows/ipir-sp.yml` runs
-the copy check and the tests on every change under this folder.
+the copy check, the sources check and the tests on every change under this folder.
 
 ## Changing the vendored crates
 

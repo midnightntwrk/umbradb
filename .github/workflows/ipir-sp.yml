@@ -1,7 +1,8 @@
 name: IPIR+SP crates
 
 # The IPIR+SP Cargo workspace (native/ipir-sp/README.md). `copy` checks that the vendored crates are upstream's pinned
-# commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out; `test` runs the vendored crates' own tests in
+# commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out, and that every package of the workspace's lock is
+# one of its crates or comes from crates.io with a checksum; `test` runs the vendored crates' own tests in
 # release with the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins. Nothing here is
 # in the npm package, so the workflow runs only when the workspace or this file changes.
 
@@ -40,6 +41,12 @@ jobs:
         # The script fetches only the pinned commit, by its hash, so a moved branch or tag upstream cannot change what
         # is compared.
         run: native/ipir-sp/vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
+
+      - name: Where the workspace's packages come from
+        # Fails on a package of native/ipir-sp/Cargo.lock from anywhere but crates.io or without a checksum, a [patch] or
+        # [replace] in a manifest, or a Cargo configuration folder cargo would read here, and on a checksum that differs
+        # from upstream's lock at the pinned commit; prints how the lock differs from upstream's.
+        run: native/ipir-sp/vendor/check-sources.sh https://github.com/valargroup/ipir-sp.git
 
   test:
     name: cargo test (release)

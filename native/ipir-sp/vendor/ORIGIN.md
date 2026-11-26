@@ -55,7 +55,7 @@ Differences in how the crates are built here, all outside the copied files:
   unit), and its `overflow-checks = false` for `valar-spiral-rs` in dev builds. Upstream's `release-with-debug`
   profile is not carried.
 - `../Cargo.lock` is upstream's root `Cargo.lock` at this commit, less the 20 packages only `nullifier-pir` needed. No
-  package was added and no version or checksum changed.
+  package was added and no version or checksum changed; `check-sources.sh` (below) shows it.
 - Toolchain 1.92.0 (`../rust-toolchain.toml`) instead of upstream's 1.89.0; the crates build and pass their tests on
   it.
 
@@ -70,8 +70,24 @@ contents, file type and executable bit), and 1 when anything else differs. No na
 a working tree fails it too, so delete one before running it there. The workflow `.github/workflows/ipir-sp.yml` runs
 it on every change under `native/ipir-sp/`.
 
+## Where the packages come from
+
+```sh
+native/ipir-sp/vendor/check-sources.sh [<clone of ipir-sp, or https://github.com/valargroup/ipir-sp.git>]
+```
+
+`cargo --locked` proves that `../Cargo.lock` fits the manifests, not where its packages come from; this script checks
+that. It exits 1 when a package of the lock comes from anywhere but the crates.io registry or has no checksum, when a
+package without a source is not a crate of the workspace, when a manifest of the workspace has a `[patch]` or
+`[replace]` section, or when a Cargo configuration folder (`.cargo/`) is in the workspace, in `native/` or at the
+repository's root, where cargo reads one when it builds here (one can replace a source). Given upstream, it also takes
+upstream's root `Cargo.lock` at the pinned commit by its hash, fails when a package of both locks has another checksum
+here, and lists the registry packages one lock has and the other does not: today the 17 that only `nullifier-pir`
+needed, on upstream's side. A Cargo configuration outside the repository (`$CARGO_HOME/config.toml`) is the builder's
+and is not checked. The workflow runs it beside the copy check.
+
 ## Taking a new copy
 
 To move to a newer upstream commit: archive the five folders of the new commit as above, remove the paths left out,
-update the commit in this file and in `check-copy.sh`, start `../Cargo.lock` again from upstream's root lock at that
+update the commit in this file, in `check-copy.sh` and in `check-sources.sh`, start `../Cargo.lock` again from upstream's root lock at that
 commit (pruned the same way), and run the crates' tests.
