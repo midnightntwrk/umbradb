@@ -1,8 +1,8 @@
-//! The two pools: full builds on the build pool, of a quarter of the cores, named, at a lower priority read back from
-//! the system; nothing of a build on the main pool's threads, and nothing of an answer or a block's compile on the
-//! build pool's; the same bytes from either pool; builds counted while they wait and run, one running at a time, each
-//! in one of the two counts at every moment; a build's panic leaving the pool usable; the pool's size fixed at its
-//! first use.
+//! The two pools: full builds on the build pool, of a quarter of the cores (no more than the main pool's threads),
+//! named, at a lower priority read back from the system; nothing of a build on the main pool's threads, and nothing of
+//! an answer or a block's compile on the build pool's; the same bytes from either pool; builds counted while they wait
+//! and run, one running at a time, each in one of the two counts at every moment; a build's panic leaving the pool
+//! usable; the pool's size fixed at its first use.
 //!
 //! Each test holds the file's lock: some hold every thread of a pool, which the others would wait for.
 
@@ -123,9 +123,10 @@ fn the_build_pool_has_a_quarter_of_the_cores_named_threads_and_a_lower_priority(
     let _serial = serial();
     let [main, build] = pools::status().unwrap();
     let cores = std::thread::available_parallelism().unwrap().get();
-    assert_eq!(pools::default_build_threads(), (cores / 4).max(1));
+    let quarter = (cores / 4).min(rayon::current_num_threads()).max(1);
+    assert_eq!(pools::default_build_threads(), quarter);
     assert_eq!(build.pool, Pool::Build);
-    assert_eq!(build.threads, (cores / 4).max(1));
+    assert_eq!(build.threads, quarter);
     assert_eq!(main.pool, Pool::Main);
     assert_eq!(main.threads, rayon::current_num_threads());
 
@@ -168,6 +169,18 @@ fn the_build_pool_has_a_quarter_of_the_cores_named_threads_and_a_lower_priority(
     assert!(!main.lowered);
     assert_eq!(main.priority, on_main[0].to_string());
     assert_eq!((build.running, build.waiting), (0, 0));
+}
+
+#[test]
+fn the_build_pools_default_is_a_quarter_of_the_cores_at_most_the_main_pools_size() {
+    assert_eq!(pools::build_threads_for(16, 16), 4);
+    assert_eq!(pools::build_threads_for(64, 64), 16);
+    // A main pool made smaller than the cores (RAYON_NUM_THREADS, a CPU quota): no more builds than answers' threads.
+    assert_eq!(pools::build_threads_for(64, 4), 4);
+    assert_eq!(pools::build_threads_for(16, 2), 2);
+    assert_eq!(pools::build_threads_for(3, 16), 1);
+    assert_eq!(pools::build_threads_for(1, 1), 1);
+    assert_eq!(pools::build_threads_for(64, 0), 1);
 }
 
 #[test]

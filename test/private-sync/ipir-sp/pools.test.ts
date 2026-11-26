@@ -9,9 +9,9 @@ import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js
 import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
 
 /**
- * The add-on's two pools: full builds on the build pool (a quarter of the cores, its threads named and at a lower
- * priority, read back from the system: nice 10 on Linux, the utility QoS class on macOS), answers and a block's
- * compile on the main pool; a build that holds no libuv thread; a pool's builds one after
+ * The add-on's two pools: full builds on the build pool (a quarter of the cores, no more than the main pool's threads,
+ * its threads named and at a lower priority, read back from the system: nice 10 on Linux, the utility QoS class on
+ * macOS), answers and a block's compile on the main pool; a build that holds no libuv thread; a pool's builds one after
  * another; the same bytes from either pool; a build's error and panic reaching its promise; builds counted while they
  * wait and run; the build pool's size. The add-on's test-only hold keeps builds at their start while a test acts, so no
  * test depends on how long a build takes. Skipped, with the reason, when the add-on is not built (`npm run
@@ -77,8 +77,8 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
   it("has a build pool of a quarter of the cores whose threads run at a lower priority than the main pool's", () => {
     const { main, build } = ipir.pools();
     const cores = availableParallelism();
-    expect(build.threads).toBe(Math.max(1, Math.floor(cores / 4)));
     expect(main.threads).toBe(Number(process.env.RAYON_NUM_THREADS) || cores);
+    expect(build.threads).toBe(Math.max(1, Math.min(Math.floor(cores / 4), main.threads)));
     expect(build.warning).toBeUndefined();
     expect(main.lowered).toBe(false);
     if (process.platform === "linux") {

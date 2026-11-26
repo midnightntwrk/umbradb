@@ -3,10 +3,10 @@
 //! - **The main pool** is rayon's global pool: sized to the cores (or to `RAYON_NUM_THREADS`, as rayon reads it), at
 //!   the process's priority. Answers, a block's compile, and a build its caller sends there run on it.
 //! - **The build pool** is a second rayon pool for full builds, made at its first use and kept for the process: a
-//!   quarter of the cores, at least one, unless [`set_build_threads`] chose its size first ([`default_build_threads`]
-//!   says why a quarter); its threads are named
-//!   [`BUILD_THREAD_PREFIX`] and their index, and each lowers its own priority when it starts ([`Priority`]), so that a
-//!   build gives way to answers on the same cores.
+//!   quarter of the cores, at least one and at most the main pool's threads, unless [`set_build_threads`] chose its
+//!   size first ([`default_build_threads`] says why a quarter); its threads are named [`BUILD_THREAD_PREFIX`] and their
+//!   index, and each lowers its own priority when it starts ([`Priority`]), so that a build gives way to answers on the
+//!   same cores.
 //!
 //! [`spawn_build`] queues a build on either pool, and every parallel part it starts stays there: a [`crate::Table`]'s
 //! build names no pool. A pool's builds run one after another, in the order queued, so a thread that waits inside one
@@ -142,7 +142,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The build pool's size when none is set: a quarter of the cores the system gives this process, at least one.
+/// The build pool's size when none is set: a quarter of the cores the system gives this process, at least one, and no
+/// more than the main pool's threads ([`build_threads_for`]).
 ///
 /// The private sync's design gives full builds half the cores. Measured with `bench/private-sync/build-pools.ts` on an
 /// Apple M4 Max (16 cores), back-to-back full builds on a build pool of half the cores raised the p99 of the answers
@@ -150,7 +151,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// was 1.43, and a build took about as long (5.0 s against 4.8 s). A server that wants faster builds raises the size
 /// with [`set_build_threads`].
 pub fn default_build_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).max(1))
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    build_threads_for(cores, main_threads())
+}
+
+/// The build pool's default size for `cores` cores and a main pool of `main` threads: a quarter of the cores, at least
+/// one, and no more than `main`, so that a main pool made smaller than the cores (`RAYON_NUM_THREADS`, a CPU quota)
+/// is not outnumbered by the builds beside it.
+pub fn build_threads_for(cores: usize, main: usize) -> usize {
+    (cores / 4).min(main).max(1)
+}
+
+/// The main pool's thread count, read from a thread of no pool: rayon's calls on a pool's thread name that pool.
+fn main_threads() -> usize {
+    if rayon::current_thread_index().is_none() {
+        return rayon::current_num_threads();
+    }
+    std::thread::scope(|scope| scope.spawn(rayon::current_num_threads).join().unwrap_or(1))
 }
 
 /// Sets the build pool's size. It is fixed once: by the first call, or by the pool's first use (a build or [`status`])
