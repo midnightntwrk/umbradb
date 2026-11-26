@@ -62,6 +62,15 @@ adheres to [Semantic Versioning](https://semver.org/).
   not to a table's contents: decoded cells are unauthenticated until the caller checks them, as the document says. A
   request's state is freed by its decode. The WebAssembly is not in the npm package, and nothing in UmbraDB uses it
   yet.
+- The server's IPIR+SP tables and their N-API add-on. `native/ipir-sp/core/` holds a table allocated for a capacity of
+  column blocks, of which only the blocks holding records are compiled, answered and published: its cells are written
+  in place, one block is compiled alone or added, and a call of several requests is answered at once, each answer
+  byte-equal to upstream's server on the same cells. `native/ipir-sp/node/` is the add-on, built for the host by
+  `npm run build:native`; `src/private-sync/ipir-sp/` is its TypeScript layer (`load()`, `IpirSpAddon`,
+  `IpirSpTable`). The add-on is optional and not in the npm package: without it `load()` throws an error naming the
+  command that builds it. The request, answer and masks formats are in
+  `docs/private-sync/ipir-sp/request-and-answer.md`, with vectors in `test/private-sync/vectors/ipir-sp/`. Nothing in
+  UmbraDB uses it yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

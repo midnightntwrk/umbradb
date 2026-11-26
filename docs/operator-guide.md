@@ -354,6 +354,25 @@ Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-
 Vary: Origin
 ```
 
+## The IPIR+SP add-on (private sync)
+
+The private sync's server answers IPIR+SP requests in a native add-on, which the npm package does not ship. An
+indexer that runs no private sync module needs nothing of it. One that does needs the add-on built on its machine,
+from a clone of the repository ([building-from-source.md](building-from-source.md#the-ipirsp-add-on)):
+
+```sh
+npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
+```
+
+- **Without it**, such a module refuses to start with an error that says so ("the IPIR+SP add-on is not built: …
+  does not exist. Build it with `npm run build:native` …"). An add-on built from another version of the code is
+  refused the same way ("… it is from another version"); build it again.
+- **What it runs on.** Its work runs on one pool of threads sized to the machine's cores, shared by every table of the
+  process; a table's build and a block's compile run there too, and settle off Node's main thread. The JavaScript
+  thread only copies the bytes it hands over: a table's cells at a build, a call's requests.
+- **Memory.** A table holds the cells of its whole capacity (2 bytes a cell, committed by the operating system as
+  they are written) and 33.6 MB of compiled state per column block it serves.
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first
