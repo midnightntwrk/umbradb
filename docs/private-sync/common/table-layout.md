@@ -50,7 +50,7 @@ The tables of the two sync modules:
 | Module | Name | Record (`tableBytes`) | E | S | Records per row | Key |
 |---|---|---|---|---|---|---|
 | `mod-shielded` | `commitments` | 98 | 49 | 1 | 41 | The tree position |
-| `mod-shielded` | `nullifiers` | 40 | 20 | 1 | 102 | The 4-byte prefix (a bucket table, below) |
+| `mod-shielded` | `nullifiers` | 36 | 18 | 1 | 113 | The 4-byte prefix (a bucket table, below) |
 | `mod-shielded` | `paths` | 8,192 | 4,096 | 2 | 1 per 2 blocks | The group, ⌊position / 256⌋ |
 | `mod-dust` | `paths` | 8,192 | 4,096 | 2 | 1 per 2 blocks | The group of the Dust commitment's position |
 | `mod-dust` | `first-coins` | 64 | 32 | 1 | 64 | The map index (the generation index) |
@@ -86,9 +86,12 @@ unsigned integer.
 
 - `rows` is a power of two, 2^bits with bits from 11 to 15 (2,048 to 32,768 rows).
 - A nullifier's table is prefix mod N; its row is prefix >> (32 − bits), the nullifier's first `bits` bits.
-- The answer is the whole bucket: up to (`cols` / `ring`) × 102 records, in arrival order, padded with zero records.
-  The wallet looks for its nullifier among them. The s-th record of a bucket is in block ⌊s / 102⌋, at slot
-  s mod 102 of that block's row.
+- A record is 36 bytes: bytes 4 to 31 of the nullifier (its first 4 are in the public nullifier file, and its first
+  bits are the bucket), the height it was spent at (u32) and the transaction's index in that block (u32),
+  little-endian.
+- The answer is the whole bucket: up to (`cols` / `ring`) × 113 records, in arrival order, padded with zero records.
+  The wallet finds its record by bytes 4 to 31 of its nullifier. The s-th record of a bucket is in block ⌊s / 113⌋,
+  at slot s mod 113 of that block's row.
 
 ## The shape rule
 
@@ -99,7 +102,7 @@ deterministic and two servers on the same chain publish the same shapes.
   block first are max(1, ⌈`records` / P⌉) × S × `ring`. Among the shapes of at most 2^30 cells, the one whose request
   plus answer is fewest bytes is taken; a tie goes to fewer cells, then to fewer rows.
 - An empty table is the smallest: 2,048 × 2,048, or 2,048 × 4,096 for group records.
-- For buckets: for bits from 11 to 15, the columns are max(1, ⌈fullest bucket / 102⌉) × `ring`, and the same rule
+- For buckets: for bits from 11 to 15, the columns are max(1, ⌈fullest bucket / 113⌉) × `ring`, and the same rule
   picks. Before the nullifiers are known, the fullest bucket of a table of n records cut by `bits` bits is estimated
   as ⌈1.5 × n / 2^bits⌉.
 
@@ -151,8 +154,8 @@ its first split is at 21,495,809.
    columns 39,010 to 39,058 of table 1. The call: 11 requests to each table, 33 in all; masks: 3 × 20 = 60 blocks.
    Its group 195,312 is still filling. `paths` is one table of 16,384 × 49,152: unit 11, row 15,088, blocks 22 and 23.
 3. **50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7.** `nullifiers` has N = 2 at
-   16,384 × 47,104 (14 bits). k = prefix mod 2 = 1; row = 0x9C3A51E7 >> 18 = 9,998. The answer is the whole bucket,
-   up to 23 × 102 = 2,346 records. The call: 16 requests to each table.
+   16,384 × 43,008 (14 bits). k = prefix mod 2 = 1; row = 0x9C3A51E7 >> 18 = 9,998. The answer is the whole bucket,
+   up to 21 × 113 = 2,373 records. The call: 16 requests to each table.
 4. **Dust on Mainnet: a first coin at map index 9,876.** `first-coins` has 10,410 entries at 2,048 × 2,048: E = 32,
    64 per row, P = 131,072; block 0, row 154, slot 20, columns 640 to 671. Its commitment at position 700,123 is in
    group 2,734 at slot 219, bytes 7,008 to 7,039 of the group record; Dust `paths` at its starting shape,

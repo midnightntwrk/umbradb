@@ -72,10 +72,13 @@ export interface NamedTable {
   readonly defaultChunk: number;
 }
 
-/** The six tables of the two sync modules. */
+/**
+ * The six tables of the two sync modules. A nullifier record is 36 bytes: bytes 4 to 31 of the nullifier (its first 4
+ * are the public file's, its first bits the bucket), the height it was spent at and the transaction's index there.
+ */
 export const NAMED_TABLES: readonly NamedTable[] = Object.freeze([
   { module: "mod-shielded", name: "commitments", recordBytes: 98, layout: "records", defaultChunk: 28_000 },
-  { module: "mod-shielded", name: "nullifiers", recordBytes: 40, layout: "buckets", defaultChunk: 28_000 },
+  { module: "mod-shielded", name: "nullifiers", recordBytes: 36, layout: "buckets", defaultChunk: 28_000 },
   { module: "mod-shielded", name: "paths", recordBytes: 8192, layout: "groups", defaultChunk: 110 },
   { module: "mod-dust", name: "paths", recordBytes: 8192, layout: "groups", defaultChunk: 38_000 },
   { module: "mod-dust", name: "first-coins", recordBytes: 64, layout: "records", defaultChunk: 110_000 },

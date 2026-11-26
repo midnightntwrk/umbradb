@@ -222,7 +222,7 @@
   ],
   "buckets": [
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 0,
       "tables": 1,
       "bucketBits": 11,
@@ -230,7 +230,7 @@
       "cols": 2048
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 66053,
       "tables": 1,
       "bucketBits": 11,
@@ -238,7 +238,7 @@
       "cols": 2048
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 100000,
       "tables": 1,
       "bucketBits": 11,
@@ -246,7 +246,7 @@
       "cols": 2048
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 1000000,
       "tables": 1,
       "bucketBits": 12,
@@ -254,44 +254,44 @@
       "cols": 8192
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 2000000,
       "tables": 1,
       "bucketBits": 12,
       "rows": 4096,
-      "cols": 16384
+      "cols": 14336
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 10000000,
       "tables": 1,
-      "bucketBits": 14,
-      "rows": 16384,
-      "cols": 18432
+      "bucketBits": 13,
+      "rows": 8192,
+      "cols": 34816
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 25000000,
       "tables": 1,
       "bucketBits": 14,
       "rows": 16384,
-      "cols": 47104
+      "cols": 43008
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 50000000,
       "tables": 2,
       "bucketBits": 14,
       "rows": 16384,
-      "cols": 47104
+      "cols": 43008
     },
     {
-      "recordBytes": 40,
+      "recordBytes": 36,
       "records": 100000000,
       "tables": 3,
       "bucketBits": 14,
       "rows": 16384,
-      "cols": 61440
+      "cols": 57344
     }
   ],
   "builds": [
@@ -353,7 +353,7 @@
     {
       "module": "mod-shielded",
       "name": "nullifiers",
-      "recordBytes": 40,
+      "recordBytes": 36,
       "entries": 38053,
       "chunk": 28000,
       "tables": 1,

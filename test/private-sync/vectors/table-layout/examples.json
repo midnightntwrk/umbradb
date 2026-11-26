@@ -55,14 +55,14 @@
     {
       "name": "50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7",
       "nullifiers": {
-        "recordBytes": 40,
+        "recordBytes": 36,
         "entries": 50000000,
         "bucketEstimate": "fullest bucket of a table at a cut of bits = ceil(1.5 * ceil(records / tables) / 2^bits)",
         "prefixHex": "9c3a51e7",
         "expect": {
-          "tables": 2, "bucketBits": 14, "rows": 16384, "cols": 47104,
+          "tables": 2, "bucketBits": 14, "rows": 16384, "cols": 43008,
           "table": 1, "row": 9998,
-          "recordsPerRow": 102, "bucketRecords": 2346,
+          "recordsPerRow": 113, "bucketRecords": 2373,
           "requestsPerTable": 16
         }
       }

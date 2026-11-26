@@ -97,6 +97,16 @@
       "memoryBytes": 822721536
     },
     {
+      "rows": 4096,
+      "cols": 14336,
+      "requestBytes": 52772,
+      "answerBytes": 39492,
+      "columnBlocks": 7,
+      "masksBytes": 103936,
+      "cellsBytes": 117440512,
+      "memoryBytes": 352640512
+    },
+    {
       "rows": 8192,
       "cols": 20480,
       "requestBytes": 77860,
@@ -105,6 +115,16 @@
       "masksBytes": 148480,
       "cellsBytes": 335544320,
       "memoryBytes": 671544320
+    },
+    {
+      "rows": 8192,
+      "cols": 34816,
+      "requestBytes": 77860,
+      "answerBytes": 95812,
+      "columnBlocks": 17,
+      "masksBytes": 252416,
+      "cellsBytes": 570425344,
+      "memoryBytes": 1141625344
     },
     {
       "rows": 12288,
@@ -148,6 +168,16 @@
     },
     {
       "rows": 16384,
+      "cols": 43008,
+      "requestBytes": 128036,
+      "answerBytes": 118340,
+      "columnBlocks": 21,
+      "masksBytes": 311808,
+      "cellsBytes": 1409286144,
+      "memoryBytes": 2114886144
+    },
+    {
+      "rows": 16384,
       "cols": 47104,
       "requestBytes": 128036,
       "answerBytes": 129604,
@@ -165,6 +195,16 @@
       "masksBytes": 356352,
       "cellsBytes": 1610612736,
       "memoryBytes": 2417012736
+    },
+    {
+      "rows": 16384,
+      "cols": 57344,
+      "requestBytes": 128036,
+      "answerBytes": 157764,
+      "columnBlocks": 28,
+      "masksBytes": 415744,
+      "cellsBytes": 1879048192,
+      "memoryBytes": 2819848192
     },
     {
       "rows": 16384,

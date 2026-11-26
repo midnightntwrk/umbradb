@@ -63,7 +63,10 @@ describe("the table-layout vectors", () => {
   it("shapes.json: the shape rule, balanced tables and the allocations at a start", () => {
     const v = read("shapes.json");
     for (const r of v.records) expect({ recordBytes: r.recordBytes, records: r.records, ...tablesFor(p, r.recordBytes, r.records) }).toEqual(r);
-    for (const b of v.buckets) expect({ recordBytes: 40, records: b.records, ...bucketTablesFor(p, 40, estimate(b.records)) }).toEqual(b);
+    for (const b of v.buckets) {
+      expect(b.recordBytes).toBe(namedTable("mod-shielded", "nullifiers").recordBytes);
+      expect({ recordBytes: b.recordBytes, records: b.records, ...bucketTablesFor(p, b.recordBytes, estimate(b.records)) }).toEqual(b);
+    }
     for (const b of v.builds) {
       const t = namedTable(b.module, b.name);
       expect(t.recordBytes).toBe(b.recordBytes);
@@ -88,7 +91,7 @@ describe("the table-layout vectors", () => {
       const { table, bucketBits, row } = placeNullifier(p, n, Number.parseInt(n.prefixHex, 16));
       expect({ table, bucketBits, row }).toEqual({ table: n.table, bucketBits: n.bucketBits, row: n.row });
     }
-    for (const s of v.bucketSlots) expect({ recordBytes: 40, ...bucketSlot(p, 40, s.index) }).toEqual(s);
+    for (const s of v.bucketSlots) expect({ recordBytes: s.recordBytes, ...bucketSlot(p, s.recordBytes, s.index) }).toEqual(s);
     for (const g of v.groups) expect(groupOf(g.position)).toEqual(g);
     for (const t of v.trees) expect({ treeSize: t.treeSize, groups: groupCount(t.treeSize), fullGroups: fullGroups(t.treeSize) }).toEqual(t);
   });
@@ -172,6 +175,7 @@ describe("the table-layout vectors", () => {
 
   it("examples.json, example 3: 50 million outputs, two tables, the nullifier with prefix 0x9C3A51E7", () => {
     const { nullifiers: n } = read("examples.json").examples[2];
+    expect(n.recordBytes).toBe(namedTable("mod-shielded", "nullifiers").recordBytes);
     const a = bucketTablesFor(p, n.recordBytes, estimate(n.entries));
     const at = placeNullifier(p, a, Number.parseInt(n.prefixHex, 16));
     const g = recordGeometry(p, n.recordBytes);

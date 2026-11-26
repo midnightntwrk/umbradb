@@ -112,12 +112,12 @@ describe("a nullifier's bucket", () => {
   });
 
   it("lays a bucket's records out a block's row at a time", () => {
-    expect(bucketSlot(p, 40, 0)).toEqual({ index: 0, unit: 0, slot: 0, firstBlock: 0, lastBlock: 0, firstColumn: 0, lastColumn: 19 });
-    expect(bucketSlot(p, 40, 101)).toMatchObject({ unit: 0, slot: 101, firstColumn: 2020, lastColumn: 2039 });
-    expect(bucketSlot(p, 40, 102)).toMatchObject({ unit: 1, slot: 0, firstColumn: 2048 });
-    // The last of a bucket of 23 blocks: 2,345 = 22 × 102 + 101.
-    expect(bucketSlot(p, 40, 2345)).toMatchObject({ unit: 22, slot: 101, lastColumn: 22 * 2048 + 2039 });
-    expect(() => bucketSlot(p, 40, -1)).toThrow(RangeError);
+    expect(bucketSlot(p, 36, 0)).toEqual({ index: 0, unit: 0, slot: 0, firstBlock: 0, lastBlock: 0, firstColumn: 0, lastColumn: 17 });
+    expect(bucketSlot(p, 36, 112)).toMatchObject({ unit: 0, slot: 112, firstColumn: 2016, lastColumn: 2033 });
+    expect(bucketSlot(p, 36, 113)).toMatchObject({ unit: 1, slot: 0, firstColumn: 2048 });
+    // The last of a bucket of 21 blocks: 2,372 = 20 × 113 + 112.
+    expect(bucketSlot(p, 36, 2372)).toMatchObject({ unit: 20, slot: 112, lastColumn: 20 * 2048 + 2033 });
+    expect(() => bucketSlot(p, 36, -1)).toThrow(RangeError);
   });
 });
 
@@ -192,7 +192,7 @@ describe("placement properties, over generated inputs", () => {
   it("keeps a record inside its shape, one block's edge crossed only by a record spanning S blocks", () => {
     const rng = seeded(0x7ab1e);
     for (let i = 0; i < 2000; i++) {
-      const bytes = [98, 40, 64, GROUP_RECORD_BYTES, rng.int(1, 9000)][i % 5]!;
+      const bytes = [98, 36, 64, GROUP_RECORD_BYTES, rng.int(1, 9000)][i % 5]!;
       const g = recordGeometry(p, bytes);
       // Up to 90 % of what one table can hold.
       const records = rng.int(0, Math.floor((0.9 * p.maxCells * g.recordsPerRow) / (g.blocksPerRecord * p.ring)));
