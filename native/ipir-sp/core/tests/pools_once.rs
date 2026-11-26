@@ -1,8 +1,9 @@
 //! What a process's pools do from their first use, in a process of its own (the pools are made once a process): a main
-//! pool of two threads and a build pool of two threads.
+//! pool of two threads, a build pool of two threads whose priority the system refuses to lower.
 //!
 //! - The first `status()` returns at once while every thread of the main pool is busy, and the main pool's priority,
 //!   read once its threads are free, is filled in afterwards.
+//! - A build thread that could not lower its priority leaves a warning, given once.
 //! - Each pool's builds run one after another: a second build queued while the first runs does not enter the pool,
 //!   so no free thread, and no thread waiting inside the first build, takes it up before the first has ended.
 
@@ -125,6 +126,7 @@ fn a_processs_pools_from_their_first_use() {
         .build_global()
         .unwrap();
     pools::set_build_threads(2).unwrap();
+    pools::refuse_lowering();
 
     // The first status() while both threads of the main pool are each inside one piece of work: it waits for neither.
     let gate = Gate::default();
@@ -157,6 +159,20 @@ fn a_processs_pools_from_their_first_use() {
     });
     let on_main: Vec<String> = rayon::broadcast(|_| pools::thread_priority().to_string());
     assert_eq!(pools::status().unwrap()[0].priority, on_main[0]);
+
+    // The build pool's threads could not lower their priority: said by status(), and given once.
+    let warning = "the build pool's threads run at the priority they had: lowering it failed (refused, for a test)";
+    let [_, build] = pools::status().unwrap();
+    assert!(!build.lowered);
+    assert_eq!(build.warning.as_deref(), Some(warning));
+    assert_eq!(pools::take_warning().as_deref(), Some(warning));
+    assert_eq!(pools::take_warning(), None);
+    if cfg!(target_os = "macos") {
+        assert_ne!(build.priority, "qos utility");
+    }
+    if cfg!(target_os = "linux") {
+        assert_eq!(build.priority, pools::thread_priority().to_string());
+    }
 
     // Each pool's builds run one after another.
     builds_run_one_after_another(Pool::Build, || {

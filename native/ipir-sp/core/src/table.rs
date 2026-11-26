@@ -789,6 +789,16 @@ impl Table {
         self.compile_aside_with(job, None)
     }
 
+    /// [`Table::compile_aside`], noting in `witness` the threads that compiled the block's hints. For tests only.
+    #[doc(hidden)]
+    pub fn compile_aside_witnessed(
+        &self,
+        job: CompileJob,
+        witness: &Witness,
+    ) -> Result<CompiledAside, Error> {
+        self.compile_aside_with(job, Some(witness))
+    }
+
     fn compile_aside_with(
         &self,
         job: CompileJob,

@@ -13,9 +13,9 @@ import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./
  * its threads named and at a lower priority, read back from the system: nice 10 on Linux, the utility QoS class on
  * macOS), answers and a block's compile on the main pool; a build that holds no libuv thread; a pool's builds one after
  * another; the same bytes from either pool; a build's error and panic reaching its promise; builds counted while they
- * wait and run; the build pool's size. The add-on's test-only hold keeps builds at their start while a test acts, so no
- * test depends on how long a build takes. Skipped, with the reason, when the add-on is not built (`npm run
- * build:native`). No test here times anything.
+ * wait and run; the build pool's size; the warning of a build pool whose priority could not be lowered. The add-on's
+ * test-only hold keeps builds at their start while a test acts, so no test depends on how long a build takes. Skipped,
+ * with the reason, when the add-on is not built (`npm run build:native`). No test here times anything.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -269,6 +269,24 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
         expect.objectContaining({ kind: "invalid", message: `buildThreads must be a whole number of 1 or more, got ${shown}` }),
       );
     }
+  });
+
+  it("says once, in a build's result and to onWarning, that the build pool's priority could not be lowered", () => {
+    const out = execFileSync(process.execPath, ["--import", "tsx", CHILD, ADDON_FILE, "2", "refuse-lowering"], {
+      cwd: REPOSITORY,
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    const seen = JSON.parse(out.trim().split("\n").at(-1)!) as {
+      pools: { build: { lowered: boolean; warning?: string; priority: string } };
+      warnings: string[][];
+      onWarning: string[];
+    };
+    const warning = "the build pool's threads run at the priority they had: lowering it failed (refused, for a test)";
+    expect(seen.warnings).toEqual([[warning], []]);
+    expect(seen.onWarning).toEqual([warning]);
+    expect(seen.pools.build).toMatchObject({ lowered: false, warning });
+    if (process.platform === "darwin") expect(seen.pools.build.priority).not.toBe("qos utility");
   });
 
   it("takes the build pool's size set before its first use, in a process of its own", () => {

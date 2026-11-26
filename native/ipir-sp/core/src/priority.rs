@@ -10,6 +10,7 @@
 #![allow(unsafe_code)]
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The nice value of the build pool's threads on Linux.
 pub const BUILD_NICE: i32 = 10;
@@ -51,9 +52,21 @@ impl fmt::Display for Priority {
     }
 }
 
+/// Set by [`refuse_lowering`]: every later lowering fails.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// For tests only ([`crate::pools::refuse_lowering`]): every later [`lower_current_thread`] fails, as on a system that
+/// refuses it.
+pub(crate) fn refuse_lowering() {
+    REFUSED.store(true, Ordering::SeqCst);
+}
+
 /// Lowers the calling thread's priority for background work: `Ok(true)` when it is lowered (or was lower already),
 /// `Ok(false)` on a system where this crate changes nothing, `Err` with the system's reason when it refused.
 pub(crate) fn lower_current_thread() -> Result<bool, String> {
+    if REFUSED.load(Ordering::SeqCst) {
+        return Err("refused, for a test".to_string());
+    }
     imp::lower()
 }
 

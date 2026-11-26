@@ -355,6 +355,14 @@ pub fn take_warning() -> Option<String> {
     (!WARNED.swap(true, Ordering::SeqCst)).then_some(warning)
 }
 
+/// For tests only: makes every later lowering of a build thread's priority fail, as a system that refuses it would, so
+/// that what such a failure leaves (the pool's warning, given once) can be seen. To be called before the build pool is
+/// made, in a process of its own: it cannot be undone.
+#[doc(hidden)]
+pub fn refuse_lowering() {
+    priority::refuse_lowering();
+}
+
 /// The pool the calling thread is a thread of: the build pool's, or else the main pool (rayon's global pool, or a
 /// pool a caller made).
 pub fn current() -> Pool {

@@ -561,20 +561,25 @@ pub fn test_witness_build<'env>(
     )
 }
 
-/// For tests only: `compileBlock`, resolving to the names of the threads that compiled the block's hints.
+/// For tests only: `compileBlock`, as it runs (the cells taken at the call, the compile in the table's lane, the block
+/// put in place on the JavaScript thread when the promise settles), resolving to the names of the threads that
+/// compiled the block's hints.
 #[doc(hidden)]
 #[napi(ts_return_type = "Promise<string[]>")]
 pub fn test_witness_compile<'env>(env: &'env Env, handle: u32, block: u32) -> Result<Object<'env>> {
     let table = table(handle)?;
+    let job = guarded("compile", || table.begin_compile(block as usize))?;
     let (deferred, promise) = env.create_deferred::<Vec<String>, Resolver<Vec<String>>>()?;
-    rayon::spawn(move || {
+    let lane = table.clone();
+    lane.queue_block_work(move || {
         let witness = Witness::new();
-        match guarded("compile", || {
-            table.compile_block_witnessed(block as usize, &witness)
-        }) {
-            Ok(_) => {
+        match guarded("compile", || table.compile_aside_witnessed(job, &witness)) {
+            Ok(aside) => {
                 let threads = witness.threads();
-                deferred.resolve(Box::new(move |_env| Ok(threads)))
+                deferred.resolve(Box::new(move |_env| {
+                    guarded("compile", || table.put_compiled(aside))?;
+                    Ok(threads)
+                }))
             }
             Err(error) => deferred.reject(error),
         }
@@ -1155,6 +1160,14 @@ pub fn test_holds() -> TestHolds {
         block_jobs_done: block_jobs_done as f64,
         builds_waiting: builds_waiting as u32,
     }
+}
+
+/// For tests only, in a process of its own and before the build pool is made: every build thread's lowering of its
+/// priority fails, as on a system that refuses it, so that the warning a build then carries can be seen.
+#[doc(hidden)]
+#[napi]
+pub fn test_refuse_lowering() {
+    pools::refuse_lowering();
 }
 
 /// What V8 is told of the tables' memory, for tests only.
