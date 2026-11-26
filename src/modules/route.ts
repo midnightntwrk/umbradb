@@ -69,14 +69,18 @@ export interface RouteErrorHttp {
   readonly status: number;
   /**
    * Headers added to the answer (`Retry-After`): names in lowercase once given, values text HTTP carries; none of those
-   * the core writes on an answer itself ({@link CORE_HEADER_NAMES}, `x-umbra-…`).
+   * the core writes on an answer itself ({@link CORE_HEADER_NAMES}, `x-umbra-…`) or that change how it is carried
+   * ({@link CARRIAGE_HEADER_NAMES}), and not `__proto__`.
    */
   readonly headers?: Readonly<Record<string, string>>;
   /** A JSON value sent in place of the envelope; the envelope with the hint's status without it. Never the input's. */
   readonly body?: unknown;
 }
 
-/** The headers the core writes on an answer itself, which a {@link RouteErrorHttp} may not set; `x-umbra-…` too. */
+/**
+ * The headers the core writes on an answer itself, Node.js's `Date` and `Keep-Alive` included, which a
+ * {@link RouteErrorHttp} may not set; `x-umbra-…` too.
+ */
 export const CORE_HEADER_NAMES: ReadonlySet<string> = new Set([
   "accept-ranges",
   "cache-control",
@@ -85,11 +89,19 @@ export const CORE_HEADER_NAMES: ReadonlySet<string> = new Set([
   "content-range",
   "content-security-policy",
   "content-type",
+  "date",
   "etag",
+  "keep-alive",
   "referrer-policy",
   "transfer-encoding",
   "x-content-type-options",
 ]);
+
+/**
+ * The headers that change how an answer is carried or its body read, which a {@link RouteErrorHttp} may not set either:
+ * a refusal's body is plain JSON, sent as the core frames it.
+ */
+export const CARRIAGE_HEADER_NAMES: ReadonlySet<string> = new Set(["content-encoding", "te", "trailer", "upgrade"]);
 
 /** A header's name (RFC 9110 §5.1, a token) and value (tabs, visible ASCII and obs-text), as Node.js checks them. */
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -112,8 +124,13 @@ function checkHttp(http: unknown): RouteErrorHttp {
         throw new TypeError("a RouteError's http headers are names and text values HTTP carries");
       }
       const lower = name.toLowerCase();
+      // An own `__proto__` (headers parsed from JSON) would be dropped by the assignment below, not set.
+      if (lower === "__proto__") throw new TypeError("a RouteError's http headers may not name __proto__");
       if (CORE_HEADER_NAMES.has(lower) || lower.startsWith("x-umbra-")) {
         throw new TypeError(`a RouteError's http headers may not set ${lower}, which the core writes`);
+      }
+      if (CARRIAGE_HEADER_NAMES.has(lower)) {
+        throw new TypeError(`a RouteError's http headers may not set ${lower}, which changes how the answer is carried`);
       }
       if (Object.hasOwn(named, lower)) throw new TypeError(`a RouteError's http headers names ${lower} twice`);
       named[lower] = value;

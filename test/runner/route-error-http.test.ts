@@ -111,6 +111,22 @@ describe("RouteError's HTTP hint", () => {
     expect(() => new RouteError("teapot" as never, "c", "m", { http: { status: 418 } })).toThrow(/a RouteError's kind is one of/);
   });
 
+  it("refuses a hint header Node.js writes or that changes how the answer is carried, and refuses __proto__ rather than dropping it", () => {
+    const hint = (http: unknown) => () => new RouteError("unavailable", "c", "m", { http } as never);
+    for (const name of ["Date", "Keep-Alive"]) {
+      expect(hint({ status: 503, headers: { [name]: "x" } })).toThrow(`a RouteError's http headers may not set ${name.toLowerCase()}, which the core writes`);
+    }
+    for (const name of ["Content-Encoding", "TE", "Trailer", "Upgrade"]) {
+      expect(hint({ status: 503, headers: { [name]: "x" } })).toThrow(
+        `a RouteError's http headers may not set ${name.toLowerCase()}, which changes how the answer is carried`,
+      );
+    }
+    // Headers parsed from JSON may hold an own __proto__, which an assignment would drop without a word.
+    for (const text of ['{"__proto__":"z"}', '{"Retry-After":"1","__PROTO__":"z"}']) {
+      expect(hint({ status: 503, headers: JSON.parse(text) })).toThrow(/^a RouteError's http headers may not name __proto__$/);
+    }
+  });
+
   it("answers 500 for a hint whose body JSON cannot carry, telling onError, as for any bug of a module", async () => {
     const { answers, errors } = refusing(new RouteError("unavailable", "c", "m", { http: { status: 503, body: { n: Number.NaN } } }));
     for (const response of await answers()) {
