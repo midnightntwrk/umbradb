@@ -3,10 +3,15 @@
 //! `ipir-sp-server.node` beside its manifest.
 //!
 //! Tables live in a registry by an integer handle; `release` removes one (an answer in flight keeps its table until it
-//! ends). Nothing heavy runs on the JavaScript thread, which only copies the bytes it hands over:
+//! ends). Nothing heavy runs on the JavaScript thread, which only copies the bytes it is given:
 //!
-//! - `build` and `compileBlock` run on rayon's pool (one per process, sized to the cores) and settle their promise from
-//!   there, so no libuv thread waits on them;
+//! - **Every array a call is given is read during the call only.** `build`, `addBuildCells`, `prepareBlock`, `write`
+//!   and `respond` copy what they need from their arrays before they return, so the caller may change, reuse or
+//!   detach an array once the call has returned. One call copies at most [`COPY_LIMIT_CELLS`] cells (256 MiB): a
+//!   larger table is built block by block (`beginBuild`, `addBuildCells` with one or more blocks at a time,
+//!   `endBuild`).
+//! - `build`, `endBuild` and `compileBlock` run on rayon's pool (one per process, sized to the cores) and settle their
+//!   promise from there, so no libuv thread waits on them;
 //! - `respond` takes the table's served blocks when it is called, then answers on a libuv thread, which waits while
 //!   rayon's pool works, so no worker of the pool waits for anything but the work;
 //! - `prepareBlock` compiles a block aside on rayon's pool; `serveBlocks` serves prepared blocks together, at once,
@@ -27,14 +32,28 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// The add-on's interface version: the TypeScript layer refuses an add-on of another version.
-const ABI: u32 = 1;
+/// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
+/// of the exports or of what they do.
+const ABI: u32 = 3;
+
+/// The most cells one call copies from the JavaScript thread: 2^27, 256 MiB (two column blocks at 32,768 rows).
+pub const COPY_LIMIT_CELLS: usize = 1 << 27;
 
 static TABLES: Mutex<BTreeMap<u32, Arc<Table>>> = Mutex::new(BTreeMap::new());
 static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 
+/// Builds given block by block (`beginBuild`), by handle, until `endBuild` or `discardBuild`.
+static BUILDERS: Mutex<BTreeMap<u32, Builder>> = Mutex::new(BTreeMap::new());
+static NEXT_BUILDER: AtomicU32 = AtomicU32::new(1);
+
 fn tables() -> MutexGuard<'static, BTreeMap<u32, Arc<Table>>> {
     TABLES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn builders() -> MutexGuard<'static, BTreeMap<u32, Builder>> {
+    BUILDERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -190,8 +209,10 @@ pub struct Built {
     pub build_ms: f64,
 }
 
-/// Checks that `cells` (column-major blocks end to end) are whole blocks of `rows × RING` cells.
-fn check_blocks(cells: &[u16], rows: u32) -> Result<usize> {
+/// Checks that `cells` (column-major blocks end to end) are whole blocks of `rows × RING` cells, at most
+/// [`COPY_LIMIT_CELLS`] of them, and copies them, one vector a block. Runs on the calling thread, so that the caller's
+/// array is read during the call only.
+fn copy_blocks(cells: &[u16], rows: u32) -> Result<Vec<Vec<u16>>> {
     let block_len = rows as usize * profile::RING;
     if block_len == 0 || cells.is_empty() || !cells.len().is_multiple_of(block_len) {
         return Err(invalid(format!(
@@ -199,12 +220,14 @@ fn check_blocks(cells: &[u16], rows: u32) -> Result<usize> {
             cells.len()
         )));
     }
-    Ok(block_len)
-}
-
-/// Cuts whole blocks of cells into one vector a block (a copy, made on the pool's thread).
-fn blocks_of(cells: &[u16], block_len: usize) -> Vec<Vec<u16>> {
-    cells.chunks_exact(block_len).map(<[u16]>::to_vec).collect()
+    if cells.len() > COPY_LIMIT_CELLS {
+        return Err(invalid(format!(
+            "one call copies at most {COPY_LIMIT_CELLS} cells (256 MiB), got {}: give a table's cells block by block \
+             (beginBuild, addBuildCells, endBuild)",
+            cells.len()
+        )));
+    }
+    Ok(cells.chunks_exact(block_len).map(<[u16]>::to_vec).collect())
 }
 
 /// Hands a built table to the JavaScript thread, which registers it, or rejects.
@@ -230,9 +253,59 @@ fn settle_build(
     }
 }
 
+/// What a build is checked against before any cell is copied: the shape and the backend.
+fn build_shape(
+    rows: u32,
+    capacity: u32,
+    options: Option<BuildOptions>,
+) -> Result<Arc<dyn ipir_sp_core::AnswerBackend>> {
+    let cols = (capacity as usize).saturating_mul(profile::RING);
+    if capacity == 0 {
+        return Err(invalid(
+            "a table is allocated for at least one column block",
+        ));
+    }
+    guarded("build", || ipir_sp_core::sizes(rows as usize, cols))?;
+    let name = options
+        .and_then(|o| o.backend)
+        .unwrap_or_else(|| ipir_sp_core::CPU.to_string());
+    ipir_sp_core::backend(&name).ok_or_else(|| {
+        invalid(format!(
+            "this add-on has no answer backend {name:?}; it has {:?}",
+            ipir_sp_core::backends()
+        ))
+    })
+}
+
+/// Queues the build of a table from its blocks (copied already) on rayon's pool, and returns its promise.
+fn queue_build<'env>(
+    env: &'env Env,
+    rows: u32,
+    capacity: u32,
+    blocks: Vec<Vec<u16>>,
+    backend: Arc<dyn ipir_sp_core::AnswerBackend>,
+) -> Result<Object<'env>> {
+    if blocks.len() > capacity as usize {
+        return Err(invalid(format!(
+            "a table allocated for {capacity} column blocks is built with 1 to {capacity} blocks of cells, got {}",
+            blocks.len()
+        )));
+    }
+    let (deferred, promise) = env.create_deferred()?;
+    rayon::spawn(move || {
+        let started = std::time::Instant::now();
+        let result = guarded("build", || {
+            Table::build(rows as usize, capacity as usize, blocks, backend)
+        });
+        settle_build(deferred, result, started);
+    });
+    Ok(promise)
+}
+
 /// Allocates a table of `rows` rows for `capacity` column blocks, from `cells`: the served blocks' cells,
-/// column-major, blocks end to end (at least one block). Resolves to its handle and each served block's masks. The
-/// cells are read on rayon's pool, where the build runs: the caller leaves them unchanged until the promise settles.
+/// column-major, blocks end to end (at least one block, at most [`COPY_LIMIT_CELLS`] cells). Resolves to its handle and
+/// each served block's masks. The cells are copied before the call returns; the build runs on rayon's pool. A table
+/// of more cells is built block by block: `beginBuild`.
 #[napi(ts_return_type = "Promise<Built>")]
 pub fn build<'env>(
     env: &'env Env,
@@ -242,39 +315,89 @@ pub fn build<'env>(
     options: Option<BuildOptions>,
 ) -> Result<Object<'env>> {
     // The shape first, so that a refused one copies no cells.
-    let cols = (capacity as usize).saturating_mul(profile::RING);
-    if capacity == 0 {
-        return Err(invalid(
-            "a table is allocated for at least one column block",
-        ));
-    }
-    guarded("build", || ipir_sp_core::sizes(rows as usize, cols))?;
-    let block_len = check_blocks(&cells, rows)?;
-    let name = options
-        .and_then(|o| o.backend)
-        .unwrap_or_else(|| ipir_sp_core::CPU.to_string());
-    let backend = ipir_sp_core::backend(&name).ok_or_else(|| {
+    let backend = build_shape(rows, capacity, options)?;
+    let blocks = copy_blocks(&cells, rows)?;
+    drop(cells);
+    queue_build(env, rows, capacity, blocks, backend)
+}
+
+/// A build given block by block: its shape and backend, and the blocks copied so far.
+struct Builder {
+    rows: u32,
+    capacity: u32,
+    backend: Arc<dyn ipir_sp_core::AnswerBackend>,
+    blocks: Vec<Vec<u16>>,
+}
+
+/// Starts a build of a table of `rows` rows for `capacity` column blocks whose cells are given block by block
+/// (`addBuildCells`), for a table whose cells one call would not copy. Returns the build's handle, which `endBuild`
+/// or `discardBuild` ends.
+#[napi]
+pub fn begin_build(rows: u32, capacity: u32, options: Option<BuildOptions>) -> Result<u32> {
+    let backend = build_shape(rows, capacity, options)?;
+    let handle = NEXT_BUILDER.fetch_add(1, Ordering::Relaxed);
+    builders().insert(
+        handle,
+        Builder {
+            rows,
+            capacity,
+            backend,
+            blocks: Vec::new(),
+        },
+    );
+    Ok(handle)
+}
+
+/// Copies one or more whole column blocks of the build's cells (column-major, blocks end to end, at most
+/// [`COPY_LIMIT_CELLS`] cells), after the blocks given before. Returns the count of blocks given so far.
+#[napi]
+pub fn add_build_cells(builder: u32, cells: Uint16Array) -> Result<u32> {
+    let mut builders = builders();
+    let build = builders.get_mut(&builder).ok_or_else(|| {
         invalid(format!(
-            "this add-on has no answer backend {name:?}; it has {:?}",
-            ipir_sp_core::backends()
+            "no build has handle {builder}: it ended, was discarded, or never began"
         ))
     })?;
-    let (deferred, promise) = env.create_deferred()?;
-    rayon::spawn(move || {
-        let started = std::time::Instant::now();
-        let blocks = blocks_of(&cells, block_len);
-        drop(cells);
-        let result = guarded("build", || {
-            Table::build(rows as usize, capacity as usize, blocks, backend)
-        });
-        settle_build(deferred, result, started);
-    });
-    Ok(promise)
+    let blocks = copy_blocks(&cells, build.rows)?;
+    drop(cells);
+    if build.blocks.len() + blocks.len() > build.capacity as usize {
+        return Err(invalid(format!(
+            "a table allocated for {} column blocks is built with 1 to {} blocks of cells, got {}",
+            build.capacity,
+            build.capacity,
+            build.blocks.len() + blocks.len()
+        )));
+    }
+    build.blocks.extend(blocks);
+    Ok(build.blocks.len() as u32)
+}
+
+/// Ends a build given block by block: builds the table from the blocks given, on rayon's pool, and resolves as
+/// `build` does.
+#[napi(ts_return_type = "Promise<Built>")]
+pub fn end_build<'env>(env: &'env Env, builder: u32) -> Result<Object<'env>> {
+    let build = builders().remove(&builder).ok_or_else(|| {
+        invalid(format!(
+            "no build has handle {builder}: it ended, was discarded, or never began"
+        ))
+    })?;
+    if build.blocks.is_empty() {
+        return Err(invalid(
+            "a table is built from at least one column block of cells, got none",
+        ));
+    }
+    queue_build(env, build.rows, build.capacity, build.blocks, build.backend)
+}
+
+/// Drops a build given block by block, and the blocks copied for it. False if there was none of that handle.
+#[napi]
+pub fn discard_build(builder: u32) -> bool {
+    builders().remove(&builder).is_some()
 }
 
 /// For comparisons with another server only: a table on upstream's `NativePublicSetup::new` with this seed and
 /// snapshot (32 bytes each), as earlier servers of this scheme made their setups; all of its `cols` served, never
-/// grown.
+/// grown. The cells are copied before the call returns.
 #[napi(ts_return_type = "Promise<Built>")]
 pub fn build_on_upstream_setup<'env>(
     env: &'env Env,
@@ -284,7 +407,6 @@ pub fn build_on_upstream_setup<'env>(
     seed: Uint8Array,
     snapshot: Uint8Array,
 ) -> Result<Object<'env>> {
-    let block_len = check_blocks(&cells, rows)?;
     let bytes32 = |value: &[u8], what: &str| -> Result<[u8; 32]> {
         value
             .try_into()
@@ -294,11 +416,11 @@ pub fn build_on_upstream_setup<'env>(
         bytes32(&seed, "the seed")?,
         bytes32(&snapshot, "the snapshot")?,
     );
+    let blocks = copy_blocks(&cells, rows)?;
+    drop(cells);
     let (deferred, promise) = env.create_deferred()?;
     rayon::spawn(move || {
         let started = std::time::Instant::now();
-        let blocks = blocks_of(&cells, block_len);
-        drop(cells);
         let result = guarded("build", || {
             Table::build_on_upstream_setup(
                 rows as usize,
@@ -451,8 +573,8 @@ pub struct Prepared {
 }
 
 /// Compiles block `block` aside, without serving it, from its new cells or the runs written into it (`edits`). The
-/// cells are read and copied on rayon's pool, where the block is compiled: the caller leaves them unchanged until the
-/// promise settles. Answers do not see the block, and the table's cells do not change, until `serveBlocks`.
+/// cells and the runs are copied before the call returns; the block is compiled on rayon's pool. Answers do not see
+/// the block, and the table's cells do not change, until `serveBlocks`.
 #[napi(ts_return_type = "Promise<Prepared>")]
 pub fn prepare_block<'env>(
     env: &'env Env,
@@ -464,21 +586,24 @@ pub fn prepare_block<'env>(
     let (cells, runs) = edits.map_or((None, Vec::new()), |e| {
         (e.cells, e.runs.unwrap_or_default())
     });
+    let cells: Option<Vec<u16>> = cells.map(|cells| cells.to_vec());
+    let runs: Vec<(usize, usize, Vec<u16>)> = runs
+        .into_iter()
+        .map(|run| (run.row as usize, run.col as usize, run.cells.to_vec()))
+        .collect();
     let (deferred, promise) = env.create_deferred()?;
     rayon::spawn(move || {
         let result = guarded("compile", || {
             let runs: Vec<Run<'_>> = runs
                 .iter()
-                .map(|run| Run {
-                    row: run.row as usize,
-                    col: run.col as usize,
-                    cells: &run.cells,
+                .map(|(row, col, cells)| Run {
+                    row: *row,
+                    col: *col,
+                    cells,
                 })
                 .collect();
             table.prepare_block(block as usize, cells.as_deref(), &runs)
         });
-        drop(runs);
-        drop(cells);
         match result.and_then(|p| {
             u32::try_from(p.id)
                 .map(|id| (id, p))

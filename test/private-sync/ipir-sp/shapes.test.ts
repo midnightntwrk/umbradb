@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { masksBytes, responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
-import type { IpirSpAddon } from "../../../src/private-sync/ipir-sp/index.js";
+import { type IpirSpAddon, MAX_CELLS_AT_ONCE } from "../../../src/private-sync/ipir-sp/index.js";
 import { addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
 
 /**
@@ -37,7 +37,10 @@ describe.skipIf(addon === undefined)(`the add-on at the shapes of the test list$
     for (const [rows, cols] of [...DEFAULT_SHAPES, ...(LARGE ? LARGE_SHAPES : [])]) {
       it(`${rows} × ${cols} with the ${backend} backend`, { timeout: 600_000 }, async () => {
         const cells = tableCells(rows, cols, rows);
-        const { table, blockMasks } = await ipir.build({ rows, capacity: cols / RING, cells, backend });
+        // A table of more cells than one call copies is given block by block.
+        const blocks = Array.from({ length: cols / RING }, (_, b) => cells.subarray(b * rows * RING, (b + 1) * rows * RING));
+        const input = cells.length > MAX_CELLS_AT_ONCE ? { blocks } : { cells };
+        const { table, blockMasks } = await ipir.build({ rows, capacity: cols / RING, ...input, backend });
         const masks = table.publishedMasks();
         expect(masks.length).toBe(masksBytes(cols));
         // The masks file is the served blocks' first masks, then their second masks.

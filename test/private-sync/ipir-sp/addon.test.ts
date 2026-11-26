@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { masksBytes, responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
-import { type IpirSpAddon, IpirSpError } from "../../../src/private-sync/ipir-sp/index.js";
+import { ADDON_ABI, type IpirSpAddon, IpirSpError, MAX_CELLS_AT_ONCE } from "../../../src/private-sync/ipir-sp/index.js";
 import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js";
 import { addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
 
@@ -25,6 +25,11 @@ async function ticksDuring<T>(promise: Promise<T>): Promise<{ value: T; ticks: n
   }
 }
 
+/** Detaches `array`'s buffer as `ArrayBuffer.prototype.transfer` does: its memory goes to the buffer returned. */
+function detach(array: Uint16Array): ArrayBuffer {
+  return (array.buffer as ArrayBuffer & { transfer(length?: number): ArrayBuffer }).transfer(16);
+}
+
 async function refusal(promise: Promise<unknown>): Promise<IpirSpError> {
   const error = await promise.then(
     () => undefined,
@@ -38,7 +43,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
   const ipir = addon as IpirSpAddon;
 
   it("reports its interface, its features, its backends, the profile and the sizes", () => {
-    expect(ipir.about.abi).toBe(1);
+    expect(ipir.about.abi).toBe(ADDON_ABI);
     expect(ipir.about.backends).toContain("cpu");
     for (const feature of ipir.about.features) expect(["fast-block-compile"]).toContain(feature);
     const setup = ipir.setup(2048);
@@ -73,6 +78,114 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
       w.free();
       table.release();
     }
+  });
+
+  it("reads an array given to a call during the call only: changed or detached after it, the cells at the call count", async () => {
+    const rows = 2048;
+    const cells = tableCells(rows, 2 * RING, 31);
+    const reference = await ipir.build({ rows, capacity: 3, cells: cells.slice() });
+    const wanted = reference.table.publishedMasks();
+
+    // A build whose array is changed on the same tick, then one whose array is detached and its memory reused.
+    const changed = cells.slice();
+    const building = ipir.build({ rows, capacity: 3, cells: changed });
+    changed.fill(0);
+    const detached = cells.slice();
+    const building2 = ipir.build({ rows, capacity: 3, cells: detached });
+    const moved = new Uint16Array(detach(detached));
+    expect(detached.length).toBe(0);
+    moved.fill(0x5555);
+    const reused = new Uint16Array(cells.length).fill(0xaaaa);
+    const [one, two] = await Promise.all([building, building2]);
+    expect(reused[0]).toBe(0xaaaa);
+    for (const built of [one, two]) {
+      expect(built.blockMasks).toEqual(reference.blockMasks);
+      expect(built.table.publishedMasks()).toEqual(wanted);
+      const w = await wallet({ rows, cols: 2 * RING, masks: wanted });
+      const call = w.call(rowsRead(rows));
+      call
+        .decode(await built.table.respond(call.bytes))
+        .forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
+      w.free();
+    }
+
+    // A prepared block, from whole cells changed after the call, and from a run whose cells are detached after it.
+    const third = tableCells(rows, RING, 32);
+    const record = Uint16Array.from({ length: 49 }, (_, i) => 0xd000 + i);
+    const wantedThird = await reference.table.prepareBlock(2, { cells: third.slice() });
+    const wantedRun = await reference.table.prepareBlock(1, {
+      runs: [{ row: 5, col: RING + 100, cells: record.slice() }],
+    });
+    const thirdGiven = third.slice();
+    const preparing = reference.table.prepareBlock(2, { cells: thirdGiven });
+    thirdGiven.fill(0);
+    const runGiven = record.slice();
+    const preparingRun = one.table.prepareBlock(1, { runs: [{ row: 5, col: RING + 100, cells: runGiven }] });
+    detach(runGiven);
+    expect((await preparing).masks).toEqual(wantedThird.masks);
+    expect((await preparingRun).masks).toEqual(wantedRun.masks);
+
+    // A write and a call: the cells and the requests are copied at the call too.
+    const run = Uint16Array.of(1, 2, 3);
+    two.table.write(7, 9, run);
+    run.fill(9);
+    const compiled = await two.table.compileBlock(0);
+    const after = cells.slice();
+    [1, 2, 3].forEach((v, i) => {
+      after[(9 + i) * rows + 7] = v;
+    });
+    const fresh = await ipir.build({ rows, capacity: 3, cells: after });
+    expect(compiled.masks).toEqual(fresh.blockMasks[0]);
+    const w = await wallet({ rows, cols: 2 * RING, masks: wanted });
+    const call = w.call(rowsRead(rows));
+    const bytes = call.bytes.slice();
+    const answering = reference.table.respond(bytes);
+    bytes.fill(0);
+    call.decode(await answering).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
+    w.free();
+    for (const t of [reference, one, two, fresh]) t.table.release();
+  });
+
+  it("builds a table block by block as from one array, and refuses one array of more cells than one call copies", async () => {
+    const rows = 2048;
+    const cells = tableCells(rows, 3 * RING, 41);
+    const whole = await ipir.build({ rows, capacity: 4, cells });
+    // One array reused for every block: each is copied when it is given.
+    const part = new Uint16Array(rows * RING);
+    async function* parts(): AsyncGenerator<Uint16Array> {
+      for (let block = 0; block < 3; block++) {
+        part.set(cells.subarray(block * rows * RING, (block + 1) * rows * RING));
+        yield part;
+      }
+    }
+    const byBlocks = await ipir.build({ rows, capacity: 4, blocks: parts() });
+    expect(byBlocks.blockMasks).toEqual(whole.blockMasks);
+    expect(byBlocks.table.publishedMasks()).toEqual(whole.table.publishedMasks());
+    expect(byBlocks.table.info()).toMatchObject({ capacity: 4, blocks: 3 });
+    // Several blocks in one part, from a plain array of parts.
+    const twoAndOne = await ipir.build({
+      rows,
+      capacity: 3,
+      blocks: [cells.subarray(0, 2 * rows * RING), cells.subarray(2 * rows * RING)],
+    });
+    expect(twoAndOne.blockMasks).toEqual(whole.blockMasks);
+    const before = ipir.tableCount();
+    const refusedWith = (says: string) => ({ kind: "invalid", message: expect.stringContaining(says) });
+    await expect(ipir.build({ rows, capacity: 2, blocks: [cells] })).rejects.toMatchObject(refusedWith("1 to 2 blocks"));
+    await expect(ipir.build({ rows, capacity: 2, blocks: [] })).rejects.toMatchObject(
+      refusedWith("at least one column block"),
+    );
+    await expect(ipir.build({ rows, capacity: 2, blocks: [cells.subarray(1, rows * RING)] })).rejects.toMatchObject(
+      refusedWith("whole column blocks"),
+    );
+    expect(ipir.tableCount()).toBe(before);
+    // 3 blocks of 32,768 rows: more than one call copies (allocated as zeros, never written).
+    const large = new Uint16Array(32_768 * RING * 3);
+    expect(large.length).toBeGreaterThan(MAX_CELLS_AT_ONCE);
+    await expect(ipir.build({ rows: 32_768, capacity: 3, cells: large })).rejects.toMatchObject(
+      refusedWith("give them as blocks"),
+    );
+    for (const t of [whole, byBlocks, twoAndOne]) t.table.release();
   });
 
   for (const backend of backendsOf(addon)) {

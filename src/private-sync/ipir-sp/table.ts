@@ -226,7 +226,7 @@ export class IpirSpTable {
   /**
    * Compiles block `block` aside, off the JavaScript thread, from its new cells or the runs written into it, without
    * serving it: answers do not see it, and the table's cells do not change, until {@link IpirSpTable.serve}. The
-   * add-on reads the arrays given on its own threads: leave them unchanged until the promise settles.
+   * cells and the runs are copied before this returns: the arrays may be changed, reused or detached once it has.
    */
   prepareBlock(block: number, edits: IpirSpBlockEdits = {}): Promise<IpirSpPrepared> {
     whole(block, "block");

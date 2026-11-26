@@ -4,10 +4,13 @@
  * `IpirSpError` of kind `not-built` that names the command building it.
  *
  * - `load({ path?, onWarning? })` → `IpirSpAddon`: `about`, `setup(rows)`, `sizes(rows, cols)`,
- *   `build({ rows, capacity, cells, backend? })` → `{ table, blockMasks, buildMs }`, `tableCount()`.
+ *   `build({ rows, capacity, cells | blocks, backend? })` → `{ table, blockMasks, buildMs }`, `tableCount()`.
  * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
  *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
  *   `answer(call)`, with the backend and the warnings), `masks(block)`, `publishedMasks()`, `info()`, `release()`.
+ *
+ * Every array a call is given is read during the call only: the add-on copies what it needs before the call returns
+ * (`docs/private-sync/ipir-sp/server-addon.md`).
  *
  * The wallet's client, over its WebAssembly, is `./client/index.ts`.
  */
@@ -25,6 +28,7 @@ export {
   type IpirSpSizes,
   load,
   type LoadOptions,
+  MAX_CELLS_AT_ONCE,
 } from "./addon.js";
 export { IpirSpError, type IpirSpErrorKind } from "./errors.js";
 export {

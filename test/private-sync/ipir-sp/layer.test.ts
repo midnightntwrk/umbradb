@@ -8,6 +8,7 @@ import {
   BUILD_COMMAND,
   IpirSpError,
   load,
+  MAX_CELLS_AT_ONCE,
 } from "../../../src/private-sync/ipir-sp/index.js";
 import { addonError } from "../../../src/private-sync/ipir-sp/errors.js";
 
@@ -30,6 +31,10 @@ const NAMES = [
   "setup",
   "sizes",
   "build",
+  "beginBuild",
+  "addBuildCells",
+  "endBuild",
+  "discardBuild",
   "write",
   "compileBlock",
   "respond",
@@ -82,6 +87,9 @@ const ABOUT = { abi: ADDON_ABI, version: "0.0.0", features: ["fast-block-compile
 /** What the stand-in's `prepareBlock` was given, in order. */
 const seenEdits: unknown[] = [];
 
+/** What the stand-in's builds given block by block did, in order. */
+const seenBuilds: string[] = [];
+
 /** A stand-in that answers like the add-on for one table under handle 7. */
 function working(extra: Fake = {}): Fake {
   let released = false;
@@ -90,6 +98,22 @@ function working(extra: Fake = {}): Fake {
     setup: (rows: number) => ({ profile: PROFILE, rows, setupId: new Uint8Array(32) }),
     sizes: () => ({ requestBytes: 1, responseBytes: 2, masksBytes: 3, blockMasksBytes: 4 }),
     build: async () => ({ handle: 7, blockMasks: [new Uint8Array([1])], buildMs: 5 }),
+    beginBuild: (rows: number, capacity: number) => {
+      seenBuilds.push(`begin ${rows} ${capacity}`);
+      return 3;
+    },
+    addBuildCells: (builder: number, cells: Uint16Array) => {
+      seenBuilds.push(`add ${builder} [${Array.from(cells).join(",")}]`);
+      return 1;
+    },
+    endBuild: async (builder: number) => {
+      seenBuilds.push(`end ${builder}`);
+      return { handle: 7, blockMasks: [new Uint8Array([6])], buildMs: 8 };
+    },
+    discardBuild: (builder: number) => {
+      seenBuilds.push(`discard ${builder}`);
+      return true;
+    },
     write: () => [0],
     compileBlock: async (_h: number, block: number) => ({
       block,
@@ -184,7 +208,9 @@ describe("load()", () => {
 
   it("refuses an add-on of another interface or another profile", () => {
     fake.current = working({ about: () => ({ ...ABOUT, abi: ADDON_ABI + 1 }) });
-    expect(() => load({ path: standIn() })).toThrow(/speaks interface 2, this layer 1: it is from another version/);
+    expect(() => load({ path: standIn() })).toThrow(
+      `speaks interface ${ADDON_ABI + 1}, this layer ${ADDON_ABI}: it is from another version`,
+    );
     fake.current = working({ setup: (rows: number) => ({ profile: { ...PROFILE, maskBits: 30 }, rows, setupId: new Uint8Array(32) }) });
     const error = (() => {
       try {
@@ -302,6 +328,70 @@ describe("the layer's objects over the add-on", () => {
     table.release();
     expect(() => table.serve([1])).toThrow(expect.objectContaining({ kind: "released" }));
     expect((await rejection(table.prepareBlock(0))).kind).toBe("released");
+  });
+
+  it("builds from cells given block by block, each part copied as it is given", async () => {
+    fake.current = working();
+    seenBuilds.length = 0;
+    const addon = load({ path: standIn() });
+    // An async iterable that hands the same array again with the next part's cells.
+    const part = new Uint16Array(2);
+    async function* parts(): AsyncGenerator<Uint16Array> {
+      for (const value of [1, 2, 3]) {
+        part.fill(value);
+        yield part;
+      }
+    }
+    const built = await addon.build({ rows: 2048, capacity: 3, blocks: parts() });
+    expect(built.blockMasks).toEqual([new Uint8Array([6])]);
+    expect(built.buildMs).toBe(8);
+    expect(seenBuilds).toEqual(["begin 2048 3", "add 3 [1,1]", "add 3 [2,2]", "add 3 [3,3]", "end 3"]);
+    // A plain iterable too.
+    seenBuilds.length = 0;
+    await addon.build({ rows: 2048, capacity: 1, blocks: [Uint16Array.of(4)] });
+    expect(seenBuilds).toEqual(["begin 2048 1", "add 3 [4]", "end 3"]);
+
+    // The iterable's own error reaches the caller as it is, and the build is discarded.
+    seenBuilds.length = 0;
+    const mine = new Error("the database went away");
+    function* failing(): Generator<Uint16Array> {
+      yield Uint16Array.of(5);
+      throw mine;
+    }
+    await expect(addon.build({ rows: 2048, capacity: 2, blocks: failing() })).rejects.toBe(mine);
+    expect(seenBuilds).toEqual(["begin 2048 2", "add 3 [5]", "discard 3"]);
+    // A part the layer refuses, or one the add-on refuses, discards it too, with the layer's error.
+    seenBuilds.length = 0;
+    const notCells = [1] as unknown as Uint16Array;
+    expect((await rejection(addon.build({ rows: 2048, capacity: 2, blocks: [notCells] }))).message).toBe(
+      "a part of a table's cells is a Uint16Array",
+    );
+    const tooMany = { length: MAX_CELLS_AT_ONCE + 1 } as Uint16Array;
+    Object.setPrototypeOf(tooMany, Uint16Array.prototype);
+    expect((await rejection(addon.build({ rows: 2048, capacity: 2, blocks: [tooMany] }))).message).toContain(
+      `at most ${MAX_CELLS_AT_ONCE}`,
+    );
+    fake.current.addBuildCells = () => {
+      throw new Error("[invalid] a table allocated for 2 column blocks is built with 1 to 2 blocks of cells, got 3");
+    };
+    expect((await rejection(addon.build({ rows: 2048, capacity: 2, blocks: [Uint16Array.of(1)] }))).kind).toBe(
+      "invalid",
+    );
+    expect(seenBuilds).toEqual(["begin 2048 2", "discard 3", "begin 2048 2", "discard 3", "begin 2048 2", "discard 3"]);
+    fake.current.endBuild = async () => {
+      throw new Error("[failed] the IPIR+SP build panicked");
+    };
+    fake.current.addBuildCells = () => 1;
+    expect((await rejection(addon.build({ rows: 2048, capacity: 2, blocks: [Uint16Array.of(1)] }))).kind).toBe(
+      "failed",
+    );
+    // Cells and blocks both, or cells in one array above what one call copies, are refused before the add-on.
+    expect((await rejection(addon.build({ rows: 2048, capacity: 1, cells: Uint16Array.of(1), blocks: [] }))).message).toBe(
+      "a table is built from cells or blocks, not both",
+    );
+    expect((await rejection(addon.build({ rows: 2048, capacity: 1, cells: tooMany }))).message).toContain(
+      "give them as blocks",
+    );
   });
 
   it("refuses arguments the add-on cannot take, before calling it", async () => {

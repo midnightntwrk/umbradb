@@ -29,7 +29,13 @@ export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ip
 export const BUILD_COMMAND = "npm run build:native";
 
 /** The add-on's interface version this layer speaks. */
-export const ADDON_ABI = 1;
+export const ADDON_ABI = 3;
+
+/**
+ * The most cells one call hands to the add-on, which copies them before it returns: 2^27 (256 MiB, two column blocks
+ * at 32,768 rows). A table of more cells is built from {@link IpirSpBuildInput.blocks}.
+ */
+export const MAX_CELLS_AT_ONCE = 2 ** 27;
 
 /** The profile `ipir-sp-1`'s constants, as the add-on reports them. */
 export interface IpirSpProfile {
@@ -75,16 +81,26 @@ export interface IpirSpSizes {
   readonly blockMasksBytes: number;
 }
 
-/** What a table is built from. */
+/**
+ * What a table is built from: its cells in one array (`cells`, at most {@link MAX_CELLS_AT_ONCE}), or block by block
+ * (`blocks`), for a table of more cells or one whose cells are produced a block at a time.
+ */
 export interface IpirSpBuildInput {
   readonly rows: number;
-  /** Column blocks of 2,048 columns allocated; at least the blocks `cells` holds. */
+  /** Column blocks of 2,048 columns allocated; at least the blocks the cells hold. */
   readonly capacity: number;
   /**
    * The cells of the blocks holding records, column-major (cell (row, col) at `col × rows + row`): one block or more
-   * of `rows × 2,048` cells, end to end. These blocks are compiled and served; the other blocks' cells are zeros.
+   * of `rows × 2,048` cells, end to end. These blocks are compiled and served; the other blocks' cells are zeros. The
+   * add-on copies them before `build` returns: the array may be changed, reused or detached once it has.
    */
-  readonly cells: Uint16Array;
+  readonly cells?: Uint16Array;
+  /**
+   * The same cells given in parts, in order, each part one or more whole blocks (at most
+   * {@link MAX_CELLS_AT_ONCE} cells). Each part is copied as it is given, before the next is asked for, so the iterable
+   * may hand the same array again with the next part's cells.
+   */
+  readonly blocks?: Iterable<Uint16Array> | AsyncIterable<Uint16Array>;
   /** The answer backend ({@link IpirSpAbout.backends}); the CPU's by default. */
   readonly backend?: string;
 }
@@ -110,17 +126,23 @@ export interface LoadOptions {
   readonly onWarning?: (warning: string) => void;
 }
 
+/** What the add-on's `build` and `endBuild` resolve to. */
+interface AddonBuilt {
+  handle: number;
+  blockMasks: Uint8Array[];
+  buildMs: number;
+}
+
 /** The add-on's exports (`native/ipir-sp/node/src/lib.rs`). Internal: the layer exposes none of them. */
 export interface AddonModule extends TableModule {
   about(): IpirSpAbout;
   setup(rows: number): IpirSpSetup;
   sizes(rows: number, cols: number): IpirSpSizes;
-  build(
-    rows: number,
-    capacity: number,
-    cells: Uint16Array,
-    options?: { backend?: string },
-  ): Promise<{ handle: number; blockMasks: Uint8Array[]; buildMs: number }>;
+  build(rows: number, capacity: number, cells: Uint16Array, options?: { backend?: string }): Promise<AddonBuilt>;
+  beginBuild(rows: number, capacity: number, options?: { backend?: string }): number;
+  addBuildCells(builder: number, cells: Uint16Array): number;
+  endBuild(builder: number): Promise<AddonBuilt>;
+  discardBuild(builder: number): boolean;
   tableCount(): number;
 }
 
@@ -226,25 +248,64 @@ export class IpirSpAddon {
   }
 
   /**
-   * Allocates a table of `rows` rows for `capacity` column blocks and compiles the blocks `cells` holds, off the
-   * JavaScript thread (the cells are copied on it). Resolves to the table and each served block's masks.
+   * Allocates a table of `rows` rows for `capacity` column blocks and compiles the blocks its cells hold, off the
+   * JavaScript thread. The cells, in one array or block by block ({@link IpirSpBuildInput}), are copied when they are
+   * given; nothing reads them afterwards. Resolves to the table and each served block's masks.
    */
   async build(input: IpirSpBuildInput): Promise<IpirSpBuilt> {
     const rows = whole(input.rows, "rows");
     const capacity = whole(input.capacity, "capacity");
-    if (!(input.cells instanceof Uint16Array)) throw new IpirSpError("invalid", "a table's cells are a Uint16Array");
     const options = input.backend === undefined ? undefined : { backend: input.backend };
-    let built: Awaited<ReturnType<AddonModule["build"]>>;
-    try {
-      built = await this.#module.build(rows, capacity, input.cells, options);
-    } catch (error) {
-      throw addonError(error);
+    let built: AddonBuilt;
+    if (input.blocks === undefined) {
+      if (!(input.cells instanceof Uint16Array)) throw new IpirSpError("invalid", "a table's cells are a Uint16Array");
+      if (input.cells.length > MAX_CELLS_AT_ONCE) {
+        throw new IpirSpError(
+          "invalid",
+          `a table's cells in one array are at most ${MAX_CELLS_AT_ONCE}, got ${input.cells.length}: give them as blocks`,
+        );
+      }
+      try {
+        built = await this.#module.build(rows, capacity, input.cells, options);
+      } catch (error) {
+        throw addonError(error);
+      }
+    } else {
+      if (input.cells !== undefined) throw new IpirSpError("invalid", "a table is built from cells or blocks, not both");
+      built = await this.#buildByBlocks(rows, capacity, input.blocks, options);
     }
     return {
       table: new IpirSpTable(this.#module, built.handle, rows, capacity, this.#onWarning),
       blockMasks: built.blockMasks.map(plain),
       buildMs: built.buildMs,
     };
+  }
+
+  async #buildByBlocks(
+    rows: number,
+    capacity: number,
+    blocks: Iterable<Uint16Array> | AsyncIterable<Uint16Array>,
+    options: { backend?: string } | undefined,
+  ): Promise<AddonBuilt> {
+    const builder = call(() => this.#module.beginBuild(rows, capacity, options));
+    try {
+      for await (const part of blocks) {
+        if (!(part instanceof Uint16Array)) throw new IpirSpError("invalid", "a part of a table's cells is a Uint16Array");
+        if (part.length > MAX_CELLS_AT_ONCE) {
+          throw new IpirSpError("invalid", `a part of a table's cells is at most ${MAX_CELLS_AT_ONCE}, got ${part.length}`);
+        }
+        call(() => this.#module.addBuildCells(builder, part));
+      }
+    } catch (error) {
+      // The iterable's own errors reach the caller as they are; the add-on's are already the layer's.
+      this.#module.discardBuild(builder);
+      throw error;
+    }
+    try {
+      return await this.#module.endBuild(builder);
+    } catch (error) {
+      throw addonError(error);
+    }
   }
 
   /** Tables the add-on holds, in this process. */
