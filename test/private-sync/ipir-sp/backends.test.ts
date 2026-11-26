@@ -240,6 +240,104 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       w.free();
     });
 
+    /** A table of `cells` on the GPU, answered once (so its build's blocks are on the GPU), and new cells for it. */
+    async function onTheGpu(rows: number, salt: number) {
+      const { cells, cpu, w, call, expected } = await reference(rows, 2 * RING, salt);
+      const { table } = await ipir.build({ rows, capacity: 2, cells });
+      expect((await table.answer(call.bytes)).backend).toBe("wgpu");
+      const fresh = await reference(rows, 2 * RING, salt + 1);
+      const prepare = () =>
+        Promise.all(
+          [0, 1].map((block) =>
+            table.prepareBlock(block, { cells: fresh.cells.subarray(block * rows * RING, (block + 1) * rows * RING) }),
+          ),
+        );
+      const free = () => {
+        for (const t of [table, cpu, fresh.cpu]) t.release();
+        w.free();
+        fresh.w.free();
+      };
+      return { cells, call, expected, table, fresh, prepare, free };
+    }
+
+    it("a step of several blocks returns without waiting for the GPU, and reaches it in one submission", async () => {
+      const rows = 2048;
+      const { table, fresh, prepare, free } = await onTheGpu(rows, 21);
+      const before = ipir.testing.uploads(true)!;
+      try {
+        expect(before.held).toBe(true);
+        const served = table.serve(await prepare());
+        expect(served).toMatchObject({ served: [0, 1], warnings: [] });
+        expect(ipir.testing.uploads()).toEqual(before);
+        // The call copies the step itself, both blocks in one submission.
+        const answered = await table.answer(fresh.call.bytes);
+        expect(answered).toMatchObject({ backend: "wgpu", warnings: [], generation: served.generation });
+        expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
+        const after = ipir.testing.uploads()!;
+        expect([after.copies, after.submissions, after.blocks]).toEqual([
+          before.copies + 1,
+          before.submissions + 1,
+          before.blocks + 2,
+        ]);
+      } finally {
+        ipir.testing.uploads(false);
+      }
+      free();
+    });
+
+    it("an answer on the GPU says the generation of the blocks it was asked against, whichever answers it", async () => {
+      const rows = 2048;
+      const { cells, call, expected, table, fresh, prepare, free } = await onTheGpu(rows, 23);
+      const generation = table.info().generation;
+      ipir.testing.uploads(true);
+      try {
+        const prepared = await prepare();
+        // Asked before the serve: the old blocks, whenever it runs; asked after: the new ones, on the GPU.
+        const asked = table.answer(call.bytes);
+        const served = table.serve(prepared);
+        const [old, now] = await Promise.all([asked, table.answer(fresh.call.bytes)]);
+        expect(old).toMatchObject({ generation, warnings: [] });
+        expect(Buffer.compare(old.answers, expected)).toBe(0);
+        call.decode(old.answers).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
+        expect(now).toMatchObject({ backend: "wgpu", generation: served.generation, warnings: [] });
+        expect(Buffer.compare(now.answers, fresh.expected)).toBe(0);
+        expect(table.publishedMasks().generation).toBe(served.generation);
+        fresh.call
+          .decode(now.answers)
+          .forEach((row, i) => expect(row).toEqual(rowOf(fresh.cells, rows, rowsRead(rows)[i]!)));
+      } finally {
+        ipir.testing.uploads(false);
+      }
+      free();
+    });
+
+    it("a failure while a step is copied to the GPU moves the table to the CPU, and every answer says so", async () => {
+      const rows = 2048;
+      const { table, fresh, prepare, free } = await onTheGpu(rows, 25);
+      expect(ipir.testing.injectFault("set-block")).toBe(true);
+      const served = table.serve(await prepare());
+      expect(served.warnings).toEqual([]);
+      const seen = warnings.length;
+      const first = await table.answer(fresh.call.bytes);
+      expect(first.backend).toBe("cpu");
+      expect(Buffer.compare(first.answers, fresh.expected)).toBe(0);
+      expect(first.warnings).toHaveLength(1);
+      expect(first.warnings[0]).toMatch(/^the wgpu backend failed to answer a call of 4 requests/);
+      expect(first.warnings[0]).toContain("while block 0 was set");
+      const info = table.info();
+      expect(info).toMatchObject({ backend: "cpu", deviceBytes: 0 });
+      expect(info.backendReason).toContain("while block 0 was set");
+      for (let i = 0; i < 2; i++) {
+        const answered = await table.answer(fresh.call.bytes);
+        expect(answered.backend).toBe("cpu");
+        expect(answered.warnings).toHaveLength(1);
+        expect(answered.warnings[0]).toMatch(/^the wgpu backend failed to answer a call \(.*the CPU answered the call$/);
+        expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
+      }
+      expect(warnings.length - seen).toBe(3);
+      free();
+    });
+
     it("with timing on, a call on the GPU reports the device's time", async () => {
       const report = await ipir.testing.probeAgain({ timing: true });
       const rows = 4096;

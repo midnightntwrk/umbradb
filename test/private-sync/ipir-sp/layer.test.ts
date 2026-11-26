@@ -53,6 +53,7 @@ const NAMES = [
   "probeAgain",
   "backends",
   "injectFault",
+  "testUploads",
 ];
 
 let files = 0;
@@ -147,6 +148,7 @@ function working(extra: Fake = {}): Fake {
     },
     backends: () => REPORT,
     injectFault: (kind: string) => kind === "call",
+    testUploads: () => null,
     setup: (rows: number) => ({ profile: PROFILE, rows, setupId: new Uint8Array(32) }),
     sizes: () => ({ requestBytes: 1, responseBytes: 2, masksBytes: 3, blockMasksBytes: 4 }),
     build: async (_r: number, _c: number, _cells: Uint16Array, options?: { pool?: string }) => ({
@@ -391,6 +393,7 @@ describe("the answer backends", () => {
     expect(probes).toEqual([{ backends: ["cpu"] }, undefined]);
     expect(addon.testing.injectFault("call")).toBe(true);
     expect(addon.testing.injectFault("open")).toBe(false);
+    expect(addon.testing.uploads(true)).toBeNull();
     // probeAgain's report is the one backends() gives next.
     expect((await addon.backends()).picked).toBe("cpu");
     fake.current.probeAgain = async () => {

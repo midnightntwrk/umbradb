@@ -361,6 +361,50 @@ pub fn inject_fault(kind: String) -> Result<bool> {
     }
 }
 
+/// The copies of tables' steps to the GPU, for tests only.
+#[doc(hidden)]
+#[napi(object)]
+pub struct TestUploads {
+    /// Whether the thread that copies tables' steps to the GPU is held.
+    pub held: bool,
+    /// Times blocks were copied since the process's backends were probed: each copies every block set since the last.
+    pub copies: f64,
+    /// Submissions those copies made.
+    pub submissions: f64,
+    /// Blocks copied.
+    pub blocks: f64,
+}
+
+/// For tests only: holds the thread that copies tables' steps to the GPU (`hold` true), so the GPU keeps the blocks it
+/// has until a call copies them itself, or lets it go (false); then gives the copies made. Null when the process has
+/// no `wgpu` backend.
+#[doc(hidden)]
+#[napi]
+pub fn test_uploads(hold: Option<bool>) -> Option<TestUploads> {
+    #[cfg(feature = "wgpu")]
+    {
+        let held = BACKENDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wgpu = held.as_ref().and_then(|b| b.wgpu())?;
+        if let Some(hold) = hold {
+            wgpu.hold_uploads(hold);
+        }
+        let counts = wgpu.upload_counts();
+        Some(TestUploads {
+            held: wgpu.uploads_held(),
+            copies: counts.copies as f64,
+            submissions: counts.submissions as f64,
+            blocks: counts.blocks as f64,
+        })
+    }
+    #[cfg(not(feature = "wgpu"))]
+    {
+        let _ = hold;
+        None
+    }
+}
+
 /// What this add-on is.
 #[napi(object)]
 pub struct About {

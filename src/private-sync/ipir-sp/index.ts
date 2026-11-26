@@ -42,6 +42,7 @@ export {
   type IpirSpSetup,
   type IpirSpSizes,
   type IpirSpTestingSwitches,
+  type IpirSpUploads,
   load,
   type LoadOptions,
   MAX_CELLS_AT_ONCE,

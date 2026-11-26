@@ -136,6 +136,18 @@ export interface IpirSpTestingSwitches {
 /** A failure the tests make the `wgpu` backend meet next: at a table's allocation, a block's upload, or a call. */
 export type IpirSpFault = "open" | "set-block" | "call";
 
+/** The copies of tables' steps to the GPU, for tests: each copies every block set since the last, in one submission. */
+export interface IpirSpUploads {
+  /** Whether the thread that makes the copies is held ({@link IpirSpAddon.testing}'s `uploads(true)`). */
+  readonly held: boolean;
+  /** Copies made since the process's backends were probed. */
+  readonly copies: number;
+  /** Submissions those copies made. */
+  readonly submissions: number;
+  /** Blocks copied. */
+  readonly blocks: number;
+}
+
 /** The public setup of every table of a row count. */
 export interface IpirSpSetup {
   readonly profile: IpirSpProfile;
@@ -334,6 +346,7 @@ export interface AddonModule extends TableModule {
   probeAgain(settings?: AddonProbeSettings): Promise<AddonReport>;
   backends(): AddonReport | null;
   injectFault(kind: string): boolean;
+  testUploads(hold?: boolean): IpirSpUploads | null;
 }
 
 const modules = new Map<string, AddonModule>();
@@ -423,6 +436,7 @@ const EXPORTS: readonly (keyof AddonModule)[] = [
   "probeAgain",
   "backends",
   "injectFault",
+  "testUploads",
 ];
 
 /** Checks that a loaded module is an add-on of this layer's interface and profile, with every export it calls. */
@@ -539,6 +553,12 @@ export class IpirSpAddon {
     probeAgain(options?: Pick<LoadOptions, "backends" | "memoryBudget" | "timing" | "testing">): Promise<IpirSpBackends>;
     /** The `wgpu` backend meets `fault` next. False when the process has no `wgpu` backend. */
     injectFault(fault: IpirSpFault): boolean;
+    /**
+     * Holds the thread that copies tables' steps to the GPU (`true`), so the GPU keeps the blocks it has until a call
+     * copies them itself, or lets it go (`false`); then gives the copies made. Null when the process has no `wgpu`
+     * backend.
+     */
+    uploads(hold?: boolean): IpirSpUploads | null;
   };
   readonly #module: AddonModule;
   readonly #onWarning: (warning: string) => void;
@@ -573,6 +593,7 @@ export class IpirSpAddon {
         return probed;
       },
       injectFault: (fault) => call(() => module.injectFault(fault)),
+      uploads: (hold) => call(() => module.testUploads(hold)),
     };
   }
 
