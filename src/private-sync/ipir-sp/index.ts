@@ -1,0 +1,29 @@
+/**
+ * The server's IPIR+SP layer over its N-API add-on (`native/ipir-sp/node/`, built by `npm run build:native`). Node
+ * only. The add-on is optional: importing this file loads nothing; `load()` returns the add-on, or throws an
+ * `IpirSpError` of kind `not-built` that names the command building it.
+ *
+ * - `load({ path?, onWarning? })` → `IpirSpAddon`: `about`, `setup(rows)`, `sizes(rows, cols)`,
+ *   `build({ rows, capacity, cells, backend? })` → `{ table, blockMasks, buildMs }`, `tableCount()`.
+ * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `respond(call)` (and `answer(call)`, with the
+ *   backend and the warnings), `masks(block)`, `publishedMasks()`, `info()`, `release()`.
+ *
+ * The wallet's client, over its WebAssembly, is `./client/index.ts`.
+ */
+
+export {
+  ADDON_ABI,
+  ADDON_PATH,
+  BUILD_COMMAND,
+  IpirSpAddon,
+  type IpirSpAbout,
+  type IpirSpBuildInput,
+  type IpirSpBuilt,
+  type IpirSpProfile,
+  type IpirSpSetup,
+  type IpirSpSizes,
+  load,
+  type LoadOptions,
+} from "./addon.js";
+export { IpirSpError, type IpirSpErrorKind } from "./errors.js";
+export { type IpirSpAnswers, type IpirSpCompiled, IpirSpTable, type IpirSpTableInfo } from "./table.js";

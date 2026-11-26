@@ -1,0 +1,323 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ADDON_ABI,
+  ADDON_PATH,
+  BUILD_COMMAND,
+  IpirSpError,
+  load,
+} from "../../../src/private-sync/ipir-sp/index.js";
+import { addonError } from "../../../src/private-sync/ipir-sp/errors.js";
+
+/**
+ * The layer over the add-on, without the add-on: `load()` and its error when the add-on is absent, does not load or is
+ * another version's, and the objects over a stand-in module written in JavaScript (a file `load()` takes as it takes
+ * the add-on), so the layer is checked wherever the add-on is not built.
+ */
+
+const DIR = mkdtempSync(path.join(tmpdir(), "ipir-sp-layer-"));
+afterAll(() => rmSync(DIR, { recursive: true, force: true }));
+
+/** The stand-in's functions, which each test sets. */
+type Fake = Record<string, (...args: never[]) => unknown>;
+const fake: { current: Fake } = { current: {} };
+(globalThis as { ipirSpFake?: typeof fake }).ipirSpFake = fake;
+
+const NAMES = [
+  "about",
+  "setup",
+  "sizes",
+  "build",
+  "write",
+  "compileBlock",
+  "respond",
+  "masks",
+  "publishedMasks",
+  "release",
+  "info",
+  "tableCount",
+];
+
+let files = 0;
+/** Writes a module that forwards each of `names` to the stand-in's current functions, and returns its path. */
+function standIn(names: readonly string[] = NAMES, body?: string): string {
+  const file = path.join(DIR, `stand-in-${files++}.cjs`);
+  writeFileSync(
+    file,
+    body ??
+      names
+        .map(
+          (name) =>
+            `exports.${name} = (...args) => { const f = globalThis.ipirSpFake.current.${name}; ` +
+            `return typeof f === "function" ? f(...args) : ${name === "release" ? "false" : `undefined`}; };`,
+        )
+        .join("\n"),
+  );
+  return file;
+}
+
+const PROFILE = {
+  name: "ipir-sp-1",
+  ring: 2048,
+  qBits: 54,
+  pBits: 16,
+  gadgetBits: 19,
+  gadgetDigits: 2,
+  maskBits: 29,
+  queryBits: 49,
+  responseBits: 22,
+  maxRows: 32_768,
+  maxCells: 2 ** 30,
+  headerBytes: 36,
+  keyBytes: 27_648,
+};
+
+const ABOUT = { abi: ADDON_ABI, version: "0.0.0", features: ["fast-block-compile"], backends: ["cpu"] };
+
+/** A stand-in that answers like the add-on for one table under handle 7. */
+function working(extra: Fake = {}): Fake {
+  let released = false;
+  return {
+    about: () => ABOUT,
+    setup: (rows: number) => ({ profile: PROFILE, rows, setupId: new Uint8Array(32) }),
+    sizes: () => ({ requestBytes: 1, responseBytes: 2, masksBytes: 3, blockMasksBytes: 4 }),
+    build: async () => ({ handle: 7, blockMasks: [new Uint8Array([1])], buildMs: 5 }),
+    write: () => [0],
+    compileBlock: async (_h: number, block: number) => ({
+      block,
+      masks: new Uint8Array([2]),
+      blocks: block + 1,
+      hintsMs: 1,
+      packingMs: 2,
+      compileMs: 3,
+    }),
+    respond: async (_h: number, call: Uint8Array) => ({
+      answers: call.map((b) => b + 1),
+      count: call.length,
+      backend: "cpu",
+      warnings: [],
+    }),
+    // The add-on gives Node Buffers; the layer gives plain Uint8Arrays over the same bytes.
+    masks: () => Buffer.from([3]),
+    publishedMasks: () => new Uint8Array([4]),
+    release: () => {
+      const was = !released;
+      released = true;
+      return was;
+    },
+    info: () =>
+      released
+        ? null
+        : {
+            number: 1,
+            rows: 2048,
+            capacity: 2,
+            blocks: 1,
+            setupId: new Uint8Array(32),
+            backend: "cpu",
+            growable: true,
+            cellsBytes: 1,
+            packingBytes: 2,
+            pending: [],
+          },
+    tableCount: () => (released ? 0 : 1),
+    ...extra,
+  };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<IpirSpError> {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(IpirSpError);
+  return error as IpirSpError;
+}
+
+afterEach(() => {
+  fake.current = {};
+  vi.restoreAllMocks();
+});
+
+describe("load()", () => {
+  it("throws one clear error naming the command that builds the add-on when it is absent", () => {
+    const absent = path.join(DIR, "nowhere", "ipir-sp-server.node");
+    const error = (() => {
+      try {
+        load({ path: absent });
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    })();
+    expect(error).toBeInstanceOf(IpirSpError);
+    expect((error as IpirSpError).kind).toBe("not-built");
+    expect((error as IpirSpError).message).toBe(
+      `the IPIR+SP add-on is not built: ${absent} does not exist. Build it with \`npm run build:native\` from the ` +
+        `repository's folder (it needs Rust's rustup; native/ipir-sp/README.md). Looked for ${absent}`,
+    );
+    expect(BUILD_COMMAND).toBe("npm run build:native");
+    expect(ADDON_PATH.endsWith(path.join("native", "ipir-sp", "node", "ipir-sp-server.node"))).toBe(true);
+  });
+
+  it("refuses a file that does not load, or that is not this layer's add-on", () => {
+    const broken = path.join(DIR, "broken.node");
+    writeFileSync(broken, "not a library");
+    expect(() => load({ path: broken })).toThrow(/is not built: .*broken\.node does not load \(/);
+    expect(() => load({ path: standIn([], "exports.other = 1;") })).toThrow(/is not this layer's add-on/);
+  });
+
+  it("refuses an add-on of another interface or another profile", () => {
+    fake.current = working({ about: () => ({ ...ABOUT, abi: ADDON_ABI + 1 }) });
+    expect(() => load({ path: standIn() })).toThrow(/speaks interface 2, this layer 1: it is from another version/);
+    fake.current = working({ setup: (rows: number) => ({ profile: { ...PROFILE, maskBits: 30 }, rows, setupId: new Uint8Array(32) }) });
+    const error = (() => {
+      try {
+        load({ path: standIn() });
+      } catch (e) {
+        return e as IpirSpError;
+      }
+      return undefined;
+    })();
+    expect(error?.kind).toBe("not-built");
+    expect(error?.message).toContain("the add-on found has the profile's maskBits 30, this layer 29");
+  });
+
+  it("loads a file once, and gives each load its own warnings", async () => {
+    fake.current = working();
+    const file = standIn();
+    const first = load({ path: file });
+    fake.current = working({ about: () => ({ ...ABOUT, abi: 99 }) });
+    // Loaded already: not checked again.
+    expect(() => load({ path: file })).not.toThrow();
+    fake.current = working({
+      respond: async (_h: number, call: Uint8Array) => ({
+        answers: call,
+        count: 1,
+        backend: "cpu",
+        warnings: ["the gpu backend failed"],
+      }),
+    });
+    const seen: string[] = [];
+    const second = load({ path: file, onWarning: (w) => seen.push(w) });
+    expect(first.path).toBe(file);
+    const { table } = await second.build({ rows: 2048, capacity: 1, cells: new Uint16Array(2048 * 2048) });
+    await table.respond(new Uint8Array([1]));
+    expect(seen).toEqual(["the gpu backend failed"]);
+    // Without onWarning, the warnings stay in answer()'s result: the host's process is left alone.
+    const emitted = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    const { table: other } = await first.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    await other.respond(new Uint8Array([1]));
+    expect((await other.answer(new Uint8Array([1]))).warnings).toEqual(["the gpu backend failed"]);
+    expect(emitted).not.toHaveBeenCalled();
+  });
+});
+
+describe("the layer's objects over the add-on", () => {
+  it("turns the add-on's calls into typed results and a table into an object", async () => {
+    fake.current = working();
+    const addon = load({ path: standIn() });
+    expect(addon.about).toEqual(ABOUT);
+    expect(addon.setup(2048).profile).toEqual(PROFILE);
+    expect(addon.sizes(2048, 2048).blockMasksBytes).toBe(4);
+    expect(addon.tableCount()).toBe(1);
+    const built = await addon.build({ rows: 2048, capacity: 2, cells: new Uint16Array(1), backend: "cpu" });
+    expect(built.blockMasks).toEqual([new Uint8Array([1])]);
+    expect(built.buildMs).toBe(5);
+    const { table } = built;
+    expect([table.rows, table.capacity, table.blocks, table.released]).toEqual([2048, 2, 1, false]);
+    expect(table.write(0, 1, new Uint16Array([5]))).toEqual([0]);
+    expect(await table.compileBlock(1)).toMatchObject({ block: 1, blocks: 2 });
+    expect(await table.respond(new Uint8Array([1, 2]))).toEqual(new Uint8Array([2, 3]));
+    expect(await table.answer(new Uint8Array([1]))).toMatchObject({ count: 1, backend: "cpu", warnings: [] });
+    expect(table.masks(0)).toEqual(new Uint8Array([3]));
+    expect(table.masks(0).constructor).toBe(Uint8Array);
+    expect(table.publishedMasks()).toEqual(new Uint8Array([4]));
+    expect(table.info().pending).toEqual([]);
+    table.release();
+    table.release();
+    expect(table.released).toBe(true);
+    expect(addon.tableCount()).toBe(0);
+    for (const use of [
+      () => table.write(0, 0, new Uint16Array(1)),
+      () => table.masks(0),
+      () => table.publishedMasks(),
+      () => table.info(),
+      () => table.blocks,
+    ]) {
+      expect(use).toThrow(expect.objectContaining({ kind: "released", message: "this IPIR+SP table was released" }));
+    }
+    expect((await rejection(table.compileBlock(0))).kind).toBe("released");
+    expect((await rejection(table.respond(new Uint8Array(1)))).kind).toBe("released");
+  });
+
+  it("refuses arguments the add-on cannot take, before calling it", async () => {
+    fake.current = working();
+    const addon = load({ path: standIn() });
+    for (const bad of [-1, 1.5, Number.NaN, 2 ** 32]) {
+      expect(() => addon.setup(bad)).toThrow(expect.objectContaining({ kind: "invalid" }));
+      expect(() => addon.sizes(2048, bad)).toThrow(/cols must be a whole number from 0 to 2\^32 - 1/);
+      expect((await rejection(addon.build({ rows: bad, capacity: 1, cells: new Uint16Array(1) }))).kind).toBe(
+        "invalid",
+      );
+    }
+    const notCells = [1, 2] as unknown as Uint16Array;
+    expect((await rejection(addon.build({ rows: 2048, capacity: 1, cells: notCells }))).message).toBe(
+      "a table's cells are a Uint16Array",
+    );
+    const { table } = await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    expect(() => table.write(-1, 0, new Uint16Array(1))).toThrow(/row must be/);
+    expect(() => table.write(0, 0.5, new Uint16Array(1))).toThrow(/col must be/);
+    expect(() => table.write(0, 0, [1] as unknown as Uint16Array)).toThrow(/a Uint16Array/);
+    expect(() => table.masks(-1)).toThrow(/block must be/);
+    expect(() => table.compileBlock(Number.NaN)).toThrow(/block must be/);
+    expect((await rejection(table.respond([1] as unknown as Uint8Array))).message).toBe("a call is a Uint8Array");
+    table.release();
+  });
+
+  it("gives the add-on's errors their kind", async () => {
+    const thrower = (message: unknown) => () => {
+      throw message;
+    };
+    fake.current = working({
+      sizes: thrower(new Error("[invalid] a table's rows must be a multiple of 2048")),
+      respond: async () => {
+        throw new Error("[refused] request 3 of the call is refused, so the call is: bad magic");
+      },
+      compileBlock: async () => {
+        throw new Error("[failed] the IPIR+SP compile panicked");
+      },
+      masks: thrower(new Error("something else")),
+      publishedMasks: thrower("a string"),
+      write: thrower(new IpirSpError("invalid", "kept as it is")),
+    });
+    const addon = load({ path: standIn() });
+    expect(() => addon.sizes(1, 1)).toThrow(
+      expect.objectContaining({ kind: "invalid", message: "a table's rows must be a multiple of 2048" }),
+    );
+    const { table } = await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    const refused = await rejection(table.respond(new Uint8Array(1)));
+    expect([refused.kind, refused.message]).toEqual([
+      "refused",
+      "request 3 of the call is refused, so the call is: bad magic",
+    ]);
+    expect(refused.cause).toBeInstanceOf(Error);
+    expect((await rejection(table.compileBlock(0))).kind).toBe("failed");
+    expect(() => table.masks(0)).toThrow(
+      expect.objectContaining({ kind: "failed", message: "the IPIR+SP add-on failed: something else" }),
+    );
+    expect(() => table.publishedMasks()).toThrow("the IPIR+SP add-on failed: a string");
+    expect(() => table.write(0, 0, new Uint16Array(1))).toThrow("kept as it is");
+    fake.current.info = () => null;
+    expect(() => table.info()).toThrow(/holds this IPIR\+SP table no more/);
+    fake.current.build = async () => {
+      throw new Error("[invalid] no answer backend");
+    };
+    expect((await rejection(addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) }))).kind).toBe(
+      "invalid",
+    );
+    expect(addonError(new IpirSpError("refused", "x")).kind).toBe("refused");
+  });
+});

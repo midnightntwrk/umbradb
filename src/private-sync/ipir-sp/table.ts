@@ -1,0 +1,205 @@
+/**
+ * A table the add-on holds, as an object: its cells written in place, one block compiled alone, a call of requests
+ * answered off the JavaScript thread, its masks, and `release()`.
+ */
+
+import { addonError, IpirSpError } from "./errors.js";
+
+/** What a table is. */
+export interface IpirSpTableInfo {
+  /** The table's number in the process. */
+  readonly number: number;
+  readonly rows: number;
+  /** Column blocks allocated. */
+  readonly capacity: number;
+  /** Column blocks served (the first ones): answers cover `blocks × 2,048` columns. */
+  readonly blocks: number;
+  /** The setup identifier (32 bytes). */
+  readonly setupId: Uint8Array;
+  /** The backend that answers it. */
+  readonly backend: string;
+  /** Whether it can gain blocks. */
+  readonly growable: boolean;
+  /** Bytes of the cells allocated for the whole capacity. */
+  readonly cellsBytes: number;
+  /** Bytes of the served blocks' compiled state. */
+  readonly packingBytes: number;
+  /** Blocks written since they were last compiled. */
+  readonly pending: readonly number[];
+}
+
+/** What {@link IpirSpTable.compileBlock} did. */
+export interface IpirSpCompiled {
+  readonly block: number;
+  /** The block's masks now served (no header). */
+  readonly masks: Uint8Array;
+  /** The count of served blocks after it. */
+  readonly blocks: number;
+  /** The compile's hints, packing and whole, in milliseconds. */
+  readonly hintsMs: number;
+  readonly packingMs: number;
+  readonly compileMs: number;
+}
+
+/** A call's answers as the add-on gives them. */
+export interface IpirSpAnswers {
+  /** The answers laid end to end, in the requests' order. */
+  readonly answers: Uint8Array;
+  readonly count: number;
+  /** The backend that answered. */
+  readonly backend: string;
+  readonly warnings: readonly string[];
+}
+
+/** The add-on's table functions (`native/ipir-sp/node/src/lib.rs`). Internal. */
+export interface TableModule {
+  write(handle: number, row: number, col: number, cells: Uint16Array): number[];
+  compileBlock(handle: number, block: number): Promise<IpirSpCompiled>;
+  respond(handle: number, call: Uint8Array): Promise<IpirSpAnswers>;
+  masks(handle: number, block: number): Uint8Array;
+  publishedMasks(handle: number): Uint8Array;
+  release(handle: number): boolean;
+  info(handle: number): IpirSpTableInfo | null;
+}
+
+/** Releases tables that were garbage-collected without `release()`; a finalizer has no caller to throw to. */
+const unreleased = new FinalizationRegistry<{ module: TableModule; handle: number }>(({ module, handle }) => {
+  try {
+    module.release(handle);
+  } catch {
+    // The table stays in the add-on until the process ends.
+  }
+});
+
+/** A plain `Uint8Array` over the same bytes, without a copy: the add-on gives Node `Buffer`s. */
+export function plain(bytes: Uint8Array): Uint8Array {
+  return bytes.constructor === Uint8Array ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/** `value` when it is a whole number from 0 to 2^32 − 1, as the add-on takes it; otherwise an `invalid` error. */
+export function whole(value: number, what: string): number {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new IpirSpError("invalid", `${what} must be a whole number from 0 to 2^32 - 1, got ${value}`);
+  }
+  return value;
+}
+
+/** A table the add-on holds. */
+export class IpirSpTable {
+  readonly rows: number;
+  /** Column blocks allocated. */
+  readonly capacity: number;
+  readonly #module: TableModule;
+  readonly #onWarning: (warning: string) => void;
+  #handle: number | undefined;
+
+  /** Use `IpirSpAddon.build`. */
+  constructor(module: TableModule, handle: number, rows: number, capacity: number, onWarning: (warning: string) => void) {
+    this.#module = module;
+    this.#handle = handle;
+    this.rows = rows;
+    this.capacity = capacity;
+    this.#onWarning = onWarning;
+    unreleased.register(this, { module, handle }, this);
+  }
+
+  /** Whether `release()` was called. */
+  get released(): boolean {
+    return this.#handle === undefined;
+  }
+
+  /** Column blocks served now. */
+  get blocks(): number {
+    return this.info().blocks;
+  }
+
+  #live(): number {
+    if (this.#handle === undefined) throw new IpirSpError("released", "this IPIR+SP table was released");
+    return this.#handle;
+  }
+
+  #call<T>(body: (handle: number) => T): T {
+    const handle = this.#live();
+    try {
+      return body(handle);
+    } catch (error) {
+      throw addonError(error);
+    }
+  }
+
+  async #await<T>(body: (handle: number) => Promise<T>): Promise<T> {
+    const handle = this.#live();
+    try {
+      return await body(handle);
+    } catch (error) {
+      throw addonError(error);
+    }
+  }
+
+  /**
+   * Writes `cells` along row `row` from column `col` (cell i at column `col + i`), in place. Answers see them once
+   * each block written is compiled again ({@link IpirSpTable.compileBlock}). Returns the blocks written. Runs on the
+   * calling thread; the first write to a served block after its compile copies that block's cells.
+   */
+  write(row: number, col: number, cells: Uint16Array): number[] {
+    whole(row, "row");
+    whole(col, "col");
+    if (!(cells instanceof Uint16Array)) throw new IpirSpError("invalid", "the cells written are a Uint16Array");
+    return this.#call((handle) => this.#module.write(handle, row, col, cells));
+  }
+
+  /**
+   * Compiles block `block` from its cells as written, off the JavaScript thread: again, or for the first time when it
+   * is the first block past the served ones, which serves it. Answers go on with the block's old state until the new
+   * one is in place.
+   */
+  compileBlock(block: number): Promise<IpirSpCompiled> {
+    whole(block, "block");
+    return this.#await(async (handle) => {
+      const compiled = await this.#module.compileBlock(handle, block);
+      return { ...compiled, masks: plain(compiled.masks) };
+    });
+  }
+
+  /**
+   * Answers a call: requests laid end to end, each of this table's request length. Resolves to the answers laid end
+   * to end, in the same order. Rejects with an {@link IpirSpError} of kind `refused`, answering nothing, when the
+   * scheme refuses a request of the call. Runs off the JavaScript thread.
+   */
+  async respond(call: Uint8Array): Promise<Uint8Array> {
+    return (await this.answer(call)).answers;
+  }
+
+  /** As {@link IpirSpTable.respond}, with the count, the backend that answered and the warnings (also reported). */
+  async answer(call: Uint8Array): Promise<IpirSpAnswers> {
+    if (!(call instanceof Uint8Array)) throw new IpirSpError("invalid", "a call is a Uint8Array");
+    const answers = await this.#await((handle) => this.#module.respond(handle, call));
+    for (const warning of answers.warnings) this.#onWarning(warning);
+    return { ...answers, answers: plain(answers.answers) };
+  }
+
+  /** A served block's masks (no header). */
+  masks(block: number): Uint8Array {
+    whole(block, "block");
+    return plain(this.#call((handle) => this.#module.masks(handle, block)));
+  }
+
+  /** The masks file of the served blocks, as a wallet's client loads it. */
+  publishedMasks(): Uint8Array {
+    return plain(this.#call((handle) => this.#module.publishedMasks(handle)));
+  }
+
+  info(): IpirSpTableInfo {
+    const info = this.#call((handle) => this.#module.info(handle));
+    if (info === null) throw new IpirSpError("released", "the add-on holds this IPIR+SP table no more");
+    return { ...info, setupId: plain(info.setupId) };
+  }
+
+  /** Frees the table; an answer in flight keeps it until it ends. Idempotent. */
+  release(): void {
+    if (this.#handle === undefined) return;
+    unreleased.unregister(this);
+    this.#module.release(this.#handle);
+    this.#handle = undefined;
+  }
+}

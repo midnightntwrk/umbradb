@@ -1,0 +1,38 @@
+/**
+ * The errors of the server's IPIR+SP layer. One class, by kind, so that a caller tells a request the scheme refuses
+ * (the client's mistake) from everything else.
+ */
+
+/**
+ * - `not-built`: the add-on is not built, does not load, or was built from another version of this layer;
+ * - `refused`: a request the scheme refuses (its length, magic or setup identifier is not the table's, or its payload
+ *   is not canonical), or a call that is not whole requests; nothing was answered;
+ * - `invalid`: a use the table does not allow (a shape the profile refuses, cells of the wrong length, a write outside
+ *   the table, a block that cannot be compiled yet, an unknown backend);
+ * - `released`: a table used after `release()`;
+ * - `failed`: the add-on's code failed; the table is as it was.
+ */
+export type IpirSpErrorKind = "not-built" | "refused" | "invalid" | "released" | "failed";
+
+/** An error of the server's IPIR+SP layer. */
+export class IpirSpError extends Error {
+  override readonly name = "IpirSpError";
+  readonly kind: IpirSpErrorKind;
+
+  constructor(kind: IpirSpErrorKind, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.kind = kind;
+  }
+}
+
+/** The add-on writes its error's kind first, in brackets: `[refused] …`, `[invalid] …`, `[failed] …`. */
+const KIND = /^\[(refused|invalid|failed)\] ([\s\S]*)$/;
+
+/** The layer's error for an error the add-on threw or rejected with. */
+export function addonError(error: unknown): IpirSpError {
+  if (error instanceof IpirSpError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  const match = KIND.exec(message);
+  if (match === null) return new IpirSpError("failed", `the IPIR+SP add-on failed: ${message}`, { cause: error });
+  return new IpirSpError(match[1] as IpirSpErrorKind, match[2]!, { cause: error });
+}

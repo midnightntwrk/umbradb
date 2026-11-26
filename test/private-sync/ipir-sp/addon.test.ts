@@ -1,0 +1,228 @@
+import { describe, expect, it } from "vitest";
+import { masksBytes, responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
+import { type IpirSpAddon, IpirSpError } from "../../../src/private-sync/ipir-sp/index.js";
+import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js";
+import { addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
+
+/**
+ * The server's add-on through its TypeScript layer: a call of several requests answered off the JavaScript thread as
+ * upstream's server answers each, a request the scheme refuses refusing its call, a table allocated for a capacity
+ * served block by block, and tables as objects that are released. Skipped, with the reason, when the add-on is not
+ * built (`npm run build:native`); the `ipir-sp` workflow builds it and runs these.
+ */
+
+const { addon, skip } = addonOrSkip();
+const RING = 2048;
+
+/** Waits for `promise`, counting the ticks of a 2 ms timer meanwhile. */
+async function ticksDuring<T>(promise: Promise<T>): Promise<{ value: T; ticks: number }> {
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 2);
+  try {
+    return { value: await promise, ticks };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function refusal(promise: Promise<unknown>): Promise<IpirSpError> {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(IpirSpError);
+  return error as IpirSpError;
+}
+
+describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
+  const ipir = addon as IpirSpAddon;
+
+  it("reports its interface, its features, its backends, the profile and the sizes", () => {
+    expect(ipir.about.abi).toBe(1);
+    expect(ipir.about.backends).toContain("cpu");
+    for (const feature of ipir.about.features) expect(["fast-block-compile"]).toContain(feature);
+    const setup = ipir.setup(2048);
+    expect(setup.profile).toMatchObject({ name: "ipir-sp-1", ring: 2048, qBits: 54, pBits: 16, maskBits: 29 });
+    expect(setup.rows).toBe(2048);
+    expect(Buffer.from(setup.setupId).toString("hex")).toBe(tableVectors()[0]!.setupId);
+    expect(ipir.sizes(2048, 2048)).toEqual({
+      requestBytes: 40_228,
+      responseBytes: 5700,
+      masksBytes: 14_884,
+      blockMasksBytes: 14_848,
+    });
+    expect(() => ipir.sizes(2048, 1000)).toThrow(/multiple of 2048/);
+    expect(() => ipir.setup(1000)).toThrow(IpirSpError);
+  });
+
+  it("answers as upstream's server does: the client's vectors, byte for byte", async () => {
+    for (const vector of tableVectors()) {
+      const cells = tableCells(vector.rows, vector.cols);
+      const { table, blockMasks } = await ipir.build({ rows: vector.rows, capacity: vector.cols / RING, cells });
+      const masks = table.publishedMasks();
+      expect(masks).toEqual(vectorFile(vector.masks));
+      expect(blockMasks).toHaveLength(vector.cols / RING);
+      const w = await wallet({ rows: vector.rows, cols: vector.cols, masks });
+      for (const read of vector.reads) {
+        w.random.next(fromHex(read.randomness));
+        const call = w.call([read.row]);
+        const answers = await table.respond(call.bytes);
+        expect(answers).toEqual(vectorFile(read.answer));
+        expect(call.decode(answers)[0]).toEqual(rowCells(vector.rows, vector.cols, read.row));
+      }
+      w.free();
+      table.release();
+    }
+  });
+
+  for (const backend of backendsOf(addon)) {
+    describe(`with the ${backend} backend`, () => {
+      it("a call of 32 gives the answers of 32 calls of one, in order, and the JavaScript thread stays free", async () => {
+        const [rows, cols] = [4096, 12_288];
+        const cells = tableCells(rows, cols, 7);
+        const built = await ticksDuring(ipir.build({ rows, capacity: cols / RING, cells, backend }));
+        expect(built.ticks).toBeGreaterThan(0);
+        const { table } = built.value;
+        expect(table.info().backend).toBe(backend);
+        const w = await wallet({ rows, cols, masks: table.publishedMasks() });
+        const picked = Array.from({ length: 32 }, (_, i) => (i * 977 + 5) % rows);
+        const call = w.call(picked);
+        const answered = await ticksDuring(table.answer(call.bytes));
+        expect(answered.ticks).toBeGreaterThan(0);
+        expect(answered.value).toMatchObject({ count: 32, backend, warnings: [] });
+        const answers = answered.value.answers;
+        const each = responseBytes(cols);
+        expect(answers.length).toBe(32 * each);
+        const one = call.bytes.length / 32;
+        for (let i = 0; i < 32; i += 5) {
+          const alone = await table.respond(call.bytes.subarray(i * one, (i + 1) * one));
+          expect(alone).toEqual(answers.subarray(i * each, (i + 1) * each));
+        }
+        call.decode(answers).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, picked[i]!)));
+        w.free();
+        table.release();
+      });
+
+      it("a request the scheme refuses refuses its whole call", async () => {
+        const rows = 2048;
+        const { table } = await ipir.build({ rows, capacity: 1, cells: tableCells(rows, RING), backend });
+        const w = await wallet({ rows, cols: RING, masks: table.publishedMasks() });
+        const call = w.call(Array.from({ length: 32 }, (_, i) => i));
+        const one = call.bytes.length / 32;
+        const bad = call.bytes.slice();
+        bad.set(new TextEncoder().encode("RNQ1"), 17 * one);
+        let error = await refusal(table.respond(bad));
+        expect(error.kind).toBe("refused");
+        expect(error.message).toMatch(/^request 17 of the call is refused, so the call is: .*magic/);
+        bad.set(call.bytes.subarray(17 * one, 17 * one + 4), 17 * one);
+        bad[17 * one + 4] = bad[17 * one + 4]! ^ 1;
+        error = await refusal(table.respond(bad));
+        expect(error.kind).toBe("refused");
+        expect(error.message).toContain("another table setup");
+        error = await refusal(table.respond(call.bytes.subarray(0, one + 1)));
+        expect(error.message).toContain("whole requests");
+        error = await refusal(table.respond(new Uint8Array(0)));
+        expect(error.message).toContain("at least one request");
+        // The same call without the damage is answered.
+        expect((await table.respond(call.bytes)).length).toBe(32 * responseBytes(RING));
+        w.free();
+        table.release();
+      });
+
+      it("a table for 6 blocks with records in 2 answers 2 blocks, and 3 once records reach the third", async () => {
+        const rows = 2048;
+        const cells = tableCells(rows, 3 * RING, 11);
+        const { table, blockMasks } = await ipir.build({
+          rows,
+          capacity: 6,
+          cells: cells.subarray(0, 2 * rows * RING),
+          backend,
+        });
+        expect(table.capacity).toBe(6);
+        expect(table.blocks).toBe(2);
+        expect(blockMasks).toHaveLength(2);
+        expect(table.info()).toMatchObject({ rows, capacity: 6, blocks: 2, growable: true, pending: [] });
+        expect(table.info().cellsBytes).toBe(6 * RING * rows * 2);
+        let w = await wallet({ rows, cols: 2 * RING, masks: table.publishedMasks() });
+        expect((await table.respond(w.call([3]).bytes)).length).toBe(responseBytes(2 * RING));
+        w.free();
+        // The third block's records, written row by row (a record is a run of cells along a row).
+        for (let row = 0; row < rows; row++) {
+          expect(table.write(row, 2 * RING, rowOf(cells, rows, row).subarray(2 * RING))).toEqual([2]);
+        }
+        expect(table.info().pending).toEqual([2]);
+        await expect(table.compileBlock(3)).rejects.toMatchObject({ kind: "invalid" });
+        const compiled = await table.compileBlock(2);
+        expect(compiled).toMatchObject({ block: 2, blocks: 3 });
+        expect(compiled.masks).toEqual(table.masks(2));
+        expect(compiled.compileMs).toBeGreaterThan(0);
+        expect(table.blocks).toBe(3);
+        expect(table.masks(0)).toEqual(blockMasks[0]);
+        expect(table.masks(1)).toEqual(blockMasks[1]);
+        const masks = table.publishedMasks();
+        expect(masks.length).toBe(masksBytes(3 * RING));
+        w = await wallet({ rows, cols: 3 * RING, masks });
+        const call = w.call(rowsRead(rows));
+        const answers = await table.respond(call.bytes);
+        expect(answers.length).toBe(4 * responseBytes(3 * RING));
+        call.decode(answers).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
+        w.free();
+        table.release();
+      });
+    });
+  }
+
+  it("refuses an unknown backend, a shape the profile refuses and cells that are not whole blocks", async () => {
+    const cells = tableCells(2048, RING);
+    await expect(ipir.build({ rows: 2048, capacity: 1, cells, backend: "abacus" })).rejects.toMatchObject({
+      kind: "invalid",
+      message: expect.stringContaining('no answer backend "abacus"'),
+    });
+    await expect(ipir.build({ rows: 2048, capacity: 1, cells: cells.subarray(1) })).rejects.toMatchObject({
+      kind: "invalid",
+      message: expect.stringContaining("whole column blocks"),
+    });
+    await expect(ipir.build({ rows: 2048, capacity: 0, cells })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(ipir.build({ rows: 32_768, capacity: 17, cells: tableCells(32_768, RING) })).rejects.toMatchObject({
+      kind: "invalid",
+      message: expect.stringContaining("2^30 cells"),
+    });
+    const { table } = await ipir.build({ rows: 2048, capacity: 2, cells });
+    expect(() => table.write(2048, 0, new Uint16Array(1))).toThrow(/row 2048 is outside/);
+    expect(() => table.write(0, 2 * RING, new Uint16Array(1))).toThrow(/do not fit/);
+    expect(() => table.masks(1)).toThrow(/block 1 is not served/);
+    table.release();
+  });
+
+  it("release frees a table, a released table is refused, and two tables answer at once", async () => {
+    const before = ipir.tableCount();
+    const rows = 2048;
+    const [a, b] = await Promise.all([
+      ipir.build({ rows, capacity: 1, cells: tableCells(rows, RING, 1) }),
+      ipir.build({ rows, capacity: 2, cells: tableCells(rows, 2 * RING, 2) }),
+    ]);
+    expect(ipir.tableCount()).toBe(before + 2);
+    const wa = await wallet({ rows, cols: RING, masks: a.table.publishedMasks() });
+    const wb = await wallet({ rows, cols: 2 * RING, masks: b.table.publishedMasks() });
+    const [ca, cb] = [wa.call(rowsRead(rows)), wb.call(rowsRead(rows))];
+    const [ra, rb] = await Promise.all([a.table.respond(ca.bytes), b.table.respond(cb.bytes)]);
+    ca.decode(ra).forEach((row, i) => expect(row).toEqual(rowOf(tableCells(rows, RING, 1), rows, rowsRead(rows)[i]!)));
+    cb.decode(rb).forEach((row, i) =>
+      expect(row).toEqual(rowOf(tableCells(rows, 2 * RING, 2), rows, rowsRead(rows)[i]!)),
+    );
+    // A release while an answer is in flight: the answer ends with its table, then the table is gone.
+    const inFlight = a.table.respond(ca.bytes);
+    a.table.release();
+    expect(await inFlight).toEqual(ra);
+    expect(a.table.released).toBe(true);
+    a.table.release();
+    expect(ipir.tableCount()).toBe(before + 1);
+    await expect(a.table.respond(ca.bytes)).rejects.toMatchObject({ kind: "released" });
+    expect(() => a.table.info()).toThrow(/was released/);
+    expect(() => a.table.publishedMasks()).toThrow(IpirSpError);
+    b.table.release();
+    expect(ipir.tableCount()).toBe(before);
+    wa.free();
+    wb.free();
+  });
+});
