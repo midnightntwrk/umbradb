@@ -37,6 +37,7 @@ else
   git init --quiet "$source_repo"
   if ! git -C "$source_repo" fetch --quiet --depth 1 "$upstream" "$commit"; then
     echo "check-copy: cannot fetch $commit from $upstream" >&2
+    echo "check-copy: vendor/ORIGIN.md (\"When upstream cannot be reached\") compares the copy with crates.io instead" >&2
     exit 2
   fi
 fi

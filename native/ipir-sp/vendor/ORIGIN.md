@@ -19,9 +19,15 @@ the Zcash wallet services.
 | `ipir-sp` | 0.1.0-rc.8 | `MIT OR Apache-2.0` | none |
 | `simplepir-kernel` | 0.1.0-rc.4 | `MIT OR Apache-2.0` | none |
 
-The repository has no licence file at its root. Each crate is published on crates.io at the version copied here
-(checked 2026-11-25), under the `license` its manifest declares, and the copy is used on those terms. That the
-published packages hold the same sources as the commit was not checked.
+The repository has no licence file at its root. Each crate is published on crates.io at the version copied here,
+under the `license` its manifest declares, and not yanked; the copy is used on those terms. The published packages
+hold the copy's files (checked 2026-11-26, as "When upstream cannot be reached" below shows): each `.crate` file's
+SHA-256 equals the checksum crates.io's index records for it; every file of the copy is in its package with the same
+bytes, the package's `Cargo.toml.orig` standing for the copy's `Cargo.toml` (cargo rewrites the published
+`Cargo.toml` and keeps the original beside it); and a package's other files are the paths left out below and cargo's
+own (`.cargo_vcs_info.json`, `Cargo.lock`). The packages were made from upstream commits `35069f1e` (`inspiring`,
+`reinspiring`, `simplepir-kernel`), `9e4048de` (`ipir-native-client`) and `e6e288c2` (`ipir-sp`), as each package's
+`.cargo_vcs_info.json` records, not from `791b528`; their files are the same.
 
 `LICENSE-MIT` and `LICENSE-APACHE` next to this file are the files `inspiring` and `ipir-native-client` ship
 (identical in both), for the three crates that ship none. The copyright line, "inspiring contributors", is the only one
@@ -52,7 +58,9 @@ code.
 Every file the commit tracks in the five crate folders, except:
 
 - `inspiring/bench/`, `ipir-sp/bench/` (benchmark reports);
-- `inspiring/fuzz/`, `reinspiring/fuzz/` (separate cargo-fuzz workspaces);
+- `inspiring/fuzz/`, `reinspiring/fuzz/` (separate cargo-fuzz workspaces, which this repository does not run; among
+  their targets, `reinspiring/fuzz/fuzz_targets/native_wire.rs` fuzzes the parsing of the requests and answers whose
+  bytes cross the network, a wallet's decoding of an answer included);
 - `inspiring/Makefile`, `inspiring/.cargo/` (its `config.toml` holds a comment only), `inspiring/Cargo.lock` (unused
   inside a workspace).
 
@@ -88,6 +96,27 @@ It prints the paths left out and exits 0 when the copy equals the commit's archi
 contents, file type and executable bit), and 1 when anything else differs. No name is skipped: a Finder `.DS_Store` in
 a working tree fails it too, so delete one before running it there. The workflow `.github/workflows/ipir-sp.yml` runs
 it on every change under `native/ipir-sp/`.
+
+## When upstream cannot be reached
+
+The copy check needs upstream's repository to serve the pinned commit: when it cannot, the check exits 2 and every
+change under `native/ipir-sp/` fails its `copy` job. The five crates on crates.io hold the same files (above), so they
+are a second source to compare the copy with, by hand, for each crate and version of the table above:
+
+```sh
+# in an empty folder; <ab>/<cd> are the crate name's first and second pairs of letters
+curl -fsSL -o <crate>.crate https://static.crates.io/crates/<crate>/<crate>-<version>.crate
+curl -fsSL https://index.crates.io/<ab>/<cd>/<crate>   # the line of <version>: its "cksum"
+shasum -a 256 <crate>.crate                             # equals that "cksum"
+tar -xzf <crate>.crate
+cmp <crate>-<version>/Cargo.toml.orig native/ipir-sp/vendor/ipir-sp/<crate>/Cargo.toml
+diff -r -x Cargo.toml -x Cargo.toml.orig -x .cargo_vcs_info.json -x Cargo.lock \
+  <crate>-<version> native/ipir-sp/vendor/ipir-sp/<crate>
+```
+
+`cmp` reports nothing, and `diff` only the paths left out above, as "Only in" the package. This checks the copy
+against what upstream published, not against the commit; a later copy with local changes compares the same way after
+those changes are made to the packages' files.
 
 ## Where the packages come from
 
