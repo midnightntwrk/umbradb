@@ -11,11 +11,13 @@ name: IPIR+SP crates
 # in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories` reports
 # published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's committed
 # WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript tests of the
-# WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) in both builds, builds the
-# server's N-API add-on and runs the TypeScript tests that need it, which elsewhere are skipped. Nothing here is in the
-# npm package, so the workflow runs when the workspace, the TypeScript over it or its tests, the test vectors its crates
-# read back, or this file changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no
-# longer serves the pinned commit, shows without a change.
+# WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) with each of its features
+# (`fast-block-compile`, `wgpu`) on and off, builds the server's N-API add-on with and without its GPU backend and runs
+# the TypeScript tests that need it, which elsewhere are skipped. The runners have no GPU: the probe of the `wgpu`
+# backend fails there, the CPU answers, the "no adapter" fall back runs for real and the GPU's own tests are skipped
+# with the probe's reason. Nothing here is in the npm package, so the workflow runs when the workspace, the TypeScript
+# over it or its tests, the test vectors its crates read back, or this file changes, and weekly, so that a new advisory
+# against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -280,9 +282,13 @@ jobs:
         working-directory: native/ipir-sp
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-core
 
-      - name: Tests of the server's tables on upstream's compile
+      - name: Tests of the server's tables on upstream's compile, without the GPU backend
         working-directory: native/ipir-sp
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-core --no-default-features
+
+      - name: Tests of the server's tables on upstream's compile, with the GPU backend
+        working-directory: native/ipir-sp
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-core --no-default-features --features wgpu
 
       - name: Install dependencies
         run: npm ci
@@ -291,8 +297,15 @@ jobs:
         run: npm run build:native
 
       - name: The TypeScript tests with the add-on
-        # The layer, the acceptance tests at the default shapes, the server's vectors through the add-on, the order of
-        # a table's compiles and the answers in flight (with the add-on's test-only hold), the WebAssembly client
-        # decoding the add-on's answers, and the pools through the add-on (pools.test.ts: the build pool's threads at
-        # nice 10, a build holding no libuv thread).
+        # The layer, the answer backends' probe and fall backs, the acceptance tests at the default shapes, the server's
+        # vectors through the add-on, the order of a table's compiles and the answers in flight (with the add-on's
+        # test-only hold), the WebAssembly client decoding the add-on's answers, and the pools through the add-on
+        # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread).
+        run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts
+
+      - name: Build the add-on without the GPU backend
+        run: npm run build:native -- --no-default-features --features fast-block-compile
+
+      - name: The TypeScript tests with the add-on without the GPU backend
+        # The probe reports `wgpu` as not built, and the CPU answers.
         run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts
