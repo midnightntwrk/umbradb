@@ -1,0 +1,511 @@
+{
+  "description": "What follows from each manifest of this folder, name by name: its file's entries and bytes, its tables (records, records per table, blocks holding records, the call, the setup inputs), its tree's groups, the masks a wallet downloads, the spend file's chunks; then byte ranges of single entries, where the spend file is read from an entry, and the date map's pointers for given dates. `records` and `recordsPerTable` are null for the nullifier buckets. Ranges are [first, end).",
+  "manifests": [
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "names": [
+        {
+          "name": "commitments",
+          "file": {
+            "entries": 38053,
+            "bytes": 1369908
+          },
+          "table": {
+            "tables": 1,
+            "rows": 2048,
+            "cols": 2048,
+            "records": 38053,
+            "cellsPerRecord": 49,
+            "blocksPerRecord": 1,
+            "recordsPerRow": 41,
+            "recordsPerBlock": 83968,
+            "recordsPerTable": [38053],
+            "blocksHoldingRecords": [1],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 2048,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "nullifiers",
+          "file": {
+            "entries": 38053,
+            "bytes": 152212
+          },
+          "table": {
+            "tables": 1,
+            "rows": 2048,
+            "cols": 2048,
+            "records": null,
+            "cellsPerRecord": 20,
+            "blocksPerRecord": 1,
+            "recordsPerRow": 102,
+            "recordsPerBlock": 208896,
+            "recordsPerTable": null,
+            "blocksHoldingRecords": [1],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 2048,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "paths",
+          "file": {
+            "entries": 148,
+            "bytes": 4736
+          },
+          "groups": {
+            "treeSize": 38053,
+            "groups": 149,
+            "fullGroups": 148,
+            "openGroup": 148
+          },
+          "table": {
+            "tables": 1,
+            "rows": 2048,
+            "cols": 4096,
+            "records": 149,
+            "cellsPerRecord": 4096,
+            "blocksPerRecord": 2,
+            "recordsPerRow": 1,
+            "recordsPerBlock": 2048,
+            "recordsPerTable": [149],
+            "blocksHoldingRecords": [2],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 2048,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "date-map",
+          "file": {
+            "entries": 250
+          }
+        }
+      ],
+      "masks": ["3605000/masks/commitments/0/0", "3605000/masks/nullifiers/0/0", "3605000/masks/paths/0/0", "3605000/masks/paths/0/1"]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "names": [
+        {
+          "name": "spends",
+          "file": {
+            "entries": 923157,
+            "chunks": 226,
+            "fullChunks": 225,
+            "openEntries": 1557,
+            "indexBytes": 1808
+          }
+        },
+        {
+          "name": "paths",
+          "file": {
+            "entries": 3646,
+            "bytes": 116672
+          },
+          "groups": {
+            "treeSize": 933567,
+            "groups": 3647,
+            "fullGroups": 3646,
+            "openGroup": 3646
+          },
+          "table": {
+            "tables": 1,
+            "rows": 6144,
+            "cols": 4096,
+            "records": 3647,
+            "cellsPerRecord": 4096,
+            "blocksPerRecord": 2,
+            "recordsPerRow": 1,
+            "recordsPerBlock": 6144,
+            "recordsPerTable": [3647],
+            "blocksHoldingRecords": [2],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 6144,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "first-coins",
+          "file": {
+            "entries": 10410,
+            "bytes": 41640
+          },
+          "table": {
+            "tables": 1,
+            "rows": 2048,
+            "cols": 2048,
+            "records": 10410,
+            "cellsPerRecord": 32,
+            "blocksPerRecord": 1,
+            "recordsPerRow": 64,
+            "recordsPerBlock": 131072,
+            "recordsPerTable": [10410],
+            "blocksHoldingRecords": [1],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 2048,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "first-coins-changes",
+          "file": {
+            "entries": 1240,
+            "bytes": 9920
+          }
+        },
+        {
+          "name": "generation-paths",
+          "file": {
+            "entries": 40,
+            "bytes": 1280
+          },
+          "groups": {
+            "treeSize": 10410,
+            "groups": 41,
+            "fullGroups": 40,
+            "openGroup": 40
+          },
+          "table": {
+            "tables": 1,
+            "rows": 2048,
+            "cols": 4096,
+            "records": 41,
+            "cellsPerRecord": 4096,
+            "blocksPerRecord": 2,
+            "recordsPerRow": 1,
+            "recordsPerBlock": 2048,
+            "recordsPerTable": [41],
+            "blocksHoldingRecords": [2],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 2048,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "date-map",
+          "file": {
+            "entries": 19
+          }
+        }
+      ],
+      "masks": ["3605000/masks/paths/0/0", "3605000/masks/paths/0/1", "3605000/masks/first-coins/0/0", "3605000/masks/generation-paths/0/0", "3605000/masks/generation-paths/0/1"]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "names": [
+        {
+          "name": "commitments",
+          "file": {
+            "entries": 50000000,
+            "bytes": 1800000000
+          },
+          "table": {
+            "tables": 3,
+            "rows": 20480,
+            "cols": 40960,
+            "records": 50000000,
+            "cellsPerRecord": 49,
+            "blocksPerRecord": 1,
+            "recordsPerRow": 41,
+            "recordsPerBlock": 839680,
+            "recordsPerTable": [16666667, 16666667, 16666666],
+            "blocksHoldingRecords": [20, 20, 20],
+            "call": {
+              "tables": 3,
+              "requestsPerTable": 11,
+              "requests": 33
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 20480,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "nullifiers",
+          "file": {
+            "entries": 50000000,
+            "bytes": 200000000
+          },
+          "table": {
+            "tables": 2,
+            "rows": 16384,
+            "cols": 47104,
+            "records": null,
+            "cellsPerRecord": 20,
+            "blocksPerRecord": 1,
+            "recordsPerRow": 102,
+            "recordsPerBlock": 1671168,
+            "recordsPerTable": null,
+            "blocksHoldingRecords": [23, 23],
+            "call": {
+              "tables": 2,
+              "requestsPerTable": 16,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 16384,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "paths",
+          "file": {
+            "entries": 195312,
+            "bytes": 6249984
+          },
+          "groups": {
+            "treeSize": 50000000,
+            "groups": 195313,
+            "fullGroups": 195312,
+            "openGroup": 195312
+          },
+          "table": {
+            "tables": 1,
+            "rows": 16384,
+            "cols": 49152,
+            "records": 195313,
+            "cellsPerRecord": 4096,
+            "blocksPerRecord": 2,
+            "recordsPerRow": 1,
+            "recordsPerBlock": 16384,
+            "recordsPerTable": [195313],
+            "blocksHoldingRecords": [24],
+            "call": {
+              "tables": 1,
+              "requestsPerTable": 32,
+              "requests": 32
+            },
+            "setup": {
+              "profile": "ipir-sp-1",
+              "rows": 16384,
+              "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+              "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        },
+        {
+          "name": "date-map",
+          "file": {
+            "entries": 615
+          }
+        }
+      ],
+      "masks": ["8861000/masks/commitments/0/0", "8861000/masks/commitments/0/1", "8861000/masks/commitments/0/2", "8861000/masks/commitments/0/3", "8861000/masks/commitments/0/4", "8861000/masks/commitments/0/5", "8861000/masks/commitments/0/6", "8861000/masks/commitments/0/7", "8861000/masks/commitments/0/8", "8861000/masks/commitments/0/9", "8861000/masks/commitments/0/10", "8861000/masks/commitments/0/11", "8861000/masks/commitments/0/12", "8861000/masks/commitments/0/13", "8861000/masks/commitments/0/14", "8861000/masks/commitments/0/15", "8861000/masks/commitments/0/16", "8861000/masks/commitments/0/17", "8861000/masks/commitments/0/18", "8861000/masks/commitments/0/19", "8861000/masks/commitments/1/0", "8861000/masks/commitments/1/1", "8861000/masks/commitments/1/2", "8861000/masks/commitments/1/3", "8861000/masks/commitments/1/4", "8861000/masks/commitments/1/5", "8861000/masks/commitments/1/6", "8861000/masks/commitments/1/7", "8861000/masks/commitments/1/8", "8861000/masks/commitments/1/9", "8861000/masks/commitments/1/10", "8861000/masks/commitments/1/11", "8861000/masks/commitments/1/12", "8861000/masks/commitments/1/13", "8861000/masks/commitments/1/14", "8861000/masks/commitments/1/15", "8861000/masks/commitments/1/16", "8861000/masks/commitments/1/17", "8861000/masks/commitments/1/18", "8861000/masks/commitments/1/19", "8861000/masks/commitments/2/0", "8861000/masks/commitments/2/1", "8861000/masks/commitments/2/2", "8861000/masks/commitments/2/3", "8861000/masks/commitments/2/4", "8861000/masks/commitments/2/5", "8861000/masks/commitments/2/6", "8861000/masks/commitments/2/7", "8861000/masks/commitments/2/8", "8861000/masks/commitments/2/9", "8861000/masks/commitments/2/10", "8861000/masks/commitments/2/11", "8861000/masks/commitments/2/12", "8861000/masks/commitments/2/13", "8861000/masks/commitments/2/14", "8861000/masks/commitments/2/15", "8861000/masks/commitments/2/16", "8861000/masks/commitments/2/17", "8861000/masks/commitments/2/18", "8861000/masks/commitments/2/19", "8861000/masks/nullifiers/0/0", "8861000/masks/nullifiers/0/1", "8861000/masks/nullifiers/0/2", "8861000/masks/nullifiers/0/3", "8861000/masks/nullifiers/0/4", "8861000/masks/nullifiers/0/5", "8861000/masks/nullifiers/0/6", "8861000/masks/nullifiers/0/7", "8861000/masks/nullifiers/0/8", "8861000/masks/nullifiers/0/9", "8861000/masks/nullifiers/0/10", "8861000/masks/nullifiers/0/11", "8861000/masks/nullifiers/0/12", "8861000/masks/nullifiers/0/13", "8861000/masks/nullifiers/0/14", "8861000/masks/nullifiers/0/15", "8861000/masks/nullifiers/0/16", "8861000/masks/nullifiers/0/17", "8861000/masks/nullifiers/0/18", "8861000/masks/nullifiers/0/19", "8861000/masks/nullifiers/0/20", "8861000/masks/nullifiers/0/21", "8861000/masks/nullifiers/0/22", "8861000/masks/nullifiers/1/0", "8861000/masks/nullifiers/1/1", "8861000/masks/nullifiers/1/2", "8861000/masks/nullifiers/1/3", "8861000/masks/nullifiers/1/4", "8861000/masks/nullifiers/1/5", "8861000/masks/nullifiers/1/6", "8861000/masks/nullifiers/1/7", "8861000/masks/nullifiers/1/8", "8861000/masks/nullifiers/1/9", "8861000/masks/nullifiers/1/10", "8861000/masks/nullifiers/1/11", "8861000/masks/nullifiers/1/12", "8861000/masks/nullifiers/1/13", "8861000/masks/nullifiers/1/14", "8861000/masks/nullifiers/1/15", "8861000/masks/nullifiers/1/16", "8861000/masks/nullifiers/1/17", "8861000/masks/nullifiers/1/18", "8861000/masks/nullifiers/1/19", "8861000/masks/nullifiers/1/20", "8861000/masks/nullifiers/1/21", "8861000/masks/nullifiers/1/22", "8861000/masks/paths/0/0", "8861000/masks/paths/0/1", "8861000/masks/paths/0/2", "8861000/masks/paths/0/3", "8861000/masks/paths/0/4", "8861000/masks/paths/0/5", "8861000/masks/paths/0/6", "8861000/masks/paths/0/7", "8861000/masks/paths/0/8", "8861000/masks/paths/0/9", "8861000/masks/paths/0/10", "8861000/masks/paths/0/11", "8861000/masks/paths/0/12", "8861000/masks/paths/0/13", "8861000/masks/paths/0/14", "8861000/masks/paths/0/15", "8861000/masks/paths/0/16", "8861000/masks/paths/0/17", "8861000/masks/paths/0/18", "8861000/masks/paths/0/19", "8861000/masks/paths/0/20", "8861000/masks/paths/0/21", "8861000/masks/paths/0/22", "8861000/masks/paths/0/23"]
+    }
+  ],
+  "entryRanges": [
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "entry": 0,
+      "bytes": [0, 36]
+    },
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "entry": 30000,
+      "bytes": [1080000, 1080036]
+    },
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "entry": 38052,
+      "bytes": [1369872, 1369908]
+    },
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "entry": 38052,
+      "bytes": [152208, 152212]
+    },
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "paths",
+      "entry": 147,
+      "bytes": [4704, 4736]
+    },
+    {
+      "manifest": "dust-mainnet.json",
+      "name": "paths",
+      "entry": 3645,
+      "bytes": [116640, 116672]
+    },
+    {
+      "manifest": "dust-mainnet.json",
+      "name": "first-coins",
+      "entry": 9876,
+      "bytes": [39504, 39508]
+    },
+    {
+      "manifest": "dust-mainnet.json",
+      "name": "first-coins-changes",
+      "entry": 1239,
+      "bytes": [9912, 9920]
+    },
+    {
+      "manifest": "dust-mainnet.json",
+      "name": "generation-paths",
+      "entry": 39,
+      "bytes": [1248, 1280]
+    }
+  ],
+  "spendEntries": {
+    "manifest": "dust-mainnet.json",
+    "entries": [
+      {
+        "entry": 0,
+        "chunk": 0,
+        "indexBytes": [0, 8],
+        "skip": 0
+      },
+      {
+        "entry": 4095,
+        "chunk": 0,
+        "indexBytes": [0, 8],
+        "skip": 4095
+      },
+      {
+        "entry": 4096,
+        "chunk": 1,
+        "indexBytes": [8, 16],
+        "skip": 0
+      },
+      {
+        "entry": 700000,
+        "chunk": 170,
+        "indexBytes": [1360, 1368],
+        "skip": 3680
+      },
+      {
+        "entry": 921599,
+        "chunk": 224,
+        "indexBytes": [1792, 1800],
+        "skip": 4095
+      },
+      {
+        "entry": 921600,
+        "chunk": 225,
+        "indexBytes": [1800, 1808],
+        "skip": 0
+      },
+      {
+        "entry": 923156,
+        "chunk": 225,
+        "indexBytes": [1800, 1808],
+        "skip": 1556
+      }
+    ]
+  },
+  "datePointers": {
+    "description": "T0 and the pairs of a date map, already decoded (the date map's bytes are another vector's), and where a wallet of each date starts.",
+    "t0": 1762462260,
+    "pairs": [
+      [0, 0],
+      [52000, 610],
+      [49000, 580],
+      [51000, 600],
+      [50500, 590]
+    ],
+    "cases": [
+      {
+        "date": 1762375860,
+        "day": 0,
+        "positions": [0, 0]
+      },
+      {
+        "date": 1762462260,
+        "day": 0,
+        "positions": [0, 0]
+      },
+      {
+        "date": 1762548659,
+        "day": 0,
+        "positions": [0, 0]
+      },
+      {
+        "date": 1762548660,
+        "day": 1,
+        "positions": [52000, 610]
+      },
+      {
+        "date": 1762721467,
+        "day": 3,
+        "positions": [152000, 1790]
+      },
+      {
+        "date": 1762807860,
+        "day": 4,
+        "positions": [202500, 2380]
+      },
+      {
+        "date": 1771102260,
+        "day": 4,
+        "positions": [202500, 2380]
+      }
+    ],
+    "empty": {
+      "date": 1762462260,
+      "day": 0,
+      "positions": [0, 0]
+    }
+  }
+}

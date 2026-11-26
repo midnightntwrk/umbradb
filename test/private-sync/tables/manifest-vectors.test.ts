@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  blocksHolding,
+  callOf,
+  changesSince,
+  dateStart,
+  describeName,
+  entryRange,
+  fileEntries,
+  fileLength,
+  groupsOf,
+  ManifestError,
+  masksToDownload,
+  parseManifest,
+  recordsIn,
+  setupInputs,
+  spendChunks,
+  spendEntry,
+  tableOfName,
+  tablesOf,
+  writeManifest,
+} from "../../../src/private-sync/tables/index.js";
+import { vectorJson, vectorManifest } from "./manifests.js";
+
+/** The client vectors of the manifest, read as a client developer reads them. */
+describe("the manifest vectors", () => {
+  const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+  it("derived.json: each manifest's files, tables, groups and masks", () => {
+    const v = vectorJson("derived.json");
+    expect(v.manifests).toHaveLength(3);
+    for (const entry of v.manifests) {
+      const m = vectorManifest(entry.module, entry.manifest);
+      expect(entry.names.map((n: any) => n.name)).toEqual(Object.keys(m.names));
+      for (const n of entry.names) {
+        const d = describeName(m.module, n.name);
+        if (d.fileBytes !== undefined) expect({ entries: fileEntries(m, n.name), bytes: fileLength(m, n.name) }).toEqual(n.file);
+        else if (d.chunkEntries !== undefined) expect(spendChunks(m)).toEqual(n.file);
+        else expect({ entries: fileEntries(m, n.name) }).toEqual(n.file);
+        if (d.tree !== undefined) expect({ ...groupsOf(m, n.name), openGroup: groupsOf(m, n.name).openGroup ?? null }).toEqual(n.groups);
+        else expect(n.groups).toBeUndefined();
+        if (tableOfName(d) === undefined) {
+          expect(n.table).toBeUndefined();
+          continue;
+        }
+        const t = tablesOf(m, n.name);
+        const ks = Array.from({ length: t.tables }, (_, k) => k);
+        const s = setupInputs(m, n.name, 0);
+        expect({
+          tables: t.tables,
+          rows: t.rows,
+          cols: t.cols,
+          records: t.records ?? null,
+          cellsPerRecord: t.geometry.cellsPerRecord,
+          blocksPerRecord: t.geometry.blocksPerRecord,
+          recordsPerRow: t.geometry.recordsPerRow,
+          recordsPerBlock: t.recordsPerBlock,
+          recordsPerTable: t.records === undefined ? null : ks.map((k) => recordsIn(m, n.name, k)),
+          blocksHoldingRecords: ks.map((k) => blocksHolding(m, n.name, k)),
+          call: callOf(m, n.name),
+          setup: { profile: s.profile.name, rows: s.rows, seedHex: hex(s.seed), snapshotHex: hex(s.snapshot) },
+        }).toEqual(n.table);
+      }
+      expect(masksToDownload(m).map((p) => p.route)).toEqual(entry.masks);
+    }
+  });
+
+  it("derived.json: single entries' bytes, where the spend file is read from, and the date map's pointers", () => {
+    const v = vectorJson("derived.json");
+    const modules: Record<string, "mod-shielded" | "mod-dust"> = { "shielded-mainnet.json": "mod-shielded", "dust-mainnet.json": "mod-dust" };
+    for (const r of v.entryRanges) expect(entryRange(vectorManifest(modules[r.manifest]!, r.manifest), r.name, r.entry)).toEqual(r.bytes);
+    const dust = vectorManifest("mod-dust", v.spendEntries.manifest);
+    for (const e of v.spendEntries.entries) expect(spendEntry(dust, e.entry)).toEqual(e);
+    const { t0, pairs, cases, empty } = v.datePointers;
+    for (const c of cases) expect({ date: c.date, ...dateStart(t0, pairs, c.date) }).toEqual(c);
+    expect({ date: empty.date, ...dateStart(t0, [], empty.date) }).toEqual(empty);
+  });
+
+  it("changes.json: what a wallet reads again, from its copy's manifest and the one it reads now", () => {
+    const v = vectorJson("changes.json");
+    expect(v.cases.length).toBeGreaterThanOrEqual(15);
+    for (const c of v.cases) {
+      const copy = parseManifest(c.module, c.copy);
+      const now = parseManifest(c.module, c.now);
+      expect(writeManifest(copy)).toBe(c.copy);
+      expect(writeManifest(now)).toBe(c.now);
+      expect(JSON.parse(JSON.stringify(changesSince(copy, now)))).toEqual(c.expect);
+    }
+  });
+
+  it("refusals.json: each manifest is refused, the problem named in its field", () => {
+    const v = vectorJson("refusals.json");
+    expect(v.cases.length).toBeGreaterThanOrEqual(20);
+    for (const c of v.cases) {
+      let error: unknown;
+      try {
+        parseManifest(c.module, c.manifest);
+      } catch (e) {
+        error = e;
+      }
+      expect(error, c.why).toBeInstanceOf(ManifestError);
+      expect((error as ManifestError).issues.some((i) => i.includes(c.field)), `${c.why}: ${(error as ManifestError).message}`).toBe(true);
+    }
+  });
+});
