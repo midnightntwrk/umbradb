@@ -14,6 +14,9 @@
 
 pub mod compile;
 pub mod error;
+// UmbraDB patch 0002 (feature `fast-block-compile`).
+#[cfg(feature = "fast-block-compile")]
+mod lazy_ntt;
 pub mod lift_ntt;
 pub mod matrix;
 pub mod modswitch;

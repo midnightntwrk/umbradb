@@ -37,6 +37,8 @@ cuda = ["simplepir-kernel/cuda"]
 experimental-key-reuse = []
 experimental-params = []
 native-reinspiring = []
+# UmbraDB patch 0002: forwards `reinspiring`'s faster block compile (off by default).
+fast-block-compile = ["reinspiring/fast-block-compile"]
 http_server = ["dep:actix-web"]
 http_client = ["dep:reqwest"]
 
