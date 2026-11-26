@@ -72,6 +72,19 @@ On Mainnet, at height 3,610,536: `mod-shielded`'s date map has 254 days from gen
 a day and a half before block 1) in 546 bytes, and pointer 252 is 38,053 commitments and 18,900 nullifiers;
 `mod-dust`'s has 19 days from the era's first block, 3,346,139, in 98 bytes.
 
+## How a server writes it
+
+The date map follows from the chain alone, so every server writes the same bytes. At each block, in chain order, a
+module:
+
+1. takes the block's step from the writer, `DateMapWriter.block(time, counters before the block)`;
+2. appends the step's bytes to the file at the block's height (most blocks have none);
+3. commits the step (`step.commit()`).
+
+The writer moves on only at the commit. A block whose append failed is given again once the file is opened again, and
+gives the same bytes. A module that starts, or that opened the file again after a failed append, may instead resume a
+writer from the file's bytes (`DateMapWriter.resume`) and give again every block after the file's height.
+
 ## Vectors
 
 In [`test/private-sync/vectors/date-map/`](../../../test/private-sync/vectors/date-map/), each a JSON file of the

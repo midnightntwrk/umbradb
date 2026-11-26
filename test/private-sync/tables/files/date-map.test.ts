@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AppendOnlyFile,
   DATE_MAP_T0_BYTES,
   DAY_SECONDS,
   type DateMap,
@@ -8,12 +9,30 @@ import {
   DateMapWriter,
   decodeDateMap,
   encodeLeb128,
+  type FileIo,
+  nodeFileIo,
 } from "../../../../src/private-sync/tables/files/index.js";
 import { type ChainBlock, generatedChain, scanPointers, writeDateMap } from "./date-map-chain.js";
+import { tempDir } from "./helpers.js";
 
 /** The date map's writer and reader on chains made for the purpose. */
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+
+/** Gives `writer` a block and commits its step: the bytes it appends. */
+const given = (writer: DateMapWriter, time: number, before: readonly [number, number]): Uint8Array => {
+  const step = writer.block(time, before);
+  step.commit();
+  return step.bytes;
+};
+
+let temp: Awaited<ReturnType<typeof tempDir>>;
+beforeEach(async () => {
+  temp = await tempDir();
+});
+afterEach(async () => {
+  await temp.remove();
+});
 
 /** A small chain worked by hand: T0 = 1,000 (not a day's start), so day j starts at 1,000 + 86,400 j. */
 const SMALL: readonly ChainBlock[] = [
@@ -30,7 +49,7 @@ describe("the date map, written", () => {
   it("is T0 as u64 little-endian, then per day the counters' growth as unsigned LEB128 pairs: a case worked by hand", () => {
     const writer = new DateMapWriter();
     expect([writer.t0, writer.days]).toEqual([undefined, 0]);
-    const parts = SMALL.map((block) => hex(writer.block(block.time, block.before)));
+    const parts = SMALL.map((block) => hex(given(writer, block.time, block.before)));
     expect(parts).toEqual(["e8030000000000000000", "", "", "0502", "", "07aa020000", ""]);
     expect([writer.t0, writer.days]).toEqual([1_000, 4]);
     const map = decodeDateMap(writeDateMap(SMALL));
@@ -65,20 +84,89 @@ describe("the date map, written", () => {
 
   it("refuses a block whose counters went down, or whose time or counters are not whole numbers", () => {
     const writer = new DateMapWriter();
-    writer.block(1_000, [5, 5]);
+    given(writer, 1_000, [5, 5]);
     expect(() => writer.block(1_006, [4, 5])).toThrow(/below the last block's/);
     expect(() => writer.block(1_006, [5, 4])).toThrow(/below the last block's/);
     expect(() => writer.block(1_006.5, [5, 5])).toThrow(RangeError);
     expect(() => writer.block(-1, [5, 5])).toThrow(RangeError);
     expect(() => writer.block(1_006, [5, -1])).toThrow(RangeError);
     expect(() => writer.block(1_006, [5] as never)).toThrow(TypeError);
-    expect(writer.block(1_006, [5, 5])).toEqual(new Uint8Array(0));
+    expect(writer.block(1_006, [5, 5]).bytes).toEqual(new Uint8Array(0));
+  });
+
+  it("moves on only when a block's step is committed: given again before, a block gives the same bytes", () => {
+    const writer = new DateMapWriter();
+    given(writer, 1_000, [0, 0]);
+    const first = writer.block(87_400, [5, 2]);
+    const again = writer.block(87_400, [5, 2]);
+    expect([hex(first.bytes), hex(again.bytes), writer.days]).toEqual(["0502", "0502", 1]);
+    again.commit();
+    expect(writer.days).toBe(2);
+    // A step made before the writer moved is refused, as is a step committed twice.
+    expect(() => first.commit()).toThrow(/before the writer moved/);
+    expect(() => again.commit()).toThrow(/before the writer moved/);
+    expect(hex(given(writer, 87_401, [9, 2]))).toBe("");
+    // A block refused for its counters leaves the writer as it was.
+    expect(() => writer.block(87_402, [8, 2])).toThrow(/below the last block's/);
+    expect(hex(given(writer, 87_402 + DAY_SECONDS, [10, 3]))).toBe("0501");
+  });
+
+  it("a block given again after its append failed: the file and its pointers are those of a run with no failure", async () => {
+    // The block that starts day 1 meets a failed write; the module opens the file again and gives the block again.
+    const blocks: readonly ChainBlock[] = [
+      { height: 1, time: 1_000, before: [0, 0] },
+      { height: 2, time: 1_000 + DAY_SECONDS, before: [5, 2] },
+      { height: 3, time: 1_000 + DAY_SECONDS + 6, before: [6, 2] },
+      { height: 4, time: 1_000 + 2 * DAY_SECONDS, before: [9, 3] },
+    ];
+    let failNext = false;
+    const io: FileIo = {
+      ...nodeFileIo,
+      open: async (path, mode) => {
+        const file = await nodeFileIo.open(path, mode);
+        return {
+          ...file,
+          write: async (position, bytes) => {
+            if (failNext && !path.endsWith(".tmp")) {
+              failNext = false;
+              throw new Error("injected failure of the data write");
+            }
+            return file.write(position, bytes);
+          },
+        };
+      },
+    };
+    let file = await AppendOnlyFile.open(temp.dir, "date-map", { io });
+    const writer = new DateMapWriter();
+    for (const { height, time, before } of blocks) {
+      failNext = height === 2;
+      const step = writer.block(time, before);
+      try {
+        await file.append(height, step.bytes);
+      } catch {
+        await file.close();
+        file = await AppendOnlyFile.open(temp.dir, "date-map", { io });
+        expect(file.height).toBe(height - 1);
+        const retried = writer.block(time, before);
+        await file.append(height, retried.bytes);
+        retried.commit();
+        continue;
+      }
+      step.commit();
+    }
+    const written = await file.read(0, file.size);
+    expect(hex(written)).toBe(hex(writeDateMap(blocks)));
+    expect(hex(written)).toBe("e803000000000000000005020401");
+    expect(decodeDateMap(written).pointers).toEqual([[0, 0], [5, 2], [9, 3]]);
+    // Resumed from the file's bytes instead, a new writer gives the same next bytes as the one kept.
+    expect(hex(DateMapWriter.resume(written).block(1_000 + 3 * DAY_SECONDS, [12, 3]).bytes)).toBe(hex(writer.block(1_000 + 3 * DAY_SECONDS, [12, 3]).bytes));
+    await file.close();
   });
 
   it("writes a pair of zeros for each day with no block, so a pair's index stays its day", () => {
     const writer = new DateMapWriter();
-    writer.block(0, [0, 0]);
-    expect(hex(writer.block(10 * DAY_SECONDS, [128, 1]))).toBe(`800101${"0000".repeat(9)}`);
+    given(writer, 0, [0, 0]);
+    expect(hex(given(writer, 10 * DAY_SECONDS, [128, 1]))).toBe(`800101${"0000".repeat(9)}`);
     expect(writer.days).toBe(11);
   });
 });

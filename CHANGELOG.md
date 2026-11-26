@@ -145,7 +145,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   `snapshot()` serves one state whatever is written meanwhile. On disk, a record per file written last by rename at
   each height: a start finds the state before or after a block whatever step of its write failed, cuts back data past
   the record, and refuses data shorter than it or not hashing to its `etag`. The date map's writer and reader (T0,
-  then per day a pair of unsigned LEB128 counters). The client documents `docs/private-sync/common/public-files.md`
+  then per day a pair of unsigned LEB128 counters); the writer gives a block's bytes as a step that the module commits
+  once they are appended, so a block given again after a failed append gives the same bytes. The client documents `docs/private-sync/common/public-files.md`
   and `docs/private-sync/common/date-map.md`, and the date map's vectors in `test/private-sync/vectors/date-map/`,
   Mainnet's chain among them. The private sync libraries import nothing from the rest of UmbraDB
   (`test/private-sync/boundary.test.ts`).

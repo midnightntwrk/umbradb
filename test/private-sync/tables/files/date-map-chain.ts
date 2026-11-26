@@ -23,9 +23,13 @@ export function scanPointers(blocks: readonly ChainBlock[]): DateMapCounters[] {
   return pointers;
 }
 
-/** The date map the writer makes of `blocks`, given one after another. */
+/** The date map the writer makes of `blocks`, given one after another, each step committed once its bytes are taken. */
 export function writeDateMap(blocks: readonly ChainBlock[], writer = new DateMapWriter()): Uint8Array {
-  const parts = blocks.map((block) => writer.block(block.time, block.before));
+  const parts = blocks.map((block) => {
+    const step = writer.block(block.time, block.before);
+    step.commit();
+    return step.bytes;
+  });
   return Uint8Array.from(parts.flatMap((part) => [...part]));
 }
 

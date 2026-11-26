@@ -14,6 +14,11 @@
  * - **The writer** is given each block in chain order, its time and the counters before it, and appends one pair when
  *   a block is the first on or after the next day's start; when a block comes after days with none, it appends a pair
  *   for each of those days too (zero growth), so the pair's index stays the day. The file is append-only.
+ * - **A module's sequence at each block:** `step = writer.block(time, before)`, append `step.bytes` to the file at the
+ *   block's height, then `step.commit()`. The writer moves on only at the commit, so a block whose append failed is
+ *   given again to the same writer and gives the same bytes. At a start, or after a failed append once the file is
+ *   opened again, a module may instead resume a writer from the file's bytes ({@link DateMapWriter.resume}) and give
+ *   again every block after the file's height.
  * - **A wallet** with date D reads the whole file and takes pointer j = ⌊(D − T0) / 86,400⌋, kept within 0 and the
  *   days − 1 (`entries` in the manifest).
  *
@@ -57,65 +62,101 @@ function concat(parts: readonly Uint8Array[]): Uint8Array {
   return bytes;
 }
 
-/** Writes a date map block by block: each block gives the bytes to append to the file. */
-export class DateMapWriter {
-  #t0: number | undefined;
-  #days = 0;
-  /** The last pointer written. */
-  #pointer: DateMapCounters = [0, 0];
-  /** The counters of the last block given, which a later block's never go below. */
-  #seen: DateMapCounters = [0, 0];
+/** A block's bytes for the date map, and the step that moves the writer past the block. */
+export interface DateMapStep {
+  /** The bytes to append for the block: none for most blocks. */
+  readonly bytes: Uint8Array;
+  /**
+   * Moves the writer past the block: called once its bytes are appended. Refused for a step made before the writer
+   * last moved (committed already, or another step committed since).
+   */
+  commit(): void;
+}
 
-  /** A writer that continues the date map `bytes` (none for a new one), as a server does after a start. */
+/** What the writer holds after a block. */
+interface WriterState {
+  readonly t0: number;
+  readonly days: number;
+  /** The last pointer written. */
+  readonly pointer: DateMapCounters;
+  /** The counters of the last block committed, which a later block's never go below. */
+  readonly seen: DateMapCounters;
+}
+
+/**
+ * Writes a date map block by block: each block gives the bytes to append to the file, and moves the writer on only
+ * when its step is committed, after the append.
+ */
+export class DateMapWriter {
+  /** Undefined before the first block. */
+  #state: WriterState | undefined;
+  /** Counts the commits, so a step made before one is refused. */
+  #moves = 0;
+
+  /**
+   * A writer that continues the date map `bytes` (none for a new one): the file's bytes as a start found them. A
+   * module then gives again every block after the file's height, each step committed after its append.
+   */
   static resume(bytes: Uint8Array): DateMapWriter {
     const writer = new DateMapWriter();
     if (bytes.byteLength === 0) return writer;
     const map = decodeDateMap(bytes);
     const last = map.pointers.at(-1) as DateMapCounters;
-    writer.#t0 = map.t0;
-    writer.#days = map.pointers.length;
-    writer.#pointer = last;
-    writer.#seen = last;
+    writer.#state = { t0: map.t0, days: map.pointers.length, pointer: last, seen: last };
     return writer;
   }
 
   /** T0; undefined before the first block. */
   get t0(): number | undefined {
-    return this.#t0;
+    return this.#state?.t0;
   }
 
   /** The days written: the manifest's `entries`. */
   get days(): number {
-    return this.#days;
+    return this.#state?.days ?? 0;
   }
 
   /**
-   * The bytes to append for the next block in chain order: its time (seconds since 1970-01-01 UTC) and the counters
-   * before it. The first block writes T0 and day 0; a later one a pair for each day whose start it is the first block
-   * on or after; most blocks write nothing.
+   * The step of the next block in chain order: its time (seconds since 1970-01-01 UTC) and the counters before it.
+   * The first block writes T0 and day 0; a later one a pair for each day whose start it is the first block on or after;
+   * most blocks write nothing. The writer is not changed until the step is committed, so a block given again before
+   * that gives the same bytes.
    */
-  block(time: number, before: DateMapCounters): Uint8Array {
+  block(time: number, before: DateMapCounters): DateMapStep {
     checkWhole(time, "a block's time");
     const counters = checkCounters(before);
-    if (counters[0] < this.#seen[0] || counters[1] < this.#seen[1]) {
-      throw new RangeError(`a block's counters (${counters.join(", ")}) are below the last block's (${this.#seen.join(", ")})`);
+    const state = this.#state;
+    const seen = state?.seen ?? [0, 0];
+    if (counters[0] < seen[0] || counters[1] < seen[1]) {
+      throw new RangeError(`a block's counters (${counters.join(", ")}) are below the last block's (${seen.join(", ")})`);
     }
-    this.#seen = counters;
-    if (this.#t0 === undefined) {
+    let bytes: Uint8Array;
+    let next: WriterState;
+    if (state === undefined) {
       const t0 = new Uint8Array(DATE_MAP_T0_BYTES);
       new DataView(t0.buffer).setBigUint64(0, BigInt(time), true);
-      this.#t0 = time;
-      this.#days = 1;
-      this.#pointer = counters;
-      return concat([t0, ...pairOf(counters)]);
+      bytes = concat([t0, ...pairOf(counters)]);
+      next = { t0: time, days: 1, pointer: counters, seen: counters };
+    } else {
+      const parts: Uint8Array[] = [];
+      let { days, pointer } = state;
+      while (time >= state.t0 + DAY_SECONDS * days) {
+        parts.push(...pairOf([counters[0] - pointer[0], counters[1] - pointer[1]]));
+        pointer = counters;
+        days += 1;
+      }
+      bytes = concat(parts);
+      next = { t0: state.t0, days, pointer, seen: counters };
     }
-    const parts: Uint8Array[] = [];
-    while (time >= this.#t0 + DAY_SECONDS * this.#days) {
-      parts.push(...pairOf([counters[0] - this.#pointer[0], counters[1] - this.#pointer[1]]));
-      this.#pointer = counters;
-      this.#days += 1;
-    }
-    return concat(parts);
+    const moves = this.#moves;
+    return Object.freeze({
+      bytes,
+      commit: (): void => {
+        if (this.#moves !== moves) throw new Error("this block's step was made before the writer moved: give the block again");
+        this.#state = next;
+        this.#moves += 1;
+      },
+    });
   }
 }
 
