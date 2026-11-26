@@ -2,19 +2,25 @@ import { expect } from "vitest";
 
 import {
   AnswerGate,
-  bucketParts,
-  bucketSlots,
   type EngineTable,
-  keyedParts,
   ModuleFollower,
   type NameOptions,
   type NameView,
   type Nullifier,
   type TableEngine,
 } from "../../../../src/private-sync/tables/follow/index.js";
-import { type Manifest, parseManifest, type Profile, requestBytes, type SyncModule } from "../../../../src/private-sync/tables/index.js";
+import {
+  bucketSlot,
+  type Manifest,
+  parseManifest,
+  placeNullifier,
+  placeRecord,
+  type Profile,
+  requestBytes,
+  type SyncModule,
+} from "../../../../src/private-sync/tables/index.js";
 import { standInRequest } from "../stand-in.js";
-import { type NameSpec, type TestChain } from "./chain.js";
+import type { NameSpec, TestChain } from "./chain.js";
 import { StandInEngine, type StandInTable } from "./stand-in-engine.js";
 
 /** The names of a `mod-shielded` test chain under `SMALL`. */
@@ -70,21 +76,68 @@ export async function follow(follower: ModuleFollower, chain: TestChain, height:
   return follower.publish(prepared);
 }
 
-/** The tables of `view`'s shape built whole from the chain's items of `name` at `height`, over `engine`. */
+/** The layout a view serves: N, rows, the blocks served. */
+type Followed = Pick<NameView, "tables" | "rows" | "cols">;
+
+/**
+ * The served blocks of table `table` of a name holding `items`, at the shape `view` serves, built from the layout rules
+ * alone (`placeRecord`, `placeNullifier`, `bucketSlot`) and a byte-to-cell conversion of its own: nothing of the
+ * follower's fill, of its planner, nor of `cells.ts`. A record that lies past the blocks served throws.
+ */
+export function independentBlocks(profile: Profile, spec: NameSpec, items: readonly (Uint8Array | Nullifier)[], view: Followed, table: number): Uint16Array[] {
+  const ring = profile.ring;
+  const served = view.cols / ring;
+  const layout = { rows: view.rows, tables: view.tables };
+  const blocks = Array.from({ length: served }, () => new Uint16Array(view.rows * ring));
+  // Cell j of a record holds its bytes 2j (low) and 2j + 1 (high); a last odd byte has a zero high byte.
+  const put = (row: number, column: number, bytes: Uint8Array): void => {
+    for (let j = 0; 2 * j < bytes.length; j++) {
+      const col = column + j;
+      const block = Math.floor(col / ring);
+      if (block >= served) throw new RangeError(`${spec.name} table ${table}: a record lies in block ${block}, past the ${served} served`);
+      blocks[block]![(col - block * ring) * view.rows + row] = bytes[2 * j]! + (2 * j + 1 < bytes.length ? bytes[2 * j + 1]! : 0) * 256;
+    }
+  };
+  if (spec.layout === "records") {
+    items.forEach((bytes, key) => {
+      const at = placeRecord(profile, spec.recordBytes, layout, key);
+      if (at.table === table) put(at.row, at.firstColumn, bytes as Uint8Array);
+    });
+  } else if (spec.layout === "groups") {
+    // Leaf p is cells 16 × (p mod 256) onward of its group's record, the group being p / 256.
+    items.forEach((leaf, p) => {
+      const at = placeRecord(profile, spec.recordBytes, layout, Math.floor(p / 256));
+      if (at.table === table) put(at.row, at.firstColumn + (p % 256) * 16, leaf as Uint8Array);
+    });
+  } else {
+    // A bucket takes its nullifiers in chain order, its s-th at `bucketSlot(s)`.
+    const loads = new Map<string, number>();
+    for (const n of items as Nullifier[]) {
+      const at = placeNullifier(profile, layout, n.prefix);
+      const key = `${at.table}/${at.row}`;
+      const slot = loads.get(key) ?? 0;
+      loads.set(key, slot + 1);
+      if (at.table === table) put(at.row, bucketSlot(profile, spec.recordBytes, slot).firstColumn, n.record);
+    }
+  }
+  return blocks;
+}
+
+/**
+ * The tables of `view`'s shape built whole over `engine` from the chain's items of `name` at `height`, their cells
+ * placed by {@link independentBlocks}.
+ */
 export async function wholeTables(engine: TableEngine, profile: Profile, chain: TestChain, name: string, view: NameView, height: number): Promise<EngineTable[]> {
   const spec = chain.specs.get(name)!;
-  const blocks = view.cols / profile.ring;
+  const items = chain.items(name, height);
+  if (items.length !== view.count) throw new RangeError(`${name} at ${height}: the follower counts ${view.count} items, the chain ${items.length}`);
   const tables: EngineTable[] = [];
-  const base = { profile, recordBytes: spec.recordBytes, rows: view.rows, tables: view.tables, blocks, count: view.count, source: chain.source(name, 1000), height };
-  let prefixes: Uint32Array | undefined;
-  if (spec.layout === "buckets") prefixes = Uint32Array.from(chain.items(name, height) as Nullifier[], (n) => n.prefix);
   for (let k = 0; k < view.tables; k++) {
-    const fill = { ...base, table: k };
-    const parts =
-      prefixes === undefined
-        ? keyedParts(fill, spec.layout as "records" | "groups")
-        : bucketParts({ ...fill, prefixes, placed: bucketSlots(prefixes, view.count, view.tables, Math.log2(view.rows)) });
-    tables.push((await engine.build({ rows: view.rows, capacity: view.capacity, blocks: parts })).table);
+    const blocks = independentBlocks(profile, spec, items, view, k);
+    async function* parts(): AsyncGenerator<Uint16Array> {
+      yield* blocks;
+    }
+    tables.push((await engine.build({ rows: view.rows, capacity: view.capacity, blocks: parts() })).table);
   }
   return tables;
 }
