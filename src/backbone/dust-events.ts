@@ -4,8 +4,10 @@
  * (`LedgerEvent.dust`, which the ledger adapter reads with a package of ledger 9 or later) and where it is.
  *
  * - **Where an event is**: its transaction's index in the block, and its number among that transaction's events, every
- *   kind counted from 0 in emission order: the key `(height, tx_index, event_index)` of its row in
- *   `core_ledger_state.events`, which the modules' rows take too.
+ *   kind but contract logs counted, from 0 in emission order: the key `(height, tx_index, event_index)` of its row in
+ *   `core_ledger_state.events`, which the modules' rows take too. Contract logs are not in that table (the adapter
+ *   gives them apart, as `vm-logs`), so an event after a contract log has a lower number than its place in the
+ *   ledger's own list of the transaction's events.
  * - **Ledger 9 and later only.** The fork from ledger 8 to 9 wipes the Dust state, so no Dust event of ledger 8 is
  *   needed by any reader: a block whose `ledger-version` is `v8` has no row, and its Dust events carry no values. A
  *   ledger 8 event that carries values, or a ledger 9 Dust event without them or with another kind's, fails the
@@ -26,7 +28,7 @@ import { LEDGER_EVENTS_ITEM } from "./core-ledger-state/core-ledger-state.js";
 export interface DustEventPlace {
   /** Its transaction's index in the block. */
   readonly transaction: number;
-  /** Its number among its transaction's events, every kind counted, from 0. */
+  /** Its number among its transaction's events, every kind but contract logs counted, from 0. */
   readonly eventIndex: number;
 }
 

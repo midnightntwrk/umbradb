@@ -10,8 +10,10 @@ serialization. Two core modules write them (the [module guide](../../module-guid
 | `core-dust-generations` | `core_dust_generations.updates` | generation update (`dust-generation-dtime-update`) |
 
 Each row is keyed `(height, tx_index, event_index)`, the key of the same event's row in `core_ledger_state.events`:
-the block, the transaction's index in it, and the event's number among that transaction's events (every kind counted,
-from 0, in emission order). Key order is chain order.
+the block, the transaction's index in it, and the event's number among that transaction's events (every kind but
+contract logs counted, from 0, in emission order). Key order is chain order. Contract logs are not counted: a client
+that numbers a transaction's events from the ledger's own list skips them, or its numbers differ from the stored ones
+after the first contract log.
 
 ## The era
 
