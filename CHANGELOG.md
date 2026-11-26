@@ -119,7 +119,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   buckets; a record's table, row and columns from its key, and back;
   balanced tables (key mod N) and their splits; capacity at a build as the records plus one chunk, with the default
   chunks of the six tables, and what the next record does (fits, opens a block, rebuild, split). The client
-  document `docs/private-sync/common/table-layout.md` and its test vectors in `test/private-sync/vectors/table-layout/`.
+  document `docs/private-sync/common/table-layout.md`, written from the code by
+  `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for

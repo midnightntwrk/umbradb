@@ -5,6 +5,10 @@ which table, which row to request, which columns of the answer to decode. The se
 (`src/private-sync/tables/`); the test vectors in `test/private-sync/vectors/table-layout/` let a client check its own
 implementation against them.
 
+This document is written by `scripts/private-sync/table-layout-document.ts` from the code and the worked examples'
+vectors; a test fails when it differs. To change it, change the script and run
+`node --import tsx scripts/private-sync/table-layout-document.ts`.
+
 Every value a rule needs is either in the manifest (`profile`, and for each name `tableBytes`, `entries`, `tables`,
 `rows`, `cols`) or fixed by the manifest's `format` (groups of 256 leaves). Sizes are in bytes; KB, MB and GB are
 10^3, 10^6 and 10^9 bytes. Divisions written ⌊x / y⌋ and ⌈x / y⌉ round down and up.
