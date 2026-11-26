@@ -23,7 +23,12 @@
 //!   on the main pool and settles its promise from there, so no libuv thread waits on an answer. Answers in flight are
 //!   bounded per process (`configureAnswers`, 64 by default): above the bound a call is refused at once with `[busy]`;
 //! - `serveBlocks` serves prepared blocks together, at once, on the calling thread (it only swaps them in under the
-//!   table's lock).
+//!   table's lock);
+//! - `probe` probes the answer backends of the setting on a thread of its own, once a process; a table built later is
+//!   placed on the backend it picked (`ipir_sp_core::Backends`). A call to a table on a GPU is answered on one of the
+//!   add-on's threads for device calls ([`DEVICE_THREADS`] of them, none a worker of rayon's pool), which waits while
+//!   the device works; a call to a table on the CPU is answered on rayon's pool. So no worker of the pool waits for a
+//!   device.
 //!
 //! Every change of what a table's answers see raises its generation: `respond`, `masks` and `publishedMasks` say the
 //! generation they were made or read at, and `compileBlock` and `serveBlocks` the one they made, so that a caller
@@ -31,25 +36,26 @@
 //!
 //! An error's message starts with its kind in brackets: `[refused]` (a request the scheme refuses: nothing was
 //! answered), `[busy]` (too many answers in flight: nothing was answered, call again later), `[invalid]` (a use the
-//! table does not allow, a released handle) or `[failed]` (the code failed). Every call catches a panic and reports
-//! it as `[failed]` instead of ending the process.
+//! table does not allow, a released handle), `[failed]` (the code failed) or `[unavailable]` (no answer backend of
+//! the setting can serve). Every call catches a panic and reports it as `[failed]` instead of ending the process.
 
 use ipir_sp_client::profile;
 use ipir_sp_core::pools::{self, Pool, PoolStatus, Witness};
-use ipir_sp_core::{Error as CoreError, Run, Table, BLOCK_MASKS_BYTES};
+use ipir_sp_core::probe::Testing;
+use ipir_sp_core::{Backends, Error as CoreError, Run, Settings, Table, BLOCK_MASKS_BYTES};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
-const ABI: u32 = 4;
+const ABI: u32 = 5;
 
 /// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
 /// the pool is idle, so that `pools()` never waits for the pool's threads.
@@ -74,6 +80,9 @@ static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 /// Builds given block by block (`beginBuild`), by handle, until `endBuild` or `discardBuild`.
 static BUILDERS: Mutex<BTreeMap<u32, Builder>> = Mutex::new(BTreeMap::new());
 static NEXT_BUILDER: AtomicU32 = AtomicU32::new(1);
+
+/// The process's answer backends, once probed. The lock is held for a probe's length, so a process probes once.
+static BACKENDS: Mutex<Option<Arc<Backends>>> = Mutex::new(None);
 
 fn tables() -> MutexGuard<'static, BTreeMap<u32, Entry>> {
     TABLES
@@ -122,6 +131,236 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
+/// The process's backends: probed with `settings` (the default setting when `None`) at the first call, then kept. A
+/// later call that names other settings is refused, unless `again` (tests only) asks for a new probe.
+fn backends_with(
+    settings: Option<Settings>,
+    again: bool,
+) -> std::result::Result<Arc<Backends>, CoreError> {
+    let mut held = BACKENDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let (Some(backends), false) = (held.as_ref(), again) {
+        return match settings {
+            Some(settings) if &settings != backends.settings() => Err(CoreError::new(
+                ipir_sp_core::ErrorKind::Invalid,
+                format!(
+                    "the answer backends of this process were probed already with the setting {} and the memory \
+                     budget {:?}: one process has one setting",
+                    backends.report().order.join(","),
+                    backends.settings().memory_budget
+                ),
+            )),
+            _ => Ok(backends.clone()),
+        };
+    }
+    let backends = Arc::new(Backends::probe(settings.unwrap_or_default())?);
+    *held = Some(backends.clone());
+    Ok(backends)
+}
+
+/// How the answer backends of this process are chosen (`probe`).
+#[napi(object)]
+pub struct ProbeSettings {
+    /// The backends to try, in order (`cuda`, `wgpu`, `cpu`); `cuda,wgpu,cpu` by default.
+    pub backends: Option<Vec<String>>,
+    /// Bytes the add-on may hold on a device for its tables, each with one call's scratch.
+    pub memory_budget: Option<f64>,
+    /// Time each call on the device (the timing code only).
+    pub timing: Option<bool>,
+    /// Switches for tests only.
+    pub testing: Option<ProbeTesting>,
+}
+
+/// Switches that make a device's failures happen on any machine. For tests only.
+#[napi(object)]
+pub struct ProbeTesting {
+    pub no_adapter: Option<bool>,
+    pub allow_software: Option<bool>,
+    pub kernel_fault: Option<bool>,
+    pub chunk_bytes: Option<f64>,
+}
+
+fn bytes_setting(value: f64, what: &str) -> Result<u64> {
+    if value.fract() != 0.0 || !(1.0..=9.007_199_254_740_991e15).contains(&value) {
+        return Err(invalid(format!(
+            "{what} is a whole number of bytes above 0, got {value}"
+        )));
+    }
+    Ok(value as u64)
+}
+
+fn settings_of(settings: ProbeSettings) -> Result<Settings> {
+    let testing = settings.testing.unwrap_or(ProbeTesting {
+        no_adapter: None,
+        allow_software: None,
+        kernel_fault: None,
+        chunk_bytes: None,
+    });
+    Ok(Settings {
+        order: settings.backends,
+        memory_budget: settings
+            .memory_budget
+            .map(|b| bytes_setting(b, "a memory budget"))
+            .transpose()?,
+        timing: settings.timing.unwrap_or(false),
+        testing: Testing {
+            no_adapter: testing.no_adapter.unwrap_or(false),
+            allow_software: testing.allow_software.unwrap_or(false),
+            kernel_fault: testing.kernel_fault.unwrap_or(false),
+            chunk_bytes: testing
+                .chunk_bytes
+                .map(|b| bytes_setting(b, "a chunk size"))
+                .transpose()?,
+        },
+    })
+}
+
+/// A device's limits.
+#[napi(object)]
+pub struct DeviceLimits {
+    pub max_buffer_size: f64,
+    pub max_storage_buffer_binding_size: f64,
+    pub timestamps: bool,
+}
+
+/// One backend after the probe.
+#[napi(object)]
+pub struct BackendReport {
+    pub name: String,
+    /// `picked`, `usable`, `failed`, `not-built` or `not-listed`.
+    pub state: String,
+    pub reason: Option<String>,
+    pub adapter: Option<String>,
+    pub limits: Option<DeviceLimits>,
+    pub probe_ms: Option<f64>,
+}
+
+/// What the probe found, with the bytes the process's tables hold on devices now.
+#[napi(object)]
+pub struct BackendsReport {
+    pub order: Vec<String>,
+    /// The process's backend; none when no backend of the setting passed (then no table can be built).
+    pub picked: Option<String>,
+    pub memory_budget: Option<f64>,
+    pub backends: Vec<BackendReport>,
+    /// What an operator should read, one line each.
+    pub log: Vec<String>,
+    /// The lines of `log` that are warnings.
+    pub warnings: Vec<String>,
+    pub device_bytes: f64,
+}
+
+fn report_of(backends: &Backends) -> BackendsReport {
+    let report = backends.report();
+    BackendsReport {
+        order: report.order.clone(),
+        picked: report.picked.clone(),
+        memory_budget: report.memory_budget.map(|b| b as f64),
+        backends: report
+            .backends
+            .iter()
+            .map(|b| BackendReport {
+                name: b.name.clone(),
+                state: b.state.name().to_string(),
+                reason: b.reason.clone(),
+                adapter: b.adapter.clone(),
+                limits: b.limits.map(|l| DeviceLimits {
+                    max_buffer_size: l.max_buffer_size as f64,
+                    max_storage_buffer_binding_size: l.max_storage_buffer_binding_size as f64,
+                    timestamps: l.timestamps,
+                }),
+                probe_ms: b.probe_ms,
+            })
+            .collect(),
+        log: report.log.clone(),
+        warnings: report.warnings.clone(),
+        device_bytes: backends.device_bytes() as f64,
+    }
+}
+
+type Settle<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
+
+/// Probes `settings`' answer backends on a thread of its own, unless this process probed them already, and resolves
+/// to the report. The first probe of a process sets its settings; a later call with other settings is refused
+/// (`[invalid]`). A probe where no backend passed resolves too (`picked` absent); building a table then fails.
+#[napi(ts_return_type = "Promise<BackendsReport>")]
+pub fn probe<'env>(env: &'env Env, settings: Option<ProbeSettings>) -> Result<Object<'env>> {
+    start_probe(env, settings, false)
+}
+
+/// For tests only: probes again with `settings`, replacing the process's backends; tables built before keep theirs.
+#[napi(ts_return_type = "Promise<BackendsReport>")]
+pub fn probe_again<'env>(env: &'env Env, settings: Option<ProbeSettings>) -> Result<Object<'env>> {
+    start_probe(env, settings, true)
+}
+
+fn start_probe<'env>(
+    env: &'env Env,
+    settings: Option<ProbeSettings>,
+    again: bool,
+) -> Result<Object<'env>> {
+    let settings = settings.map(settings_of).transpose()?;
+    let (deferred, promise) = env.create_deferred::<BackendsReport, Settle<BackendsReport>>()?;
+    std::thread::Builder::new()
+        .name("ipir-sp-probe".to_string())
+        .spawn(
+            move || match guarded("probe", || backends_with(settings, again)) {
+                Ok(backends) => {
+                    let report = report_of(&backends);
+                    deferred.resolve(Box::new(move |_env| Ok(report)))
+                }
+                Err(error) => deferred.reject(error),
+            },
+        )
+        .map_err(|e| kind_error("failed", format!("the probe's thread did not start: {e}")))?;
+    Ok(promise)
+}
+
+/// The probe's report, with the bytes held on devices now; null before the process probed.
+#[napi]
+pub fn backends() -> Option<BackendsReport> {
+    let held = BACKENDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    held.as_deref().map(report_of)
+}
+
+/// For tests only: the next failure of `kind` (`open`, `set-block`, `call`) on the process's `wgpu` backend happens
+/// as an allocation the device refused. False when the process has no `wgpu` backend.
+#[napi]
+pub fn inject_fault(kind: String) -> Result<bool> {
+    #[cfg(feature = "wgpu")]
+    {
+        use ipir_sp_core::gpu::Fault;
+        let fault = match kind.as_str() {
+            "open" => Fault::Open,
+            "set-block" => Fault::SetBlock,
+            "call" => Fault::Call,
+            _ => {
+                return Err(invalid(format!(
+                    "no fault {kind:?}: open, set-block or call"
+                )))
+            }
+        };
+        let held = BACKENDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(match held.as_ref().and_then(|b| b.wgpu()) {
+            Some(wgpu) => {
+                wgpu.inject(fault);
+                true
+            }
+            None => false,
+        })
+    }
+    #[cfg(not(feature = "wgpu"))]
+    {
+        let _ = kind;
+        Ok(false)
+    }
+}
+
 /// What this add-on is.
 #[napi(object)]
 pub struct About {
@@ -129,10 +368,12 @@ pub struct About {
     pub abi: u32,
     /// The crate's version.
     pub version: String,
-    /// The Cargo features it was built with (`fast-block-compile`).
+    /// The Cargo features it was built with (`fast-block-compile`, `wgpu`).
     pub features: Vec<String>,
-    /// The answer backends it has, in the order a server would try them.
+    /// The answer backends it has, in the order a server tries them (`wgpu`, `cpu`).
     pub backends: Vec<String>,
+    /// The answer backends a setting may name, in the default order (`cuda`, `wgpu`, `cpu`).
+    pub known: Vec<String>,
 }
 
 #[napi]
@@ -141,6 +382,9 @@ pub fn about() -> About {
     if cfg!(feature = "fast-block-compile") {
         features.push("fast-block-compile".to_string());
     }
+    if cfg!(feature = "wgpu") {
+        features.push("wgpu".to_string());
+    }
     About {
         abi: ABI,
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -148,6 +392,10 @@ pub fn about() -> About {
         backends: ipir_sp_core::backends()
             .into_iter()
             .map(String::from)
+            .collect(),
+        known: ipir_sp_core::probe::KNOWN
+            .iter()
+            .map(|name| name.to_string())
             .collect(),
     }
 }
@@ -231,7 +479,7 @@ pub fn sizes(rows: u32, cols: u32) -> Result<Sizes> {
 
 #[napi(object)]
 pub struct BuildOptions {
-    /// The answer backend (`about().backends`); the CPU's by default.
+    /// The answer backend to place the table on first (one that passed the probe); the process's by default.
     pub backend: Option<String>,
     /// The pool the build runs on: `build` (the default: a quarter of the cores, at a lower priority, so that answers
     /// go on) or `main` (where answers run: for a start, before anything is answered).
@@ -333,12 +581,13 @@ fn built(table: Table, masks: Vec<Vec<u8>>, build_ms: f64, pool: Pool) -> Resolv
     })
 }
 
-/// What a build is checked against before any cell is copied: the shape, the backend and the pool.
+/// What a build is checked against before any cell is copied: the shape, the backend it names first, if any (a name
+/// the add-on knows), and the pool.
 fn build_shape(
     rows: u32,
     capacity: u32,
     options: Option<BuildOptions>,
-) -> Result<(Arc<dyn ipir_sp_core::AnswerBackend>, Pool)> {
+) -> Result<(Option<String>, Pool)> {
     let cols = (capacity as usize).saturating_mul(profile::RING);
     if capacity == 0 {
         return Err(invalid(
@@ -346,24 +595,27 @@ fn build_shape(
         ));
     }
     guarded("build", || ipir_sp_core::sizes(rows as usize, cols))?;
-    let (backend, pool) = options.map_or((None, None), |o| (o.backend, o.pool));
-    let name = backend.unwrap_or_else(|| ipir_sp_core::CPU.to_string());
-    let backend = ipir_sp_core::backend(&name).ok_or_else(|| {
-        invalid(format!(
-            "this add-on has no answer backend {name:?}; it has {:?}",
-            ipir_sp_core::backends()
-        ))
-    })?;
-    Ok((backend, pool_named(pool)?))
+    let (first, pool) = options.map_or((None, None), |o| (o.backend, o.pool));
+    if let Some(name) = &first {
+        if !ipir_sp_core::probe::KNOWN.contains(&name.as_str()) {
+            return Err(invalid(format!(
+                "this add-on has no answer backend {name:?}; it knows {}",
+                ipir_sp_core::probe::KNOWN.join(", ")
+            )));
+        }
+    }
+    Ok((first, pool_named(pool)?))
 }
 
-/// Queues the build of a table from its blocks (copied already) on `pool`, and returns its promise.
+/// Queues the build of a table from its blocks (copied already) on `pool`, and returns its promise. The table is
+/// placed on the process's answer backend (or the one named `first`) if it takes it, else on the next of the setting
+/// that does; the process probes its backends first if it has not.
 fn queue_build<'env>(
     env: &'env Env,
     rows: u32,
     capacity: u32,
     blocks: Vec<Vec<u16>>,
-    backend: Arc<dyn ipir_sp_core::AnswerBackend>,
+    first: Option<String>,
     pool: Pool,
 ) -> Result<Object<'env>> {
     if blocks.len() > capacity as usize {
@@ -379,8 +631,10 @@ fn queue_build<'env>(
         move || {
             hold::point(hold::Work::Builds);
             let started = Instant::now();
-            let (table, masks) = Table::build(rows as usize, capacity as usize, blocks, backend)
-                .map_err(core_error)?;
+            let (table, masks) = guarded("build", || {
+                let placement = backends_with(None, false)?.placement(first.as_deref())?;
+                Table::build_placed(rows as usize, capacity as usize, blocks, &placement)
+            })?;
             Ok((table, masks, ms(started.elapsed())))
         },
         move |(table, masks, build_ms)| built(table, masks, build_ms, pool),
@@ -390,7 +644,9 @@ fn queue_build<'env>(
 /// Allocates a table of `rows` rows for `capacity` column blocks, from `cells`: the served blocks' cells,
 /// column-major, blocks end to end (at least one block, at most [`COPY_LIMIT_CELLS`] cells). Resolves to its handle and
 /// each served block's masks. The cells are copied before the call returns; the build runs on the build pool, or on
-/// the main pool when `options.pool` is `main`. A table of more cells is built block by block: `beginBuild`.
+/// the main pool when `options.pool` is `main`. A table of more cells is built block by block: `beginBuild`. The table
+/// is placed on the process's answer backend (or `options.backend`) if it takes it, else on the next of the setting
+/// that does.
 #[napi(ts_return_type = "Promise<Built>")]
 pub fn build<'env>(
     env: &'env Env,
@@ -400,17 +656,17 @@ pub fn build<'env>(
     options: Option<BuildOptions>,
 ) -> Result<Object<'env>> {
     // The shape first, so that a refused one copies no cells.
-    let (backend, pool) = build_shape(rows, capacity, options)?;
+    let (first, pool) = build_shape(rows, capacity, options)?;
     let blocks = copy_blocks(&cells, rows)?;
     drop(cells);
-    queue_build(env, rows, capacity, blocks, backend, pool)
+    queue_build(env, rows, capacity, blocks, first, pool)
 }
 
-/// A build given block by block: its shape, backend and pool, and the blocks copied so far.
+/// A build given block by block: its shape, the backend it names first, its pool, and the blocks copied so far.
 struct Builder {
     rows: u32,
     capacity: u32,
-    backend: Arc<dyn ipir_sp_core::AnswerBackend>,
+    first: Option<String>,
     pool: Pool,
     blocks: Vec<Vec<u16>>,
 }
@@ -420,14 +676,14 @@ struct Builder {
 /// or `discardBuild` ends.
 #[napi]
 pub fn begin_build(rows: u32, capacity: u32, options: Option<BuildOptions>) -> Result<u32> {
-    let (backend, pool) = build_shape(rows, capacity, options)?;
+    let (first, pool) = build_shape(rows, capacity, options)?;
     let handle = NEXT_BUILDER.fetch_add(1, Ordering::Relaxed);
     builders().insert(
         handle,
         Builder {
             rows,
             capacity,
-            backend,
+            first,
             pool,
             blocks: Vec::new(),
         },
@@ -478,7 +734,7 @@ pub fn end_build<'env>(env: &'env Env, builder: u32) -> Result<Object<'env>> {
         build.rows,
         build.capacity,
         build.blocks,
-        build.backend,
+        build.first,
         build.pool,
     )
 }
@@ -544,7 +800,7 @@ pub fn test_witness_build<'env>(
     cells: Uint16Array,
     options: Option<BuildOptions>,
 ) -> Result<Object<'env>> {
-    let (backend, pool) = build_shape(rows, capacity, options)?;
+    let (_, pool) = build_shape(rows, capacity, options)?;
     let blocks = copy_blocks(&cells, rows)?;
     drop(cells);
     on_pool(
@@ -553,7 +809,8 @@ pub fn test_witness_build<'env>(
         "build",
         move || {
             let witness = Witness::new();
-            Table::build_witnessed(rows as usize, capacity as usize, blocks, backend, &witness)
+            let cpu = Arc::new(ipir_sp_core::CpuBackend);
+            Table::build_witnessed(rows as usize, capacity as usize, blocks, cpu, &witness)
                 .map_err(core_error)?;
             Ok(witness.threads())
         },
@@ -686,6 +943,8 @@ pub struct Answers {
     /// The backend that answered.
     pub backend: String,
     pub warnings: Vec<String>,
+    /// The device's own time for the call, in milliseconds, when the process times its calls.
+    pub device_ms: Option<f64>,
 }
 
 /// The answers in flight in this process: called and not yet ended on the pool.
@@ -726,14 +985,55 @@ impl Drop for InFlight {
     }
 }
 
+/// Threads of the add-on that answer the calls to tables on a GPU: each waits while the device works, so that no
+/// worker of rayon's pool does. Four, as many as libuv's pool, where such calls waited before answers moved to rayon.
+pub const DEVICE_THREADS: usize = 4;
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Queues `job` on the add-on's threads for device calls, started at the first use. Gives `job` back when none of
+/// them could be started.
+fn on_device_thread(job: Job) -> std::result::Result<(), Job> {
+    static QUEUE: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        let started = (0..DEVICE_THREADS)
+            .filter(|i| {
+                let receiver = receiver.clone();
+                std::thread::Builder::new()
+                    .name(format!("ipir-sp-device-{i}"))
+                    .spawn(move || loop {
+                        let next = receiver
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .recv();
+                        match next {
+                            // A job catches its own panics; this keeps the thread if one does not.
+                            Ok(job) => drop(catch_unwind(AssertUnwindSafe(job))),
+                            Err(_) => break,
+                        }
+                    })
+                    .is_ok()
+            })
+            .count();
+        (started > 0).then_some(sender)
+    });
+    match queue {
+        Some(sender) => sender.send(job).map_err(|unsent| unsent.0),
+        None => Err(job),
+    }
+}
+
 /// Answers a call: 1 to 32 requests (the profile's `callRequests`) laid end to end, each `requestBytes` of the table's
 /// rows. The answer works on the blocks the table serves now, when it is called, whatever is served before it runs.
 ///
 /// On the calling thread, before anything is copied or queued: a call that is not whole requests, or holds more than
 /// 32, is refused (`[refused]`); above the bound of answers in flight in the process (`configureAnswers`), the call is
 /// refused (`[busy]`), nothing answered, to be made again later. Then the call is copied and answered on rayon's pool,
-/// which settles the promise: no libuv thread waits on an answer. Every request is checked first; one the scheme
-/// refuses refuses the call (`[refused]`).
+/// or, for a table on a GPU, on one of the add-on's threads for device calls ([`DEVICE_THREADS`]), which settles the
+/// promise: no libuv thread waits on an answer, and no worker of rayon's pool waits for a device. Every request is
+/// checked first; one the scheme refuses refuses the call (`[refused]`).
 #[napi(ts_return_type = "Promise<Answers>")]
 pub fn respond<'env>(env: &'env Env, handle: u32, call: Uint8Array) -> Result<Object<'env>> {
     let table = table(handle)?;
@@ -741,8 +1041,9 @@ pub fn respond<'env>(env: &'env Env, handle: u32, call: Uint8Array) -> Result<Ob
     let ticket = InFlight::take()?;
     let call = call.to_vec();
     let snapshot = table.snapshot();
+    let on_device = table.backend() != ipir_sp_core::CPU;
     let (deferred, promise) = env.create_deferred::<Answers, Resolver<Answers>>()?;
-    rayon::spawn(move || {
+    let job: Job = Box::new(move || {
         let result = guarded("answer", || {
             hold::point(hold::Work::Answers);
             table.respond_at(&snapshot, &call)
@@ -758,11 +1059,20 @@ pub fn respond<'env>(env: &'env Env, handle: u32, call: Uint8Array) -> Result<Ob
                     generation: output.generation as f64,
                     backend: output.backend,
                     warnings: output.warnings,
+                    device_ms: output.device_ms,
                 })
             })),
             Err(error) => deferred.reject(error),
         }
     });
+    if on_device {
+        // A process that cannot start a thread answers on the pool rather than not at all.
+        if let Err(job) = on_device_thread(job) {
+            rayon::spawn(job);
+        }
+    } else {
+        rayon::spawn(job);
+    }
     Ok(promise)
 }
 
@@ -988,7 +1298,12 @@ pub struct TableInfo {
     /// The table's generation: raised by every change of what answers see.
     pub generation: f64,
     pub setup_id: Buffer,
+    /// The backend that answers it now.
     pub backend: String,
+    /// Why it is not on the first backend of its placement (the process's, unless the build named another).
+    pub backend_reason: Option<String>,
+    /// Bytes its backend holds on the device for it (0 on the CPU).
+    pub device_bytes: f64,
     pub growable: bool,
     pub cells_bytes: f64,
     pub packing_bytes: f64,
@@ -1013,6 +1328,8 @@ pub fn info(handle: u32) -> Option<TableInfo> {
         generation: info.generation as f64,
         setup_id: info.setup_id.to_vec().into(),
         backend: info.backend,
+        backend_reason: info.backend_reason,
+        device_bytes: info.device_bytes as f64,
         growable: info.growable,
         cells_bytes: info.cells_bytes as f64,
         packing_bytes: info.packing_bytes as f64,

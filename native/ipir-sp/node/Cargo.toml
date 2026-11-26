@@ -2,8 +2,9 @@
 # (`npm run build:native`) into `ipir-sp-server.node` beside this manifest, which git ignores and the npm package does
 # not ship. The TypeScript layer `src/private-sync/ipir-sp/` loads it.
 #
-# The faster block compile (`fast-block-compile`) is on by default; `../build.sh native --no-default-features` builds
-# upstream's compile.
+# The faster block compile (`fast-block-compile`) and the GPU backend (`wgpu`) are on by default;
+# `../build.sh native --no-default-features` builds upstream's compile without the GPU backend, and
+# `--no-default-features --features fast-block-compile` the faster compile without it.
 [package]
 name = "ipir-sp-node"
 version = "0.0.0"
@@ -17,8 +18,10 @@ description = "The server's N-API add-on over ipir-sp-core: build, write, compil
 crate-type = ["cdylib"]
 
 [features]
-default = ["fast-block-compile"]
+default = ["fast-block-compile", "wgpu"]
 fast-block-compile = ["ipir-sp-core/fast-block-compile"]
+# The answer backend on a GPU (Metal on macOS, Vulkan on Linux); without it tables are answered by the CPU.
+wgpu = ["ipir-sp-core/wgpu"]
 
 [dependencies]
 ipir-sp-client = { path = "../client" }

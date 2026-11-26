@@ -5,6 +5,8 @@
 
 /**
  * - `not-built`: the add-on is not built, does not load, or was built from another version of this layer;
+ * - `unavailable`: no answer backend of the process's setting passed its probe, or none it lists takes a table (the
+ *   CPU not being listed); the message carries the probe's report;
  * - `refused`: a request the scheme refuses (its length, magic or setup identifier is not the table's, or its payload
  *   is not canonical), or a call that is not whole requests or holds more than 32; nothing was answered;
  * - `busy`: the process has as many answers in flight as it takes (`load({ maxAnswersInFlight })`); nothing was
@@ -14,7 +16,7 @@
  * - `released`: a table used after `release()`;
  * - `failed`: the add-on's code failed; the table is as it was.
  */
-export type IpirSpErrorKind = "not-built" | "refused" | "busy" | "invalid" | "released" | "failed";
+export type IpirSpErrorKind = "not-built" | "refused" | "busy" | "invalid" | "released" | "failed" | "unavailable";
 
 /** An error of the server's IPIR+SP layer. */
 export class IpirSpError extends Error {
@@ -27,8 +29,11 @@ export class IpirSpError extends Error {
   }
 }
 
-/** The add-on writes its error's kind first, in brackets: `[refused] …`, `[busy] …`, `[invalid] …` or `[failed] …`. */
-const KIND = /^\[(refused|busy|invalid|failed)\] ([\s\S]*)$/;
+/**
+ * The add-on writes its error's kind first, in brackets: `[refused] …`, `[busy] …`, `[invalid] …`, `[failed] …` or
+ * `[unavailable] …`.
+ */
+const KIND = /^\[(refused|busy|invalid|failed|unavailable)\] ([\s\S]*)$/;
 
 /**
  * The codes N-API gives an argument it cannot convert (a number where a string is expected, a `Uint8Array` where a

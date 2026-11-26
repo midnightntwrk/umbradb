@@ -1,0 +1,258 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
+import {
+  type IpirSpAddon,
+  IpirSpError,
+  type IpirSpFault,
+  type IpirSpTable,
+} from "../../../src/private-sync/ipir-sp/index.js";
+import { addonOrSkip, rowOf, rowsRead, tableCells, wallet, warnings } from "./helpers.js";
+
+/**
+ * The answer backends through the add-on: the probe's report, a setting that forces a backend, a probe that fails
+ * (no adapter, answers that differ), and every failure of the GPU ending on the CPU with the CPU's bytes and the
+ * reason in `info()` and in the call's warnings. The probes after the first are `testing.probeAgain`, which replaces
+ * the process's backends (each test file runs in a process of its own); the file ends on the default setting again.
+ */
+
+const { addon, skip } = addonOrSkip();
+const RING = 2048;
+const MATRIX_BYTES = 2048 * 4096 * 4;
+const first = addon === undefined ? undefined : await addon.backends();
+const GPU = first?.picked === "wgpu";
+/** Whether the add-on was built with the GPU backend; without it the probe reports `wgpu` as not built. */
+const BUILT = addon?.about.features.includes("wgpu") ?? false;
+const NO_WGPU = BUILT ? "failed (no GPU adapter" : "not-built (";
+
+/** Waits for `promise`, counting the ticks of a 2 ms timer meanwhile. */
+async function ticksDuring<T>(promise: Promise<T>): Promise<{ value: T; ticks: number }> {
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 2);
+  try {
+    return { value: await promise, ticks };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
+  const ipir = addon as IpirSpAddon;
+  afterAll(async () => {
+    await ipir.testing.probeAgain();
+  });
+
+  /** A table of `rows` × `cols` on the CPU and the bytes it answers `rowsRead` with, to compare others with. */
+  async function reference(rows: number, cols: number, salt: number) {
+    const cells = tableCells(rows, cols, salt);
+    const cpu = (await ipir.build({ rows, capacity: cols / RING, cells, backend: "cpu" })).table;
+    const w = await wallet({ rows, cols, masks: cpu.publishedMasks().bytes });
+    const call = w.call(rowsRead(rows));
+    const expected = await cpu.respond(call.bytes);
+    return { cells, cpu, w, call, expected };
+  }
+
+  it("the probe reports every backend, the one picked and why the others are not", () => {
+    const report = first!;
+    expect(report.order).toEqual(["cuda", "wgpu", "cpu"]);
+    expect(report.backends.map((b) => b.name)).toEqual(["cuda", "wgpu", "cpu"]);
+    expect(report.backends[0]).toMatchObject({ state: "not-built", reason: "this add-on has no CUDA backend" });
+    expect(report.log[0]).toMatch(/^IPIR\+SP answers are made by the (wgpu|cpu) backend/);
+    const wgpu = report.backends[1]!;
+    if (GPU) {
+      expect(report.picked).toBe("wgpu");
+      expect(report.backends[2]!.state).toBe("usable");
+      expect(wgpu.adapter).toEqual(expect.any(String));
+      expect(wgpu.limits?.maxBufferSize).toBeGreaterThanOrEqual(1 << 28);
+      expect(wgpu.probeMs).toBeGreaterThan(0);
+      expect(report.warnings).toEqual([]);
+    } else {
+      expect(report.picked).toBe("cpu");
+      expect(["failed", "not-built"]).toContain(wgpu.state);
+      expect(wgpu.reason).toEqual(expect.any(String));
+    }
+  });
+
+  it("refuses settings that differ from the process's, and badly formed ones", async () => {
+    const { load } = await import("../../../src/private-sync/ipir-sp/index.js");
+    const other = load({ path: ipir.path, backends: ["cpu"] });
+    await expect(other.backends()).rejects.toMatchObject({ kind: "invalid", message: expect.stringContaining("one setting") });
+    await expect(ipir.testing.probeAgain({ backends: ["abacus"] })).rejects.toMatchObject({ kind: "invalid" });
+    expect(() => load({ path: ipir.path, memoryBudget: -1 })).toThrow(IpirSpError);
+    expect(() => load({ path: ipir.path, backends: "cpu" as unknown as string[] })).toThrow(/list of names/);
+  });
+
+  it("a forced cpu opens no device; wgpu,cpu without an adapter answers on the CPU with the reason", async () => {
+    let report = await ipir.testing.probeAgain({ backends: ["cpu"] });
+    expect(report.picked).toBe("cpu");
+    expect(report.backends.map((b) => b.state)).toEqual(["not-listed", "not-listed", "picked"]);
+    expect(report.backends[1]!.adapter).toBeNull();
+    report = await ipir.testing.probeAgain({ backends: ["wgpu", "cpu"], testing: { noAdapter: true } });
+    expect(report.picked).toBe("cpu");
+    if (BUILT) {
+      expect(report.backends[1]).toMatchObject({ state: "failed", reason: expect.stringContaining("no GPU adapter") });
+      expect(report.warnings[0]).toContain("the wgpu answer backend failed its probe");
+    } else {
+      expect(report.backends[1]).toMatchObject({ state: "not-built" });
+    }
+    const { cells, cpu, w, call, expected } = await reference(2048, RING, 3);
+    const { table } = await ipir.build({ rows: 2048, capacity: 1, cells });
+    expect(table.info()).toMatchObject({ backend: "cpu", backendReason: null, deviceBytes: 0 });
+    expect(Buffer.compare(await table.respond(call.bytes), expected)).toBe(0);
+    call.decode(expected).forEach((row, i) => expect(row).toEqual(rowOf(cells, 2048, rowsRead(2048)[i]!)));
+    for (const t of [table, cpu]) t.release();
+    w.free();
+  });
+
+  it("wgpu alone without an adapter: the process has no backend and refuses to build", async () => {
+    const report = await ipir.testing.probeAgain({ backends: ["wgpu"], testing: { noAdapter: true } });
+    expect(report.picked).toBeNull();
+    expect(report.log[0]).toContain("no IPIR+SP answer backend of the setting wgpu passed its probe");
+    await expect(ipir.build({ rows: 2048, capacity: 1, cells: tableCells(2048, RING) })).rejects.toMatchObject({
+      kind: "unavailable",
+      message: expect.stringContaining(`wgpu: ${NO_WGPU}`),
+    });
+  });
+
+  describe.skipIf(!GPU)("on this machine's GPU", () => {
+    it("a kernel with one constant changed fails the probe with answers that differ, and the CPU is picked", async () => {
+      const report = await ipir.testing.probeAgain({ testing: { kernelFault: true } });
+      expect(report.picked).toBe("cpu");
+      expect(report.backends[1]).toMatchObject({ state: "failed", reason: expect.stringMatching(/^answers differ from the CPU's/) });
+      expect((await ipir.testing.probeAgain()).picked).toBe("wgpu");
+    });
+
+    it("a table on the GPU: its backend, its device bytes from the build to the release, the CPU's bytes", async () => {
+      const before = (await ipir.backends()).deviceBytes;
+      const rows = 4096;
+      const { cells, cpu, w, call, expected } = await reference(rows, 2 * RING, 5);
+      const { table } = await ipir.build({ rows, capacity: 3, cells });
+      const deviceBytes = rows * 3 * RING * 2 + 3 * MATRIX_BYTES;
+      expect(table.info()).toMatchObject({ backend: "wgpu", backendReason: null, deviceBytes });
+      expect((await ipir.backends()).deviceBytes).toBe(before + deviceBytes);
+      const answered = await table.answer(call.bytes);
+      expect(answered).toMatchObject({ backend: "wgpu", warnings: [], deviceMs: null });
+      expect(Buffer.compare(answered.answers, expected)).toBe(0);
+      table.release();
+      expect((await ipir.backends()).deviceBytes).toBe(before);
+      cpu.release();
+      w.free();
+    });
+
+    it("the JavaScript thread stays free during a call on the GPU, and 16 calls at once on two tables give the CPU's bytes", async () => {
+      const rows = 4096;
+      const { cells, cpu, w } = await reference(rows, 6 * RING, 7);
+      const other = await reference(rows, RING, 8);
+      const [a, b] = await Promise.all([
+        ipir.build({ rows, capacity: 6, cells }),
+        ipir.build({ rows, capacity: 1, cells: other.cells }),
+      ]);
+      expect([a.table.info().backend, b.table.info().backend]).toEqual(["wgpu", "wgpu"]);
+      const call = w.call(Array.from({ length: 32 }, (_, i) => (i * 977 + 5) % rows));
+      const expected = await cpu.respond(call.bytes);
+      const answered = await ticksDuring(a.table.answer(call.bytes));
+      expect(answered.ticks).toBeGreaterThan(0);
+      expect(answered.value.backend).toBe("wgpu");
+      expect(Buffer.compare(answered.value.answers, expected)).toBe(0);
+      const all = await Promise.all(
+        Array.from({ length: 16 }, (_, i) =>
+          i % 2 === 0 ? a.table.respond(call.bytes) : b.table.respond(other.call.bytes),
+        ),
+      );
+      all.forEach((answers, i) => expect(Buffer.compare(answers, i % 2 === 0 ? expected : other.expected)).toBe(0));
+      for (const t of [a.table, b.table, cpu, other.cpu]) t.release();
+      w.free();
+      other.w.free();
+    });
+
+    it("a request the scheme refuses is refused with the same text on the CPU and on the GPU", async () => {
+      const rows = 2048;
+      const { cells, cpu, w, call } = await reference(rows, RING, 9);
+      const { table } = await ipir.build({ rows, capacity: 1, cells });
+      expect(table.info().backend).toBe("wgpu");
+      const one = call.bytes.length / 4;
+      const bad = call.bytes.slice();
+      bad.set(new TextEncoder().encode("RNQ1"), 2 * one);
+      for (const damaged of [bad, call.bytes.subarray(0, one + 1)]) {
+        const errors = await Promise.all(
+          [cpu, table].map((t) => t.respond(damaged).then(() => undefined, (e: unknown) => e as IpirSpError)),
+        );
+        expect(errors[0]).toBeInstanceOf(IpirSpError);
+        expect(errors[1]).toMatchObject({ kind: errors[0]!.kind, message: errors[0]!.message });
+      }
+      expect(table.info().backend).toBe("wgpu");
+      for (const t of [table, cpu]) t.release();
+      w.free();
+    });
+
+    async function endsOnTheCpu(table: IpirSpTable, reason: string, call: { bytes: Uint8Array }, expected: Uint8Array) {
+      const info = table.info();
+      expect(info).toMatchObject({ backend: "cpu", deviceBytes: 0 });
+      expect(info.backendReason).toContain(reason);
+      const answered = await table.answer(call.bytes);
+      expect(answered.backend).toBe("cpu");
+      expect(Buffer.compare(answered.answers, expected)).toBe(0);
+    }
+
+    it("a refused buffer at a table's allocation, at a block's upload and during a call ends on the CPU with its bytes", async () => {
+      const rows = 2048;
+      const { cells, cpu, w, call, expected } = await reference(rows, RING, 11);
+      const faults: [IpirSpFault, string][] = [
+        ["open", "the wgpu backend did not take the table (out of memory"],
+        ["set-block", "while block 0 was set"],
+        ["call", "during a call"],
+      ];
+      for (const [fault, reason] of faults) {
+        expect(ipir.testing.injectFault(fault)).toBe(true);
+        const { table } = await ipir.build({ rows, capacity: 1, cells });
+        if (fault !== "open") {
+          expect(table.info().backend).toBe("wgpu");
+          const seen = warnings.length;
+          const answered = await table.answer(call.bytes);
+          expect(answered.backend).toBe("cpu");
+          expect(Buffer.compare(answered.answers, expected)).toBe(0);
+          expect(answered.warnings).toHaveLength(1);
+          expect(answered.warnings[0]).toMatch(/^the wgpu backend failed to answer a call of 4 requests/);
+          expect(answered.warnings[0]).toContain(reason);
+          expect(warnings.slice(seen)).toEqual(answered.warnings);
+        }
+        await endsOnTheCpu(table, reason, call, expected);
+        table.release();
+      }
+      cpu.release();
+      w.free();
+    });
+
+    it("a memory budget below a table's bytes places it on the CPU; one that holds it keeps it on the GPU", async () => {
+      const rows = 2048;
+      const { cells, cpu, w, call, expected } = await reference(rows, RING, 13);
+      let report = await ipir.testing.probeAgain({ memoryBudget: 32 * 2 ** 20 });
+      expect(report).toMatchObject({ picked: "wgpu", memoryBudget: 32 * 2 ** 20 });
+      let { table } = await ipir.build({ rows, capacity: 1, cells });
+      await endsOnTheCpu(table, "memory budget", call, expected);
+      table.release();
+      report = await ipir.testing.probeAgain({ memoryBudget: 2 ** 30 });
+      ({ table } = await ipir.build({ rows, capacity: 1, cells }));
+      expect(table.info().backend).toBe("wgpu");
+      expect(Buffer.compare(await table.respond(call.bytes), expected)).toBe(0);
+      table.release();
+      await ipir.testing.probeAgain();
+      cpu.release();
+      w.free();
+    });
+
+    it("with timing on, a call on the GPU reports the device's time", async () => {
+      const report = await ipir.testing.probeAgain({ timing: true });
+      const rows = 4096;
+      const { cells, cpu, w } = await reference(rows, 2 * RING, 15);
+      const { table } = await ipir.build({ rows, capacity: 2, cells });
+      const call = w.call(Array.from({ length: 32 }, (_, i) => (i * 31 + 2) % rows));
+      const answered = await table.answer(call.bytes);
+      expect(answered.answers.length).toBe(32 * responseBytes(2 * RING));
+      if (report.backends[1]!.limits?.timestamps) expect(answered.deviceMs).toBeGreaterThan(0);
+      else expect(answered.deviceMs).toBeNull();
+      for (const t of [table, cpu]) t.release();
+      w.free();
+      await ipir.testing.probeAgain();
+    });
+  });
+});

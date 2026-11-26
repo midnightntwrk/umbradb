@@ -3,6 +3,10 @@
  * `native/ipir-sp/node/ipir-sp-server.node`). The add-on is optional: nothing loads it when this file is imported, and
  * {@link load} throws one {@link IpirSpError} of kind `not-built`, naming the command that builds it, when it is
  * absent. A sync module calls `load()` when it starts and refuses to start with that error.
+ *
+ * The add-on answers on one of its answer backends: `cuda` (not built in this version), `wgpu` (a GPU through Metal
+ * or Vulkan) and `cpu`. A process probes the backends its setting lists ({@link LoadOptions.backends}), in order, once,
+ * before its first table ({@link IpirSpAddon.backends}); every backend gives the same bytes.
  */
 
 import { existsSync } from "node:fs";
@@ -29,7 +33,7 @@ export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ip
 export const BUILD_COMMAND = "npm run build:native";
 
 /** The add-on's interface version this layer speaks. */
-export const ADDON_ABI = 4;
+export const ADDON_ABI = 5;
 
 /** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
 export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
@@ -39,6 +43,9 @@ export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
  * at 32,768 rows). A table of more cells is built from {@link IpirSpBuildInput.blocks}.
  */
 export const MAX_CELLS_AT_ONCE = 2 ** 27;
+
+/** The answer backends a setting may name, in the order a server tries them by default. */
+export const ANSWER_BACKENDS = ["cuda", "wgpu", "cpu"] as const;
 
 /** The profile `ipir-sp-1`'s constants, as the add-on reports them. */
 export interface IpirSpProfile {
@@ -64,11 +71,70 @@ export interface IpirSpAbout {
   /** Its interface version ({@link ADDON_ABI}). */
   readonly abi: number;
   readonly version: string;
-  /** The Cargo features it was built with (`fast-block-compile`). */
+  /** The Cargo features it was built with (`fast-block-compile`, `wgpu`). */
   readonly features: readonly string[];
-  /** Its answer backends, in the order a server would try them (`cpu` today). */
+  /** The answer backends it was built with, in the order a server tries them (`wgpu`, `cpu`). */
   readonly backends: readonly string[];
+  /** The answer backends a setting may name ({@link ANSWER_BACKENDS}). */
+  readonly known: readonly string[];
 }
+
+/** What a backend is after the probe: picked (the process's), usable (passed after it), failed, not built, not listed. */
+export type IpirSpBackendState = "picked" | "usable" | "failed" | "not-built" | "not-listed";
+
+/** A device's limits that decide how tables are laid out on it. */
+export interface IpirSpDeviceLimits {
+  readonly maxBufferSize: number;
+  readonly maxStorageBufferBindingSize: number;
+  /** Whether it times its work (timestamp queries). */
+  readonly timestamps: boolean;
+}
+
+/** One answer backend in the probe's report. */
+export interface IpirSpBackendReport {
+  /** `cuda`, `wgpu` or `cpu`. */
+  readonly name: string;
+  readonly state: IpirSpBackendState;
+  /** Why it failed, is not built or not listed; for the CPU, what it is. */
+  readonly reason: string | null;
+  /** The adapter it opened: its name, its kind and its API (`Apple M4 Max, integrated GPU, Metal`). */
+  readonly adapter: string | null;
+  readonly limits: IpirSpDeviceLimits | null;
+  /** How long its probe took. */
+  readonly probeMs: number | null;
+}
+
+/** What the probe of the answer backends found, kept for the process. */
+export interface IpirSpBackends {
+  /** The setting's backends, in order. */
+  readonly order: readonly string[];
+  /** The process's backend; null when no backend of the setting passed (then no table can be built). */
+  readonly picked: string | null;
+  readonly memoryBudget: number | null;
+  /** Every known backend, in the default order. */
+  readonly backends: readonly IpirSpBackendReport[];
+  /** What an operator should read, one line each: the backend picked, each listed backend that failed and why. */
+  readonly log: readonly string[];
+  /** The lines of `log` that are warnings; each also reaches {@link LoadOptions.onWarning}. */
+  readonly warnings: readonly string[];
+  /** Bytes the process's tables hold on devices now. */
+  readonly deviceBytes: number;
+}
+
+/** Switches that make a device's failures happen on any machine. For tests only: a server never sets them. */
+export interface IpirSpTestingSwitches {
+  /** The adapter request returns none, as on a host without a GPU. */
+  readonly noAdapter?: boolean;
+  /** A software adapter (llvmpipe, lavapipe) may be picked. */
+  readonly allowSoftware?: boolean;
+  /** One constant of one kernel changed, so the probe finds answers that differ. */
+  readonly kernelFault?: boolean;
+  /** The largest buffer a table binds, smaller than the device's, so tables are cut into more chunks. */
+  readonly chunkBytes?: number;
+}
+
+/** A failure the tests make the `wgpu` backend meet next: at a table's allocation, a block's upload, or a call. */
+export type IpirSpFault = "open" | "set-block" | "call";
 
 /** The public setup of every table of a row count. */
 export interface IpirSpSetup {
@@ -138,7 +204,10 @@ export interface IpirSpBuildInput {
    * may hand the same array again with the next part's cells.
    */
   readonly blocks?: Iterable<Uint16Array> | AsyncIterable<Uint16Array>;
-  /** The answer backend ({@link IpirSpAbout.backends}); the CPU's by default. */
+  /**
+   * The answer backend to place the table on first (one that passed the probe); by default the process's backend.
+   * A table that does not fit it goes to the next backend of the setting that takes it.
+   */
   readonly backend?: string;
   /**
    * The pool the build runs on: `build` by default, so that answers running meanwhile keep their cores; `main` for a
@@ -187,6 +256,22 @@ export interface LoadOptions {
    * refused (`invalid`).
    */
   readonly buildThreads?: number;
+  /**
+   * The answer backends to try, in order, from `cuda`, `wgpu` and `cpu`; all three in that order by default. The first
+   * that passes its probe answers the process's tables; a table that does not fit it goes to the next listed backend
+   * that takes it. Without `cpu`, a process whose listed backends all fail refuses to build tables, and so does a
+   * table none of them takes. Read by the first probe of the process: later loads may only repeat it.
+   */
+  readonly backends?: readonly string[];
+  /**
+   * Bytes the add-on may hold on a GPU for all its tables, each with the scratch of one call of 32 requests: for a card
+   * shared with other work. Without it, only the device's limits and its refusals decide.
+   */
+  readonly memoryBudget?: number;
+  /** Times each call on the device ({@link IpirSpAnswers.deviceMs}): for the timing code; off in a server. */
+  readonly timing?: boolean;
+  /** For tests only. */
+  readonly testing?: IpirSpTestingSwitches;
 }
 
 /** What the add-on's `build` and `endBuild` resolve to. */
@@ -205,6 +290,32 @@ interface AddonBuildOptions {
   pool?: IpirSpPoolName;
 }
 
+/** The probe's settings as the add-on takes them. Internal. */
+interface AddonProbeSettings {
+  backends?: string[];
+  memoryBudget?: number;
+  timing?: boolean;
+  testing?: IpirSpTestingSwitches;
+}
+
+/** The probe's report as the add-on gives it (absent values may be undefined). Internal. */
+interface AddonReport {
+  readonly order: string[];
+  readonly picked?: string | null;
+  readonly memoryBudget?: number | null;
+  readonly backends: {
+    readonly name: string;
+    readonly state: string;
+    readonly reason?: string | null;
+    readonly adapter?: string | null;
+    readonly limits?: IpirSpDeviceLimits | null;
+    readonly probeMs?: number | null;
+  }[];
+  readonly log: string[];
+  readonly warnings: string[];
+  readonly deviceBytes: number;
+}
+
 /** The add-on's exports (`native/ipir-sp/node/src/lib.rs`). Internal: the layer exposes none of them. */
 export interface AddonModule extends TableModule {
   about(): IpirSpAbout;
@@ -219,6 +330,10 @@ export interface AddonModule extends TableModule {
   tableCount(): number;
   pools(): IpirSpPools;
   configurePools(options: { buildThreads?: number }): void;
+  probe(settings?: AddonProbeSettings): Promise<AddonReport>;
+  probeAgain(settings?: AddonProbeSettings): Promise<AddonReport>;
+  backends(): AddonReport | null;
+  injectFault(kind: string): boolean;
 }
 
 const modules = new Map<string, AddonModule>();
@@ -230,6 +345,46 @@ function call<T>(body: () => T): T {
   } catch (error) {
     throw addonError(error);
   }
+}
+
+/** The report with every absent value as null. */
+function report(raw: AddonReport): IpirSpBackends {
+  return {
+    order: raw.order,
+    picked: raw.picked ?? null,
+    memoryBudget: raw.memoryBudget ?? null,
+    backends: raw.backends.map((b) => ({
+      name: b.name,
+      state: b.state as IpirSpBackendState,
+      reason: b.reason ?? null,
+      adapter: b.adapter ?? null,
+      limits: b.limits ?? null,
+      probeMs: b.probeMs ?? null,
+    })),
+    log: raw.log,
+    warnings: raw.warnings,
+    deviceBytes: raw.deviceBytes,
+  };
+}
+
+/** The probe's settings from `load`'s options, checked; undefined when the options name none. */
+function probeSettings(options: LoadOptions): AddonProbeSettings | undefined {
+  const { backends, memoryBudget, timing, testing } = options;
+  if (backends === undefined && memoryBudget === undefined && timing === undefined && testing === undefined) {
+    return undefined;
+  }
+  if (backends !== undefined && (!Array.isArray(backends) || backends.some((b) => typeof b !== "string"))) {
+    throw new IpirSpError("invalid", "the answer backends are a list of names (cuda, wgpu, cpu)");
+  }
+  if (memoryBudget !== undefined && (!Number.isSafeInteger(memoryBudget) || memoryBudget < 1)) {
+    throw new IpirSpError("invalid", `a memory budget is a whole number of bytes above 0, got ${memoryBudget}`);
+  }
+  return {
+    ...(backends === undefined ? {} : { backends: [...backends] }),
+    ...(memoryBudget === undefined ? {} : { memoryBudget }),
+    ...(timing === undefined ? {} : { timing }),
+    ...(testing === undefined ? {} : { testing: { ...testing } }),
+  };
 }
 
 const notBuilt = (path: string, why: string, cause?: unknown): IpirSpError =>
@@ -264,6 +419,10 @@ const EXPORTS: readonly (keyof AddonModule)[] = [
   "discardPrepared",
   "release",
   "info",
+  "probe",
+  "probeAgain",
+  "backends",
+  "injectFault",
 ];
 
 /** Checks that a loaded module is an add-on of this layer's interface and profile, with every export it calls. */
@@ -313,7 +472,8 @@ function threadCount(value: unknown, what: string): number {
  * Loads the add-on (its file once per path) and returns it. Throws an {@link IpirSpError} of kind `not-built` when the
  * file is absent, does not load, or is not an add-on of this layer's interface and profile, and one of kind `invalid`
  * when {@link LoadOptions.maxAnswersInFlight} or {@link LoadOptions.buildThreads} is not a whole number of 1 or more,
- * or the second is not the size the build pool has.
+ * the second is not the size the build pool has, or the answer backends' options are not well formed. Probes nothing
+ * yet: {@link IpirSpAddon.backends} does, and the first build.
  */
 export function load(options: LoadOptions = {}): IpirSpAddon {
   const buildThreads =
@@ -329,6 +489,7 @@ export function load(options: LoadOptions = {}): IpirSpAddon {
     );
   }
   const path = options.path ?? ADDON_PATH;
+  const settings = probeSettings(options);
   let module = modules.get(path);
   if (module === undefined) {
     if (!existsSync(path)) throw notBuilt(path, `${path} does not exist`);
@@ -349,7 +510,7 @@ export function load(options: LoadOptions = {}): IpirSpAddon {
     const configured = module;
     call(() => configured.configureAnswers({ maxInFlight }));
   }
-  return new IpirSpAddon(path, module, options.onWarning ?? ignoreWarning);
+  return new IpirSpAddon(path, module, options.onWarning ?? ignoreWarning, settings);
 }
 
 function ignoreWarning(): void {
@@ -372,15 +533,75 @@ export class IpirSpAddon {
   /** The file it was loaded from. */
   readonly path: string;
   readonly about: IpirSpAbout;
+  /** For tests only: what a test needs to make the device's failures happen. */
+  readonly testing: {
+    /** Probes again with `options`' settings, replacing the process's backends; tables built before keep theirs. */
+    probeAgain(options?: Pick<LoadOptions, "backends" | "memoryBudget" | "timing" | "testing">): Promise<IpirSpBackends>;
+    /** The `wgpu` backend meets `fault` next. False when the process has no `wgpu` backend. */
+    injectFault(fault: IpirSpFault): boolean;
+  };
   readonly #module: AddonModule;
   readonly #onWarning: (warning: string) => void;
+  readonly #settings: AddonProbeSettings | undefined;
+  #probed: Promise<IpirSpBackends> | undefined;
+  /** Whether this object's probe has settled: its builds then call the add-on before anything is awaited. */
+  #ready = false;
 
   /** Use {@link load}. */
-  constructor(path: string, module: AddonModule, onWarning: (warning: string) => void) {
+  constructor(
+    path: string,
+    module: AddonModule,
+    onWarning: (warning: string) => void,
+    settings?: AddonProbeSettings,
+  ) {
     this.path = path;
     this.#module = module;
     this.#onWarning = guarded(onWarning);
+    this.#settings = settings;
     this.about = call(() => module.about());
+    this.testing = {
+      probeAgain: async (options = {}) => {
+        let raw: AddonReport;
+        try {
+          raw = await module.probeAgain(probeSettings(options));
+        } catch (error) {
+          throw addonError(error);
+        }
+        const probed = report(raw);
+        this.#probed = Promise.resolve(probed);
+        this.#ready = true;
+        return probed;
+      },
+      injectFault: (fault) => call(() => module.injectFault(fault)),
+    };
+  }
+
+  /**
+   * The answer backends of this process: probed once, at the first call in the process, with the settings `load` was
+   * given (another load's settings, if it probed first, must be the same: otherwise this rejects with kind `invalid`).
+   * Resolves to the probe's report, with the bytes the process's tables hold on devices now; its warnings (a listed
+   * backend that failed, and why) reach `onWarning` once. A report whose `picked` is null leaves the process without a
+   * backend: building a table then rejects with kind `unavailable`.
+   */
+  async backends(): Promise<IpirSpBackends> {
+    if (this.#probed === undefined) {
+      this.#probed = (async () => {
+        let raw: AddonReport;
+        try {
+          raw = await this.#module.probe(this.#settings);
+        } catch (error) {
+          throw addonError(error);
+        }
+        const probed = report(raw);
+        for (const warning of probed.warnings) this.#onWarning(warning);
+        return probed;
+      })();
+    }
+    await this.#probed;
+    this.#ready = true;
+    const live = call(() => this.#module.backends());
+    if (live === null) throw new IpirSpError("failed", "the add-on lost the report of its probe");
+    return report(live);
   }
 
   /** The profile and the setup identifier of the tables of `rows` rows. */
@@ -425,8 +646,15 @@ export class IpirSpAddon {
             "give them as blocks",
         );
       }
+      // The add-on copies the cells at its call, so it is called before anything is awaited: the table is built from
+      // the cells as they are now. Only this object's first build waits for the probe first, so it copies them here.
+      let cells = input.cells;
+      if (!this.#ready) {
+        cells = cells.slice();
+        await this.backends();
+      }
       try {
-        built = await this.#module.build(rows, capacity, input.cells, options);
+        built = await this.#module.build(rows, capacity, cells, options);
       } catch (error) {
         throw addonError(error);
       }
@@ -434,6 +662,7 @@ export class IpirSpAddon {
       if (input.cells !== undefined) {
         throw new IpirSpError("invalid", "a table is built from cells or blocks, not both");
       }
+      await this.backends();
       built = await this.#buildByBlocks(rows, capacity, input.blocks, options);
     }
     for (const warning of built.warnings) this.#onWarning(warning);

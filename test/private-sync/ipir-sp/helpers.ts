@@ -14,7 +14,8 @@ import { cell, type ScriptedRandom, scriptedRandom, wasmBytes } from "./client/v
  * - `UMBRADB_IPIR_SP_ADDON`: the add-on's file, when not where `npm run build:native` puts it.
  * - `UMBRADB_IPIR_SP_REQUIRED=1`: the add-on must be there (the `ipir-sp` workflow builds it first): its absence fails
  *   the tests instead of skipping them.
- * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; every backend the add-on has by default.
+ * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; by default every backend that passed the probe of the
+ *   tests' process (each one absent is printed with its probe's reason).
  */
 
 export const ADDON_FILE = process.env.UMBRADB_IPIR_SP_ADDON ?? ADDON_PATH;
@@ -35,11 +36,21 @@ export function addonOrSkip(): { readonly addon: IpirSpAddon | undefined; readon
   }
 }
 
-/** The backends the tests take, one after another: the add-on's, or those `UMBRADB_IPIR_SP_BACKENDS` names. */
-export function backendsOf(addon: IpirSpAddon | undefined): readonly string[] {
+/**
+ * The backends the tests take, one after another: every one that passed the probe of the tests' process (the default
+ * setting), or those `UMBRADB_IPIR_SP_BACKENDS` names. Each backend absent is printed with its probe's reason.
+ */
+export async function backendsOf(addon: IpirSpAddon | undefined): Promise<readonly string[]> {
   if (addon === undefined) return ["cpu"];
   const named = process.env.UMBRADB_IPIR_SP_BACKENDS?.split(",").filter((b) => b !== "");
-  return named === undefined || named.length === 0 ? addon.about.backends : named;
+  if (named !== undefined && named.length > 0) return named;
+  const report = await addon.backends();
+  for (const b of report.backends) {
+    if (b.state !== "picked" && b.state !== "usable") {
+      console.info(`the ${b.name} backend is not tested here: ${b.state} (${b.reason ?? "no reason given"})`);
+    }
+  }
+  return report.backends.filter((b) => b.state === "picked" || b.state === "usable").map((b) => b.name);
 }
 
 /**

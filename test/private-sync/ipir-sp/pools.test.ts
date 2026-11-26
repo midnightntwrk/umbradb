@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type IpirSpAddon, IpirSpError, load } from "../../../src/private-sync/ipir-sp/index.js";
 import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js";
 import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
@@ -59,6 +59,11 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
   const ipir = addon as IpirSpAddon;
   const testing = (): Testing => createRequire(import.meta.url)(ADDON_FILE) as Testing;
   afterEach(() => testing().testHold({ builds: "run" }));
+  // A layer object's first build waits for the probe of the answer backends: probed first, so that every build here
+  // reaches the add-on when it is asked for.
+  beforeAll(async () => {
+    await ipir.backends();
+  });
 
   /** Holds builds at their start, and waits until the first of the build pool's queue is held there. */
   function holdBuilds(): { release(): void; untilHeld(): Promise<void> } {

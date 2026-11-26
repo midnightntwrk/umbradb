@@ -1,7 +1,13 @@
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { masksBytes, responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
-import { ADDON_ABI, type IpirSpAddon, IpirSpError, MAX_CELLS_AT_ONCE } from "../../../src/private-sync/ipir-sp/index.js";
+import {
+  ADDON_ABI,
+  type IpirSpAddon,
+  IpirSpError,
+  load,
+  MAX_CELLS_AT_ONCE,
+} from "../../../src/private-sync/ipir-sp/index.js";
 import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js";
 import { ADDON_FILE, addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
 
@@ -14,6 +20,7 @@ import { ADDON_FILE, addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, walle
 
 const { addon, skip } = addonOrSkip();
 const RING = 2048;
+const BACKENDS = await backendsOf(addon);
 
 /** Waits for `promise`, counting the ticks of a 2 ms timer meanwhile. */
 async function ticksDuring<T>(promise: Promise<T>): Promise<{ value: T; ticks: number }> {
@@ -46,7 +53,8 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
   it("reports its interface, its features, its backends, the profile and the sizes", () => {
     expect(ipir.about.abi).toBe(ADDON_ABI);
     expect(ipir.about.backends).toContain("cpu");
-    for (const feature of ipir.about.features) expect(["fast-block-compile"]).toContain(feature);
+    expect(ipir.about.known).toEqual(["cuda", "wgpu", "cpu"]);
+    for (const feature of ipir.about.features) expect(["fast-block-compile", "wgpu"]).toContain(feature);
     const setup = ipir.setup(2048);
     expect(setup.profile).toMatchObject({ name: "ipir-sp-1", ring: 2048, qBits: 54, pBits: 16, maskBits: 29 });
     expect(setup.rows).toBe(2048);
@@ -147,6 +155,24 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     for (const t of [reference, one, two, fresh]) t.table.release();
   });
 
+  it("a layer object's first build, which waits for the probe, builds from the cells as they were at the call", async () => {
+    const rows = 2048;
+    const cells = tableCells(rows, RING, 33);
+    const reference = await ipir.build({ rows, capacity: 1, cells: cells.slice() });
+    // Each object from load() probes before its first build; the caller changes or detaches its array meanwhile.
+    const changed = cells.slice();
+    const building = load({ path: ADDON_FILE }).build({ rows, capacity: 1, cells: changed });
+    changed.fill(0);
+    const detached = cells.slice();
+    const building2 = load({ path: ADDON_FILE }).build({ rows, capacity: 1, cells: detached });
+    new Uint16Array(detach(detached)).fill(0x5555);
+    for (const built of await Promise.all([building, building2])) {
+      expect(built.blockMasks).toEqual(reference.blockMasks);
+      built.table.release();
+    }
+    reference.table.release();
+  });
+
   it("builds a table block by block as from one array, and refuses one array of more cells than one call copies", async () => {
     const rows = 2048;
     const cells = tableCells(rows, 3 * RING, 41);
@@ -189,7 +215,7 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     for (const t of [whole, byBlocks, twoAndOne]) t.table.release();
   });
 
-  for (const backend of backendsOf(addon)) {
+  for (const backend of BACKENDS) {
     describe(`with the ${backend} backend`, () => {
       it("a call of 32 gives the answers of 32 calls of one, in order, and the JavaScript thread stays free", async () => {
         const [rows, cols] = [4096, 12_288];

@@ -49,6 +49,10 @@ const NAMES = [
   "tableCount",
   "pools",
   "configurePools",
+  "probe",
+  "probeAgain",
+  "backends",
+  "injectFault",
 ];
 
 let files = 0;
@@ -87,7 +91,37 @@ const PROFILE = {
 
 const POOL = { threads: 16, priority: "qos default", lowered: false, running: 0, waiting: 0 };
 
-const ABOUT = { abi: ADDON_ABI, version: "0.0.0", features: ["fast-block-compile"], backends: ["cpu"] };
+const ABOUT = {
+  abi: ADDON_ABI,
+  version: "0.0.0",
+  features: ["fast-block-compile"],
+  backends: ["cpu"],
+  known: ["cuda", "wgpu", "cpu"],
+};
+
+/** A probe's report as the add-on gives it: absent values left out. */
+const REPORT = {
+  order: ["cuda", "wgpu", "cpu"],
+  picked: "cpu",
+  backends: [
+    { name: "cuda", state: "not-built", reason: "this add-on has no CUDA backend" },
+    { name: "wgpu", state: "failed", reason: "no GPU adapter", probeMs: 3 },
+    { name: "cpu", state: "picked", reason: "answers on this machine's cores" },
+  ],
+  log: ["IPIR+SP answers are made by the cpu backend (setting cuda,wgpu,cpu)"],
+  warnings: [],
+  deviceBytes: 0,
+};
+
+/** The same, where the probe of `wgpu` failed with a warning. */
+const WARNED = {
+  ...REPORT,
+  log: [...REPORT.log, "the wgpu answer backend failed"],
+  warnings: ["the wgpu answer backend failed"],
+};
+
+/** The probes the stand-in was asked for, with their settings. */
+const probes: unknown[] = [];
 
 /** What the stand-in's `prepareBlock` was given, in order. */
 const seenEdits: unknown[] = [];
@@ -103,6 +137,16 @@ function working(extra: Fake = {}): Fake {
   let released = false;
   return {
     about: () => ABOUT,
+    probe: async (settings: unknown) => {
+      probes.push(settings);
+      return REPORT;
+    },
+    probeAgain: async (settings: unknown) => {
+      probes.push(settings);
+      return { ...REPORT, picked: "wgpu" };
+    },
+    backends: () => REPORT,
+    injectFault: (kind: string) => kind === "call",
     setup: (rows: number) => ({ profile: PROFILE, rows, setupId: new Uint8Array(32) }),
     sizes: () => ({ requestBytes: 1, responseBytes: 2, masksBytes: 3, blockMasksBytes: 4 }),
     build: async (_r: number, _c: number, _cells: Uint16Array, options?: { pool?: string }) => ({
@@ -294,6 +338,101 @@ describe("load()", () => {
     await other.respond(new Uint8Array([1]));
     expect((await other.answer(new Uint8Array([1]))).warnings).toEqual(["the gpu backend failed"]);
     expect(emitted).not.toHaveBeenCalled();
+  });
+});
+
+describe("the answer backends", () => {
+  it("probes once with load's settings before the first build, and reports the probe's warnings once", async () => {
+    fake.current = working({
+      probe: async (settings: unknown) => {
+        probes.push(settings);
+        return WARNED;
+      },
+      backends: () => WARNED,
+    });
+    probes.length = 0;
+    const seen: string[] = [];
+    const addon = load({ path: standIn(), backends: ["wgpu", "cpu"], memoryBudget: 2 ** 30, onWarning: (w) => seen.push(w) });
+    const report = await addon.backends();
+    expect(report).toEqual({
+      order: ["cuda", "wgpu", "cpu"],
+      picked: "cpu",
+      memoryBudget: null,
+      backends: [
+        { name: "cuda", state: "not-built", reason: "this add-on has no CUDA backend", adapter: null, limits: null, probeMs: null },
+        { name: "wgpu", state: "failed", reason: "no GPU adapter", adapter: null, limits: null, probeMs: 3 },
+        { name: "cpu", state: "picked", reason: "answers on this machine's cores", adapter: null, limits: null, probeMs: null },
+      ],
+      log: WARNED.log,
+      warnings: WARNED.warnings,
+      deviceBytes: 0,
+    });
+    await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    await addon.backends();
+    expect(probes).toEqual([{ backends: ["wgpu", "cpu"], memoryBudget: 2 ** 30 }]);
+    expect(seen).toEqual(["the wgpu answer backend failed"]);
+    // A load without settings asks for none: the process's, whatever they are.
+    probes.length = 0;
+    await load({ path: standIn() }).backends();
+    expect(probes).toEqual([undefined]);
+  });
+
+  it("refuses badly formed settings, gives a failed probe its kind, and passes the tests' hooks on", async () => {
+    fake.current = working();
+    const file = standIn();
+    expect(() => load({ path: file, memoryBudget: 0 })).toThrow(expect.objectContaining({ kind: "invalid" }));
+    expect(() => load({ path: file, memoryBudget: 1.5 })).toThrow(/whole number of bytes/);
+    expect(() => load({ path: file, backends: [1] as unknown as string[] })).toThrow(/list of names/);
+    probes.length = 0;
+    const addon = load({ path: file, timing: true, testing: { noAdapter: true } });
+    expect((await addon.testing.probeAgain({ backends: ["cpu"] })).picked).toBe("wgpu");
+    expect(probes).toEqual([{ backends: ["cpu"] }]);
+    await addon.testing.probeAgain();
+    expect(probes).toEqual([{ backends: ["cpu"] }, undefined]);
+    expect(addon.testing.injectFault("call")).toBe(true);
+    expect(addon.testing.injectFault("open")).toBe(false);
+    // probeAgain's report is the one backends() gives next.
+    expect((await addon.backends()).picked).toBe("cpu");
+    fake.current.probeAgain = async () => {
+      throw new Error("[invalid] the answer backends' setting names no answer backend \"abacus\"");
+    };
+    expect((await rejection(addon.testing.probeAgain({ backends: ["abacus"] }))).kind).toBe("invalid");
+    fake.current.probe = async () => {
+      throw new Error("[invalid] the answer backends of this process were probed already");
+    };
+    const other = load({ path: file, timing: false });
+    expect((await rejection(other.backends())).message).toContain("probed already");
+    expect((await rejection(other.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) }))).kind).toBe("invalid");
+    fake.current = working({ backends: () => null });
+    expect((await rejection(load({ path: standIn() }).backends())).kind).toBe("failed");
+  });
+
+  it("gives a table's backend reason and a call's device time as null when the add-on leaves them out", async () => {
+    fake.current = working({
+      info: () => ({
+        number: 1,
+        rows: 2048,
+        capacity: 1,
+        blocks: 1,
+        setupId: new Uint8Array(32),
+        backend: "cpu",
+        deviceBytes: 0,
+        growable: true,
+        cellsBytes: 1,
+        packingBytes: 2,
+        pending: [],
+        prepared: [],
+      }),
+    });
+    const { table } = await load({ path: standIn() }).build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    expect(table.info()).toMatchObject({ backend: "cpu", backendReason: null, deviceBytes: 0 });
+    expect((await table.answer(new Uint8Array([1]))).deviceMs).toBeNull();
+    const bare = fake.current.info as () => object;
+    fake.current.info = () => ({ ...bare(), backendReason: "the wgpu backend failed" });
+    expect(table.info().backendReason).toBe("the wgpu backend failed");
+    fake.current.respond = async () => ({ answers: new Uint8Array(1), count: 1, backend: "wgpu", warnings: [], deviceMs: 2.5 });
+    expect((await table.answer(new Uint8Array([1]))).deviceMs).toBe(2.5);
+    table.release();
   });
 });
 
