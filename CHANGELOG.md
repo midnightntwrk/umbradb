@@ -123,7 +123,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
 - The private sync manifest in the table layer: each sync module's names and fields described once, as data; a
-  strict parser and a canonical writer, so two servers at one height write the same bytes; every rule a wallet
+  strict parser (it refuses, among others, a group table wider than 8 column blocks) and a canonical writer, so two
+  servers at one height write the same bytes; every rule a wallet
   derives from a manifest (a record's place, the masks it downloads, the call, the setup inputs, file entries and
   byte ranges, the Dust spend file's chunks, where a wallet of a known date starts); and what a returning wallet
   reads again since its copy. The public nullifier file is in two parts, `nullifiers` and `nullifiers-next` (7 bytes

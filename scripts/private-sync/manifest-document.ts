@@ -19,6 +19,7 @@ import {
   changesSince,
   entryRange,
   fileLength,
+  GROUP_TABLE_MAX_BLOCKS,
   groupsOf,
   IPIR_SP_1,
   type Manifest,
@@ -29,12 +30,14 @@ import {
   masksOf,
   masksToDownload,
   NAME_FIELDS,
+  namedTable,
   NULLIFIER_RECORD,
   nullifierFileFrom,
   nullifierReadMasks,
   parseManifest,
   pathOf,
   placeKey,
+  planBuild,
   recordsIn,
   setupInputs,
   spendChunks,
@@ -91,7 +94,7 @@ const FIELDS: readonly (readonly [string, string])[] = [
   ["`<name>.entries`", "The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size, and for `nullifiers-next`, which has one entry per entry of `nullifiers`"],
   ["`<name>.leaves`", "Only for the Dust `paths`: the Dust commitment tree's size"],
   ["`<name>.tables`", "N: how many balanced tables the name is split into"],
-  ["`<name>.rows`, `<name>.cols`", "The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records"],
+  ["`<name>.rows`, `<name>.cols`", `The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records. A group table is at most ${GROUP_TABLE_MAX_BLOCKS} column blocks wide (${n(GROUP_TABLE_MAX_BLOCKS * IPIR_SP_1.ring)} columns, 4 groups a row)`],
   ["`<name>.root`, `<name>.openRoot`", "For a group table: the tree's root, and the root of the group still filling"],
   ["`<name>.changed`", "For a table whose records change in place: per table, per served column block, the last height it changed"],
   ["`<name>.etag`", "The SHA-256 of the file's bytes at the height, in hex: its `ETag`, for `If-Match`"],
@@ -245,7 +248,7 @@ function examplesSection(): string {
         `   - The match is \`commitments\` file bytes ${range(entryRange(m, "commitments", e.commitments.position))}.`,
         `   - Its record: k = ${at.table}, l = ${n(at.index)}, P = ${n(t.recordsPerBlock)}: block ${at.unit}, row ${n(at.row)}, slot ${at.slot}, columns ${n(at.firstColumn)} to ${n(at.lastColumn)} of table ${at.table}.`,
         `   - The call: ${call.requestsPerTable} requests to each table, ${call.requests} in all. Masks: ${masksOf(m, "commitments").length} blocks.`,
-        `   - Its path: group ${n(path.group)} is ${path.open ? "still filling, so its root is `openRoot`, not a file entry" : "full"}. \`paths\` is ${pt.tables} table of ${n(pt.rows)} × ${n(pt.cols)}: unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}.`,
+        `   - Its path: group ${n(path.group)} is ${path.open ? "still filling, so its root is `openRoot`, not a file entry" : "full"}. \`paths\` has ${n(pt.records!)} groups, more than one table of at most ${GROUP_TABLE_MAX_BLOCKS} blocks holds: N = ${pt.tables} at ${n(pt.rows)} × ${n(pt.cols)}. k = ${path.place.table}, l = ${n(path.place.index)}: unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock} of table ${path.place.table}.`,
       ].join("\n"),
     );
   }
@@ -317,7 +320,7 @@ function vectorsSection(): string {
     ["File", "Holds"],
     [
       ["`shielded-mainnet.json`, `dust-mainnet.json`", "The two Mainnet manifests above, in the canonical form"],
-      ["`shielded-50-million.json`", "A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` in 2"],
+      ["`shielded-50-million.json`", "A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2"],
       ["`examples.json`", "The four worked examples: inputs and expected values"],
       ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket"],
       ["`changes.json`", "What changed since a copy: pairs of manifests and what a wallet reads again"],
@@ -332,6 +335,8 @@ export function manifestDocument(): string {
   const d = manifest("mod-dust", "dust-mainnet.json");
   const f = manifest("mod-shielded", "shielded-50-million.json");
   const dustPaths = tablesOf(d, "paths");
+  const dustChunk = namedTable("mod-dust", "paths").defaultChunk;
+  const dustBuild = planBuild(d.profile, dustPaths.recordBytes, { entries: dustPaths.records!, chunk: dustChunk });
   return `${[
     "# The manifest",
     "",
@@ -347,7 +352,7 @@ export function manifestDocument(): string {
     "",
     pretty(d),
     "",
-    `- \`cols\` is the columns served. The Dust \`paths\` table is allocated ${n(dustPaths.rows)} × 28,672 at a start (its ${n(dustPaths.records!)} groups plus a chunk of 38,000), and ${n(dustPaths.cols)} columns hold its groups: the server answers only those, and a wallet decodes an answer by \`cols\`, so the manifest gives ${n(dustPaths.cols)}. A reader accepts a \`cols\` larger than the records need, never a smaller one.`,
+    `- \`cols\` is the columns served. The Dust \`paths\` table is allocated ${n(dustBuild.rows)} × ${n(dustBuild.cols)} at a start (its ${n(dustPaths.records!)} groups plus a chunk of ${n(dustChunk)}, at most ${GROUP_TABLE_MAX_BLOCKS} column blocks wide), and ${n(dustPaths.cols)} columns hold its groups: the server answers only those, and a wallet decodes an answer by \`cols\`, so the manifest gives ${n(dustPaths.cols)}. A reader accepts a \`cols\` larger than the records need, never a smaller one, nor a group table wider than ${n(GROUP_TABLE_MAX_BLOCKS * IPIR_SP_1.ring)} columns.`,
     `- On Mainnet a manifest is about 1.5 KB (these: ${n(read(`${VECTORS}shielded-mainnet.json`).length)} and ${n(read(`${VECTORS}dust-mainnet.json`).length)} bytes); as the chain grows only \`changed\` grows, by one height a served block.`,
     "",
     "## Fields",

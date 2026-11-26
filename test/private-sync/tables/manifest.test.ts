@@ -40,7 +40,10 @@ const PRINTED_SHIELDED = `{
 }
 `;
 
-/** The design's Dust example as it is printed (its \`paths\` with the allocation's 28,672 columns), "…" filled. */
+/**
+ * The design's Dust example as it is printed (its \`paths\` at 6,144 × 28,672, the cheapest shape with no width limit),
+ * "…" filled.
+ */
 const PRINTED_DUST = `{
   "format": 1,
   "genesis": "${h("mainnet genesis")}",
@@ -154,12 +157,13 @@ describe("the design's two examples", () => {
     expect(writeManifest(m)).toBe(vector("shielded-mainnet.json"));
   });
 
-  it("the Dust example as printed parses (28,672 columns hold the records); the server writes the served 4,096", () => {
-    const printed = parseManifest("mod-dust", PRINTED_DUST);
-    expect(printed.names.paths!.cols).toBe(28672);
-    expect(printed.eraFirstHeight).toBe(3346139);
-    expect(printed.parameters).toEqual({ nightDustRatio: "5000000000", generationDecayRate: "8267", dustGracePeriodSeconds: "10800" });
-    const served: Manifest = { ...printed, names: { ...printed.names, paths: { ...printed.names.paths!, cols: 4096 } } };
+  it("the Dust example as printed is refused, its paths 14 blocks wide; at 12,288 × 16,384 it parses, and the server writes the served 4,096", () => {
+    refused("mod-dust", PRINTED_DUST, /paths\.cols: 28672 columns are more than a group table's 16384 \(8 column blocks\)/);
+    const allocated = parseManifest("mod-dust", PRINTED_DUST.replace('"rows": 6144, "cols": 28672', '"rows": 12288, "cols": 16384'));
+    expect(allocated.names.paths).toMatchObject({ rows: 12288, cols: 16384 });
+    expect(allocated.eraFirstHeight).toBe(3346139);
+    expect(allocated.parameters).toEqual({ nightDustRatio: "5000000000", generationDecayRate: "8267", dustGracePeriodSeconds: "10800" });
+    const served: Manifest = { ...allocated, names: { ...allocated.names, paths: { ...allocated.names.paths!, cols: 4096 } } };
     expect(writeManifest(served)).toBe(vector("dust-mainnet.json"));
   });
 
@@ -308,11 +312,32 @@ describe("the parser's refusals", () => {
     few.commitments.cols = 38912;
     refused("mod-shielded", few, /commitments\.cols: 38912 columns do not hold 50000000 records in 3 tables of 20480 rows \(40960 needed\)/);
     const groups = json("shielded-50-million.json");
-    groups.paths.cols = 45056;
-    refused("mod-shielded", groups, /paths\.cols: 45056 columns do not hold 195313 records/);
+    groups.paths.cols = 12288;
+    refused("mod-shielded", groups, /paths\.cols: 12288 columns do not hold 195313 records in 2 tables of 24576 rows \(16384 needed\)/);
     const more = json("shielded-mainnet.json");
     more.commitments.cols = 4096;
     expect(parseManifest("mod-shielded", more).names.commitments!.cols).toBe(4096);
+  });
+
+  it("refuses a group table wider than 8 column blocks, even with columns to spare", () => {
+    const wide = json("shielded-50-million.json");
+    wide.paths.cols = 20480;
+    refused("mod-shielded", wide, /paths\.cols: 20480 columns are more than a group table's 16384 \(8 column blocks\)/);
+    // One table of 16,384 × 49,152 holds the 195,313 groups in 2^30 cells, but 24 blocks wide.
+    const one = json("shielded-50-million.json");
+    Object.assign(one.paths, { tables: 1, rows: 16384, cols: 49152 });
+    refused("mod-shielded", one, /paths\.cols: 49152 columns are more than a group table's 16384/);
+    const dust = json("dust-mainnet.json");
+    dust["generation-paths"].cols = 20480;
+    dust["generation-paths"].changed = [Array(10).fill(3604998)];
+    refused("mod-dust", dust, /generation-paths\.cols: 20480 columns are more than a group table's 16384/);
+    // A table of records one block wide may be wider.
+    const commitments = json("shielded-50-million.json");
+    commitments.commitments.cols = 49152;
+    expect(parseManifest("mod-shielded", commitments).names.commitments!.cols).toBe(49152);
+    const at = json("shielded-mainnet.json");
+    at.paths.cols = 16384;
+    expect(parseManifest("mod-shielded", at).names.paths!.cols).toBe(16384);
   });
 
   it("refuses a group table's columns that are not whole units of two blocks", () => {

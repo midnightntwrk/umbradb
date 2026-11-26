@@ -13,6 +13,7 @@ import {
   maskRoute,
   masksOf,
   masksToDownload,
+  maxColsFor,
   namedTable,
   NULLIFIER_RECORD,
   nullifierFileFrom,
@@ -22,6 +23,7 @@ import {
   placeKey,
   queryNames,
   recordsIn,
+  recordGeometry,
   type RecordPlace,
   requestsPerTable,
   SETUP_SEED_BYTES,
@@ -112,8 +114,8 @@ describe("the recorded examples, from the library's functions", () => {
       const t = tablesOf(m, s.name);
       expect({ module: s.module, name: s.name, ...tablesFor(m.profile, t.recordBytes, t.records!) }).toEqual(s);
     }
-    // What the Mainnet manifests serve: the same shapes, but the Dust paths at the allocation's 6,144 rows.
-    expect(tablesOf(dustMainnet(), "paths")).toMatchObject({ tables: 1, rows: 6144, cols: 4096, records: 3647 });
+    // What the Mainnet manifests serve: the same shapes, but the Dust paths at the allocation's 12,288 rows.
+    expect(tablesOf(dustMainnet(), "paths")).toMatchObject({ tables: 1, rows: 12_288, cols: 4096, records: 3647 });
     expect(shapeFor(dustMainnet().profile, 8192, 3647)).toEqual({ rows: 2048, cols: 8192 });
   });
 });
@@ -163,8 +165,9 @@ describe("records, blocks and masks of each name", () => {
       "generation-paths/0/1",
     ]);
     const fifty = shielded50Million();
-    expect(masksToDownload(fifty)).toHaveLength(60 + 24);
-    expect(masksToDownload(fifty, ["paths"]).at(-1)).toEqual({ name: "paths", table: 0, block: 23, route: maskRoute(8861000, "paths", 0, 23) });
+    // `paths` at 50 million: two tables of 8 blocks.
+    expect(masksToDownload(fifty)).toHaveLength(60 + 16);
+    expect(masksToDownload(fifty, ["paths"]).at(-1)).toEqual({ name: "paths", table: 1, block: 7, route: maskRoute(8861000, "paths", 1, 7) });
     expect(() => masksToDownload(s, ["date-map"])).toThrow(/has no table/);
   });
 
@@ -252,7 +255,7 @@ describe("calls and setups", () => {
     const m = shielded50Million();
     const zeros = new Uint8Array(SETUP_SEED_BYTES);
     for (const k of [0, 1, 2]) expect(setupInputs(m, "commitments", k)).toEqual({ profile: m.profile, rows: 20480, seed: zeros, snapshot: zeros });
-    expect(setupInputs(m, "paths", 0).rows).toBe(16384);
+    expect(setupInputs(m, "paths", 1).rows).toBe(24_576);
     expect(() => setupInputs(m, "commitments", 3)).toThrow(/no table 3/);
     // Each call gives its own bytes: a caller that writes into one does not change the next.
     setupInputs(m, "paths", 0).seed[0] = 1;
@@ -349,7 +352,8 @@ describe("generated manifests (fixed seed)", () => {
       const fewest = tablesFor(shielded.profile, recordBytes, records).tables;
       const a = tablesFor(shielded.profile, recordBytes, records, fewest + rng.int(0, 2));
       const unit = recordBytes === 8192 ? 4096 : 2048;
-      const cols = Math.min(a.cols + rng.int(0, 2) * unit, Math.floor(shielded.profile.maxCells / a.rows / unit) * unit);
+      const widest = Math.min(shielded.profile.maxCells / a.rows, maxColsFor(shielded.profile, recordGeometry(shielded.profile, recordBytes)));
+      const cols = Math.min(a.cols + rng.int(0, 2) * unit, Math.floor(widest / unit) * unit);
       return { tables: a.tables, rows: a.rows, cols };
     };
     for (let i = 0; i < 200; i++) {

@@ -13,8 +13,9 @@
  *   decimal strings, since they are 64-bit.
  * - **Strict.** The parser refuses an unknown `format` or key, a profile this code does not implement, a missing or
  *   mistyped field, a field the name must not have, and values that contradict each other (a shape the profile does
- *   not admit, columns that cannot hold the records, `changed` of the wrong length, a name without the name its count
- *   comes from). `cols` is the columns served; a larger `cols` than the records need is accepted.
+ *   not admit, a group table wider than 8 column blocks, columns that cannot hold the records, `changed` of the wrong
+ *   length, a name without the name its count comes from). `cols` is the columns served; a larger `cols` than the
+ *   records need is accepted, up to the width a table of the name may have.
  * - **The nullifier file in two parts.** `nullifiers` holds each nullifier's first 4 bytes and `nullifiers-next` its
  *   next 3, one entry per entry of `nullifiers`; the second part has no `entries` of its own. A wallet compares the 7
  *   bytes with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a
@@ -25,7 +26,7 @@ import { z } from "zod";
 
 import { groupCount, recordsInTable } from "./placement.js";
 import { IPIR_SP_1, isShape, type Profile } from "./profile.js";
-import { colsFor, recordGeometry } from "./shape.js";
+import { colsFor, GROUP_TABLE_MAX_BLOCKS, maxColsFor, recordGeometry } from "./shape.js";
 import { namedTable, type NamedTable } from "./capacity.js";
 
 /** The manifest format this code reads and writes. It also fixes groups of 256 leaves and the record layouts. */
@@ -365,6 +366,8 @@ function valueProblems(module: SyncModule, json: Record<string, any>, profile: P
     if (e.cols % unitCols !== 0) problems.push(`${d.name}.cols: ${e.cols} is not whole units of ${unitCols} columns`);
     let records: number | undefined = e.entries;
     if (table.layout === "groups") {
+      const maxCols = maxColsFor(profile, g);
+      if (e.cols > maxCols) problems.push(`${d.name}.cols: ${e.cols} columns are more than a group table's ${maxCols} (${GROUP_TABLE_MAX_BLOCKS} column blocks)`);
       const size = treeSizeIn(json, d);
       if (size === undefined) problems.push(`${d.name}: its tree's size is ${d.tree!.name}.${d.tree!.field}, which the manifest does not have`);
       records = size === undefined ? undefined : groupCount(size);

@@ -41,7 +41,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
   "parameters": { "nightDustRatio": "5000000000", "generationDecayRate": "8267", "dustGracePeriodSeconds": "10800" },
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
   "spends": { "chunkEntries": 4096, "entries": 923157, "etag": "90fdb7c8…" },
-  "paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 6144, "cols": 4096, "root": "4257ee9c…", "openRoot": "3c36b85b…", "etag": "ccf269da…" },
+  "paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 12288, "cols": 4096, "root": "4257ee9c…", "openRoot": "3c36b85b…", "etag": "ccf269da…" },
   "first-coins": { "fileBytes": 4, "tableBytes": 64, "entries": 10410, "tables": 1, "rows": 2048, "cols": 2048, "changed": [[3604998]], "etag": "a60f4bd4…" },
   "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "8dd25f2b…" },
   "generation-paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "38da37cf…", "openRoot": "a121d062…", "changed": [[3604998, 3604998]], "etag": "7951ad23…" },
@@ -49,8 +49,8 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 }
 ```
 
-- `cols` is the columns served. The Dust `paths` table is allocated 6,144 × 28,672 at a start (its 3,647 groups plus a chunk of 38,000), and 4,096 columns hold its groups: the server answers only those, and a wallet decodes an answer by `cols`, so the manifest gives 4,096. A reader accepts a `cols` larger than the records need, never a smaller one.
-- On Mainnet a manifest is about 1.5 KB (these: 1,228 and 1,712 bytes); as the chain grows only `changed` grows, by one height a served block.
+- `cols` is the columns served. The Dust `paths` table is allocated 12,288 × 16,384 at a start (its 3,647 groups plus a chunk of 38,000, at most 8 column blocks wide), and 4,096 columns hold its groups: the server answers only those, and a wallet decodes an answer by `cols`, so the manifest gives 4,096. A reader accepts a `cols` larger than the records need, never a smaller one, nor a group table wider than 16,384 columns.
+- On Mainnet a manifest is about 1.5 KB (these: 1,228 and 1,713 bytes); as the chain grows only `changed` grows, by one height a served block.
 
 ## Fields
 
@@ -70,7 +70,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 | `<name>.entries` | The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size, and for `nullifiers-next`, which has one entry per entry of `nullifiers` |
 | `<name>.leaves` | Only for the Dust `paths`: the Dust commitment tree's size |
 | `<name>.tables` | N: how many balanced tables the name is split into |
-| `<name>.rows`, `<name>.cols` | The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records |
+| `<name>.rows`, `<name>.cols` | The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records. A group table is at most 8 column blocks wide (16,384 columns, 4 groups a row) |
 | `<name>.root`, `<name>.openRoot` | For a group table: the tree's root, and the root of the group still filling |
 | `<name>.changed` | For a table whose records change in place: per table, per served column block, the last height it changed |
 | `<name>.etag` | The SHA-256 of the file's bytes at the height, in hex: its `ETag`, for `If-Match` |
@@ -143,6 +143,7 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 - rows × cols above maxCells (`commitments`);
 - columns too few for the records (`commitments.cols`);
 - a group table's columns not whole units of two blocks (`paths.cols`);
+- a group table wider than 8 column blocks (`paths.cols`);
 - nullifier rows not a power of two (`nullifiers.rows`);
 - more nullifiers than the buckets hold (`nullifiers`);
 - a count of the nullifier file's second part (`nullifiers-next`);
@@ -200,11 +201,11 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
    - The match is `commitments` file bytes [1,799,999,964, 1,800,000,000).
    - Its record: k = 1, l = 16,666,666, P = 839,680: block 19, row 17,384, slot 2, columns 39,010 to 39,058 of table 1.
    - The call: 11 requests to each table, 33 in all. Masks: 60 blocks.
-   - Its path: group 195,312 is still filling, so its root is `openRoot`, not a file entry. `paths` is 1 table of 16,384 × 49,152: unit 11, row 15,088, blocks 22 and 23.
+   - Its path: group 195,312 is still filling, so its root is `openRoot`, not a file entry. `paths` has 195,313 groups, more than one table of at most 8 blocks holds: N = 2 at 24,576 × 16,384. k = 0, l = 97,656: unit 3, row 23,928, blocks 6 and 7 of table 0.
 3. **50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7** (`shielded-50-million.json`). `nullifiers` has N = 2 at 16,384 × 43,008 (14 bucket bits). k = prefix mod 2 = 1; row = prefix >> 18 = 9,998. The answer is the whole bucket, up to 2,373 records of 36 bytes (21 blocks of 113); the wallet finds its record by bytes 4 to 31 of its nullifier. The call: 16 requests to each table, after the masks of every block both tables serve (42). A wallet makes this read only to show where its coin was spent; the two-part file already told it the coin is spent.
 4. **Dust on Mainnet: a first coin at map index 9,876** (`dust-mainnet.json`).
    - Its `first-coins` record: E = 32, 64 per row, P = 131,072: block 0, row 154, slot 20, columns 640 to 671. It gives the coin's commitment position, say 700,123.
-   - The check and its path in one read: commitment group 2,734, slot 219. Dust `paths` serves 6,144 × 4,096 (the rows of its allocation, the columns that hold its 3,647 groups): unit 0, row 2,734, blocks 0 and 1; the commitment is bytes [7,008, 7,040) of the 8 KB record, and the other 255 give its lower siblings.
+   - The check and its path in one read: commitment group 2,734, slot 219. Dust `paths` serves 12,288 × 4,096 (the rows of its allocation, the columns that hold its 3,647 groups): unit 0, row 2,734, blocks 0 and 1; the commitment is bytes [7,008, 7,040) of the 8 KB record, and the other 255 give its lower siblings.
    - Its generation group 38 is `generation-paths` row 38, blocks 0 and 1, whose masks the wallet downloads again only when `changed` passes its copy.
 
 ## What changed since the wallet's copy
@@ -247,7 +248,7 @@ In `test/private-sync/vectors/manifest/`; `test/private-sync/tables/manifest-vec
 | File | Holds |
 |---|---|
 | `shielded-mainnet.json`, `dust-mainnet.json` | The two Mainnet manifests above, in the canonical form |
-| `shielded-50-million.json` | A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` in 2 |
+| `shielded-50-million.json` | A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2 |
 | `examples.json` | The four worked examples: inputs and expected values |
 | `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket |
 | `changes.json` | What changed since a copy: pairs of manifests and what a wallet reads again |
