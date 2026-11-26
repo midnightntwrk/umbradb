@@ -50,7 +50,8 @@ fn a_row_outside_the_table_is_refused_without_naming_the_row() {
             message(client.request_from_randomness(row, [1; 32])),
         ] {
             assert_eq!(text, "the row asked for is outside a table of 2048 rows");
-            assert!(!text.contains(&row.to_string()), "{text}");
+            // The one row whose digits are the table's own row count aside, the message does not show it.
+            assert!(row == 2048 || !text.contains(&row.to_string()), "{text}");
         }
     }
 }
