@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  degrade,
   GROUP_RECORD_BYTES,
   GROUP_SIZE,
   GroupedTree,
@@ -153,6 +154,20 @@ describe("leaves changed in place (the generation tree)", () => {
     expect(hex(tree.root())).toBe(hex(naiveRoot(hash, vs)));
   });
 
+  it("a value rewritten with the value it holds changes nothing: no group reported, nothing hashed", () => {
+    const hash = fakeHash();
+    const tree = new GroupedTree(hash, { inPlace: true });
+    for (const v of values(1000)) tree.append(v);
+    tree.commit();
+    const root = hex(tree.root());
+    const before = hash.nodes;
+    tree.set(300, tree.value(300));
+    tree.set(999, valueAt(999));
+    expect(tree.commit()).toEqual({ groups: [], hashes: 0 });
+    expect(hash.nodes).toBe(before);
+    expect(hex(tree.root())).toBe(root);
+  });
+
   it("refused in an append-only tree, and outside the filled positions", () => {
     const { tree } = built(10);
     expect(() => tree.set(0, valueAt(0))).toThrow(/cannot change in place/);
@@ -210,6 +225,39 @@ describe("restoring a tree", () => {
     tree.set(301, valueAt(4, 3));
     expect(full.commit().hashes).toBe(32);
     expect(hex(full.root())).toBe(hex(tree.root()));
+  });
+
+  it("records given to a restore are checked against their groups' roots when asked, and trusted by default", () => {
+    const { tree } = built(700, { inPlace: true });
+    const state = tree.state(true);
+    const records = Uint8Array.from(state.closedRecords!);
+    records[GROUP_RECORD_BYTES + 5] = records[GROUP_RECORD_BYTES + 5]! ^ 1; // group 1's record, one byte wrong
+    expect(() => GroupedTree.restore(fakeHash(), { ...state, closedRecords: records }, { inPlace: true, checkRecords: true })).toThrow(
+      "the record given for group 1 does not hash to its root",
+    );
+    // By default the records are taken as they are, unhashed: the wrong one is served as given.
+    const trusted = GroupedTree.restore(fakeHash(), { ...state, closedRecords: records }, { inPlace: true });
+    expect(hex(trusted.record(1))).toBe(hex(records.subarray(GROUP_RECORD_BYTES, 2 * GROUP_RECORD_BYTES)));
+    // Checked: 255 hashes a full group besides the restore's own; the nodes the check made are kept by an in-place
+    // tree, so a rewritten leaf then costs 8 + 24.
+    const plain = fakeHash();
+    GroupedTree.restore(plain, state, { inPlace: true });
+    const hash = fakeHash();
+    const checked = GroupedTree.restore(hash, state, { inPlace: true, checkRecords: true });
+    expect(hash.nodes).toBe(plain.nodes + 2 * 255);
+    expect(checked.commit()).toEqual({ groups: [], hashes: 0 });
+    checked.set(300, valueAt(9, 9));
+    tree.set(300, valueAt(9, 9));
+    expect(checked.commit()).toEqual({ groups: [1], hashes: 32 });
+    expect(hex(checked.root())).toBe(hex(tree.root()));
+    // An append-only tree is checked the same, and keeps the records; with no records there is nothing to check.
+    const appendOnly = built(700).tree;
+    const wrong = Uint8Array.from(appendOnly.state(true).closedRecords!);
+    wrong[7] = wrong[7]! ^ 1;
+    expect(() => GroupedTree.restore(fakeHash(), { ...appendOnly.state(), closedRecords: wrong }, { checkRecords: true })).toThrow(/group 0/);
+    const restored = GroupedTree.restore(fakeHash(), appendOnly.state(true), { checkRecords: true });
+    expect(hex(restored.record(1))).toBe(hex(appendOnly.record(1)));
+    expect(hex(GroupedTree.restore(fakeHash(), appendOnly.state(), { checkRecords: true }).root())).toBe(hex(appendOnly.root()));
   });
 
   it("a full group's record loaded later is checked against its root, then serves and changes in place", () => {
@@ -274,6 +322,7 @@ describe("refusals", () => {
   it("a value that is not 32 bytes, and groups and positions outside the tree", () => {
     const { tree } = built(300);
     expect(() => tree.append(new Uint8Array(33))).toThrow(/32 bytes/);
+    expect(() => degrade(new Uint8Array(31))).toThrow(/32 bytes/);
     expect(() => tree.record(2)).toThrow(RangeError);
     expect(() => tree.groupRoot(-1)).toThrow(RangeError);
     expect(() => tree.value(300)).toThrow(RangeError);

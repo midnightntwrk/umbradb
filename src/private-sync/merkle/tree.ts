@@ -21,6 +21,11 @@
  * and, in an `inPlace` tree, its leaves cannot be changed, until {@link GroupedTree.loadRecord} gives it (checked against
  * the group's root). A full group of an `inPlace` tree restored with its record hashes it whole the first time one of
  * its leaves changes.
+ *
+ * **Records given to a restore** are taken as they are by default: nothing is rehashed, so a record that does not match
+ * its group's root (a damaged file, records and roots written at different heights) is served as given, and found only
+ * by the wallets that refuse it. `checkRecords` hashes each one (255 hashes a full group) and refuses the restore on the
+ * first that does not hash to its root; an `inPlace` tree keeps the nodes the check made.
  */
 
 import {
@@ -39,6 +44,15 @@ import {
 export interface GroupedTreeOptions {
   /** Leaves are rewritten in place (the generation tree): every changed group keeps its inner nodes. */
   readonly inPlace?: boolean;
+}
+
+/** How a tree is restored. */
+export interface RestoreOptions extends GroupedTreeOptions {
+  /**
+   * Hash each full group's record given in `closedRecords` and refuse the restore when one does not hash to its group's
+   * root. Off by default: the records are trusted to match the roots.
+   */
+  readonly checkRecords?: boolean;
 }
 
 /** What a tree is restored from ({@link GroupedTree.state} gives it). */
@@ -95,8 +109,11 @@ export class GroupedTree {
     this.#inPlace = options.inPlace ?? false;
   }
 
-  /** A tree with the size, full groups' roots and open group's values of `state`, hashing only the open group. */
-  static restore(hash: TreeHash, state: GroupedTreeState, options: GroupedTreeOptions = {}): GroupedTree {
+  /**
+   * A tree with the size, full groups' roots and open group's values of `state`, hashing only the open group (and, with
+   * `checkRecords`, each full group's record given).
+   */
+  static restore(hash: TreeHash, state: GroupedTreeState, options: RestoreOptions = {}): GroupedTree {
     const tree = new GroupedTree(hash, options);
     const { size } = state;
     if (!Number.isSafeInteger(size) || size < 0 || size > TREE_CAPACITY) throw new RangeError(`a tree's size ${size} is out of range`);
@@ -121,6 +138,12 @@ export class GroupedTree {
         dirty: null,
       });
       tree.#pending.add(g);
+    }
+    if (options.checkRecords === true && records !== undefined) {
+      for (let g = 0; g < full; g++) {
+        const group = tree.#groups[g]!;
+        group.nodes = tree.#checked(g, group.values!, group.root).nodes;
+      }
     }
     if (open > 0) {
       const values = new Uint8Array(GROUP_RECORD_BYTES);
@@ -179,7 +202,10 @@ export class GroupedTree {
     const slot = position % GROUP_SIZE;
     const group = this.#groups[g]!;
     if (group.values === null) throw new Error(`group ${g}'s record was not restored, so its leaves cannot change`);
-    group.values.set(value, slot * NODE_BYTES);
+    const at = slot * NODE_BYTES;
+    // The value it holds already: nothing changes, and the group is not reported.
+    if (value.every((b, i) => b === group.values![at + i])) return;
+    group.values.set(value, at);
     this.#touch(g, group, slot);
   }
 
@@ -193,9 +219,7 @@ export class GroupedTree {
     if (record.length !== GROUP_RECORD_BYTES) throw new RangeError(`a group record has ${GROUP_RECORD_BYTES} bytes, not ${record.length}`);
     const g = this.#groups[group]!;
     if (g.values !== null) throw new Error(`group ${group}'s record is loaded already`);
-    const candidate: Group = { values: Uint8Array.from(record), nodes: null, root: g.root, dirty: new Set() };
-    this.#hashGroup(group, candidate);
-    if (!candidate.root.every((b, i) => b === g.root[i])) throw new Error(`the record given for group ${group} does not hash to its root`);
+    const candidate = this.#checked(group, Uint8Array.from(record), g.root);
     g.values = candidate.values;
     g.nodes = candidate.nodes;
   }
@@ -275,6 +299,14 @@ export class GroupedTree {
     return { size: this.#size, closedRoots: this.closedRoots(), openValues, closedRecords };
   }
 
+  /** Full group `g` with `values`, hashed whole; refused unless it hashes to `root`. */
+  #checked(g: number, values: Uint8Array, root: Uint8Array): Group {
+    const candidate: Group = { values, nodes: null, root, dirty: new Set() };
+    this.#hashGroup(g, candidate);
+    if (!candidate.root.every((b, i) => b === root[i])) throw new Error(`the record given for group ${g} does not hash to its root`);
+    return candidate;
+  }
+
   /** Marks `slot` of group `g` as changed. */
   #touch(g: number, group: Group, slot: number): void {
     (group.dirty ??= new Set()).add(slot);
@@ -298,7 +330,10 @@ export class GroupedTree {
     return Math.min(GROUP_SIZE, Math.max(0, this.#size - g * GROUP_SIZE));
   }
 
-  /** Hashes the changed slots of group `g` up to its root; a group without its nodes is hashed whole. */
+  /**
+   * Hashes the changed slots of group `g` up to its root; a group without its nodes is hashed whole. A changed slot is
+   * always filled, so every node above it is hashed; the nodes of empty slots stay the zeros they were made with.
+   */
   #hashGroup(g: number, group: Group): void {
     const filled = this.#filled(g);
     let changed: Iterable<number>;
@@ -313,19 +348,14 @@ export class GroupedTree {
     let level = new Set<number>();
     for (const slot of changed) {
       const i = GROUP_SIZE + slot;
-      nodes.set(slot < filled ? this.#hash.leaf(values.subarray(slot * NODE_BYTES, (slot + 1) * NODE_BYTES)) : ZERO, i * NODE_BYTES);
+      nodes.set(this.#hash.leaf(values.subarray(slot * NODE_BYTES, (slot + 1) * NODE_BYTES)), i * NODE_BYTES);
       level.add(i >> 1);
     }
     for (let depth = GROUP_DEPTH - 1; depth >= 0; depth--) {
       const next = new Set<number>();
-      const width = GROUP_SIZE >> depth;
       for (const i of level) {
-        // Node i at this depth covers slots (i − 2^depth)·width onward; it is empty when none of them is filled.
-        if ((i - (1 << depth)) * width >= filled) nodes.set(ZERO, i * NODE_BYTES);
-        else {
-          nodes.set(this.#hash.node(heapNode(nodes, 2 * i), heapNode(nodes, 2 * i + 1)), i * NODE_BYTES);
-          this.#hashes++;
-        }
+        nodes.set(this.#hash.node(heapNode(nodes, 2 * i), heapNode(nodes, 2 * i + 1)), i * NODE_BYTES);
+        this.#hashes++;
         next.add(i >> 1);
       }
       level = next;
@@ -336,7 +366,7 @@ export class GroupedTree {
     if (!this.#inPlace && filled === GROUP_SIZE) group.nodes = null;
   }
 
-  /** Hashes the nodes above the groups `changed`, each once. */
+  /** Hashes the nodes above the groups `changed`, each once: each holds a filled position, so every node above it does. */
   #hashUpper(changed: readonly number[]): void {
     const levels = this.#upper;
     const roots = levels[0]!;
@@ -350,11 +380,9 @@ export class GroupedTree {
       const here = levels[u]!;
       const next = new Set<number>();
       for (const j of level) {
-        if (j * 2 ** (u + GROUP_DEPTH) >= this.#size) here[j] = ZERO;
-        else {
-          here[j] = this.#hash.node(below[2 * j] ?? ZERO, below[2 * j + 1] ?? ZERO);
-          this.#hashes++;
-        }
+        // The left child holds node j's first group, filled, so it was hashed; the right one may hold none yet.
+        here[j] = this.#hash.node(below[2 * j]!, below[2 * j + 1] ?? ZERO);
+        this.#hashes++;
         next.add(j >> 1);
       }
       level = next;

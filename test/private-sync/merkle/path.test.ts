@@ -289,6 +289,10 @@ describe("negative controls: a wrong part gives another root", () => {
   it("a record of another group is refused", () => {
     expect(() => merklePath(hash, roots, position, tree.record(1))).toThrow(/published root/);
   });
+
+  it("an expected root that is not 32 bytes is not reached", () => {
+    expect(() => merklePath(hash, roots, position, tree.record(2), { expectedRoot: root.subarray(0, 31) })).toThrow(/expected root/);
+  });
 });
 
 describe("refusals", () => {

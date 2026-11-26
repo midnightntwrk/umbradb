@@ -196,12 +196,12 @@ export function lowerSiblings(hash: TreeHash, record: Uint8Array, slot: number, 
   return { siblings: siblingsInGroup(levels, slot), root: levels[GROUP_DEPTH]![0]! };
 }
 
-/** Group `g`'s root in `roots`: a full group's from the file, the open group's, or zero past them. */
+/**
+ * Group `g`'s root in `roots`: a full group's from the file, or the open root. Every caller's `g` holds a filled
+ * position, or is group 0 of an empty tree, whose open root is zero.
+ */
 function groupRootAt(roots: GroupRoots, g: number): Uint8Array {
-  const full = Math.floor(roots.size / GROUP_SIZE);
-  if (g < full) return roots.closedRoots.subarray(g * NODE_BYTES, (g + 1) * NODE_BYTES);
-  if (g === full && roots.size % GROUP_SIZE !== 0) return roots.openRoot;
-  return ZERO;
+  return g < Math.floor(roots.size / GROUP_SIZE) ? roots.closedRoots.subarray(g * NODE_BYTES, (g + 1) * NODE_BYTES) : roots.openRoot;
 }
 
 /** Checks `roots` holds what a path at its size reads. */

@@ -33,4 +33,4 @@ export {
   upperSiblings,
 } from "./path.js";
 export { rootFromStored } from "./stored.js";
-export { type CommitResult, GroupedTree, type GroupedTreeOptions, type GroupedTreeState } from "./tree.js";
+export { type CommitResult, GroupedTree, type GroupedTreeOptions, type GroupedTreeState, type RestoreOptions } from "./tree.js";
