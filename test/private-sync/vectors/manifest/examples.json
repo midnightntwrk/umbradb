@@ -1,5 +1,5 @@
 {
-  "description": "The worked examples of the derivation rules, as recorded by the design's derivation script. Each names a manifest of this folder, the key or position a wallet holds, and what it derives. Ranges are [first, end): the end is not in them; `columns` and `blocks` are inclusive, as in the table-layout vectors.",
+  "description": "The worked examples of the derivation rules, as recorded by the design's derivation script. Each names a manifest of this folder, the key or position a wallet holds, and what it derives. Ranges are [first, end): the end is not in them; `columns` and `blocks` are inclusive, as in the table-layout vectors. Example 3's bucket is the 36-byte nullifier record's: 21 blocks of 113 records, where the script recorded 2,346 for a 40-byte record.",
   "examples": [
     {
       "name": "Mainnet, one table: a shielded output at position 30,000",
@@ -96,7 +96,7 @@
         "expect": {
           "table": 1,
           "row": 9998,
-          "bucketRecords": 2346,
+          "bucketRecords": 2373,
           "requestsPerTable": 16
         }
       }

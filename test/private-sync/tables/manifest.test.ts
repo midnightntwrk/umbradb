@@ -32,7 +32,8 @@ const PRINTED_SHIELDED = `{
   "globalTtl": 3600,
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
   "commitments": { "fileBytes": 36, "tableBytes": 98,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${h("mod-shielded commitments etag")}" },
-  "nullifiers":  { "fileBytes": 4,  "tableBytes": 40,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${h("mod-shielded nullifiers etag")}" },
+  "nullifiers":  { "fileBytes": 4,  "tableBytes": 36,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${h("mod-shielded nullifiers etag")}" },
+  "nullifiers-next": { "fileBytes": 3, "etag": "${h("mod-shielded nullifiers-next etag")}" },
   "paths":       { "fileBytes": 32, "tableBytes": 8192,                   "tables": 1, "rows": 2048, "cols": 4096,
                    "root": "${h("mod-shielded paths root")}", "openRoot": "${h("mod-shielded paths openRoot")}", "etag": "${h("mod-shielded paths etag")}" },
   "date-map":    { "entries": 250, "etag": "${h("mod-shielded date-map etag")}" }
@@ -78,7 +79,7 @@ function refused(module: SyncModule, value: unknown, issue: RegExp): void {
 
 describe("the manifest, described once as data", () => {
   it("lists each module's names in the design's order", () => {
-    expect(manifestNames("mod-shielded").map((d) => d.name)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    expect(manifestNames("mod-shielded").map((d) => d.name)).toEqual(["commitments", "nullifiers", "nullifiers-next", "paths", "date-map"]);
     expect(manifestNames("mod-dust").map((d) => d.name)).toEqual([
       "spends",
       "paths",
@@ -107,7 +108,18 @@ describe("the manifest, described once as data", () => {
         expect(table.layout === "groups").toBe(d.tree !== undefined);
       }
       if (d.tree !== undefined) expect(describeName(d.module, d.tree.name).fields).toContain(d.tree.field);
+      expect(d.readAt !== undefined).toBe(table !== undefined);
+      // A name has its own count, or the tree or name it follows: never two of them.
+      expect([d.fields.includes("entries") || d.fields.includes("chunkEntries"), d.tree !== undefined, d.entriesOf !== undefined].filter(Boolean)).toHaveLength(1);
+      if (d.entriesOf !== undefined) expect(describeName(d.module, d.entriesOf).fields).toContain("entries");
     }
+  });
+
+  it("describes the nullifier file in two parts, and the nullifier table as read only for a wallet's history", () => {
+    expect(describeName("mod-shielded", "nullifiers")).toMatchObject({ fileBytes: 4, tableBytes: 36, readAt: "history" });
+    expect(describeName("mod-shielded", "nullifiers-next")).toMatchObject({ fields: ["fileBytes", "etag"], fileBytes: 3, entriesOf: "nullifiers" });
+    expect(namedTable("mod-shielded", "nullifiers").layout).toBe("buckets");
+    expect(MANIFEST_NAMES.filter((d) => d.readAt === "history").map((d) => `${d.module} ${d.name}`)).toEqual(["mod-shielded nullifiers"]);
   });
 
   it("names the tables whose records change in place as the ones carrying changed", () => {
@@ -127,7 +139,8 @@ describe("the design's two examples", () => {
     const m = parseManifest("mod-shielded", PRINTED_SHIELDED);
     expect(m.module).toBe("mod-shielded");
     expect(m.profile).toBe(IPIR_SP_1);
-    expect(Object.keys(m.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    expect(Object.keys(m.names)).toEqual(["commitments", "nullifiers", "nullifiers-next", "paths", "date-map"]);
+    expect(m.names["nullifiers-next"]).toEqual({ fileBytes: 3, etag: h("mod-shielded nullifiers-next etag") });
     expect(m.names.paths).toEqual({
       fileBytes: 32,
       tableBytes: 8192,
@@ -180,6 +193,7 @@ describe("the design's two examples", () => {
   it("an absent name is not in the document; the rest still parses", () => {
     const value = json("shielded-mainnet.json");
     delete value.nullifiers;
+    delete value["nullifiers-next"];
     const m = parseManifest("mod-shielded", value);
     expect(Object.keys(m.names)).toEqual(["commitments", "paths", "date-map"]);
     expect(writeManifest(m)).not.toContain("nullifiers");
@@ -214,6 +228,9 @@ describe("the parser's refusals", () => {
     const leaves = json("shielded-mainnet.json");
     leaves.commitments.changed = [[3604998]];
     refused("mod-shielded", leaves, /commitments: Unrecognized key: "changed"/);
+    const next = json("shielded-mainnet.json");
+    next["nullifiers-next"].entries = 38053;
+    refused("mod-shielded", next, /nullifiers-next: Unrecognized key: "entries"/);
   });
 
   it("refuses the Dust fields in a shielded manifest, and an unknown name", () => {
@@ -246,6 +263,12 @@ describe("the parser's refusals", () => {
     const chunk = json("dust-mainnet.json");
     chunk.spends.chunkEntries = 2048;
     refused("mod-dust", chunk, /spends\.chunkEntries: /);
+    const next = json("shielded-mainnet.json");
+    next["nullifiers-next"].fileBytes = 4;
+    refused("mod-shielded", next, /nullifiers-next\.fileBytes: /);
+    const record = json("shielded-mainnet.json");
+    record.nullifiers.tableBytes = 40;
+    refused("mod-shielded", record, /nullifiers\.tableBytes: /);
   });
 
   it("refuses hashes that are not 64 lower-case hex digits, a malformed time and a Dust parameter past 64 bits", () => {
@@ -303,8 +326,20 @@ describe("the parser's refusals", () => {
     rows.nullifiers.rows = 6144;
     refused("mod-shielded", rows, /nullifiers\.rows: 6144 buckets is not a power of two/);
     const full = json("shielded-mainnet.json");
-    full.nullifiers.entries = 2048 * 102 + 1;
-    refused("mod-shielded", full, /nullifiers: 208897 entries do not fit 1 tables of 2048 buckets of 2048 columns/);
+    full.nullifiers.entries = 2048 * 113 + 1;
+    refused("mod-shielded", full, /nullifiers: 231425 entries do not fit 1 tables of 2048 buckets of 2048 columns/);
+    const most = json("shielded-mainnet.json");
+    most.nullifiers.entries = 2048 * 113;
+    expect(parseManifest("mod-shielded", most).names.nullifiers!.entries).toBe(231_424);
+  });
+
+  it("refuses one part of the nullifier file without the other", () => {
+    const first = json("shielded-mainnet.json");
+    delete first["nullifiers-next"];
+    refused("mod-shielded", first, /nullifiers: its file's other part, nullifiers-next, is not in the manifest/);
+    const next = json("shielded-mainnet.json");
+    delete next.nullifiers;
+    refused("mod-shielded", next, /nullifiers-next: its entries are nullifiers\.entries, which the manifest does not have/);
   });
 
   it("refuses changed of the wrong shape, or with a height above the manifest's", () => {

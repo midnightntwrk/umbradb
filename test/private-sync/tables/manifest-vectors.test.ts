@@ -9,9 +9,13 @@ import {
   entryRange,
   fileEntries,
   fileLength,
+  findNullifierRecord,
   groupsOf,
   ManifestError,
   masksToDownload,
+  nullifierFileFrom,
+  nullifierReadMasks,
+  nullifierRecord,
   parseManifest,
   recordsIn,
   setupInputs,
@@ -63,6 +67,8 @@ describe("the manifest vectors", () => {
         }).toEqual(n.table);
       }
       expect(masksToDownload(m).map((p) => p.route)).toEqual(entry.masks);
+      if (m.module === "mod-shielded") expect(nullifierReadMasks(m).map((p) => p.route)).toEqual(entry.nullifierReadMasks);
+      else expect(entry.nullifierReadMasks).toBeUndefined();
     }
   });
 
@@ -70,11 +76,21 @@ describe("the manifest vectors", () => {
     const v = vectorJson("derived.json");
     const modules: Record<string, "mod-shielded" | "mod-dust"> = { "shielded-mainnet.json": "mod-shielded", "dust-mainnet.json": "mod-dust" };
     for (const r of v.entryRanges) expect(entryRange(vectorManifest(modules[r.manifest]!, r.manifest), r.name, r.entry)).toEqual(r.bytes);
+    const shielded = vectorManifest("mod-shielded", v.nullifierFile.manifest);
+    for (const r of v.nullifierFile.reads) expect({ from: r.from, ...nullifierFileFrom(shielded, r.from) }).toEqual(r);
     const dust = vectorManifest("mod-dust", v.spendEntries.manifest);
     for (const e of v.spendEntries.entries) expect(spendEntry(dust, e.entry)).toEqual(e);
     const { t0, pairs, cases, empty } = v.datePointers;
     for (const c of cases) expect({ date: c.date, ...dateStart(t0, pairs, c.date) }).toEqual(c);
     expect({ date: empty.date, ...dateStart(t0, [], empty.date) }).toEqual(empty);
+  });
+
+  it("derived.json: nullifier records, and the record found in a bucket by bytes 4 to 31 of the nullifier", () => {
+    const { records, bucketHex, finds } = vectorJson("derived.json").nullifierRecords;
+    const bytes = (h: string): Uint8Array => Uint8Array.from(Buffer.from(h, "hex"));
+    for (const r of records) expect(hex(nullifierRecord(bytes(r.nullifierHex), r.height, r.transactionIndex))).toBe(r.recordHex);
+    expect(bucketHex.length / 2 % 36).toBe(0);
+    for (const f of finds) expect(findNullifierRecord(bytes(bucketHex), bytes(f.nullifierHex)) ?? null).toEqual(f.found);
   });
 
   it("changes.json: what a wallet reads again, from its copy's manifest and the one it reads now", () => {

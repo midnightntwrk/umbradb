@@ -7,11 +7,17 @@ import {
   entryRange,
   fileEntries,
   fileLength,
+  findNullifierRecord,
   groupsOf,
   type Manifest,
   maskRoute,
   masksOf,
   masksToDownload,
+  namedTable,
+  NULLIFIER_RECORD,
+  nullifierFileFrom,
+  nullifierReadMasks,
+  nullifierRecord,
   pathOf,
   placeKey,
   queryNames,
@@ -23,6 +29,7 @@ import {
   shapeFor,
   spendChunks,
   spendEntry,
+  syncNames,
   tablesFor,
   tablesOf,
   treeSize,
@@ -136,21 +143,18 @@ describe("records, blocks and masks of each name", () => {
   });
 
   it("gives every served block of every nullifier table, none while it is empty", () => {
-    expect([0, 1].map((k) => blocksHolding(shielded50Million(), "nullifiers", k))).toEqual([23, 23]);
+    expect([0, 1].map((k) => blocksHolding(shielded50Million(), "nullifiers", k))).toEqual([21, 21]);
     expect(blocksHolding(patched(shieldedMainnet(), { names: { nullifiers: { entries: 0 } } }), "nullifiers", 0)).toBe(0);
   });
 
-  it("lists the masks a wallet downloads by route, every block holding records of every name it queries", () => {
+  it("lists the masks a wallet downloads at a sync by route, every block holding records of every name it queries then", () => {
     const s = shieldedMainnet();
     expect(queryNames(s)).toEqual(["commitments", "nullifiers", "paths"]);
-    expect(masksToDownload(s).map((p) => p.route)).toEqual([
-      "3605000/masks/commitments/0/0",
-      "3605000/masks/nullifiers/0/0",
-      "3605000/masks/paths/0/0",
-      "3605000/masks/paths/0/1",
-    ]);
+    expect(syncNames(s)).toEqual(["commitments", "paths"]);
+    expect(masksToDownload(s).map((p) => p.route)).toEqual(["3605000/masks/commitments/0/0", "3605000/masks/paths/0/0", "3605000/masks/paths/0/1"]);
     const d = dustMainnet();
     expect(queryNames(d)).toEqual(["paths", "first-coins", "generation-paths"]);
+    expect(syncNames(d)).toEqual(queryNames(d));
     expect(masksToDownload(d).map((p) => `${p.name}/${p.table}/${p.block}`)).toEqual([
       "paths/0/0",
       "paths/0/1",
@@ -159,14 +163,28 @@ describe("records, blocks and masks of each name", () => {
       "generation-paths/0/1",
     ]);
     const fifty = shielded50Million();
-    expect(masksToDownload(fifty)).toHaveLength(60 + 2 * 23 + 24);
+    expect(masksToDownload(fifty)).toHaveLength(60 + 24);
     expect(masksToDownload(fifty, ["paths"]).at(-1)).toEqual({ name: "paths", table: 0, block: 23, route: maskRoute(8861000, "paths", 0, 23) });
     expect(() => masksToDownload(s, ["date-map"])).toThrow(/has no table/);
+  });
+
+  it("gives the masks of a nullifier read: every block of every nullifier table at the height read, none at a sync", () => {
+    expect(nullifierReadMasks(shieldedMainnet()).map((p) => p.route)).toEqual(["3605000/masks/nullifiers/0/0"]);
+    const fifty = nullifierReadMasks(shielded50Million());
+    expect(fifty).toHaveLength(2 * 21);
+    expect([fifty[0], fifty.at(-1)]).toEqual([
+      { name: "nullifiers", table: 0, block: 0, route: maskRoute(8861000, "nullifiers", 0, 0) },
+      { name: "nullifiers", table: 1, block: 20, route: maskRoute(8861000, "nullifiers", 1, 20) },
+    ]);
+    expect(masksToDownload(shielded50Million()).some((p) => p.name === "nullifiers")).toBe(false);
+    expect(nullifierReadMasks(patched(shieldedMainnet(), { names: { nullifiers: { entries: 0 } } }))).toEqual([]);
+    expect(() => nullifierReadMasks(dustMainnet())).toThrow(/has no name nullifiers/);
   });
 
   it("takes no key: the masks depend on the manifest alone, the same for every wallet", () => {
     expect(masksToDownload.length).toBe(1);
     expect(masksOf.length).toBe(2);
+    expect(nullifierReadMasks.length).toBe(1);
     const m = shielded50Million();
     expect(masksToDownload(m)).toEqual(masksToDownload(shielded50Million()));
   });
@@ -177,6 +195,43 @@ describe("records, blocks and masks of each name", () => {
     expect(() => placeKey(m, "commitments", 38053)).toThrow(/has 38053 records at height 3605000, no key 38053/);
     expect(() => placeKey(m, "nullifiers", 1)).toThrow(/place a nullifier by its prefix/);
     expect(() => pathOf(m, "paths", 38053)).toThrow(/tree has 38053 leaves, no position 38053/);
+  });
+});
+
+describe("a nullifier's record", () => {
+  const nullifier = Uint8Array.from({ length: 32 }, (_, i) => 0x9c - i * 7);
+  /** The record written by hand: bytes 4 to 31 of the nullifier, then height and index as u32 little-endian. */
+  const byHand = (n: Uint8Array, height: number, index: number): number[] => [
+    ...n.slice(4),
+    height & 0xff, (height >>> 8) & 0xff, (height >>> 16) & 0xff, height >>> 24,
+    index & 0xff, (index >>> 8) & 0xff, (index >>> 16) & 0xff, index >>> 24,
+  ];
+
+  it("is 36 bytes, the nullifier table's record: bytes 4 to 31 of the nullifier, the height and the transaction's index", () => {
+    expect(NULLIFIER_RECORD).toEqual({ nullifier: [0, 28], height: [28, 32], transactionIndex: [32, 36], bytes: 36 });
+    expect(namedTable("mod-shielded", "nullifiers").recordBytes).toBe(NULLIFIER_RECORD.bytes);
+    expect([...nullifierRecord(nullifier, 3_604_998, 2)]).toEqual(byHand(nullifier, 3_604_998, 2));
+    expect([...nullifierRecord(nullifier, 0xffff_ffff, 0x0102_0304)].slice(28)).toEqual([0xff, 0xff, 0xff, 0xff, 4, 3, 2, 1]);
+  });
+
+  it("refuses a nullifier that is not 32 bytes, and a height or index past 32 bits", () => {
+    expect(() => nullifierRecord(nullifier.subarray(1), 1, 0)).toThrow(/is 32 bytes, got 31/);
+    expect(() => nullifierRecord(nullifier, 2 ** 32, 0)).toThrow(/a height is a 32-bit/);
+    expect(() => nullifierRecord(nullifier, 1, -1)).toThrow(/a transaction index is a 32-bit/);
+  });
+
+  it("is found in its bucket by bytes 4 to 31, the padding of zero records skipped", () => {
+    const other = Uint8Array.from(nullifier, (b, i) => (i === 31 ? b ^ 1 : b));
+    const sameTail = Uint8Array.from(nullifier, (b, i) => (i < 4 ? b ^ 0xff : b));
+    const bucket = Uint8Array.from([...byHand(other, 10, 1), ...byHand(nullifier, 3_604_998, 2), ...new Array<number>(36).fill(0)]);
+    expect(findNullifierRecord(bucket, nullifier)).toEqual({ index: 1, height: 3_604_998, transactionIndex: 2 });
+    expect(findNullifierRecord(bucket.subarray(36), nullifier)).toEqual({ index: 0, height: 3_604_998, transactionIndex: 2 });
+    // Its first 4 bytes are not in the record: the bucket and the file fix them.
+    expect(findNullifierRecord(bucket, sameTail)).toEqual({ index: 1, height: 3_604_998, transactionIndex: 2 });
+    expect(findNullifierRecord(bucket.subarray(0, 36), nullifier)).toBeUndefined();
+    expect(findNullifierRecord(new Uint8Array(36 * 113), new Uint8Array(32))).toBeUndefined();
+    expect(() => findNullifierRecord(bucket.subarray(1), nullifier)).toThrow(/whole records of 36 bytes/);
+    expect(() => findNullifierRecord(bucket, nullifier.subarray(0, 8))).toThrow(/is 32 bytes/);
   });
 });
 
@@ -211,6 +266,7 @@ describe("files", () => {
     const d = dustMainnet();
     expect([fileEntries(s, "commitments"), fileLength(s, "commitments")]).toEqual([38053, 1_369_908]);
     expect([fileEntries(s, "nullifiers"), fileLength(s, "nullifiers")]).toEqual([38053, 152_212]);
+    expect([fileEntries(s, "nullifiers-next"), fileLength(s, "nullifiers-next")]).toEqual([38053, 114_159]);
     expect([fileEntries(s, "paths"), fileLength(s, "paths")]).toEqual([148, 4736]);
     expect([fileEntries(d, "paths"), fileLength(d, "paths")]).toEqual([3646, 116_672]);
     expect([fileEntries(d, "first-coins"), fileLength(d, "first-coins")]).toEqual([10410, 41_640]);
@@ -225,8 +281,19 @@ describe("files", () => {
     const s = shieldedMainnet();
     expect(entryRange(s, "commitments", 30000)).toEqual([1_080_000, 1_080_036]);
     expect(entryRange(s, "paths", 147)).toEqual([4704, 4736]);
+    expect(entryRange(s, "nullifiers-next", 38052)).toEqual([114_156, 114_159]);
+    expect(() => entryRange(s, "nullifiers-next", 38053)).toThrow(/has 38053 entries/);
     expect(() => entryRange(s, "paths", 148)).toThrow(/has 148 entries at height 3605000, no entry 148/);
     expect(() => entryRange(dustMainnet(), "spends", 0)).toThrow(/no fixed size/);
+  });
+
+  it("reads both parts of the nullifier file over the same entries, from a position to the end", () => {
+    const s = shieldedMainnet();
+    expect(nullifierFileFrom(s, 30_000)).toEqual({ entries: [30_000, 38_053], nullifiers: [120_000, 152_212], next: [90_000, 114_159] });
+    expect(nullifierFileFrom(s, 0)).toEqual({ entries: [0, 38_053], nullifiers: [0, 152_212], next: [0, 114_159] });
+    expect(nullifierFileFrom(s, 38_053)).toEqual({ entries: [38_053, 38_053], nullifiers: [152_212, 152_212], next: [114_159, 114_159] });
+    expect(() => nullifierFileFrom(s, 38_054)).toThrow(/none from 38054/);
+    expect(() => nullifierFileFrom(s, -1)).toThrow(RangeError);
   });
 
   it("gives the Dust spend file's chunks: Mainnet's 923,157 spends in 226 chunks, 1,557 in the open one, an index of 1,808 bytes", () => {
@@ -289,7 +356,12 @@ describe("generated manifests (fixed seed)", () => {
       const outputs = rng.int(0, 60_000_000);
       const coins = rng.int(0, 30_000_000);
       const s = patched(shielded, {
-        names: { commitments: { entries: outputs, ...layout(98, outputs) }, nullifiers: null, paths: layout(8192, Math.ceil(outputs / 256)) },
+        names: {
+          commitments: { entries: outputs, ...layout(98, outputs) },
+          nullifiers: null,
+          "nullifiers-next": null,
+          paths: layout(8192, Math.ceil(outputs / 256)),
+        },
       });
       const fc = layout(64, coins);
       const gp = layout(8192, Math.ceil(coins / 256));

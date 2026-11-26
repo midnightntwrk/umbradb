@@ -2,23 +2,24 @@
  * What changed since a wallet's copy: from the manifest it read last and the one it reads now, what it downloads
  * again. It depends on the two manifests alone, never on which records are the wallet's.
  *
- * - **Files.** From the count it holds to `entries` (a group-roots file: to the full groups). The Dust spend file
- *   from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its
- *   `etag` changed. `generation-paths`, whose roots change in place, also gives back the roots of each changed unit:
- *   entries u × P × N to (u + 1) × P × N − 1, every table's records of unit u, cut at the full groups.
+ * - **Files.** From the count it holds to `entries` (a group-roots file: to the full groups; `nullifiers-next`: the
+ *   same entries as `nullifiers`). The Dust spend file from the start of the chunk holding its next entry. The date
+ *   map, whose entries vary in size, whole when its `etag` changed. `generation-paths`, whose roots change in place,
+ *   also gives back the roots of each changed unit: entries u × P × N to (u + 1) × P × N − 1, every table's records
+ *   of unit u, cut at the full groups.
  * - **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the
  *   records that changed. For `commitments` those are the new records; for a group table, the groups holding the new
  *   leaves, the group that was still filling among them. A block that was full and stayed so is not read again.
  * - **Masks of a table that carries `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose
  *   `changed` is above the copy's height.
- * - **Masks of the nullifier buckets**: a new nullifier can land in any block, so every served block of every table
- *   once `entries` grew.
+ * - **No masks of `nullifiers`**: a match on the nullifier file's 7 bytes is a spend, so the table is not read at a
+ *   sync. A wallet that shows where a coin was spent downloads its masks then (`nullifierReadMasks`).
  * - **Everything of a name again** when its `rows`, `tables` or the profile changed (a rebuild or a split moves every
  *   record), and **everything of the module** when `genesis` changed, or, for Dust, `eraFirstHeight` (a new chain or
  *   ledger era: the wallet drops its files). A name the copy did not have is read whole; a name gone is dropped.
  */
 
-import { maskRoute, masksOf, type MaskPart, type Range, spendEntry, tablesOf, treeSize } from "./derive.js";
+import { fileEntries, maskRoute, masksOf, type MaskPart, type Range, spendEntry, tablesOf, treeSize } from "./derive.js";
 import { type Manifest, manifestNames, type NameDescription, tableOfName } from "./manifest.js";
 import { fullGroups, GROUP_LEAVES, recordsInTable } from "./placement.js";
 
@@ -87,14 +88,18 @@ function fileFrom(now: Manifest, description: NameDescription, from: number, ext
     return { kind: "chunks", from, chunk, indexBytes, skip, ifMatch: entry.etag };
   }
   if (description.fileBytes === undefined) return { kind: "whole", ifMatch: entry.etag };
-  const end = description.tree !== undefined ? fullGroups(treeSize(now, description.name)) : entry.entries!;
-  return entriesRead(description, [[from, end], ...extra], entry.etag);
+  return entriesRead(description, [[from, fileEntries(now, description.name)], ...extra], entry.etag);
 }
 
-/** Everything of a name: its file from the start and every mask. */
+/** Whether a wallet keeps the masks of a name's table at a sync: a name with a table read at a sync. */
+function syncedMasks(description: NameDescription): boolean {
+  return tableOfName(description) !== undefined && description.readAt === "sync";
+}
+
+/** Everything of a name: its file from the start and every mask it keeps at a sync. */
 function everything(now: Manifest, description: NameDescription): NameChanges {
   const file = fileFrom(now, description, 0);
-  const masks = tableOfName(description) === undefined ? [] : masksOf(now, description.name);
+  const masks = syncedMasks(description) ? masksOf(now, description.name) : [];
   return { name: description.name, why: "new", ...(file === undefined ? {} : { file }), masks };
 }
 
@@ -154,13 +159,13 @@ function since(copy: Manifest, now: Manifest, description: NameDescription): Nam
   } else if (description.fileBytes === undefined && description.chunkEntries === undefined) {
     file = entry.etag === old.etag ? undefined : { kind: "whole", ifMatch: entry.etag };
   } else {
-    grown(name, "entries", old.entries!, entry.entries!);
-    file = fileFrom(now, description, old.entries!);
+    const before = fileEntries(copy, name);
+    grown(name, "entries", before, fileEntries(now, name));
+    file = fileFrom(now, description, before);
   }
   let why: NameChanges["why"] = "updated";
   let masks: MaskPart[] = [];
-  const table = tableOfName(description);
-  if (table !== undefined) {
+  if (syncedMasks(description)) {
     const t0 = tablesOf(copy, name);
     const t1 = tablesOf(now, name);
     if (t0.rows !== t1.rows || t0.tables !== t1.tables || copy.profile.name !== now.profile.name) {
