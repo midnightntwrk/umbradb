@@ -1,5 +1,5 @@
 {
-  "description": "What a wallet reads again, from the manifest of its copy and the one it reads now. `restart` is absent when the chain and era are the same; `dropped` are the copy's names to drop; each name lists what to read of its file (with `If-Match` its etag) and the masks at the new height. Ranges are [first, end).",
+  "description": "What a wallet reads again, from the manifest of its copy and the one it reads now. `restart` is absent when the chain and era are the same; `dropped` are the copy's names to drop; each name lists what to read of its file (with `If-Match` its etag) and the masks at the new height. Ranges are [first, end). Each case's expected value is a recorded result: the library's output when the case was written, not worked out apart from it. Each is also checked against a property that does not depend on it: a wallet that applies it to the masks it held at the copy's height ends with the masks a fresh wallet downloads at the new height.",
   "cases": [
     {
       "name": "Nothing grew",

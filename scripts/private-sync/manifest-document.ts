@@ -333,8 +333,8 @@ function vectorsSection(): string {
       ["`shielded-mainnet.json`, `dust-mainnet.json`", "The two Mainnet manifests above, in the canonical form"],
       ["`shielded-50-million.json`", "A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2"],
       ["`examples.json`", "The four worked examples: inputs and expected values"],
-      ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket, the block of a leaf and the blocks new leaves change"],
-      ["`changes.json`", "What changed since a copy: pairs of manifests and what a wallet reads again"],
+      ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier records' bytes, written by hand"],
+      ["`changes.json`", "What changed since a copy: pairs of manifests and what a wallet reads again. Recorded from the library; each case is also checked against a fresh wallet's masks at the new height"],
       ["`refusals.json`", "Manifests a client refuses, each with the field at fault"],
     ],
   );

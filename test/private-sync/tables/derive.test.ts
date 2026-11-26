@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,6 +11,7 @@ import {
   fileLength,
   findNullifierRecord,
   groupsOf,
+  IPIR_SP_1,
   leavesPerBlock,
   type Manifest,
   maskRoute,
@@ -37,6 +39,7 @@ import {
   tablesFor,
   tablesOf,
   treeSize,
+  writeManifest,
 } from "../../../src/private-sync/tables/index.js";
 import { dustMainnet, patched, shielded50Million, shieldedMainnet, vectorJson, vectorManifest } from "./manifests.js";
 import { seeded } from "./random.js";
@@ -186,12 +189,60 @@ describe("records, blocks and masks of each name", () => {
     expect(() => nullifierReadMasks(dustMainnet())).toThrow(/has no name nullifiers/);
   });
 
-  it("takes no key: the masks depend on the manifest alone, the same for every wallet", () => {
-    expect(masksToDownload.length).toBe(1);
-    expect(masksOf.length).toBe(2);
-    expect(nullifierReadMasks.length).toBe(1);
-    const m = shielded50Million();
-    expect(masksToDownload(m)).toEqual(masksToDownload(shielded50Million()));
+  /**
+   * Every block holding records of every name read at a sync, written from the manifest's fields alone: per table k,
+   * blocks 0 to ⌈⌈(records − k) / N⌉ / P⌉ × S − 1, records being `entries` or the groups of the tree.
+   */
+  function everyBlockHoldingRecords(m: Manifest): string[] {
+    const out: string[] = [];
+    const names = m.module === "mod-shielded" ? ["commitments", "paths"] : ["paths", "first-coins", "generation-paths"];
+    for (const name of names) {
+      const e = m.names[name];
+      if (e === undefined) continue;
+      const group = name.endsWith("paths");
+      const tree = name === "paths" ? (m.module === "mod-shielded" ? m.names.commitments!.entries! : e.leaves!) : m.names["first-coins"]?.entries;
+      const records = group ? Math.ceil(tree! / 256) : e.entries!;
+      const perUnit = group ? e.rows! : e.rows! * Math.floor(2048 / Math.ceil(e.tableBytes! / 2));
+      for (let k = 0; k < e.tables!; k++) {
+        const blocks = Math.ceil(Math.max(0, Math.ceil((records - k) / e.tables!)) / perUnit) * (group ? 2 : 1);
+        for (let b = 0; b < blocks; b++) out.push(`${m.height}/masks/${name}/${k}/${b}`);
+      }
+    }
+    return out;
+  }
+
+  it("lists every block holding records of every name read at a sync, whichever records are the wallet's", () => {
+    for (const m of [shieldedMainnet(), dustMainnet(), shielded50Million()]) {
+      expect(masksToDownload(m).map((p) => p.route)).toEqual(everyBlockHoldingRecords(m));
+    }
+    // Generated manifests: two to four tables and other row counts, as `returning-wallet.test.ts` checks them too.
+    const rng = seeded(0x3a5c);
+    for (let i = 0; i < 100; i++) {
+      const outputs = rng.int(0, 40_000_000);
+      const c = tablesFor(IPIR_SP_1, 98, outputs, rng.int(1, 4));
+      const g = tablesFor(IPIR_SP_1, 8192, Math.ceil(outputs / 256), rng.int(1, 4));
+      const m = patched(shieldedMainnet(), { names: { commitments: { entries: outputs, ...c }, paths: g } });
+      expect(masksToDownload(m).map((p) => p.route), JSON.stringify(m.names)).toEqual(everyBlockHoldingRecords(m));
+    }
+  });
+
+  it("gives the same masks for manifests that differ only in what does not shape a table: hashes, roots, etags, other files", () => {
+    const h = (label: string) => createHash("sha256").update(label).digest("hex");
+    for (const m of [shieldedMainnet(), dustMainnet(), shielded50Million()]) {
+      const names = Object.fromEntries(
+        Object.entries(m.names).map(([name, e]) => [
+          name,
+          {
+            etag: h(`another ${name}`),
+            ...(e.root === undefined ? {} : { root: h(`another root ${name}`), openRoot: h(`another open root ${name}`) }),
+            ...(name === "date-map" || name === "first-coins-changes" || name === "spends" || name === "nullifiers" ? { entries: e.entries! + 7 } : {}),
+          },
+        ]),
+      );
+      const other = patched(m, { top: { blockHash: h("another block"), blockTime: "2026-11-25T00:00:00Z" }, names });
+      expect(writeManifest(other)).not.toBe(writeManifest(m));
+      expect(masksToDownload(other)).toEqual(masksToDownload(m));
+    }
   });
 
   it("places by key only records that exist at the height", () => {
