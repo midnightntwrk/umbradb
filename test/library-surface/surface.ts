@@ -23,20 +23,22 @@ export interface Surface {
 export const EXPORTED_SURFACE: Surface = Object.freeze({
   values: Object.freeze([
     "CORE_BLOCK_PARSED", "CORE_CHAIN_EVENTS", "CORE_CONTRACT_LOGS_FAST", "CORE_CONTRACT_LOGS_FULL",
-    "CORE_CONTRACT_STATES", "CORE_DUST_GENERATIONS", "CORE_DUST_SPENDS", "CORE_LEDGER_STATE", "CORE_TX_RESULTS",
-    "InMemoryBlockSource", "POINTS", "RouteError", "TOKEN_METADATA", "TOKEN_METADATA_API", "TokenMetadataRevisionGap",
-    "TokenMetadataStartAfterDatabase", "UmbraError", "answerChainData", "bigintText", "binaryData", "chainDataHeaders",
-    "contentsHash", "contractLogsItemOf", "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute",
-    "defineConfig", "defineModule", "defineRoute", "defineTopic", "dustGenerationsItemOf", "dustSpendsItemOf",
-    "encodeCanonical", "encodeRow", "finalizedHeight", "heightVersionedTable", "hexBytes", "invalidRequest",
-    "messagePortChannel", "pageCursor", "readChainDataView", "retainedStatesOf", "startUmbraDB", "uintText",
-    "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
+    "CORE_CONTRACT_STATES", "CORE_DUST_GENERATIONS", "CORE_DUST_SPENDS", "CORE_LEDGER_PARAMETERS",
+    "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "InMemoryBlockSource", "POINTS", "RouteError", "TOKEN_METADATA",
+    "TOKEN_METADATA_API", "TokenMetadataRevisionGap", "TokenMetadataStartAfterDatabase", "UmbraError",
+    "answerChainData", "bigintText", "binaryData", "chainDataHeaders", "contentsHash", "contractLogsItemOf",
+    "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute", "defineConfig", "defineModule",
+    "defineRoute", "defineTopic", "dustGenerationsItemOf", "dustSpendsItemOf", "encodeCanonical", "encodeRow",
+    "finalizedHeight", "heightVersionedTable", "hexBytes", "invalidRequest", "ledgerParameterReaderOf",
+    "ledgerParametersItemOf", "messagePortChannel", "pageCursor", "readChainDataView", "retainedStatesOf",
+    "startUmbraDB", "uintText", "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
   ]),
   types: Object.freeze([
-    "Address", "ApiRegistry", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef", "BlockRun",
-    "BlockWriteHandle", "ContractLog", "CoreVersion", "DustEventFields", "DustFirstCoin", "DustFirstCoinRow",
-    "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustRow", "DustSpend", "DustSpendRow",
-    "Entry", "ErrorCode", "FieldKind", "FieldSchema", "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage",
+    "Address", "ApiRegistry", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef",
+    "BlockRun", "BlockWriteHandle", "ContractLog", "CoreVersion", "DustEventFields", "DustFirstCoin",
+    "DustFirstCoinRow", "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustParameterValues",
+    "DustRow", "DustSpend", "DustSpendRow", "Entry", "ErrorCode", "FeePriceValues", "FieldKind", "FieldSchema",
+    "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage", "LedgerParameterReader", "LedgerParametersAt",
     "LedgerTask", "Lifetime", "MessagePortLike", "Migration", "ModuleDeclaration", "NodeHttpHandler",
     "NodeUpgradeHandler", "PageCursor", "ParsedTransaction", "PointCallbacks", "PointName", "PrivateLinkChannel",
     "ProcessContext", "ReadHandle", "Revision", "Route", "RouteContext", "RouteErrorHttp", "RouteErrorKind",
@@ -133,6 +135,7 @@ export const CORE_MODULE_EXPORTS: Readonly<Record<string, string>> = Object.free
   CORE_CONTRACT_LOGS_FAST: "core-contract-logs-fast",
   CORE_DUST_GENERATIONS: "core-dust-generations",
   CORE_DUST_SPENDS: "core-dust-spends",
+  CORE_LEDGER_PARAMETERS: "core-ledger-parameters",
 });
 
 /**

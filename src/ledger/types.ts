@@ -323,7 +323,7 @@ export interface DustParameterValues {
 
 /**
  * The fee prices (the ledger's `FeePrices`), each a `FixedPoint` as the integer it holds: the value × 2^64, an `i128`.
- * The package gives each as the number {@link fixedPointNumber} computes.
+ * The package gives each as the number `fixedPointNumber` computes.
  */
 export interface FeePriceValues {
   /** The price of a full block in the average cost dimension, in DUST. */

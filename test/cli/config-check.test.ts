@@ -447,6 +447,7 @@ describe("modules: the build's, or a host program's", () => {
       "core-contract-logs-fast",
       "core-dust-generations",
       "core-dust-spends",
+      "core-ledger-parameters",
     ]);
     expect(Object.isFrozen(build)).toBe(true);
   });
