@@ -161,6 +161,8 @@ export async function expectFollowedEqualsWhole(follower: ModuleFollower, chain:
   const reference = new StandInEngine({ profile });
   for (const name of follower.names) {
     const view = follower.view(name);
+    // A name that stopped following serves nothing.
+    if (view.stopped !== undefined) continue;
     const whole = await wholeTables(reference, profile, chain, name, view, height);
     for (let k = 0; k < view.tables; k++) {
       const followed = follower.name(name).table(k)!.table as StandInTable;

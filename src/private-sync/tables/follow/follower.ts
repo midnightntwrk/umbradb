@@ -23,10 +23,15 @@
  *   This follower answers the height it serves only: a module run on it alone publishes a window of one height.
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
+ * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes, or no shape for its
+ *   fullest bucket) stops following at the height its records stop fitting: that is reported through `onBuildError`
+ *   once and in `view(name).stopped`, its calls are refused (`not-following`), and the other names go on. Nothing
+ *   throws after a height is served: what the publication's end finds is reported, not thrown.
  * - `close()` releases every table.
  */
 
 import { BadRequest, type BlockAt, HeightLeft, type MasksSource, type TableAnswerer, type TableAt } from "../routes.js";
+import { MAX_CALL_TABLES } from "../call.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { isRefused, type EnginePool, type TableEngine } from "./engine.js";
 import { FollowError } from "./errors.js";
@@ -46,8 +51,13 @@ export interface FollowerOptions {
   readonly gate?: AnswerGate;
   /** The pool of the start's builds: `main` (the default) before any route opens. */
   readonly pool?: EnginePool;
-  /** Hears of a background build that failed (the next publication tries again). */
+  /**
+   * Hears of a background build that failed (a later publication tries again), of a next layout that cannot be
+   * planned, and of a name that stopped following.
+   */
   readonly onBuildError?: (name: string, error: unknown) => void;
+  /** The most tables a name has: `MAX_CALL_TABLES` by default, the most its query route takes. */
+  readonly maxTables?: number;
 }
 
 /** A height prepared and not published yet. */
@@ -89,18 +99,28 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   #waiting: PreparedHeight | undefined;
   #failure: unknown;
   #closed = false;
+  readonly #onBuildError: ((name: string, error: unknown) => void) | undefined;
 
-  private constructor(profile: Profile, gate: AnswerGate, names: Map<string, FollowedName>, height: number) {
+  private constructor(
+    profile: Profile,
+    gate: AnswerGate,
+    names: Map<string, FollowedName>,
+    height: number,
+    onBuildError: ((name: string, error: unknown) => void) | undefined,
+  ) {
     this.profile = profile;
     this.gate = gate;
     this.#names = names;
     this.#height = height;
+    this.#onBuildError = onBuildError;
   }
 
   /** Builds every name's tables at `height` and serves that height. */
   static async start(options: FollowerOptions, height: number): Promise<ModuleFollower> {
     const profile = options.profile ?? IPIR_SP_1;
     if (!Number.isSafeInteger(height) || height < 0) throw new RangeError(`a height is a whole number, got ${height}`);
+    const maxTables = options.maxTables ?? MAX_CALL_TABLES;
+    if (!Number.isSafeInteger(maxTables) || maxTables < 1) throw new RangeError(`the most tables is a whole number of 1 or more, got ${maxTables}`);
     const seen = new Set<string>();
     for (const n of options.names) {
       if (seen.has(n.name)) throw new RangeError(`the name ${n.name} is followed twice`);
@@ -111,13 +131,13 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     try {
       for (const n of options.names) {
         const onBuildError = (error: unknown): void => options.onBuildError?.(n.name, error);
-        names.set(n.name, await FollowedName.start(profile, options.engine, n, height, options.pool ?? "main", onBuildError));
+        names.set(n.name, await FollowedName.start(profile, options.engine, n, height, options.pool ?? "main", onBuildError, maxTables));
       }
     } catch (error) {
       for (const name of names.values()) name.close();
       throw error;
     }
-    return new ModuleFollower(profile, options.gate ?? new AnswerGate(), names, height);
+    return new ModuleFollower(profile, options.gate ?? new AnswerGate(), names, height, options.onBuildError);
   }
 
   /** The height served. */
@@ -166,7 +186,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     for (const name of Object.keys(changes)) this.#name(name);
     this.#preparing = true;
     const startedAt = now();
-    const names = [...this.#names.values()];
+    // A name that stopped following takes no more changes.
+    const names = [...this.#names.values()].filter((n) => n.stopped === undefined);
     let prepared: PreparedName[];
     try {
       // Placing may wait for a build a block needs; every name's placement ends before the preparation goes on or
@@ -235,7 +256,18 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     }
     this.#height = prepared.height;
     const serveMs = now() - started;
-    for (const name of this.#names.values()) name.afterPublish();
+    // The height is served: what follows is reported, never thrown.
+    for (const name of this.#names.values()) {
+      try {
+        name.afterPublish();
+      } catch (error) {
+        try {
+          this.#onBuildError?.(name.name, error);
+        } catch {
+          // A handler that throws loses that report only.
+        }
+      }
+    }
     return { height: prepared.height, prepareMs: prepared.prepareMs, serveMs, totalMs: now() - prepared.startedAt, names: prepared.names };
   }
 
@@ -248,6 +280,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     }
     if (at.height !== this.#height) return Promise.reject(new HeightLeft(`height ${at.height} is not served; ${this.#height} is`));
     const name = this.#names.get(at.name);
+    if (name?.stopped !== undefined) return Promise.reject(notFollowing(name));
     const table = name?.table(at.table);
     if (table === undefined) return Promise.reject(new Error(`${at.name} has no table ${at.table} followed`));
     const call = async (): Promise<Uint8Array> => {
@@ -268,7 +301,9 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   async masks(at: BlockAt): Promise<Uint8Array> {
     this.#usable();
     if (at.height !== this.#height) throw new HeightLeft(`height ${at.height} is not served; ${this.#height} is`);
-    const masks = this.#names.get(at.name)?.masks(at.table, at.block);
+    const name = this.#names.get(at.name);
+    if (name?.stopped !== undefined) throw notFollowing(name);
+    const masks = name?.masks(at.table, at.block);
     if (masks === undefined) throw new Error(`${at.name} serves no block ${at.block} of table ${at.table}`);
     return masks;
   }
@@ -297,4 +332,9 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     if (this.#waiting !== undefined) this.discard(this.#waiting);
     for (const name of this.#names.values()) name.close();
   }
+}
+
+/** The refusal of a call to a name that stopped following. */
+function notFollowing(name: FollowedName): FollowError {
+  return new FollowError("not-following", `${name.name} stopped following at height ${name.stopped!.height}`, { cause: name.stopped!.error });
 }
