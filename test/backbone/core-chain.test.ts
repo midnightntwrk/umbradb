@@ -738,6 +738,7 @@ describe("the table items a revision's row records (core_chain.config.provides)"
     expect(tableItemsOf(build, "core-contract-logs-full")).toEqual(["contract-logs"]);
     expect(tableItemsOf(build, "core-contract-logs-fast")).toEqual(["contract-logs"]);
     expect(tableItemsOf(build, "core-contract-states")).toEqual(["contract-states"]);
+    expect(tableItemsOf(build, "core-dust-generations")).toEqual(["dust-generations"]);
     // By UTF-8 bytes, not UTF-16 code units: U+FF5E (EF BD 9E) before U+1F600 (F0 9F 98 80, a surrogate pair D83D DE00).
     const items = ["zz", "aa", "Zz", "é", "aa", "\u{1F600}", "\uFF5E"].map((name) => ({
       name,

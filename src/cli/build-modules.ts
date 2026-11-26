@@ -18,7 +18,7 @@
  *   `core-block-commit`, `core-digest`, and the admin parts `core-health`, `core-status`, `core-config`.
  * - A public process's core modules, each off unless a configuration enables it, in the fixed order of the core
  *   modules: `core-chain-events`, `core-block-parsed`, `core-tx-results`, `core-ledger-state`, `core-contract-states`,
- *   `core-contract-logs-full` and the development-only `core-contract-logs-fast`.
+ *   `core-contract-logs-full`, the development-only `core-contract-logs-fast`, and `core-dust-generations`.
  * - A private process's backbone: `core-chain`, then the private backbone of one private start
  *   (`src/backbone/private.ts`: `core-private-source` from its intake, `core-digest`), then the admin parts. It has no
  *   core module, since those are public.
@@ -34,6 +34,7 @@ import { CORE_CONTRACT_LOGS_FAST } from "../backbone/core-contract-logs-fast/cor
 import { CORE_CONTRACT_LOGS_FULL } from "../backbone/core-contract-logs-full/core-contract-logs-full.js";
 import { CORE_CONTRACT_STATES } from "../backbone/core-contract-states/core-contract-states.js";
 import { CORE_DIGEST } from "../backbone/core-digest/index.js";
+import { CORE_DUST_GENERATIONS } from "../backbone/core-dust-generations/core-dust-generations.js";
 import { CORE_HEALTH } from "../backbone/core-health/core-health.js";
 import { CORE_LEDGER_STATE } from "../backbone/core-ledger-state/core-ledger-state.js";
 import { type PrivateIntake, privateIntake } from "../backbone/core-private-source/index.js";
@@ -65,6 +66,7 @@ export const CORE_MODULES: readonly ModuleDeclaration[] = Object.freeze([
   CORE_CONTRACT_STATES,
   CORE_CONTRACT_LOGS_FULL,
   CORE_CONTRACT_LOGS_FAST,
+  CORE_DUST_GENERATIONS,
 ]);
 
 /** What {@link commandBuild} takes besides the user modules. */

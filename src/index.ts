@@ -36,6 +36,12 @@ export { CORE_CHAIN_EVENTS } from "./backbone/core-chain-events/core-chain-event
 export { CORE_CONTRACT_LOGS_FAST } from "./backbone/core-contract-logs-fast/core-contract-logs-fast.js";
 export { CORE_CONTRACT_LOGS_FULL } from "./backbone/core-contract-logs-full/core-contract-logs-full.js";
 export { CORE_CONTRACT_STATES } from "./backbone/core-contract-states/core-contract-states.js";
+export {
+  CORE_DUST_GENERATIONS,
+  type DustGenerations,
+  dustGenerationsItemOf,
+} from "./backbone/core-dust-generations/core-dust-generations.js";
+export type { DustRow } from "./backbone/dust-events.js";
 export { CORE_LEDGER_STATE, retainedStatesOf } from "./backbone/core-ledger-state/core-ledger-state.js";
 export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
 export type { CoreVersion } from "./config/build.js";

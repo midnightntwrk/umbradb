@@ -45,7 +45,7 @@ function buildDeclarations(): { readonly id: string; readonly version: string }[
 const BUILD_IDS = [
   "core-chain", "core-block-fetch", "core-block-commit", "core-private-source", "core-digest", "core-health",
   "core-status", "core-config", "core-chain-events", "core-block-parsed", "core-tx-results", "core-ledger-state",
-  "core-contract-states", "core-contract-logs-full", "core-contract-logs-fast",
+  "core-contract-states", "core-contract-logs-full", "core-contract-logs-fast", "core-dust-generations",
 ];
 
 const pkg = JSON.parse(read("package.json")) as { version: string };
