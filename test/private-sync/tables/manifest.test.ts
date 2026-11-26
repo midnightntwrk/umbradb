@@ -276,6 +276,12 @@ describe("the parser's refusals", () => {
     refused("mod-dust", vector("dust-mainnet.json").replace('"generationDecayRate":"8267"', '"generationDecayRate":"8267","generationDecayRate":"8267"'), /^parameters\.generationDecayRate: written twice/m);
   });
 
+  it("refuses a text that is not an object, and finds a key written twice in an object inside an array", () => {
+    refused("mod-shielded", '"a manifest"', /^\(manifest\): /m);
+    refused("mod-shielded", '["height", {"height":1,"height":2}, ["x"]]', /^height: written twice in one object$/m);
+    refused("mod-shielded", '["height", "height", {"height":1}]', /^\(manifest\): /m);
+  });
+
   it("takes a key once per object: the same key in two objects, white space and a key's text inside a string are not repeats", () => {
     expect(() => parseManifest("mod-shielded", vector("shielded-mainnet.json"))).not.toThrow();
     expect(() => parseManifest("mod-shielded", PRINTED_SHIELDED)).not.toThrow();
