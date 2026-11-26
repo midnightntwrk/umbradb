@@ -3,8 +3,10 @@ name: IPIR+SP crates
 # The IPIR+SP Cargo workspace (native/ipir-sp/README.md). `copy` checks that the vendored crates are upstream's pinned
 # commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out, and that every package of the workspace's lock is
 # one of its crates or comes from crates.io with a checksum; `test` runs the vendored crates' own tests in
-# release with the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins. Nothing here is
-# in the npm package, so the workflow runs only when the workspace or this file changes.
+# release with the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins; `advisories`
+# reports published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package,
+# so the workflow runs when the workspace or this file changes, and weekly, so that a new advisory against the unchanged
+# lock, or an upstream that no longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -20,6 +22,9 @@ on:
     paths:
       - "native/ipir-sp/**"
       - ".github/workflows/ipir-sp.yml"
+  schedule:
+    # Weekly, Mondays.
+    - cron: "41 5 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -79,3 +84,47 @@ jobs:
         run: >-
           cargo test --locked --release --no-fail-fast
           -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
+
+  advisories:
+    name: published advisories against the lock (reported, not blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy (the release supply-chain.yml pins, checked by its SHA-256)
+        # The same version-pinned official release as supply-chain.yml's image scan, verified by content before it runs,
+        # rather than a third-party action.
+        run: |
+          set -euo pipefail
+          VER=0.72.0
+          SHA256=bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${VER}/trivy_${VER}_Linux-64bit.tar.gz" \
+            -o "$RUNNER_TEMP/trivy.tgz"
+          echo "${SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c - || {
+            echo "::error::Trivy tarball checksum mismatch: refusing to run an unverified scanner."
+            exit 1
+          }
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" --version
+
+      - name: Scan native/ipir-sp's lock files
+        # Cargo.lock, and the uv.lock files of the vendored Python oracles. A match is listed in the job's summary and
+        # raised as a warning, and fails nothing; a scan that cannot run fails the job.
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/advisories.json"
+          "$RUNNER_TEMP/trivy" fs --scanners vuln --exit-code 0 --no-progress --format json --output "$report" \
+            native/ipir-sp
+          found="$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$report")"
+          {
+            echo "### Published advisories against native/ipir-sp's lock files: $found"
+            jq -r '.Results[]? | .Target as $lock | .Vulnerabilities[]? |
+              "- `\($lock)`: \(.PkgName) \(.InstalledVersion): \(.VulnerabilityID) (\(.Severity))" +
+              (if .FixedVersion then ", fixed in \(.FixedVersion)" else "" end)' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$found" != 0 ]; then
+            echo "::warning::$found published advisories match packages of native/ipir-sp's lock files (job summary)"
+          fi

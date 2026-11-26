@@ -85,7 +85,8 @@ The governing rule differs by ecosystem, because the *security value* of each pi
   toolchain pinned. Bump = take the copy again from the new commit as `native/ipir-sp/vendor/ORIGIN.md` describes,
   update the commit there and in `vendor/check-copy.sh`, and commit with the new lock; Renovate is kept off this
   workspace (`renovate.json`), so its pins move only with upstream's. Watch: `valargroup/ipir-sp` commits and the
-  crates' crates.io releases.
+  crates' crates.io releases; published advisories against the lock are reported by `ipir-sp.yml`'s weekly scan
+  (below), which a person reads.
 - **Lean toolchain + mathlib (`lean-toolchain`, `lake-manifest.json`)** — bump the Lean version
   and re-run `lake update` to a mathlib tag matching that toolchain; the transitive Lake deps
   (batteries, aesop, Qq, …) move with mathlib and are recorded as exact git revs in the manifest.
@@ -124,7 +125,9 @@ The vendored IPIR+SP crates have theirs, **`.github/workflows/ipir-sp.yml`**: on
 it compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`), checks
 that every package of the workspace's `Cargo.lock` is one of its crates or comes from crates.io with a checksum, with no
 `[patch]`, `[replace]` or Cargo configuration in the way (`native/ipir-sp/vendor/check-sources.sh`), and runs the
-crates' tests with `cargo test --locked`.
+crates' tests with `cargo test --locked`. Its `advisories` job scans the workspace's lock files with the Trivy release
+`supply-chain.yml` pins for its image scan (version and SHA-256), on every run and weekly with no change; it lists
+matches in the job's summary and as a warning, and blocks nothing.
 
 ## SLSA posture in one paragraph
 

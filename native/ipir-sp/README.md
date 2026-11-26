@@ -32,7 +32,8 @@ vendor/check-sources.sh https://github.com/valargroup/ipir-sp.git
 
 Use `--release`: the tests of the cryptographic code are slow in a debug build. `--locked` keeps `Cargo.lock` as
 committed. The build output goes to `target/`, which git ignores. The workflow `.github/workflows/ipir-sp.yml` runs
-the copy check, the sources check and the tests on every change under this folder.
+the copy check, the sources check and the tests on every change under this folder, and reports published advisories
+against `Cargo.lock` (weekly too, without blocking).
 
 ## Changing the vendored crates
 
