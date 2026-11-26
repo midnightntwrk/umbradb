@@ -92,7 +92,7 @@ The wallet keeps the answers of its own rows (`splitAnswers`) and decodes each w
 
 ## The route's limit
 
-The route takes a body of at most 8,221,968 bytes: the longest full call of up to 8 tables the profile admits (36 requests, N = 6, of 228,388 bytes at 32,768 rows); a short call is never longer than the full one. A larger body is refused `413` with the code `request-too-large` in UmbraDB's own envelope, before it is read whole, and the connection is closed: check the length before sending. A body under the limit that is not the call's length at the height is `400 bad-call`. An answer is at most 51,906,960 bytes (36 answers at 524,288 columns).
+The route takes a body of at most 8,221,968 bytes: the longest full call of up to 8 tables the profile admits (36 requests, N = 6, of 228,388 bytes at 32,768 rows); a short call is never longer than the full one. A larger body is refused `413` with the code `request-too-large` in UmbraDB's own envelope, before it is read whole, and the connection is closed: check the length before sending. UmbraDB reads a body up to the limit before the route checks anything, so a call is received whole even when its height is then refused (see [refusals.md](refusals.md)). A body under the limit that is not the call's length at the height is `400 bad-call`. An answer is at most 51,906,960 bytes (36 answers at 524,288 columns).
 
 ## Test vectors
 

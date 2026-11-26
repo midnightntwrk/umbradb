@@ -392,8 +392,9 @@ describe("the HTTP exchanges of the calls and refusals", () => {
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "not-ready.txt": {
-      about: "TEST PROFILE tiny: no height published since the server started (503, Retry-After); the body is not read.",
-      request: async () => post(`/mod-shielded/100/query/commitments${own}`, new Uint8Array(0)),
+      about:
+        "TEST PROFILE tiny: a full call when no height is published since the server started (503, Retry-After); UmbraDB received the whole body before the route refused the height.",
+      request: async () => post(`/mod-shielded/100/query/commitments${own}`, await fullCall()),
       state: () => void (modules["mod-shielded"].state = stateOf("mod-shielded", tinyShielded().genesis, [])),
     },
     "height-gone.txt": {
@@ -402,8 +403,9 @@ describe("the HTTP exchanges of the calls and refusals", () => {
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "height-ahead.txt": {
-      about: "TEST PROFILE tiny: a call at height 101, above the latest, 100 (409, Retry-After); the body is not read.",
-      request: async () => post(`/mod-shielded/101/query/commitments${own}`, new Uint8Array(0)),
+      about:
+        "TEST PROFILE tiny: a full call at height 101, above the latest, 100 (409, Retry-After); UmbraDB received the whole body before the route refused the height.",
+      request: async () => post(`/mod-shielded/101/query/commitments${own}`, await fullCall()),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "era-changed.txt": {

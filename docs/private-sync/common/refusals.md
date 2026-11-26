@@ -13,6 +13,8 @@ Each is a standard HTTP status, with `Content-Type: application/json; charset=ut
 
 A request is checked in this order, the first that holds answering: `not-ready`, `chain-changed`, `era-changed`, `height-gone`, `height-ahead`; then a name, table or block that is not served (`404`); then, on the query route, the body (`bad-call`). So with no height published every request is `not-ready`, whatever its height or body, and a body of the wrong length at a height outside the window gets the height's refusal.
 
+UmbraDB reads a query's body, up to the route's limit (8,221,968 bytes), before the route runs: a call is received whole even when its height, its name or its length is then refused, and a body over the limit is UmbraDB's `413` whatever its height (below). A client that is not sure of the height reads the manifest first, or sends a short call.
+
 | Order | Status | `code` | Header | Body | When |
 |---|---|---|---|---|---|
 | 1 | 503 | `not-ready` | `Retry-After` (5 s by default) | The refusals' body | No height is published since the server started: after a restart it loads its tables first |
@@ -63,10 +65,10 @@ Every answer of these routes, a refusal included, carries UmbraDB's chain-data h
 
 | Exchange | Shows |
 |---|---|
-| [not-ready.txt](../../../test/private-sync/vectors/calls/not-ready.txt) | TEST PROFILE tiny: no height published since the server started (503, Retry-After); the body is not read. |
+| [not-ready.txt](../../../test/private-sync/vectors/calls/not-ready.txt) | TEST PROFILE tiny: a full call when no height is published since the server started (503, Retry-After); UmbraDB received the whole body before the route refused the height. |
 | [chain-changed.txt](../../../test/private-sync/vectors/calls/chain-changed.txt) | TEST PROFILE tiny: masks asked with the genesis of another chain (410). |
 | [era-changed.txt](../../../test/private-sync/vectors/calls/era-changed.txt) | TEST PROFILE tiny: Dust masks at height 90, before the era served, which starts at 95 (410). |
 | [height-gone.txt](../../../test/private-sync/vectors/calls/height-gone.txt) | TEST PROFILE tiny: masks at height 80, which the window (81 to 100) has left (410). |
-| [height-ahead.txt](../../../test/private-sync/vectors/calls/height-ahead.txt) | TEST PROFILE tiny: a call at height 101, above the latest, 100 (409, Retry-After); the body is not read. |
+| [height-ahead.txt](../../../test/private-sync/vectors/calls/height-ahead.txt) | TEST PROFILE tiny: a full call at height 101, above the latest, 100 (409, Retry-After); UmbraDB received the whole body before the route refused the height. |
 | [bad-call.txt](../../../test/private-sync/vectors/calls/bad-call.txt) | TEST PROFILE tiny: a body one byte short of a call to commitments at height 100 (400). |
 | [not-found.txt](../../../test/private-sync/vectors/calls/not-found.txt) | TEST PROFILE tiny: a call to nullifiers, a name the manifest of height 100 does not have (404, the core's envelope). |

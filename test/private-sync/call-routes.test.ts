@@ -463,6 +463,28 @@ describe("the core's own answers on these routes, as the client documents state 
     expect([atLimit.status, (JSON.parse(atLimit.body as string) as { code: string }).code]).toEqual([400, "bad-call"]);
   });
 
+  it("reads the body, up to the route's limit, before the route checks the height: one byte over is 413 even at a height refused", async () => {
+    reset();
+    const limit = callLimits(IPIR_SP_1).maxRequestBytes;
+    const genesis = new URLSearchParams({ genesis: GENESIS });
+    for (const height of [LATEST - 20, LATEST + 1]) {
+      const path = `/mod-shielded/${height}/query/commitments`;
+      const over = await api.answer({ method: "POST", path, query: genesis, body: new Uint8Array(limit + 1) });
+      expect([over.status, (JSON.parse(over.body as string) as { error: { code: string } }).error.code]).toEqual([413, "request-too-large"]);
+      // At the limit the body is received whole, then refused by its height, as an empty body is.
+      for (const length of [limit, 0]) {
+        const at = await api.answer({ method: "POST", path, query: genesis, body: new Uint8Array(length) });
+        expect([at.status, (JSON.parse(at.body as string) as { code: string }).code]).toEqual(height < LATEST ? [410, "height-gone"] : [409, "height-ahead"]);
+      }
+    }
+    // With no height published, the same: 413 over the limit, not-ready at it.
+    shielded.state = stateOf("mod-shielded", GENESIS, []);
+    const path = `/mod-shielded/${LATEST}/query/commitments`;
+    expect((await api.answer({ method: "POST", path, query: genesis, body: new Uint8Array(limit + 1) })).status).toBe(413);
+    expect((await api.answer({ method: "POST", path, query: genesis, body: new Uint8Array(limit) })).status).toBe(503);
+    expect(seams["mod-shielded"].calls).toEqual([]);
+  });
+
   it("answers a GET on the query route 405 with Allow: POST, and a height that is no integer 400 invalid-request", async () => {
     reset();
     const get = await send("GET", `/mod-shielded/${LATEST}/query/commitments`);
