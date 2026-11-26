@@ -107,7 +107,9 @@ which is then not stored, with a message naming the event and the field. So ever
 
 The ledger adapter, which reads each event for every server, only checks each value's form (an integer in its range,
 a field element, 32 bytes, a time in whole seconds), so a server without `core-dust-generations` applies such a block as
-the ledger gives it.
+the ledger gives it. A value in another form does not stop that server either: the adapter carries its reason, naming
+the field, in place of the event's values, and both Dust modules stop at that block with the reason. No real event
+has been found so.
 
 ## The generation leaf
 

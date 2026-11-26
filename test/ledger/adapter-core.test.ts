@@ -29,7 +29,8 @@ import { brokenDustEvents, rawEventOf } from "./dust-event-checks.js";
 // - a package that records what `apply` hands it, which a real package does not show: the block context, the
 //   strictness, the times, the fullness the post-block update gets, the parameters a system transaction's cost is taken
 //   with, and what a transaction the chain reports failed is spared; and one whose transaction emits Dust events whose
-//   values disagree as the ledger never makes them, which the apply reads without failing;
+//   values disagree as the ledger never makes them, or have a field in another form, which the apply reads without
+//   failing (a trap of the package while reading them fails it);
 // - a cost the package cannot compute.
 
 const SOURCE = { logicalSegment: 1, physicalSegment: 2 };
@@ -571,7 +572,7 @@ describe("apply of ledger 9: Dust events whose values disagree as the ledger nev
     output.events.forEach((event, i) => expect(event.dust, broken[i]?.name).toMatchObject(broken[i]?.carried as object));
   });
 
-  it("negative control: a field in another form still fails the apply, naming it", () => {
+  it("a field in another form does not fail the apply either: the event carries the reason, naming the field", () => {
     const [first] = brokenDustEvents();
     const content = first?.content as Record<string, unknown>;
     const outcome = Object.assign(
@@ -579,7 +580,25 @@ describe("apply of ledger 9: Dust events whose values disagree as the ledger nev
       { free() {} },
     );
     const { adapter } = fakePackage([{ result: outcome }], ZERO, { dustCommitment: RAW.v9.dustCommitment, transientHash: RAW.v9.transientHash } as never);
-    expect(() => adapter.apply(adapter.emptyState(), input([regular(0)]))).toThrow(/dust-initial-utxo event whose generationIndex is not an integer/);
+    const { output } = adapter.apply(adapter.emptyState(), input([regular(0)]));
+    expect(output.results.map((result) => result.outcome)).toEqual(["success"]);
+    expect(output.events.map((event) => [event.kind, event.dust])).toEqual([
+      ["dust-initial-utxo", { unread: expect.stringMatching(/dust-initial-utxo event whose generationIndex is not an integer/) }],
+    ]);
+  });
+
+  it("a WebAssembly trap while reading a Dust event's values fails the apply", () => {
+    const [first] = brokenDustEvents();
+    const outcome = Object.assign(
+      { type: "success" as const, successfulSegments: undefined, events: [rawEventOf(first?.content as Record<string, unknown>, Uint8Array.of(1))] },
+      { free() {} },
+    );
+    const trap = new WebAssembly.RuntimeError("unreachable");
+    const transientHash = () => {
+      throw trap;
+    };
+    const { adapter } = fakePackage([{ result: outcome }], ZERO, { dustCommitment: RAW.v9.dustCommitment, transientHash } as never);
+    expect(() => adapter.apply(adapter.emptyState(), input([regular(0)]))).toThrow(trap);
   });
 });
 

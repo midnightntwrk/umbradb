@@ -12,6 +12,9 @@
  *   needed by any reader: a block whose `ledger-version` is `v8` has no row, and its Dust events carry no values. A
  *   ledger 8 event that carries values, or a ledger 9 Dust event without them or with another kind's, fails the
  *   block.
+ * - **Values the adapter did not read.** A ledger 9 Dust event whose field the package gave in another form carries
+ *   the adapter's reason instead of values (`UnreadDustFields`), so that the apply does not fail on a server without
+ *   these modules; here it fails the block, with that reason, whichever Dust kinds the module stores.
  * - **Checked against what `core-ledger-state` extracted** from the same event: a spend's nullifier, new commitment
  *   and its position equal the event's `nullifier`, `commitment` and `treeIndex`; a first coin's generation index equals
  *   its `treeIndex`. A difference fails the block, naming the event and the field.
@@ -98,6 +101,9 @@ export function dustRowsOf<K extends DustEventFields["kind"]>(
     if (ledger === "v8" || valueKind === undefined) {
       if (dust !== null) throw new Error(`${moduleId}: ${at} carries Dust values, which ${ledger === "v8" ? "no ledger 8 event" : "only a Dust event"} has`);
       continue;
+    }
+    if (dust !== null && "unread" in dust) {
+      throw new Error(`${moduleId}: ${at} of ledger ${ledger}: the ledger adapter did not read its Dust values: ${dust.unread}`);
     }
     if (dust === null || dust.kind !== valueKind) {
       throw new Error(`${moduleId}: ${at} of ledger ${ledger} has ${dust === null ? "no Dust values" : `the values of a ${dust.kind}`}`);

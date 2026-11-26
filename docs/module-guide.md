@@ -785,7 +785,8 @@ configSchema: z.object({
   ledger 8, whose Dust state the fork to ledger 9 wiped. They are the event as it is: where the ledger makes two values
   agree, both are there (a first coin's `owner` and `recordOwner`, `initialNonce` and `recordInitialNonce`, its `seq`;
   an update's `pathLength`, its carried `generationLeaf` and its `computedLeaf`, its `dtime` null if its record has
-  none). The apply fails only on a value of another form. The two Dust modules below store them.
+  none). A value of another form does not fail the apply: the event's `dust` is then `{ unread: <reason> }`
+  (`UnreadDustFields`), the reason naming the field. The two Dust modules below store them.
 - **Earlier states.** The core entry's `retainStates` (default 0) keeps the states of that many blocks before the
   latest. With `ledger-state` required, `retainedStatesOf(p).load(height, read)` loads the state after `height` and
   gives its key and root; outside the window it rejects with `state-not-retained`, which your code may catch.
@@ -813,7 +814,9 @@ configSchema: z.object({
   generation index) and fails the block on a difference. `core-dust-generations` also fails the block on an event
   whose values disagree as the ledger never makes them (a first coin's record with another owner or initial nonce, a
   `seq` other than 0; an update without a `dtime`, with a path of another length than 32, or with a leaf other than its
-  record's hash), naming the event and the field; a server without it applies such a block.
+  record's hash), naming the event and the field; a server without it applies such a block. Both modules fail the
+  block on a Dust event whose values the adapter did not read (`UnreadDustFields`), with the adapter's reason; a server
+  without them applies it.
 - **Contract logs.** Require `contract-logs`, not a provider: the operator picks one, and one may hand over to the
   other at a height. `core-contract-logs-full` (needs `vm-logs`; from 0 or a restored backup) stores the logs the ledger
   emitted while applying the block. `core-contract-logs-fast` (development only; any start height) reads them from the

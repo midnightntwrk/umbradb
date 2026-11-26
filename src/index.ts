@@ -73,6 +73,7 @@ export type {
   LedgerPackage,
   LedgerTask,
   ParsedTransaction,
+  UnreadDustFields,
   ZswapEvidence,
 } from "./ledger/types.js";
 export { type MessagePortLike, messagePortChannel, type PrivateLinkChannel } from "./library/channels.js";

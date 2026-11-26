@@ -101,9 +101,15 @@ export function adapterEventOf(ledger: Ledger, bytes: Uint8Array, kind: LedgerEv
   }
 }
 
-/** The Dust values of a fixture event read by `ledger`'s package (see {@link adapterEventOf}). */
-export const dustOf = (ledger: Ledger, event: FixtureEvent): DustEventFields | null =>
-  adapterEventOf(ledger, fromHex(event.bytes), event.kind, event.txIndex).dust;
+/**
+ * The Dust values of a fixture event read by `ledger`'s package (see {@link adapterEventOf}); throws when the adapter
+ * did not read them (no real event is so).
+ */
+export function dustOf(ledger: Ledger, event: FixtureEvent): DustEventFields | null {
+  const dust = adapterEventOf(ledger, fromHex(event.bytes), event.kind, event.txIndex).dust;
+  if (dust !== null && "unread" in dust) throw new Error(`${ledger} did not read the Dust values of ${event.height}/${event.txIndex}/${event.eventIndex}: ${dust.unread}`);
+  return dust;
+}
 
 const FIELD = { tag: "atom", value: { tag: "field" } } as const;
 
@@ -408,4 +414,110 @@ export function brokenDustEvents(): BrokenDustEvent[] {
 export function brokenLedgerEvent(broken: BrokenDustEvent): LedgerEvent {
   const kind = broken.source.kind;
   return ledgerEventOf(rawEventOf(broken.content, fromHex(broken.source.bytes)), kind, broken.source.txIndex, RAW.v9 as never);
+}
+
+/**
+ * A field of a ledger 9 Dust event's content put in another form than the one the adapter reads: `dustFieldsOf` fails
+ * on it with `reason`, naming the field, and an apply carries that reason in the event instead of failing
+ * (`dustValuesOf`).
+ */
+export interface FormBreak {
+  readonly kind: LedgerEventKind;
+  /** What is changed, for a test's title. */
+  readonly name: string;
+  /** The content with the field changed. */
+  readonly change: (content: Record<string, unknown>) => Record<string, unknown>;
+  readonly reason: RegExp;
+  /**
+   * Set where `core-ledger-state`'s own extraction of the event (its `nullifier`, `commitment`, `treeIndex`, read as
+   * before the Dust values were) refuses the same field: that apply fails, as it did before.
+   */
+  readonly extractionRefuses?: true;
+}
+
+const at = (content: Record<string, unknown>, field: string): Record<string, unknown> => content[field] as Record<string, unknown>;
+/** A change of one field of `content.<part>`. */
+const inPart = (part: string, change: Record<string, unknown>) => (content: Record<string, unknown>) => ({ ...content, [part]: { ...at(content, part), ...change } });
+/** A change of one field of `content.update.annotation`. */
+const inAnnotation = (change: Record<string, unknown>) => (content: Record<string, unknown>) => ({
+  ...content,
+  update: { ...at(content, "update"), annotation: { ...at(at(content, "update"), "annotation"), ...change } },
+});
+/** A change of `content.update.path`. */
+const inPath = (change: (path: Record<string, unknown>[]) => unknown) => (content: Record<string, unknown>) => ({
+  ...content,
+  update: { ...at(content, "update"), path: change(at(content, "update").path as Record<string, unknown>[]) },
+});
+
+/** Every form `dustFieldsOf` checks, broken one at a time (see {@link FormBreak}). */
+export function formBreaks(): FormBreak[] {
+  const spend = (name: string, change: Record<string, unknown>, reason: RegExp, extractionRefuses?: true): FormBreak => ({
+    kind: "dust-spend-processed",
+    name,
+    change: (content) => ({ ...content, ...change }),
+    reason,
+    ...(extractionRefuses === undefined ? {} : { extractionRefuses }),
+  });
+  const coin = (name: string, change: (content: Record<string, unknown>) => Record<string, unknown>, reason: RegExp, extractionRefuses?: true): FormBreak => ({
+    kind: "dust-initial-utxo",
+    name,
+    change,
+    reason,
+    ...(extractionRefuses === undefined ? {} : { extractionRefuses }),
+  });
+  const update = (name: string, change: (content: Record<string, unknown>) => Record<string, unknown>, reason: RegExp): FormBreak => ({
+    kind: "dust-generation-dtime-update",
+    name,
+    change,
+    reason,
+  });
+  return [
+    spend("a negative fee", { vFee: -1n }, /dust-spend-processed event whose vFee is not an integer from 0 below 2\^128: -1/),
+    spend("a fee of 2^128", { vFee: 2n ** 128n }, /vFee is not an integer/),
+    spend("a fee as a number", { vFee: 5 }, /vFee is not an integer/),
+    spend("a declared time in milliseconds", { declaredTime: new Date(1_500) }, /declaredTime is not a time in whole seconds/),
+    spend("a declared time as text", { declaredTime: "2026-11-09" }, /declaredTime is not a time in whole seconds/),
+    spend("a nullifier above the field", { nullifier: 2n ** 255n }, /nullifier is not a field element/),
+    spend("no commitment", { commitment: undefined }, /commitment is not a field element/, true),
+    spend("a commitment position of 2^64", { commitmentIndex: 2n ** 64n }, /commitmentIndex is not an integer from 0 below 2\^64/),
+    coin("no output", (content) => ({ ...content, output: undefined }), /dust-initial-utxo event whose output is missing/),
+    coin("no record", (content) => ({ ...content, generation: null }), /generation is missing/),
+    coin("a record owner below 0", inPart("generation", { owner: -1n }), /generation.owner is not a field element: -1/),
+    coin("a record nonce as a number", inPart("generation", { nonce: 5 }), /generation.nonce is not 32 bytes of hexadecimal/),
+    coin("a negative Night value", inPart("generation", { value: -2n }), /generation.value is not an integer/),
+    coin("a record dtime that is no time", inPart("generation", { dtime: new Date(Number.NaN) }), /generation.dtime is not a time in whole seconds/),
+    coin("a seq below 0", inPart("output", { seq: -1 }), /output.seq is not an integer from 0 below 2\^32: -1/),
+    coin("a seq of 2^32", inPart("output", { seq: 2 ** 32 }), /output.seq is not an integer from 0 below 2\^32/),
+    coin("a seq of 0.5", inPart("output", { seq: 0.5 }), /output.seq is not an integer/),
+    coin("a seq as a bigint", inPart("output", { seq: 0n }), /output.seq is not an integer/),
+    coin("an owner as short text", inPart("output", { owner: "ab" }), /output.owner is not a field element/),
+    coin("a backing Night in capitals", inPart("output", { backingNight: "AB".repeat(32) }), /output.backingNight is not 32 bytes of hexadecimal/),
+    coin("a creation time before 1970", inPart("output", { ctime: new Date(-1_000) }), /output.ctime is not a time in whole seconds/),
+    coin("a commitment position below 0", inPart("output", { mtIndex: -1n }), /output.mtIndex is not an integer/),
+    coin("no generation index", (content) => ({ ...content, generationIndex: undefined }), /generationIndex is not an integer/, true),
+    update("no update", (content) => ({ ...content, update: undefined }), /update is missing/),
+    update("no path", inPath(() => undefined), /update.path is not a list/),
+    update("a path that is no list", inPath(() => ({ length: 32 })), /update.path is not a list/),
+    update("a direction as a number", inPath((path) => path.map((entry, k) => (k === 3 ? { ...entry, goesLeft: 1 } : entry))), /update.path\[3\].goesLeft is not a boolean/),
+    update("a missing path entry", inPath((path) => [...path.slice(0, 31), null]), /update.path\[31\].goesLeft is not a boolean/),
+    update("a leaf as a bigint", inPart("update", { leafHash: 7n }), /update.leafHash is not 32 bytes of hexadecimal/),
+    update("a record owner above the field", inAnnotation({ owner: 2n ** 255n }), /update.annotation.owner is not a field element/),
+    update("a record dtime in milliseconds", inAnnotation({ dtime: new Date(1_500) }), /update.annotation.dtime is not a time in whole seconds/),
+    update("no record", inPart("update", { annotation: undefined }), /update.annotation is missing/),
+  ];
+}
+
+/**
+ * One field in another form in each kind of a real Dust event (Preprod {@link BROKEN_AT}'s first coin, first update
+ * and first spend): the event as the adapter reads it with the v9 package, carrying the reason, and the block's
+ * `ledger-events` item with it in place of the real one.
+ */
+export function unreadDustEvents(): { readonly name: string; readonly source: FixtureEvent; readonly event: LedgerEvent; readonly reason: RegExp }[] {
+  const chosen = ["a seq below 0", "a leaf as a bigint", "a fee as a number"];
+  const breaks = formBreaks().filter((b) => chosen.includes(b.name));
+  return breaks.map((b) => {
+    const source = PREPROD.events.find((event) => event.height === BROKEN_AT && event.kind === b.kind) as FixtureEvent;
+    const event = ledgerEventOf(rawEventOf(b.change(contentOfEvent(source)), fromHex(source.bytes)), b.kind, source.txIndex, RAW.v9 as never);
+    return { name: `${b.kind} with ${b.name}`, source, event, reason: b.reason };
+  });
 }

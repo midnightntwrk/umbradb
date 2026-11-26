@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { generationDisagreements } from "../../src/backbone/core-dust-generations/core-dust-generations.js";
-import { dustFieldsOf, ledgerEventOf, type RawEvent } from "../../src/ledger/adapter.js";
+import { dustFieldsOf, dustValuesOf, ledgerEventOf, type RawEvent } from "../../src/ledger/adapter.js";
 import type { DustEventFields, DustFirstCoin, DustGenerationUpdate, DustSpend, LedgerEventKind } from "../../src/ledger/types.js";
 import { fromHex, hex, RAW } from "./adapter-fixtures.js";
 import {
@@ -13,10 +13,12 @@ import {
   dustValues,
   FIXTURES,
   type FixtureEvent,
+  formBreaks,
   LEDGER_9,
   MAINNET,
   placeOf,
   PREPROD,
+  rawEventOf,
   REFERENCE,
   rootsAfter,
 } from "./dust-event-checks.js";
@@ -31,9 +33,11 @@ import {
 //   values give, have the roots the chain's state stored, at every height where the fixture holds the whole era up to
 //   it; and at every stored state, positions and indexes run from the first free one before to the one after;
 // - ledger 8's Dust events carry no values, and each era's package refuses the other's bytes;
-// - a field in another form fails, naming it; what the ledger makes agree within an event (a first coin's owner and
-//   its record's, an update's path length and leaf, …), broken, does not fail: both sides are carried, as they are,
-//   for `core-dust-generations` to check; every real event agrees;
+// - a field in another form fails `dustFieldsOf`, naming it; as an apply reads it (`dustValuesOf`) it does not fail:
+//   the event carries the reason, for a Dust module to refuse the block with, except a WebAssembly trap, which ends the
+//   worker; what the ledger makes agree within an event (a first coin's owner and its record's, an update's path length
+//   and leaf, …), broken, does not fail either: both sides are carried, as they are, for `core-dust-generations` to
+//   check; every real event agrees;
 // - one byte of a stored field changed in the event's bytes: the event fails to decode, or that field reads otherwise.
 
 /** The fixture's ledger 9 events, with their reference values in the same order. */
@@ -232,43 +236,22 @@ describe("dustFieldsOf: a field in an unexpected form fails, naming it", () => {
     expect(ledgerEventOf(event as unknown as RawEvent, "dust-spend-processed", 0).dust).toBeNull();
   });
 
+  /** Each of {@link formBreaks} of `kind`, applied to the fixture's first event of that kind, fails, naming it. */
+  const failsOnEachBreak = (kind: LedgerEventKind) => {
+    const content = contentOf(kind);
+    const breaks = formBreaks().filter((b) => b.kind === kind);
+    expect(breaks.length).toBeGreaterThan(0);
+    for (const b of breaks) expect(() => read(b.change(content), kind), b.name).toThrow(b.reason);
+  };
+
   it("a spend: its fee, times, elements and position", () => {
-    const spend = contentOf("dust-spend-processed");
-    const cases: [Record<string, unknown>, RegExp][] = [
-      [{ vFee: -1n }, /dust-spend-processed event whose vFee is not an integer from 0 below 2\^128: -1/],
-      [{ vFee: 2n ** 128n }, /vFee is not an integer/],
-      [{ vFee: 5 }, /vFee is not an integer/],
-      [{ declaredTime: new Date(1_500) }, /declaredTime is not a time in whole seconds/],
-      [{ declaredTime: "2026-11-09" }, /declaredTime is not a time in whole seconds/],
-      [{ nullifier: 2n ** 255n }, /nullifier is not a field element/],
-      [{ commitment: undefined }, /commitment is not a field element/],
-      [{ commitmentIndex: 2n ** 64n }, /commitmentIndex is not an integer from 0 below 2\^64/],
-    ];
-    for (const [change, error] of cases) expect(() => read({ ...spend, ...change }, "dust-spend-processed"), String(error)).toThrow(error);
+    failsOnEachBreak("dust-spend-processed");
   });
 
   it("a first coin: its output, its record, its seq, its nonce's text", () => {
+    failsOnEachBreak("dust-initial-utxo");
     const coin = contentOf("dust-initial-utxo");
-    const output = coin.output as Record<string, unknown>;
     const generation = coin.generation as Record<string, unknown>;
-    const cases: [Record<string, unknown>, RegExp][] = [
-      [{ output: undefined }, /dust-initial-utxo event whose output is missing/],
-      [{ generation: null }, /generation is missing/],
-      [{ generation: { ...generation, owner: -1n } }, /generation.owner is not a field element: -1/],
-      [{ generation: { ...generation, nonce: 5 } }, /generation.nonce is not 32 bytes of hexadecimal/],
-      [{ generation: { ...generation, value: -2n } }, /generation.value is not an integer/],
-      [{ generation: { ...generation, dtime: new Date(Number.NaN) } }, /generation.dtime is not a time in whole seconds/],
-      [{ output: { ...output, seq: -1 } }, /output.seq is not an integer from 0 below 2\^32: -1/],
-      [{ output: { ...output, seq: 2 ** 32 } }, /output.seq is not an integer from 0 below 2\^32/],
-      [{ output: { ...output, seq: 0.5 } }, /output.seq is not an integer/],
-      [{ output: { ...output, seq: 0n } }, /output.seq is not an integer/],
-      [{ output: { ...output, owner: "ab" } }, /output.owner is not a field element/],
-      [{ output: { ...output, backingNight: "AB".repeat(32) } }, /output.backingNight is not 32 bytes of hexadecimal/],
-      [{ output: { ...output, ctime: new Date(-1_000) } }, /output.ctime is not a time in whole seconds/],
-      [{ output: { ...output, mtIndex: -1n } }, /output.mtIndex is not an integer/],
-      [{ generationIndex: undefined }, /generationIndex is not an integer/],
-    ];
-    for (const [change, error] of cases) expect(() => read({ ...coin, ...change }, "dust-initial-utxo"), String(error)).toThrow(error);
     // A record spent at creation would be read, its leaf with that dtime.
     const spent = read({ ...coin, generation: { ...generation, dtime: new Date(1_800_000_000_000) } }, "dust-initial-utxo") as DustFirstCoin;
     expect(spent.dtime).toBe(1_800_000_000n);
@@ -276,24 +259,11 @@ describe("dustFieldsOf: a field in an unexpected form fails, naming it", () => {
   });
 
   it("an update: its record, its path's form, its leaf's text", () => {
+    failsOnEachBreak("dust-generation-dtime-update");
     const content = contentOf("dust-generation-dtime-update");
     const update = content.update as Record<string, unknown>;
     const path = update.path as Record<string, unknown>[];
     const annotation = update.annotation as Record<string, unknown>;
-    const cases: [Record<string, unknown>, RegExp][] = [
-      [{ path: undefined }, /update.path is not a list/],
-      [{ path: { length: 32 } }, /update.path is not a list/],
-      [{ path: path.map((entry, k) => (k === 3 ? { ...entry, goesLeft: 1 } : entry)) }, /update.path\[3\].goesLeft is not a boolean/],
-      [{ path: [...path.slice(0, 31), null] }, /update.path\[31\].goesLeft is not a boolean/],
-      [{ leafHash: 7n }, /update.leafHash is not 32 bytes of hexadecimal/],
-      [{ annotation: { ...annotation, owner: 2n ** 255n } }, /update.annotation.owner is not a field element/],
-      [{ annotation: { ...annotation, dtime: new Date(1_500) } }, /update.annotation.dtime is not a time in whole seconds/],
-      [{ annotation: undefined }, /update.annotation is missing/],
-    ];
-    for (const [change, error] of cases) {
-      expect(() => read({ ...content, update: { ...update, ...change } }, "dust-generation-dtime-update"), String(error)).toThrow(error);
-    }
-    expect(() => read({ ...content, update: undefined }, "dust-generation-dtime-update")).toThrow(/update is missing/);
     // Its index is the path's: entry k going right sets bit k.
     const flipped = path.map((entry, k) => (k === 31 ? { ...entry, goesLeft: !entry.goesLeft } : entry));
     const [before, after] = [update, { ...update, path: flipped }].map(
@@ -306,6 +276,68 @@ describe("dustFieldsOf: a field in an unexpected form fails, naming it", () => {
     expect(hex(changed.generationLeaf)).toBe(hex(unchanged.generationLeaf));
     expect(hex(changed.computedLeaf)).not.toBe(hex(unchanged.computedLeaf));
     expect(hex(unchanged.computedLeaf)).toBe(hex(unchanged.generationLeaf));
+  });
+});
+
+describe("a field in another form, as an apply reads it: the event carries the reason, the apply does not fail", () => {
+  /** The fixture's first ledger 9 event of `kind`, its content as the v9 package gives it. */
+  const sourceOf = (kind: LedgerEventKind): FixtureEvent => PREPROD.events.find((e) => e.ledger === "v9" && e.kind === kind) as FixtureEvent;
+  const applyRead = (source: FixtureEvent, content: Record<string, unknown>, functions: unknown = RAW.v9) =>
+    ledgerEventOf(rawEventOf(content, fromHex(source.bytes)), source.kind, source.txIndex, functions as never);
+
+  for (const b of formBreaks()) {
+    it(`${b.kind}, ${b.name}: ${b.extractionRefuses ? "the values carry the reason; core-ledger-state's own extraction refuses the field, as before" : "the event carries the reason, naming the field"}`, () => {
+      const source = sourceOf(b.kind);
+      const content = b.change(contentOfEvent(source));
+      expect(dustValuesOf(content, b.kind, RAW.v9 as never)).toEqual({ unread: expect.stringMatching(b.reason) });
+      if (b.extractionRefuses) {
+        expect(() => applyRead(source, content)).toThrow(TypeError);
+        return;
+      }
+      const event = applyRead(source, content);
+      expect(event.dust).toEqual({ unread: expect.stringMatching(b.reason) });
+      expect([event.kind, event.transaction, hex(event.bytes)]).toEqual([b.kind, source.txIndex, source.bytes]);
+    });
+  }
+
+  it("a package function that fails, or gives another form, is carried as the reason; a WebAssembly trap is not caught", () => {
+    const source = sourceOf("dust-initial-utxo");
+    const content = contentOfEvent(source);
+    const oneElement = applyRead(source, content, { dustCommitment: RAW.v9.dustCommitment, transientHash: () => [] });
+    expect(oneElement.dust).toEqual({ unread: expect.stringMatching(/transientHash gave something other than one field element/) });
+    const failing = applyRead(source, content, {
+      dustCommitment: () => {
+        throw new Error("the package refused the output");
+      },
+      transientHash: RAW.v9.transientHash,
+    });
+    expect(failing.dust).toEqual({ unread: "the package refused the output" });
+    const thrownText = applyRead(source, content, {
+      dustCommitment: () => {
+        throw "not an Error";
+      },
+      transientHash: RAW.v9.transientHash,
+    });
+    expect(thrownText.dust).toEqual({ unread: "not an Error" });
+    const trap = new WebAssembly.RuntimeError("unreachable");
+    const trapping = {
+      dustCommitment: RAW.v9.dustCommitment,
+      transientHash: () => {
+        throw trap;
+      },
+    };
+    expect(() => applyRead(source, content, trapping)).toThrow(trap);
+  });
+
+  it("every real event of both fixtures, read by the three ledger 9 packages, is read: none carries a reason", () => {
+    for (const fixture of FIXTURES) {
+      for (const event of fixture.events.filter((e) => e.ledger === "v9")) {
+        for (const ledger of LEDGER_9) {
+          const dust = adapterEventOf(ledger, fromHex(event.bytes), event.kind, event.txIndex).dust;
+          expect(dust !== null && "unread" in dust, `${ledger} ${placeOf(fixture.network, event)}`).toBe(false);
+        }
+      }
+    }
   });
 });
 

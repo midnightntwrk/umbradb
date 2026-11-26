@@ -54,7 +54,9 @@
  * - A system transaction has no segments.
  * - Each ledger event other than a contract log becomes a {@link LedgerEvent}. A Dust event of ledger 9 or later also
  *   carries its values ({@link dustFieldsOf}), the ones it does not hold computed with the package; ledger 8's carry
- *   none. Only a value's form can fail the apply, never whether two of an event's values agree.
+ *   none. Reading them never fails the apply: a value in another form than the one read makes the event carry the
+ *   reason instead ({@link dustValuesOf}), and only a module that stores the Dust values refuses the block; whether
+ *   two of an event's values agree is that module's to check. A trap of the package ends the worker, as anywhere.
  * - Contract logs become {@link VmLog}s, numbered in emission order, where the version decodes them (v9); they are
  *   dropped where it does not (v8).
  */
@@ -80,7 +82,7 @@ import type {
   VmLog,
   ZswapEvidence,
 } from "./types.js";
-import { type DustEventFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
+import { type DustEventFields, type UnreadDustFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
 
 /** A resource cost in the ledger's dimensions (`SyntheticCost`). */
 export interface SyntheticCost {
@@ -385,7 +387,8 @@ function integerAtom(value: bigint): Uint8Array {
 
 /**
  * The value a Dust event's field holds, checked: each reader names the field (as the package's event names it) when
- * the package gives it in another form, so the apply fails rather than storing a wrong value.
+ * the package gives it in another form, so no wrong value is carried; an apply carries the reason instead
+ * ({@link dustValuesOf}).
  */
 class DustFieldReader {
   readonly kind: LedgerEventKind;
@@ -491,7 +494,8 @@ function generationRecordOf(
  * hexadecimal, a time in whole seconds, an object or list that is missing, a path entry's direction. Where the ledger
  * makes two of the event's values agree (a first coin's owner and nonce and its record's, its `seq` 0; an update's
  * `dtime` set, its path of the tree's depth, its leaf its record's hash), both are carried as the event has them and
- * nothing is checked here: `core-dust-generations` checks them, so the apply of a block does not fail on them.
+ * nothing is checked here: `core-dust-generations` checks them. An apply reads it through {@link dustValuesOf}, which
+ * turns the failure into the event's reason, so the apply of a block fails on neither.
  */
 export function dustFieldsOf(content: Record<string, unknown>, kind: LedgerEventKind, functions: DustFunctions): DustEventFields | null {
   const read: DustFieldReader = new DustFieldReader(kind);
@@ -560,6 +564,25 @@ export function dustFieldsOf(content: Record<string, unknown>, kind: LedgerEvent
 }
 
 /**
+ * {@link dustFieldsOf}, as an apply reads a Dust event: a field in another form, or a package function that fails
+ * (other than by trapping), gives `{ unread: <reason> }` instead of failing, the reason naming the field. A
+ * `WebAssembly.RuntimeError` is passed on: a trap leaves the package in no known state, and the worker ends its
+ * thread on one (`./worker/run.ts`).
+ */
+export function dustValuesOf(
+  content: Record<string, unknown>,
+  kind: LedgerEventKind,
+  functions: DustFunctions,
+): DustEventFields | UnreadDustFields | null {
+  try {
+    return dustFieldsOf(content, kind, functions);
+  } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) throw error;
+    return { unread: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
  * A ledger event other than a contract log, with the fields `core-ledger-state` extracts from it. `dust` are the
  * functions of a package of ledger 9 or later, which reads a Dust event's values ({@link LedgerEvent.dust}); null
  * (ledger 8) reads none.
@@ -582,7 +605,7 @@ export function ledgerEventOf(
     contractAddress: null,
     evidence: null,
     ciphertext: null,
-    dust: dust === null ? null : dustFieldsOf(content, kind, dust),
+    dust: dust === null ? null : dustValuesOf(content, kind, dust),
   };
   switch (kind) {
     case "zswap-input":

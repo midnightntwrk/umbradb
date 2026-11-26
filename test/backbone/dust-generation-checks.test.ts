@@ -7,7 +7,7 @@ import type { LedgerEvent } from "../../src/ledger/types.js";
 import type { ModuleDeclaration } from "../../src/modules/declaration.js";
 import { InMemoryBlockSource } from "../../src/runner/in-memory-source.js";
 import type { ProcessingEnd, ProcessStatus } from "../../src/runner/process.js";
-import { BROKEN_AT, type BrokenDustEvent, brokenDustEvents, brokenLedgerEvent, PREPROD } from "../ledger/dust-event-checks.js";
+import { BROKEN_AT, type BrokenDustEvent, brokenDustEvents, brokenLedgerEvent, PREPROD, unreadDustEvents } from "../ledger/dust-event-checks.js";
 import { createdDirectory, cursorIn, PROCESS_BACKENDS, type ProcessDatabase } from "../runner/process-backends.js";
 import { core, entryOf, startProcess, testBuild } from "../runner/process-build.js";
 import { ledgerEventsAt, withEventAt } from "./dust-modules.js";
@@ -22,6 +22,9 @@ import { ledgerEventsAt, withEventAt } from "./dust-modules.js";
  *   of the block is stored;
  * - with only `core-dust-spends`, or no Dust module, the same blocks (all six, one a height) are committed, and
  *   `core-dust-spends` stores their spends.
+ * And a Dust event with a field in another form than the adapter reads, which the adapter carries with its reason
+ * (one of each kind): with either Dust module, the process halts at its block with that module's `callback-error`,
+ * the message giving the adapter's reason; with no Dust module, the blocks are committed.
  */
 
 /** The height of a halting run's broken block, and the last height of every run. */
@@ -110,6 +113,38 @@ describe.each(PROCESS_BACKENDS)("a Dust event that disagrees with itself, throug
       expect(halted.rows).toEqual({ "core_dust_generations.first_coins": 0, "core_dust_generations.updates": 0 });
     }, 180_000);
   }
+
+  for (const unread of unreadDustEvents()) {
+    for (const dust of [CORE_DUST_GENERATIONS, CORE_DUST_SPENDS]) {
+      it(`with ${dust.id}: a ${unread.name} the adapter did not read halts the process at its block, with the adapter's reason`, async () => {
+        const block = withEventAt(ledgerEventsAt(PREPROD, BROKEN_AT), unread.source, unread.event);
+        const halted = await run(await backend.database(), (height) => (height === BigInt(BROKEN_HEIGHT) ? block : []), [dust], BROKEN_HEIGHT + 1);
+        expect(halted.ended.kind).toBe("failed");
+        expect(halted.status).toMatchObject({
+          state: "halted",
+          reason: { code: "callback-error", height: BigInt(BROKEN_HEIGHT), module: dust.id, point: "on-compute" },
+        });
+        const said = halted.lines.filter((line) => line.startsWith("processing halted (callback-error)"));
+        expect(said).toHaveLength(1);
+        expect(said[0]).toMatch(
+          `${dust.id}: block ${BROKEN_HEIGHT}, transaction ${unread.source.txIndex}, event ${unread.source.eventIndex} (${unread.source.kind}) of ledger v9: the ledger adapter did not read its Dust values`,
+        );
+        expect(said[0]).toMatch(unread.reason);
+        expect(halted.cursor).toBe(BROKEN_HEIGHT - 1);
+      }, 180_000);
+    }
+  }
+
+  it("with no Dust module, the blocks whose Dust values the adapter did not read are committed", async () => {
+    // Heights 1 to 3 hold the three blocks, one each.
+    const blocks = unreadDustEvents().map((unread) => withEventAt(ledgerEventsAt(PREPROD, BROKEN_AT), unread.source, unread.event));
+    const stop = blocks.length + 1;
+    const done = await run(await backend.database(), (height) => blocks[Number(height) - 1] ?? [], [], stop);
+    expect(done.ended).toEqual({ kind: "stopped", height: BigInt(stop), core: true, upgrade: null });
+    expect(done.status).toMatchObject({ reason: null });
+    expect(done.cursor).toBe(stop);
+    expect(done.rows).toEqual({});
+  }, 300_000);
 
   it("without core-dust-generations (core-dust-spends only, or no Dust module) the same six blocks are committed", async () => {
     // Heights 1 to 6 hold the six broken blocks, one each.

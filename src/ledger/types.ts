@@ -143,9 +143,19 @@ export const DUST_GENERATION_TREE_DEPTH = 32;
  * Each shape gives the event as it is, also where the ledger makes two of its values agree (a first coin's owner and
  * its record's, its `seq`; an update's path length, its carried leaf and its record's hash): the adapter reads every
  * event whose fields have their form, and a core module that stores the values checks those agreements
- * (`src/backbone/core-dust-generations/`), so a server without it applies the block as the ledger gave it.
+ * (`src/backbone/core-dust-generations/`), so a server without it applies the block as the ledger gave it. An event
+ * whose fields do not have their form carries {@link UnreadDustFields} instead.
  */
 export type DustEventFields = DustSpend | DustFirstCoin | DustGenerationUpdate;
+
+/**
+ * A Dust event whose values the adapter did not read, and why: a field the package gives in another form than the
+ * one the adapter reads (the reason names the field). Applying the block does not fail on it; a module that stores
+ * the Dust values refuses the block with the reason.
+ */
+export interface UnreadDustFields {
+  readonly unread: string;
+}
 
 /** A `dust-spend-processed` event: a Dust coin spent, and the coin it became. */
 export interface DustSpend {
@@ -262,10 +272,10 @@ export interface LedgerEvent {
   /**
    * A Dust event's values, read by a package of ledger 9 or later: a `dust-spend-processed` event's
    * {@link DustSpend}, a `dust-initial-utxo` event's {@link DustFirstCoin}, a `dust-generation-dtime-update` event's
-   * {@link DustGenerationUpdate}. Null for every other kind, and for every event of ledger 8, whose Dust state the fork
-   * to ledger 9 wiped.
+   * {@link DustGenerationUpdate}; or, when a field is not in the form the adapter reads, {@link UnreadDustFields} with
+   * the reason. Null for every other kind, and for every event of ledger 8, whose Dust state the fork to ledger 9 wiped.
    */
-  dust: DustEventFields | null;
+  dust: DustEventFields | UnreadDustFields | null;
 }
 
 /** The event types of a MIP-0002 contract log, as the ledger names them. */

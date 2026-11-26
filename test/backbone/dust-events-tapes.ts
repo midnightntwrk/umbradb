@@ -121,6 +121,7 @@ function expectedRows(events: readonly Row[]): DustReplay["expected"] {
     }
     const at = { height: event.height as string, tx_index: event.tx as string, event_index: event.ev as string };
     if (dust === null) throw new Error(`a ledger 9 Dust event at ${event.height} read without values`);
+    if ("unread" in dust) throw new Error(`a ledger 9 Dust event at ${event.height} whose values were not read: ${dust.unread}`);
     if (dust.kind === "spend") {
       expected.spends.push({
         ...at, nullifier: hex(dust.nullifier), declared_time: text(dust.declaredTime), fee: text(dust.fee),

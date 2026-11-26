@@ -16,7 +16,7 @@ import type { Database } from "../../src/db/api.js";
 import type { DustFirstCoin, DustGenerationUpdate, LedgerEvent } from "../../src/ledger/types.js";
 import { BACKENDS } from "../db/backends.js";
 import { hex } from "../ledger/adapter-fixtures.js";
-import { BROKEN_AT, brokenDustEvents, brokenLedgerEvent, MAINNET, placeOf, PREPROD } from "../ledger/dust-event-checks.js";
+import { BROKEN_AT, brokenDustEvents, brokenLedgerEvent, MAINNET, placeOf, PREPROD, unreadDustEvents } from "../ledger/dust-event-checks.js";
 import { dustBlock, ledgerEventsAt, otherEvent, readEvent, recordingWriter, withEventAt } from "./dust-modules.js";
 
 /**
@@ -106,6 +106,20 @@ describe("core-dust-generations' rows", () => {
     expect(() => dustGenerationsOf(dustBlock(5, undefined, "v9"))).toThrow(/no ledger-events item core-dust-generations can read/);
     expect(() => dustGenerationsOf(dustBlock(5, [], ""))).toThrow(/no ledger-version item/);
   });
+
+  for (const unread of unreadDustEvents()) {
+    it(`fails the block for a ${unread.name} the adapter did not read, with its reason; so does core-dust-spends`, () => {
+      const block = dustBlock(BROKEN_AT, withEventAt(ledgerEventsAt(PREPROD, BROKEN_AT), unread.source, unread.event), "v9");
+      for (const [id, rowsOf] of [
+        [CORE_DUST_GENERATIONS_ID, dustGenerationsOf],
+        ["core-dust-spends", dustSpendsOf],
+      ] as const) {
+        const at = `^${id}: block ${BROKEN_AT}, transaction ${unread.source.txIndex}, event ${unread.source.eventIndex} `;
+        expect(() => rowsOf(block), id).toThrow(new RegExp(`${at}\\(${unread.source.kind}\\) of ledger v9: the ledger adapter did not read its Dust values: `));
+        expect(() => rowsOf(block), id).toThrow(unread.reason);
+      }
+    });
+  }
 
   for (const broken of brokenDustEvents()) {
     it(`fails the block for ${broken.name}, naming the event and the field; core-dust-spends reads the same block`, () => {
