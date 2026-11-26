@@ -26,6 +26,8 @@
  *   the last record (a crash in a write) is cut back at the next start, once the bytes the record covers hash to its
  *   `etag`; data shorter than the record, or bytes that do not hash to its `etag`, refuse the start and are left as
  *   they are.
+ * - **A new ledger era** starts a module's files again from empty: the module opens them in a new directory, one per
+ *   era, since no class starts a file again from empty.
  *
  * Imports nothing of UmbraDB: the core's `BinaryFile` is matched by shape.
  */
@@ -93,7 +95,7 @@ export interface PublicFile {
   stateAt(height: number): FileState | undefined;
   /** The window's states, oldest first. */
   readonly states: readonly FileState[];
-  /** Closes the file's handles; reads and writes then fail. */
+  /** Closes the file's handles, after the write in progress ends (a write asked meanwhile is refused); reads and writes then fail. */
   close(): Promise<void>;
 }
 
@@ -209,13 +211,18 @@ export class FileWindow {
 
 /**
  * The rules of a write, which every class follows: one at a time, at a height above the current one, never on a
- * closed file, nor after a failed write (the file keeps serving its last state and is opened again to be written).
+ * closed file (nor one being closed), nor after a failed write (the file keeps serving its last state and is opened
+ * again to be written).
  */
 export class WriteGuard {
   readonly #name: string;
   #busy = false;
   #broken: unknown;
   #closed = false;
+  /** The write in progress, or the last one. */
+  #running: Promise<unknown> | undefined;
+  /** The close asked, once it is. */
+  #closing: Promise<boolean> | undefined;
 
   constructor(name: string) {
     this.#name = name;
@@ -236,31 +243,42 @@ export class WriteGuard {
    */
   check(height: number, current: number | undefined): void {
     checkWhole(height, "a height");
-    this.checkOpen();
+    if (this.#closing !== undefined) throw new PublicFileError("closed", `the public file ${this.#name} is closed`);
     if (this.#broken !== undefined) throw new PublicFileError("broken", `a write of the public file ${this.#name} failed: open it again`, { cause: this.#broken });
     if (this.#busy) throw new PublicFileError("busy", `the public file ${this.#name} is being written`);
     if (current !== undefined && height <= current) throw new PublicFileError("height-order", `the public file ${this.#name} is at height ${current}: ${height} is not above it`);
   }
 
   /** Runs `write`, checked by {@link check} just before; any failure in it leaves the file broken. */
-  async run<T>(write: () => Promise<T>): Promise<T> {
+  run<T>(write: () => Promise<T>): Promise<T> {
     this.#busy = true;
-    try {
-      return await write();
-    } catch (error) {
-      this.#broken = error;
-      throw error;
-    } finally {
-      this.#busy = false;
-    }
+    const running = (async () => {
+      try {
+        return await write();
+      } catch (error) {
+        this.#broken = error;
+        throw error;
+      } finally {
+        this.#busy = false;
+      }
+    })();
+    this.#running = running;
+    return running;
   }
 
-  /** Marks the file closed; refused while a write runs. Returns false when it was closed already. */
-  close(): boolean {
-    if (this.#busy) throw new PublicFileError("busy", `the public file ${this.#name} is being written: close it after the write`);
-    if (this.#closed) return false;
-    this.#closed = true;
-    return true;
+  /**
+   * Marks the file closed once the write in progress, if any, has ended, whether it succeeded or failed; a write asked
+   * after the close is refused at once. Resolves false when the file was closed, or being closed, already.
+   */
+  close(): Promise<boolean> {
+    if (this.#closing !== undefined) return this.#closing.then(() => false);
+    const running = this.#running;
+    this.#closing = (async () => {
+      await running?.catch(() => undefined);
+      this.#closed = true;
+      return true;
+    })();
+    return this.#closing;
   }
 }
 

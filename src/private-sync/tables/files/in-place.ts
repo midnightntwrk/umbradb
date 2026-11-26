@@ -179,6 +179,6 @@ export class InPlaceFile implements PublicFile {
   }
 
   async close(): Promise<void> {
-    this.#guard.close();
+    await this.#guard.close();
   }
 }

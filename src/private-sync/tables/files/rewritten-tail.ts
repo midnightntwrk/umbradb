@@ -202,7 +202,7 @@ export class RewrittenTailFile implements PublicFile {
   }
 
   async close(): Promise<void> {
-    if (this.#guard.close()) await this.#stable.close();
+    if (await this.#guard.close()) await this.#stable.close();
   }
 
   /** The current bytes, as the state of `height`. */

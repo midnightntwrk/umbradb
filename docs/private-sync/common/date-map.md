@@ -25,6 +25,8 @@ read whole. The server's code is `src/private-sync/tables/files/date-map.ts`; it
   The manifest's `date-map.entries` is the count of days, and its `etag` the file's.
 - **A block's time** is whole seconds since 1970-01-01 UTC, rounded down: a block at 12:00:00.999 is at 12:00:00, so
   two servers place every block in the same day.
+- A network whose genesis block has time 0 (a local test network can have one) gets, at its second block, a date map
+  of 20,776 days in late 2026, 41,550 bytes of pairs of zeros: correct by the format, and read whole once.
 - A file shorter than T0 and one pair, or one that ends inside a pair, is not a date map.
 
 ## The pointer of a day

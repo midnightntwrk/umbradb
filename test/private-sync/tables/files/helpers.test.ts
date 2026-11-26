@@ -110,7 +110,6 @@ describe("the write rules", () => {
     let release: () => void = () => {};
     const running = guard.run(() => new Promise<void>((done) => (release = done)));
     expect(() => guard.check(6, 5)).toThrow(expect.objectContaining({ code: "busy" }));
-    expect(() => guard.close()).toThrow(expect.objectContaining({ code: "busy" }));
     release();
     await running;
     const cause = new Error("disk full");
@@ -122,10 +121,37 @@ describe("the write rules", () => {
       thrown = error;
     }
     expect(thrown).toMatchObject({ code: "broken", cause });
-    expect(guard.close()).toBe(true);
-    expect(guard.close()).toBe(false);
+    expect(await guard.close()).toBe(true);
+    expect(await guard.close()).toBe(false);
     expect(() => guard.check(8, 5)).toThrow(expect.objectContaining({ code: "closed" }));
     expect(() => guard.checkOpen()).toThrow(expect.objectContaining({ code: "closed" }));
+  });
+
+  it("a close waits for the write in progress, refuses writes asked meanwhile, and ends whether the write succeeds or fails", async () => {
+    const guard = new WriteGuard("f");
+    let release: () => void = () => {};
+    const running = guard.run(() => new Promise<string>((done) => (release = () => done("written"))));
+    let closed: boolean | undefined;
+    const closing = guard.close().then((value) => (closed = value));
+    const second = guard.close();
+    expect(() => guard.check(6, 5)).toThrow(expect.objectContaining({ code: "closed" }));
+    // Reads go on until the write ends.
+    guard.checkOpen();
+    await new Promise((done) => setImmediate(done));
+    expect(closed).toBeUndefined();
+    release();
+    expect(await running).toBe("written");
+    await closing;
+    expect([closed, await second]).toEqual([true, false]);
+    expect(() => guard.checkOpen()).toThrow(expect.objectContaining({ code: "closed" }));
+
+    const failing = new WriteGuard("g");
+    let fail: () => void = () => {};
+    const failed = failing.run(() => new Promise<void>((_, reject) => (fail = () => reject(new Error("disk")))));
+    const closingFailed = failing.close();
+    fail();
+    await expect(failed).rejects.toThrow("disk");
+    expect(await closingFailed).toBe(true);
   });
 });
 

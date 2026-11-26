@@ -85,6 +85,8 @@ a first sync or after a gap.
   height's manifest names.
 - At a start, a module opens each file and reads its height: the last block that changed it, which can be below the
   module's own height. The module gives again every block after it; the blocks that added nothing add nothing again.
+- At a new ledger era a module starts its files again from empty in a new directory, one per era: no file starts
+  again from empty in place.
 
 ## Vectors
 

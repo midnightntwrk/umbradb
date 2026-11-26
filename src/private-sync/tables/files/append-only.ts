@@ -157,7 +157,7 @@ export class AppendOnlyFile implements PublicFile {
   }
 
   async close(): Promise<void> {
-    if (this.#guard.close()) await this.#data.close();
+    if (await this.#guard.close()) await this.#data.close();
   }
 
   #snapshotOf(height: number | undefined, size: number, etag: string): FileSnapshot {

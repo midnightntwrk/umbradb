@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AppendOnlyFile, EMPTY_ETAG, WINDOW_HEIGHTS } from "../../../../src/private-sync/tables/files/index.js";
+import { AppendOnlyFile, EMPTY_ETAG, type FileIo, nodeFileIo, WINDOW_HEIGHTS } from "../../../../src/private-sync/tables/files/index.js";
 import { countingMeter, join2, seeded, sha256, tempDir } from "./helpers.js";
 
 /** The append-only file: `commitments`, `nullifiers`, the group roots, `first-coins`, `spends-chunks`, `date-map`. */
@@ -119,6 +119,44 @@ describe("AppendOnlyFile", () => {
     await file.close();
     await expect(file.append(12, Uint8Array.of(4))).rejects.toMatchObject({ code: "closed" });
     await expect(snapshot.read(0, 1)).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("a close during an append waits for it: the append ends, and the file opened again holds it", async () => {
+    let release: () => void = () => {};
+    let gate: Promise<void> | undefined;
+    let held = 0;
+    const io: FileIo = {
+      ...nodeFileIo,
+      open: async (path, mode) => {
+        const file = await nodeFileIo.open(path, mode);
+        return {
+          ...file,
+          write: async (position, bytes) => {
+            if (gate !== undefined && path.endsWith("commitments")) {
+              held += 1;
+              await gate;
+            }
+            return file.write(position, bytes);
+          },
+        };
+      },
+    };
+    const file = await AppendOnlyFile.open(temp.dir, "commitments", { io });
+    gate = new Promise<void>((done) => (release = done));
+    const appending = file.append(1, Uint8Array.of(1, 2, 3));
+    for (let turn = 0; held === 0; turn += 1) {
+      if (turn > 1_000) throw new Error("the append's write was not held");
+      await new Promise((done) => setImmediate(done));
+    }
+    const closing = file.close();
+    await expect(file.append(2, Uint8Array.of(4))).rejects.toMatchObject({ code: "closed" });
+    gate = undefined;
+    release();
+    expect(await appending).toEqual({ height: 1, size: 3, etag: sha256(Uint8Array.of(1, 2, 3)) });
+    await closing;
+    const again = await AppendOnlyFile.open(temp.dir, "commitments");
+    expect([again.height, [...(await again.read(0, 3))]]).toEqual([1, [1, 2, 3]]);
+    await again.close();
   });
 
   it("refuses a name that is not a route's file name", async () => {
