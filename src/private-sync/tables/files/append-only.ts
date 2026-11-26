@@ -67,8 +67,8 @@ export class AppendOnlyFile implements PublicFile {
 
   /**
    * The file `name` in `dir`, created empty when neither it nor its record is there. Data past the record's size (a
-   * write that failed before its record) is cut back; data shorter than the record, or not hashing to its `etag`, is
-   * refused.
+   * write that failed before its record) is cut back once the bytes up to it hash to its `etag`; data shorter than the
+   * record, or not hashing to its `etag`, is refused, and nothing is cut.
    */
   static async open(dir: string, name: string, options: PublicFileOptions = {}): Promise<AppendOnlyFile> {
     checkName(name);
@@ -80,12 +80,12 @@ export class AppendOnlyFile implements PublicFile {
     if (length < record.size) throw new PublicFileError("short", `the public file ${name} has ${length} bytes, fewer than the ${record.size} of its record`);
     const data = await io.open(path, "update");
     try {
+      const hash = await hashFileRange(Sha256.empty(meter), data, 0, record.size);
+      if (hash.hex() !== record.etag) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's etag`);
       if (length > record.size) {
         await data.truncate(record.size);
         await data.sync();
       }
-      const hash = await hashFileRange(Sha256.empty(meter), data, 0, record.size);
-      if (hash.hex() !== record.etag) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's etag`);
       const window = new FileWindow(windowHeights);
       if (record.height !== null) window.push({ height: record.height, size: record.size, etag: record.etag });
       return new AppendOnlyFile(dir, name, io, contentType, data, window, { height: record.height ?? undefined, size: record.size, etag: record.etag, hash });

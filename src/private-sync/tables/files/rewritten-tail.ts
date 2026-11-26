@@ -84,8 +84,9 @@ export class RewrittenTailFile implements PublicFile {
 
   /**
    * The file `name` in `dir`, created empty when none of its files is there. A stable part longer than the record's
-   * mark (a write that failed before its record) is cut back; a stable part or a tail shorter than the record, a tail
-   * longer than it, or bytes not hashing to its `etag`, are refused.
+   * mark (a write that failed before its record) is cut back once the bytes hash to its `etag`; a stable part or a tail
+   * shorter than the record, a tail longer than it, or bytes not hashing to its `etag`, are refused, and nothing is
+   * cut.
    */
   static async open(dir: string, name: string, options: PublicFileOptions = {}): Promise<RewrittenTailFile> {
     checkName(name);
@@ -106,13 +107,13 @@ export class RewrittenTailFile implements PublicFile {
     const tail = tailLength === 0 ? new Uint8Array(0) : await readWhole(io, slots[slot], tailLength);
     const stable = await io.open(path, "update");
     try {
+      const stableHash = await hashFileRange(Sha256.empty(meter), stable, 0, mark);
+      const etag = stableHash.copy().update(tail).hex();
+      if (etag !== record.etag) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's etag`);
       if (length > mark) {
         await stable.truncate(mark);
         await stable.sync();
       }
-      const stableHash = await hashFileRange(Sha256.empty(meter), stable, 0, mark);
-      const etag = stableHash.copy().update(tail).hex();
-      if (etag !== record.etag) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's etag`);
       const window = new FileWindow(windowHeights);
       if (record.height !== null) window.push({ height: record.height, size: record.size, etag });
       return new RewrittenTailFile(dir, name, io, contentType, stable, window, { height: record.height ?? undefined, mark, tail, slot, etag, stableHash });

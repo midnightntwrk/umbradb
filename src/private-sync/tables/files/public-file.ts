@@ -20,8 +20,9 @@
  *   state at the moment it is called.
  * - **On disk** each file is one or more files named after it in a directory the sync module gives, with a record
  *   (`<name>.json`) written last, by rename, at each height: the record is what a start trusts. Data written after
- *   the last record (a crash in a write) is cut back at the next start; data shorter than the record, or bytes that
- *   do not hash to its `etag`, refuse the start.
+ *   the last record (a crash in a write) is cut back at the next start, once the bytes the record covers hash to its
+ *   `etag`; data shorter than the record, or bytes that do not hash to its `etag`, refuse the start and are left as
+ *   they are.
  *
  * Imports nothing of UmbraDB: the core's `BinaryFile` is matched by shape.
  */

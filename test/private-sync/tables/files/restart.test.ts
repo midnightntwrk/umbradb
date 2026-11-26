@@ -178,6 +178,27 @@ describe("data changed behind a file's back", () => {
     expect(await codeOf(AppendOnlyFile.open(temp.dir, "commitments"))).toBe("bad-record");
   });
 
+  it("a start refused for a record its data does not match cuts nothing: the bytes past the record stay", async () => {
+    // Append-only: 64 bytes whose record says 40, one byte of the first 40 changed.
+    const path = join(temp.dir, "commitments");
+    const file = await AppendOnlyFile.open(temp.dir, "commitments");
+    await file.append(1, A);
+    await file.close();
+    const damaged = concat(Uint8Array.of(A[0] as number ^ 1), A.subarray(1), B);
+    await writeFile(path, damaged);
+    expect(await codeOf(AppendOnlyFile.open(temp.dir, "commitments"))).toBe("damaged");
+    expect(new Uint8Array(await readFile(path))).toEqual(damaged);
+    // Rewritten tail: a stable part past the mark, one byte under the mark changed.
+    const spends = join(temp.dir, "spends");
+    const tailFile = await RewrittenTailFile.open(temp.dir, "spends");
+    await tailFile.rewriteTail(1, A, 30);
+    await tailFile.close();
+    const stable = concat(A.subarray(0, 29), Uint8Array.of(A[29] as number ^ 1), C);
+    await writeFile(spends, stable);
+    expect(await codeOf(RewrittenTailFile.open(temp.dir, "spends"))).toBe("damaged");
+    expect(new Uint8Array(await readFile(spends))).toEqual(stable);
+  });
+
   it("rewritten tail: a longer stable part is cut back and the other slot ignored; a shorter part, a tail of another length, or a changed byte refused", async () => {
     const path = join(temp.dir, "spends");
     const file = await RewrittenTailFile.open(temp.dir, "spends");
