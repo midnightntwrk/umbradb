@@ -24,7 +24,18 @@ adheres to [Semantic Versioning](https://semver.org/).
   a 32-byte little-endian integer; null otherwise), and `core_ledger_state.events` stores both as columns of the same
   names, with constraints that keep them consistent. Each vendored ledger package exposes the evidence the ledger's
   event holds (`vendor/ledger/<version>/patches/*-ledger-wasm-zswap-output-evidence.patch`). The format is in
-  `docs/private-sync/shielded/output-ciphertext.md`. The exported surface is 94 names, 43 values and 51 types.
+  `docs/private-sync/shielded/output-ciphertext.md`.
+- A Dust event's values: a `LedgerEvent` of a Dust kind applied with ledger 9 or later has `dust`
+  (`DustEventFields`: `DustSpend`, `DustFirstCoin`, `DustGenerationUpdate`), read by the ledger adapter with the block's
+  package, null for every other event and for every event of ledger 8. A first coin's commitment and its generation
+  record's leaf, which the event does not carry, are computed; an update's generation index is read from its path, and
+  its carried leaf must equal its record's hash. A field the package gives in another form fails the apply, naming it.
+- Two core modules, off by default, store those values (they need `core-ledger-state` and start only at 0 or from a
+  backup): `core-dust-spends` (`core_dust_spends.spends`; item `dust-spends`, `dustSpendsItemOf`, `DustSpendRow`) and
+  `core-dust-generations` (`core_dust_generations.first_coins` and `.updates`; item `dust-generations`,
+  `dustGenerationsItemOf`, `DustGenerations`), each row keyed as its event's row of `core_ledger_state.events`; a block
+  of ledger 8 has none. The formats are in `docs/private-sync/dust/events.md`, with a vector under
+  `test/private-sync/vectors/dust-events/`. The exported surface is 105 names, 47 values and 58 types.
 
 - API documentation: the core setting `apiDocs` serves an OpenAPI 3.1 document of every route at `/openapi.json` and an
   AsyncAPI 3.0 document of the WebSocket topics at `/asyncapi.json` (`"spec"`), or those and vendored Swagger UI and

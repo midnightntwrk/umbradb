@@ -779,12 +779,34 @@ configSchema: z.object({
   The table's constraints keep them consistent (`evidence` set exactly for zswap outputs, `ciphertext` exactly for
   `ciphertext` evidence, 224 bytes). A database synced by a build without these columns is synced again: the
   migration that adds them refuses one whose events table holds any row.
+- **A Dust event's values.** In the item (not in `core_ledger_state.events`), a `LedgerEvent` of a Dust kind applied
+  with ledger 9 or later also has `dust` (`DustEventFields`, types of the package entry): a spend's `DustSpend`, a first
+  coin's `DustFirstCoin`, a generation update's `DustGenerationUpdate`; null for every other kind and for every event of
+  ledger 8, whose Dust state the fork to ledger 9 wiped. The two Dust modules below store them.
 - **Earlier states.** The core entry's `retainStates` (default 0) keeps the states of that many blocks before the
   latest. With `ledger-state` required, `retainedStatesOf(p).load(height, read)` loads the state after `height` and
   gives its key and root; outside the window it rejects with `state-not-retained`, which your code may catch.
 - **Contract states.** `core-contract-states` (needs `core-ledger-state`; from 0 or a restored backup) stores, per
   contract a block touched, one row of `core_contract_states.states`: `contract_address`, `height`, and the keys of its
   state and zswap state after the block. Its `block` item `contract-states` holds the same rows.
+- **Dust event values.** Two modules (each needs `core-ledger-state`; from 0 or a restored backup; either runs without
+  the other) store each Dust event of ledger 9 or later as values, from the `dust` of the `ledger-events` item; a block
+  of ledger 8 has no row. Every row is keyed `(height, tx_index, event_index)` as the event's row of
+  `core_ledger_state.events`. Field elements are 32 bytes little-endian, times whole seconds since 1970, values
+  `numeric` (specks of Dust, stars of Night); the formats are in
+  [`private-sync/dust/events.md`](private-sync/dust/events.md).
+  - `core-dust-spends`: `core_dust_spends.spends` (`nullifier`, `declared_time`, `fee`, `commitment`,
+    `commitment_index`). Its `block` item `dust-spends`, read with `dustSpendsItemOf(block)`, holds the same rows
+    (`DustSpendRow`: the values with `transaction` and `eventIndex`).
+  - `core-dust-generations`: `core_dust_generations.first_coins` (`initial_value`, `owner`, `nonce`, `initial_nonce`,
+    `creation_time`, `commitment_index`, `commitment`, `generation_index`, `night_value`, `dtime`, `generation_leaf`)
+    and `core_dust_generations.updates` (`generation_index`, `dtime`, `night_value`, `owner`, `initial_nonce`,
+    `generation_leaf`), both indexed by `(generation_index, height)`. Its `block` item `dust-generations`, read with
+    `dustGenerationsItemOf(block)`, is `{ firstCoins, updates }` (`DustGenerations`).
+  A first coin's `commitment` and `generation_leaf` are computed by the ledger adapter with the block's package; an
+  update's `generation_index` is read from its insertion path. Each module checks what it stores against what
+  `core-ledger-state` extracted of the same event (a spend's nullifier, commitment and position; a first coin's
+  generation index) and fails the block on a difference.
 - **Contract logs.** Require `contract-logs`, not a provider: the operator picks one, and one may hand over to the
   other at a height. `core-contract-logs-full` (needs `vm-logs`; from 0 or a restored backup) stores the logs the ledger
   emitted while applying the block. `core-contract-logs-fast` (development only; any start height) reads them from the
@@ -808,7 +830,8 @@ configSchema: z.object({
   contract events with the guaranteed segment, so the column cannot tell a guaranteed log from a fallible one.
 
 Their entries are written as for the others: `CORE_LEDGER_STATE.entry({ start: 0, config: {} })`,
-`CORE_CONTRACT_STATES`, `CORE_CONTRACT_LOGS_FULL`, `CORE_CONTRACT_LOGS_FAST`.
+`CORE_CONTRACT_STATES`, `CORE_CONTRACT_LOGS_FULL`, `CORE_CONTRACT_LOGS_FAST`, `CORE_DUST_GENERATIONS`,
+`CORE_DUST_SPENDS`.
 
 ## 10. Ready-made tables: cursor and height-versioned
 

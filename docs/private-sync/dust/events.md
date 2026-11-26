@@ -1,0 +1,112 @@
+# The Dust events as stored values
+
+UmbraDB stores what each Dust event of ledger 9 or a later ledger holds as values, so no reader decodes the ledger's
+serialization. Two core modules write them (the [module guide](../../module-guide.md), "Dust event values"):
+
+| Module | Table | One row per |
+|---|---|---|
+| `core-dust-spends` | `core_dust_spends.spends` | Dust spend (`dust-spend-processed`) |
+| `core-dust-generations` | `core_dust_generations.first_coins` | first coin (`dust-initial-utxo`) |
+| `core-dust-generations` | `core_dust_generations.updates` | generation update (`dust-generation-dtime-update`) |
+
+Each row is keyed `(height, tx_index, event_index)`, the key of the same event's row in `core_ledger_state.events`:
+the block, the transaction's index in it, and the event's number among that transaction's events (every kind counted,
+from 0, in emission order). Key order is chain order.
+
+## The era
+
+The node's fork from ledger 8 to ledger 9 wipes the on-chain Dust state, so nothing of ledger 8's Dust exists after it:
+no coin, nullifier or generation record. The modules store the Dust events of ledger 9 and later only; ledger 8's stay
+as bytes in `core_ledger_state.events`.
+
+| Network | Era's first height | At that height |
+|---|---|---|
+| Mainnet | 3,346,139 | Both trees empty; its first 150 first coins come at 3,346,148 |
+| Preprod | 3,348,434 | 100 first coins in the block itself |
+| Preview | 1,572 | Both trees empty |
+
+At the era's first height, commitment positions and generation indexes start again from 0, and each rises by one per
+event that appends to its tree: first coins and spends share the commitment tree's positions, in chain order; only
+first coins append to the generation tree.
+
+## Encodings
+
+- A field element (a key, a nonce, a commitment, a nullifier): 32 bytes, the element little-endian.
+- An initial nonce and a generation leaf: the ledger's 32 bytes as they are.
+- A time: whole seconds since 1970-01-01T00:00:00Z.
+- A Dust value or fee: specks (a `u128`, stored as `numeric`); a Night value: stars (a `u128`).
+- A position or an index: its number from 0 (`bigint`).
+
+## A spend
+
+A Dust coin spent to pay a fee, and the coin it became. A wallet derives its next coin from the declared time, the fee
+and the new coin's position.
+
+| Column | Holds | From the ledger's event |
+|---|---|---|
+| `nullifier` | The spent coin's nullifier | `nullifier` |
+| `declared_time` | The time the spend declared | `declared_time` |
+| `fee` | The fee paid, in specks | `v_fee` |
+| `commitment` | The new coin's commitment | `commitment` |
+| `commitment_index` | The new coin's position in the Dust commitment tree | `commitment_index` |
+
+## A first coin
+
+The first Dust coin of a Night output, and the generation record the same event appends for that Night. The coin's
+owner is the record's owner, and its initial nonce the record's nonce. Its `seq` is always 0 and is not stored.
+
+| Column | Holds | From the ledger's event |
+|---|---|---|
+| `initial_value` | The coin's initial value, in specks | `output.initial_value` |
+| `owner` | The owner's Dust public key | `output.owner` (= `generation.owner`) |
+| `nonce` | The coin's nonce, `dust_first_nonce(initial_nonce, owner)` | `output.nonce` |
+| `initial_nonce` | The Night output's initial nonce | `output.backing_night` (= `generation.nonce`) |
+| `creation_time` | The coin's creation time: the block's time, or a cNIGHT entry's observed time | `output.ctime` |
+| `commitment_index` | The coin's position in the Dust commitment tree | `output.mt_index` |
+| `commitment` | The coin's commitment, computed: the ledger's `dust_commitment` of the output | — |
+| `generation_index` | The record's index in the generation tree | `generation_index` |
+| `night_value` | The record's Night value, in stars | `generation.value` |
+| `dtime` | The record's `dtime`, null while the Night is unspent: every record is created unspent | `generation.dtime` |
+| `generation_leaf` | The record's leaf in the generation tree, computed (below) | — |
+
+## A generation update
+
+A generation record rewritten in place: its `dtime` is set when its Night is spent (or its cNIGHT entry destroyed), so
+its leaf changes. The tree is not append-only: a wallet that holds a record's leaf or path reads the updates since.
+
+| Column | Holds | From the ledger's event |
+|---|---|---|
+| `generation_index` | The record's index, read from the event's insertion path (below) | `update.path` |
+| `dtime` | The record's new `dtime`: when its Night was spent | `update.leaf.1.dtime` |
+| `night_value` | The record's Night value, in stars | `update.leaf.1.value` |
+| `owner` | The record's owner | `update.leaf.1.owner` |
+| `initial_nonce` | The record's nonce | `update.leaf.1.nonce` |
+| `generation_leaf` | The record's new leaf, as the event carries it; it equals the record's hash (below) | `update.leaf.0` |
+
+- The index: the path has 32 entries from the leaf up, and entry k goes right (`goes_left` false) exactly where bit k
+  of the index is set.
+
+## The generation leaf
+
+A record's leaf is the ledger's `merkle_hash` of it (`ledger/src/dust.rs`, `DustGenerationInfo`): `transient_hash`
+over five field elements, the record's field representation, then `upgrade_from_transient`, which gives 32 bytes
+whose byte 31 is 0.
+
+| Element | Value |
+|---|---|
+| 1 | The Night value |
+| 2 | The owner |
+| 3 | The initial nonce's byte 31 |
+| 4 | The initial nonce's bytes 0 to 30, as a little-endian integer |
+| 5 | `dtime` in seconds, or 2^64 − 1 (the ledger's `Timestamp::MAX`) while unspent |
+
+The tree's own node for a leaf is `degrade_to_transient` of these 32 bytes (bytes 0 to 30 as a field element). Built
+from the stored leaves, with an empty subtree hashed as 0, the generation tree has the root `core_ledger_state.states`
+stores; so does the commitment tree, from the first coins' and the spends' commitments at their positions.
+
+## Test vector
+
+[`test/private-sync/vectors/dust-events/`](../../../test/private-sync/vectors/dust-events/) holds real events of
+Preprod and Mainnet, first coins, spends and generation updates: for each, its place, the event's own bytes and the
+values stored for it, and, for one first coin, the five elements its leaf hashes. A test checks the vector against each
+vendored ledger 9 package's reading of the bytes and against the ledger's hash.
