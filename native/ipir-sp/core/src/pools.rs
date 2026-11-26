@@ -11,7 +11,7 @@
 //! [`spawn_build`] queues a build on either pool, and every parallel part it starts stays there: a [`crate::Table`]'s
 //! build names no pool. A pool's builds run one after another, in the order queued, so a thread that waits inside one
 //! build's parallel loop never takes up the next build on its own stack. [`status`] gives each pool's size, its
-//! threads' priority as the system reports it, and the builds waiting and running on it.
+//! threads' priority as the system reports it, and the builds waiting and running on it; it never waits for a pool.
 
 use crate::lane::Lane;
 use crate::priority::{self, Priority};
@@ -19,7 +19,7 @@ use crate::Error;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 
 pub use crate::priority::{thread_priority, BUILD_NICE};
 
@@ -133,6 +133,8 @@ static MAKING: Mutex<()> = Mutex::new(());
 /// The lane of the builds sent to the main pool.
 static MAIN_BUILDS: OnceLock<Arc<Lane>> = OnceLock::new();
 static MAIN: OnceLock<MainPool> = OnceLock::new();
+/// Started once, by the first [`status`] that finds the main pool not read yet.
+static READING_MAIN: Once = Once::new();
 /// Whether [`take_warning`] gave the build pool's warning already.
 static WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -276,6 +278,14 @@ fn describe(priorities: impl IntoIterator<Item = Priority>) -> String {
     }
 }
 
+/// Reads the main pool's size and its threads' priority, on each of its threads, and keeps them for [`status`]. It
+/// waits for every thread of the main pool to be free once, so it is called where nothing runs there yet: the add-on
+/// calls it when it is loaded, before it has queued any work. Called again, it returns what it read. Called on a
+/// thread of the main pool it would wait for itself, so it is called from a thread of no pool.
+pub fn read_main_pool() {
+    main_state();
+}
+
 fn main_state() -> &'static MainPool {
     MAIN.get_or_init(|| {
         // On a thread of no pool, rayon's calls reach its global pool, whatever pool the caller is on.
@@ -294,21 +304,34 @@ fn main_state() -> &'static MainPool {
     })
 }
 
-/// Each pool now: the main pool, then the build pool (made by this call if it was not).
-///
-/// The first call reads the main pool's priority on each of its threads, from a thread of its own, and waits for each
-/// to be free once; it is made from a thread of no pool (the add-on calls it on the JavaScript thread), since a thread
-/// of the main pool would wait for itself.
+/// The main pool's size and priority: as read, or, before they were read, its size and `unknown`, with the reading
+/// started on a thread of its own, which waits for the pool's threads to be free.
+fn main_now() -> (usize, String) {
+    if let Some(main) = MAIN.get() {
+        return (main.threads, main.priority.clone());
+    }
+    READING_MAIN.call_once(|| {
+        // A thread that cannot be started leaves the priority unknown; the next status() does not try again.
+        let _ = std::thread::Builder::new()
+            .name("ipir-sp-read-main-pool".to_string())
+            .spawn(read_main_pool);
+    });
+    (main_threads(), Priority::Unknown.to_string())
+}
+
+/// Each pool now: the main pool, then the build pool (made by this call if it was not). It does not wait for either
+/// pool's threads: until the main pool's priority was read ([`read_main_pool`], which the add-on calls when it is
+/// loaded), it is `unknown`, and this call starts reading it on a thread of its own.
 pub fn status() -> Result<[PoolStatus; 2], Error> {
     let build = build_state()?;
-    let main = main_state();
+    let (main_threads, main_priority) = main_now();
     let (main_running, main_waiting) = Pool::Main.counts().read();
     let (build_running, build_waiting) = Pool::Build.counts().read();
     Ok([
         PoolStatus {
             pool: Pool::Main,
-            threads: main.threads,
-            priority: main.priority.clone(),
+            threads: main_threads,
+            priority: main_priority,
             lowered: false,
             warning: None,
             running: main_running,

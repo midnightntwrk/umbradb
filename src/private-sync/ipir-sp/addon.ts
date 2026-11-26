@@ -481,8 +481,8 @@ export class IpirSpAddon {
 
   /**
    * The two pools now: each one's threads, their priority as the system reports it, and the builds running and
-   * waiting on it. Makes the build pool if no build has (which fixes its size); the first call reads the main pool's
-   * priority on each of its threads, waiting once for each to be free.
+   * waiting on it. Makes the build pool if no build has (which fixes its size). It waits for no thread of either pool:
+   * the main pool's priority is read when the add-on is loaded.
    */
   pools(): IpirSpPools {
     return call(() => this.#module.pools());

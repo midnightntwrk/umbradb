@@ -121,6 +121,8 @@ fn lowered_from(start: Priority) -> Priority {
 #[test]
 fn the_build_pool_has_a_quarter_of_the_cores_named_threads_and_a_lower_priority() {
     let _serial = serial();
+    // As the add-on does when it is loaded: the main pool's priority read while it is idle.
+    pools::read_main_pool();
     let [main, build] = pools::status().unwrap();
     let cores = std::thread::available_parallelism().unwrap().get();
     let quarter = (cores / 4).min(rayon::current_num_threads()).max(1);

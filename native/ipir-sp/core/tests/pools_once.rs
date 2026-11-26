@@ -1,6 +1,8 @@
 //! What a process's pools do from their first use, in a process of its own (the pools are made once a process): a main
 //! pool of two threads and a build pool of two threads.
 //!
+//! - The first `status()` returns at once while every thread of the main pool is busy, and the main pool's priority,
+//!   read once its threads are free, is filled in afterwards.
 //! - Each pool's builds run one after another: a second build queued while the first runs does not enter the pool,
 //!   so no free thread, and no thread waiting inside the first build, takes it up before the first has ended.
 
@@ -123,6 +125,38 @@ fn a_processs_pools_from_their_first_use() {
         .build_global()
         .unwrap();
     pools::set_build_threads(2).unwrap();
+
+    // The first status() while both threads of the main pool are each inside one piece of work: it waits for neither.
+    let gate = Gate::default();
+    let (arrived, all) = (Arc::new(Mutex::new(0usize)), 2usize);
+    for _ in 0..all {
+        let (gate, arrived) = (gate.clone(), arrived.clone());
+        rayon::spawn(move || {
+            *arrived.lock().unwrap() += 1;
+            gate.wait();
+        });
+    }
+    until("both main threads busy", || *arrived.lock().unwrap() == all);
+    let (sent, received) = mpsc::channel();
+    // From a thread of no pool, as the add-on's JavaScript thread is.
+    std::thread::spawn(move || sent.send(pools::status()).unwrap());
+    let [main, build] = received
+        .recv_timeout(STUCK)
+        .expect("the first status() returned while the main pool was busy")
+        .unwrap();
+    assert_eq!(main.threads, 2);
+    assert_eq!(
+        main.priority, "unknown",
+        "the main pool's priority cannot have been read yet"
+    );
+    assert_eq!(build.threads, 2);
+    gate.open();
+    // Read on a thread of its own once the main pool's threads were free.
+    until("the main pool's priority read", || {
+        pools::status().unwrap()[0].priority != "unknown"
+    });
+    let on_main: Vec<String> = rayon::broadcast(|_| pools::thread_priority().to_string());
+    assert_eq!(pools::status().unwrap()[0].priority, on_main[0]);
 
     // Each pool's builds run one after another.
     builds_run_one_after_another(Pool::Build, || {

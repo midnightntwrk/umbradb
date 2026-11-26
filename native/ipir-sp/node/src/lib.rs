@@ -51,6 +51,14 @@ mod hold;
 /// of the exports or of what they do.
 const ABI: u32 = 4;
 
+/// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
+/// the pool is idle, so that `pools()` never waits for the pool's threads.
+#[napi(module_exports)]
+pub fn read_pools_when_loaded(_exports: Object) -> Result<()> {
+    pools::read_main_pool();
+    Ok(())
+}
+
 /// The most cells one call copies from the JavaScript thread: 2^27, 256 MiB (two column blocks at 32,768 rows).
 pub const COPY_LIMIT_CELLS: usize = 1 << 27;
 
@@ -1052,8 +1060,8 @@ fn pool_info(status: PoolStatus) -> PoolInfo {
     }
 }
 
-/// The two pools now. Makes the build pool if no build made it yet (which fixes its size); the first call reads the
-/// main pool's priority on each of its threads, so it waits for each to be free once.
+/// The two pools now. Makes the build pool if no build made it yet (which fixes its size). It waits for no thread of
+/// either pool: the main pool's priority is read when the add-on is loaded.
 #[napi]
 pub fn pools() -> Result<Pools> {
     let [main, build] = guarded("pools", pools::status)?;
