@@ -202,13 +202,22 @@ export class TestChain {
     return block.changes;
   }
 
+  /** Items computed, by name and height: a later height is replayed from the nearest one below it. */
+  readonly #cache = new Map<string, Map<number, Items>>();
+
   /** The items of `name` at `height`: records or leaves as they were then, or nullifiers in chain order. */
   items(name: string, height: number): Items {
     const spec = this.specs.get(name);
     if (spec === undefined) throw new RangeError(`no name ${name}`);
     if (height < this.start || height > this.height) throw new RangeError(`no height ${height} in [${this.start}, ${this.height}]`);
-    const items: Items = [...this.#initial.get(name)!];
+    const cached = this.#cache.get(name) ?? this.#cache.set(name, new Map()).get(name)!;
+    const hit = cached.get(height);
+    if (hit !== undefined) return [...hit];
+    let from = this.start;
+    for (const h of cached.keys()) if (h <= height && h > from) from = h;
+    const items: Items = [...(cached.get(from) ?? this.#initial.get(name)!)];
     for (const block of this.blocks) {
+      if (block.height <= from) continue;
       if (block.height > height) break;
       const c = block.changes[name];
       if (c === undefined) continue;
@@ -218,18 +227,13 @@ export class TestChain {
       }
       items.push(...(c.appended ?? []));
       for (const r of c.rewritten ?? []) {
-        if (spec.layout === "groups") {
-          const leaf = (items[r.key] as Uint8Array).slice();
-          leaf.set(r.bytes, r.offset);
-          items[r.key] = leaf;
-        } else {
-          const record = (items[r.key] as Uint8Array).slice();
-          record.set(r.bytes, r.offset);
-          items[r.key] = record;
-        }
+        const changed = (items[r.key] as Uint8Array).slice();
+        changed.set(r.bytes, r.offset);
+        items[r.key] = changed;
       }
     }
-    return items;
+    cached.set(height, items);
+    return [...items];
   }
 
   /** The items of `name` at `height`. */

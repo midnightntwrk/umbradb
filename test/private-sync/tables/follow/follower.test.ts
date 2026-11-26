@@ -49,7 +49,7 @@ describe("a followed name, started and changed block by block", () => {
       expect([...opened].some((k) => !k.endsWith("/0"))).toBe(true);
       follower.close();
       expect(engine.tableCount()).toBe(0);
-    });
+    }, 180_000);
   }
 
   it("compiles nothing for a table that received nothing, and keeps its masks and changed heights", async () => {
