@@ -137,6 +137,9 @@ export function bindBinaryRoute(module: string, route: AnyBinaryRoute): BoundRou
   const { id, inputOf } = bound;
   const { handle } = route;
   if (bound.http.method !== "GET") throw bound.refuse("whose http method is POST: a binary route is a GET, as a byte range is (RFC 9110 §14.2)");
+  if ((route as { readonly maxRequestBytes?: unknown }).maxRequestBytes !== undefined) {
+    throw bound.refuse("whose maxRequestBytes a binary route does not take: a binary route is a GET, which has no body");
+  }
   const properties = bound.input.properties as Record<string, unknown>;
   for (const name of [RANGE_PARAMETER, IF_MATCH_PARAMETER]) {
     if (Object.hasOwn(properties, name)) throw bound.refuse(`whose input declares ${name}, a parameter the core reads itself`);

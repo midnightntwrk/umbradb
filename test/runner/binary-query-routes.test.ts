@@ -132,6 +132,33 @@ describe("api.binaryQueryRoute: registration", () => {
     expect(refusal((registry) => (registry.binaryQueryRoute(ok), registry.binaryQueryRoute(ok)))).toMatch(/registered the route echo twice/);
   });
 
+  it("refuses maxRequestBytes on a JSON route and on a file route, naming the route and the property", () => {
+    const json = { name: "json", input: z.object({}), output: z.object({}), handle: async () => ({}) };
+    const file = { name: "file", input: z.object({}), handle: async () => binaryData(new Uint8Array(0), "a/b") };
+    // Declared through a variable or from JavaScript, where TypeScript does not see it; any value but undefined.
+    for (const maxRequestBytes of [5_000_000, 0, "1", null]) {
+      expect(refusal((registry) => registry.route({ ...json, maxRequestBytes } as never))).toBe(
+        "m registered the route json, whose maxRequestBytes a JSON route does not take: only a binary query route has a body limit of its own",
+      );
+      expect(refusal((registry) => registry.binaryRoute({ ...file, maxRequestBytes } as never))).toBe(
+        "m registered the route file, whose maxRequestBytes a binary route does not take: a binary route is a GET, which has no body",
+      );
+    }
+    expect(() =>
+      apiOf((registry) => {
+        registry.route({ ...json, maxRequestBytes: undefined } as never);
+        registry.binaryRoute({ ...file, maxRequestBytes: undefined } as never);
+      }),
+    ).not.toThrow();
+    // A file route's maxAnswerBytes is its own; a JSON route's is not read, as before.
+    expect(() =>
+      apiOf((registry) => {
+        registry.route({ ...json, maxAnswerBytes: 10 } as never);
+        registry.binaryRoute({ ...file, maxAnswerBytes: 10 });
+      }),
+    ).not.toThrow();
+  });
+
   it("refuses a maxRequestBytes above 16 MiB and a maxAnswerBytes above 64 MiB, naming the route, and takes each at its ceiling", async () => {
     expect([REQUEST_BYTES_CEILING, ANSWER_BYTES_CEILING]).toEqual([16_777_216, 67_108_864]);
     const ok = { name: "echo", input: z.object({}), handle: async () => binaryData(new Uint8Array(0), "a/b") };

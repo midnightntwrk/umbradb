@@ -10,7 +10,8 @@
  * - a `POST` whose path takes a parameter: a `POST`'s input is its body;
  * - a `GET` whose input is not an object of text, numbers and booleans, or whose path names a parameter the input
  *   lacks: a `GET`'s input is its parameters. A binary query route's input is its parameters too, though it is a
- *   `POST` (`./route-binary.ts`): its body is the bytes.
+ *   `POST` (`./route-binary.ts`): its body is the bytes;
+ * - a `maxRequestBytes`, which only a binary query route takes.
  *
  * **Where.** `/<module-id>` and the hint's path, so two modules' routes cannot clash. Without a hint,
  * `POST /<module-id>/<name>`.
@@ -392,6 +393,10 @@ export async function answerAtView(
 export function bindRoute(module: string, route: AnyRoute): BoundRoute {
   const bound = bindInput(module, route, "POST");
   const { id, inputOf } = bound;
+  // Given through a variable or from JavaScript, where TypeScript does not see it, it would otherwise be ignored.
+  if ((route as { readonly maxRequestBytes?: unknown }).maxRequestBytes !== undefined) {
+    throw bound.refuse("whose maxRequestBytes a JSON route does not take: only a binary query route has a body limit of its own");
+  }
   const output = jsonSchemaOf(route, "output", bound.refuse);
   const { handle } = route;
   const outputSchema: z.ZodType = route.output;
