@@ -21,7 +21,7 @@ mod device;
 pub mod kernels;
 mod table;
 
-use crate::backend::{AnswerBackend, AnswerFailure, CpuBackend, Encoded, TableChange, CPU};
+use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
 use crate::{CheckedRequest, Table, TableView};
 use device::{Gpu, Pipelines};
@@ -331,13 +331,15 @@ impl Inner {
     }
 
     /// Copies every block set and not yet on the device, in one submission, under the table's physical lock: a call
-    /// sees the device before or after the copy, never in between. A failure ends the table's use of the device; the
-    /// table's next call reports it, and its table moves to the CPU.
+    /// sees the device before or after the copy, never in between. The copy waits first until every call made against
+    /// the blocks the device holds has been answered, so that those calls are answered by the device and not left for
+    /// the CPU. A failure ends the table's use of the device; the table's next call reports it, and its table moves to
+    /// the CPU.
     fn bring_up_to_date(&self, table: &DeviceTable) -> Result<(), String> {
-        let mut physical = table.write();
-        if table.released.load(Ordering::Acquire) {
+        if !table.begin_copy() {
             return Ok(());
         }
+        let mut physical = table.write();
         let result = (|| {
             let pending = table.pending(&physical)?;
             let Some(first) = pending.first() else {
@@ -370,10 +372,51 @@ impl Inner {
             }
             Ok(())
         })();
+        table.end_copy(physical.clone());
+        drop(physical);
         if let Err(why) = &result {
             table.fail(why);
         }
         result
+    }
+
+    /// Why a call of `requests` requests on `served` blocks of `table` is answered by the CPU instead, when its scratch
+    /// on the device does not fit the memory budget beside the tables; with the scratch and the room calls may take.
+    fn scratch(
+        &self,
+        table: &DeviceTable,
+        served: usize,
+        requests: usize,
+        mode: Mode,
+    ) -> (u64, u64, Option<String>) {
+        let scratch = (0..requests)
+            .step_by(MAX_BATCH)
+            .map(|at| {
+                table
+                    .layout
+                    .call(served, MAX_BATCH.min(requests - at), mode)
+                    .scratch_bytes
+            })
+            .max()
+            .unwrap_or(0);
+        let resident = self.resident();
+        let room = self.budget.map_or(SCRATCH_WITHOUT_BUDGET, |budget| {
+            budget.saturating_sub(resident)
+        });
+        let over = self
+            .budget
+            .filter(|&budget| resident + scratch > budget)
+            .map(|budget| {
+                format!(
+                    "a call of {requests} requests needs {} of scratch on the device, and the memory budget of {} has \
+                     {} beside the tables' {}: the CPU answered it",
+                    mib(scratch),
+                    mib(budget),
+                    mib(budget.saturating_sub(resident)),
+                    mib(resident)
+                )
+            });
+        (scratch, room, over)
     }
 
     /// Waits while the tests hold the copies.
@@ -448,35 +491,25 @@ impl Inner {
         self.gpu.check_lost().map_err(AnswerFailure)?;
         let blocks = view.blocks();
         let served = blocks.len();
-        let scratch = requests
-            .chunks(MAX_BATCH)
-            .map(|batch| table.layout.call(served, batch.len(), mode).scratch_bytes)
-            .max()
-            .unwrap_or(0);
-        let resident = self.resident();
-        if let Some(budget) = self.budget {
-            if resident + scratch > budget {
-                return Ok(Called::OverBudget(format!(
-                    "a call of {} requests needs {} of scratch on the device, and the memory budget of {} has {} \
-                     beside the tables' {}: the CPU answered it",
-                    requests.len(),
-                    mib(scratch),
-                    mib(budget),
-                    mib(budget.saturating_sub(resident)),
-                    mib(resident)
-                )));
-            }
+        let (scratch, room, over) = self.scratch(&table, served, requests.len(), mode);
+        if let Some(why) = over {
+            return Ok(Called::OverBudget(why));
         }
-        let room = self.budget.map_or(SCRATCH_WITHOUT_BUDGET, |budget| {
-            budget.saturating_sub(resident)
-        });
-        let _permit = self.gate.take(scratch, room);
         // Each turn either answers, or copies the blocks set since the last turn; blocks set without end would keep it
-        // turning, so after a few turns the CPU answers.
+        // turning, so after a few turns the CPU answers. A copy is made holding no room of the gate: it may wait for
+        // calls that need room.
         for _ in 0..8 {
             if table.released.load(Ordering::Acquire) {
                 return Ok(Called::Stale);
             }
+            if !holds(&table.read(), blocks) {
+                if !table.current(blocks) {
+                    return Ok(Called::Stale);
+                }
+                self.bring_up_to_date(&table).map_err(AnswerFailure)?;
+                continue;
+            }
+            let _permit = self.gate.take(scratch, room);
             {
                 let physical = table.read();
                 if holds(&physical, blocks) {
@@ -505,10 +538,6 @@ impl Inner {
                     return Ok(Called::Done(bytes, device_ms));
                 }
             }
-            if !table.current(blocks) {
-                return Ok(Called::Stale);
-            }
-            self.bring_up_to_date(&table).map_err(AnswerFailure)?;
         }
         Ok(Called::Stale)
     }
@@ -626,9 +655,40 @@ impl AnswerBackend for WgpuBackend {
             .iter()
             .any(|change| matches!(change, TableChange::Released))
         {
-            if let Some(device) = lock(&inner.tables).remove(&table) {
-                device.released.store(true, Ordering::Release);
+            let removed = lock(&inner.tables).remove(&table);
+            if let Some(device) = removed {
+                device.release();
             }
+        }
+    }
+
+    /// A call is queued for the device unless the CPU will answer it (the table failed, the device was lost, its scratch
+    /// does not fit the budget, or the device will never hold its blocks: a step since was copied). A call made
+    /// against the blocks the device holds is counted, so the copy of a later step waits until it is answered.
+    fn ask(&self, table: u64, blocks: &[Arc<crate::ServedBlock>], requests: usize) -> Ask {
+        let inner = &self.inner;
+        let Some(device) = inner.table(table) else {
+            return Ask::default();
+        };
+        if device.failed().is_some() || inner.gpu.check_lost().is_err() {
+            return Ask::default();
+        }
+        if inner
+            .scratch(&device, blocks.len(), requests, Mode::Answer)
+            .2
+            .is_some()
+        {
+            return Ask::default();
+        }
+        if let Some(present) = device.hold_present(blocks) {
+            return Ask {
+                on_device: true,
+                hold: Some(Box::new(present)),
+            };
+        }
+        Ask {
+            on_device: device.current(blocks),
+            hold: None,
         }
     }
 

@@ -65,7 +65,7 @@ mod request;
 mod table;
 
 pub use backend::{
-    backend, backends, encode_answers, AnswerBackend, AnswerFailure, CpuBackend, Encoded,
+    backend, backends, encode_answers, AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded,
     TableChange, CPU,
 };
 pub use error::{Error, ErrorKind};
@@ -74,8 +74,8 @@ pub use priority::Priority;
 pub use probe::{Backends, ProbeReport, Settings};
 pub use request::CheckedRequest;
 pub use table::{
-    Answers, BlockTiming, CompileJob, CompiledAside, CompiledBlock, MatrixWords, PrepareJob,
-    PreparedBlock, Run, ServedBlock, ServedSet, Snapshot, Table, TableInfo, TableView,
+    Answers, AskedCall, BlockTiming, CompileJob, CompiledAside, CompiledBlock, MatrixWords,
+    PrepareJob, PreparedBlock, Run, ServedBlock, ServedSet, Snapshot, Table, TableInfo, TableView,
 };
 
 use ipir_sp_client::{check_shape, profile, TableSetup};

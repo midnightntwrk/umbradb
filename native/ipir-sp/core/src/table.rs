@@ -1,6 +1,6 @@
 //! A table allocated for a capacity of column blocks, compiled and answered block by block.
 
-use crate::backend::{AnswerBackend, CpuBackend, TableChange, CPU};
+use crate::backend::{AnswerBackend, Ask, CpuBackend, TableChange, CPU};
 use crate::lane::Lane;
 use crate::pools::{self, Pool, Witness};
 use crate::request::{self, CheckedRequest};
@@ -189,6 +189,26 @@ impl ServedBlock {
             width,
             words,
         })
+    }
+}
+
+/// A call made to a table ([`Table::ask`]): the served blocks it is answered with, and what the table's backend keeps
+/// for it until it is answered (a device keeps those blocks for it); dropped once the call is answered.
+pub struct AskedCall {
+    snapshot: Snapshot,
+    ask: Ask,
+}
+
+impl AskedCall {
+    /// The served blocks the call is answered with ([`Table::respond_at`]).
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    /// Whether a device should answer the call: it is queued for a thread that waits on the device, else for the
+    /// CPU's pool.
+    pub fn on_device(&self) -> bool {
+        self.ask.on_device
     }
 }
 
@@ -737,6 +757,21 @@ impl Table {
         }
     }
 
+    /// A call made now: the served blocks it is answered with ([`Table::snapshot`]), and what the table's backend
+    /// says of it when it is made ([`AnswerBackend::ask`]): whether a device should answer it, and what the device keeps
+    /// for it until it is answered. The call is answered with [`Table::respond_at`] on its snapshot, and the
+    /// [`AskedCall`] dropped after. It does not block: it can be made on the JavaScript thread.
+    pub fn ask(&self, requests: usize) -> AskedCall {
+        let snapshot = self.snapshot();
+        let backend = self.current_backend();
+        // A backend that panics when asked has the call answered on the CPU's pool, which it then decides alone.
+        let ask = catch_unwind(AssertUnwindSafe(|| {
+            backend.ask(self.number, &snapshot.blocks, requests)
+        }))
+        .unwrap_or_default();
+        AskedCall { snapshot, ask }
+    }
+
     /// The table's generation now: 1 after the build, raised by every change of what answers see.
     pub fn generation(&self) -> u64 {
         self.read_state().generation
@@ -1211,7 +1246,8 @@ impl Table {
     /// gives for the served blocks, whatever backend answers. When a backend other than the CPU fails, the CPU answers
     /// the call, a warning says so, and the table is answered by the CPU from then on.
     pub fn respond(&self, call: &[u8]) -> Result<Answers, Error> {
-        self.respond_at(&self.snapshot(), call)
+        let asked = self.ask(call.len() / request::request_len(&self.setup).max(1));
+        self.respond_at(asked.snapshot(), call)
     }
 
     /// As [`Table::respond`], with the served blocks of `snapshot`, taken when the call arrived: blocks compiled or

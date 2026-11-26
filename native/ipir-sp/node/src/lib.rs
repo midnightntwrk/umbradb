@@ -380,6 +380,8 @@ pub struct TestUploads {
     pub submissions: f64,
     /// Blocks copied.
     pub blocks: f64,
+    /// Calls queued for the GPU that the CPU answered on a thread for device calls, in this process.
+    pub cpu_answers_on_device_threads: f64,
 }
 
 /// For tests only: holds the thread that copies tables' steps to the GPU (`hold` true), so the GPU keeps the blocks it
@@ -403,6 +405,8 @@ pub fn test_uploads(hold: Option<bool>) -> Option<TestUploads> {
             copies: counts.copies as f64,
             submissions: counts.submissions as f64,
             blocks: counts.blocks as f64,
+            cpu_answers_on_device_threads: CPU_ANSWERS_ON_DEVICE_THREADS.load(Ordering::SeqCst)
+                as f64,
         })
     }
     #[cfg(not(feature = "wgpu"))]
@@ -1036,6 +1040,10 @@ impl Drop for InFlight {
     }
 }
 
+/// Calls queued for a device that the CPU answered on a device's thread (a failure found while answering): counted for
+/// the tests.
+static CPU_ANSWERS_ON_DEVICE_THREADS: AtomicUsize = AtomicUsize::new(0);
+
 /// Threads of the add-on that answer the calls to tables on a GPU: each waits while the device works, so that no
 /// worker of rayon's pool does. Four, as many as libuv's pool, where such calls waited before answers moved to rayon.
 pub const DEVICE_THREADS: usize = 4;
@@ -1082,26 +1090,38 @@ fn on_device_thread(job: Job) -> std::result::Result<(), Job> {
 /// On the calling thread, before anything is copied or queued: a call that is not whole requests, or holds more than
 /// 32, is refused (`[refused]`); above the bound of answers in flight in the process (`configureAnswers`), the call is
 /// refused (`[busy]`), nothing answered, to be made again later. Then the call is copied and answered on rayon's pool,
-/// or, for a table on a GPU, on one of the add-on's threads for device calls ([`DEVICE_THREADS`]), which settles the
-/// promise: no libuv thread waits on an answer, and no worker of rayon's pool waits for a device. Every request is
-/// checked first; one the scheme refuses refuses the call (`[refused]`).
+/// or, for a call a GPU answers, on one of the add-on's threads for device calls ([`DEVICE_THREADS`]), which settles
+/// the promise: no libuv thread waits on an answer, and no worker of rayon's pool waits for a device. A call to a table
+/// on a GPU that the CPU will answer (its blocks no longer on the device, its scratch over the budget, the device
+/// failed) is queued on rayon's pool and holds no thread for device calls; a call made against the blocks the GPU
+/// holds keeps them there until it is answered. Every request is checked first; one the scheme refuses refuses the
+/// call (`[refused]`).
 #[napi(ts_return_type = "Promise<Answers>")]
 pub fn respond<'env>(env: &'env Env, handle: u32, call: Uint8Array) -> Result<Object<'env>> {
     let table = table(handle)?;
-    guarded("answer", || table.call_requests(call.len()))?;
+    let requests = guarded("answer", || table.call_requests(call.len()))?;
     let ticket = InFlight::take()?;
     let call = call.to_vec();
-    let snapshot = table.snapshot();
-    let on_device = table.backend() != ipir_sp_core::CPU;
+    // The call is made now: its blocks are the ones served now, and the table's backend says where it is answered. A
+    // device keeps those blocks on it until the call is answered.
+    let asked = table.ask(requests);
+    let on_device = asked.on_device();
     let (deferred, promise) = env.create_deferred::<Answers, Resolver<Answers>>()?;
     let job: Job = Box::new(move || {
         let result = guarded("answer", || {
             hold::point(hold::Work::Answers);
-            table.respond_at(&snapshot, &call)
+            table.respond_at(asked.snapshot(), &call)
         });
+        if on_device
+            && result
+                .as_ref()
+                .is_ok_and(|output| output.backend == ipir_sp_core::CPU)
+        {
+            CPU_ANSWERS_ON_DEVICE_THREADS.fetch_add(1, Ordering::SeqCst);
+        }
         // Counted out before the promise settles, so that a call made when it settles finds the room.
         drop(ticket);
-        drop((table, snapshot, call));
+        drop((table, asked, call));
         match result {
             Ok(output) => deferred.resolve(Box::new(move |_env| {
                 Ok(Answers {

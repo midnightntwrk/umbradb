@@ -5,8 +5,8 @@ use super::device::{scoped, Gpu, Pipelines};
 use super::kernels::{MAX_REQUESTS_PER_INVOCATION, PACK_ROWS, SCAN_COLUMNS};
 use crate::{CheckedRequest, ServedBlock};
 use ipir_sp_client::profile::{GADGET_DIGITS, HEADER_BYTES, KEY_BYTES, RESPONSE_BITS, RING};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 /// Key words of a request, and columns of a block's compiled matrix (two limbs of [`RING`]).
@@ -235,6 +235,28 @@ struct Logical {
     failed: Option<String>,
 }
 
+/// The calls made against the blocks the device holds, not answered yet, and the copy that waits for them.
+struct Asked {
+    /// Calls made against the blocks the device holds and not answered yet: a copy waits until there are none.
+    present: usize,
+    /// A copy is under way: a call made now is not counted against the blocks it replaces.
+    copying: bool,
+    /// The blocks the device holds, as the last copy left them: read here without waiting for the device's lock.
+    held: Vec<Option<Arc<ServedBlock>>>,
+}
+
+/// A call made against the blocks the device holds, until it is answered (dropped): no copy replaces them meanwhile.
+pub struct PresentCall(Arc<DeviceTable>);
+
+impl Drop for PresentCall {
+    fn drop(&mut self) {
+        let mut asked = lock(&self.0.asked);
+        asked.present -= 1;
+        drop(asked);
+        self.0.asked_changed.notify_all();
+    }
+}
+
 /// A table on the device.
 pub struct DeviceTable {
     pub layout: Layout,
@@ -244,6 +266,8 @@ pub struct DeviceTable {
     /// The blocks whose cells and matrix the device holds, by index. A call takes it to read, a block's upload to
     /// write: a call sees a block's old cells with its old matrix, or both new, never one with the other.
     physical: RwLock<Vec<Option<Arc<ServedBlock>>>>,
+    asked: Mutex<Asked>,
+    asked_changed: Condvar,
     /// An upload of the blocks set is running or queued on a thread of its own.
     pub upload_scheduled: AtomicBool,
     pub released: AtomicBool,
@@ -295,9 +319,59 @@ impl DeviceTable {
                 failed: None,
             }),
             physical: RwLock::new(vec![None; layout.capacity]),
+            asked: Mutex::new(Asked {
+                present: 0,
+                copying: false,
+                held: vec![None; layout.capacity],
+            }),
+            asked_changed: Condvar::new(),
             upload_scheduled: AtomicBool::new(false),
             released: AtomicBool::new(false),
         })
+    }
+
+    /// Counts a call made against `blocks` when the device holds them now and no copy is under way: the copy that
+    /// would replace them waits until the call is answered ([`PresentCall`] dropped). `None` otherwise. Never waits.
+    pub fn hold_present(self: &Arc<Self>, blocks: &[Arc<ServedBlock>]) -> Option<PresentCall> {
+        let mut asked = lock(&self.asked);
+        if asked.copying || !prefix(&asked.held, blocks) {
+            return None;
+        }
+        asked.present += 1;
+        Some(PresentCall(self.clone()))
+    }
+
+    /// Waits until no call made against the blocks the device holds is still to be answered, and no other copy is
+    /// under way, then marks a copy under way. False when the table was released meanwhile: nothing is to be copied.
+    pub fn begin_copy(&self) -> bool {
+        let mut asked = lock(&self.asked);
+        while (asked.present > 0 || asked.copying) && !self.released.load(Ordering::Acquire) {
+            asked = self
+                .asked_changed
+                .wait(asked)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        if self.released.load(Ordering::Acquire) {
+            return false;
+        }
+        asked.copying = true;
+        true
+    }
+
+    /// Ends the copy [`DeviceTable::begin_copy`] began: the device holds `held`.
+    pub fn end_copy(&self, held: Vec<Option<Arc<ServedBlock>>>) {
+        let mut asked = lock(&self.asked);
+        asked.copying = false;
+        asked.held = held;
+        drop(asked);
+        self.asked_changed.notify_all();
+    }
+
+    /// Marks the table released and wakes a copy waiting for its calls.
+    pub fn release(&self) {
+        self.released.store(true, Ordering::Release);
+        let _asked = lock(&self.asked);
+        self.asked_changed.notify_all();
     }
 
     /// Buffers of cells and of matrices.

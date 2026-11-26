@@ -148,6 +148,8 @@ export interface IpirSpUploads {
   readonly submissions: number;
   /** Blocks copied. */
   readonly blocks: number;
+  /** Calls queued for the GPU that the CPU answered on a thread for device calls, in this process. */
+  readonly cpuAnswersOnDeviceThreads: number;
 }
 
 /** The public setup of every table of a row count. */

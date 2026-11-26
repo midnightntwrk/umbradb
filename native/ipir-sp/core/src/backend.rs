@@ -67,6 +67,17 @@ pub struct Encoded {
     pub device_ms: Option<f64>,
 }
 
+/// What a backend says of a call when the call is made, before it is queued ([`AnswerBackend::ask`]).
+#[derive(Default)]
+pub struct Ask {
+    /// Whether the call should be answered by the device: queued for a thread that waits on the device, not for the
+    /// CPU's pool. False for a call the CPU will answer (on the CPU's backend, or a device's call it cannot take).
+    pub on_device: bool,
+    /// What the backend keeps for the call until it is answered (dropped then): a device does not replace the blocks
+    /// a call was made against while such a call waits.
+    pub hold: Option<Box<dyn Send>>,
+}
+
 /// What answers a table's requests.
 pub trait AnswerBackend: Send + Sync {
     /// The backend's name (`cpu` for [`CpuBackend`]).
@@ -126,6 +137,13 @@ pub trait AnswerBackend: Send + Sync {
     /// Bytes this backend holds on its device for table `table` (0 for the CPU, and for a table it does not hold).
     fn device_bytes(&self, _table: u64) -> u64 {
         0
+    }
+
+    /// A call of `requests` requests made to table `table` against its served blocks `blocks`, when it is made: where
+    /// it should be queued, and what the backend keeps for it until it is answered. It must not block: it is called
+    /// on the JavaScript thread. By default the CPU's pool, nothing kept.
+    fn ask(&self, _table: u64, _blocks: &[Arc<ServedBlock>], _requests: usize) -> Ask {
+        Ask::default()
     }
 }
 

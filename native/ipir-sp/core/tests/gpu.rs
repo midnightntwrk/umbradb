@@ -667,6 +667,92 @@ fn a_device_answer_is_made_at_the_generation_of_the_blocks_it_was_asked_against(
 }
 
 #[test]
+fn calls_made_against_the_blocks_the_device_holds_are_answered_there_across_a_step() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let old_cells = cells(rows, 2 * RING, 461);
+    let table = on(&backends, "wgpu", rows, 2, &old_cells);
+    let (call, picked) = call_of(rows, 4, 460);
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    let generation = table.generation();
+    // Six calls made against the blocks the device holds, not answered yet (as calls queued for the device threads).
+    let queued: Vec<_> = (0..6).map(|_| table.ask(4)).collect();
+    assert!(queued.iter().all(|asked| asked.on_device()));
+    let copies = wgpu.upload_counts();
+    // A step: its copy waits for the six calls.
+    let new_cells = cells(rows, 2 * RING, 462);
+    let served = serve_step(&table, rows, &new_cells);
+    let later = table.ask(4);
+    assert!(
+        later.on_device(),
+        "a call after the step is the device's too"
+    );
+    let old_expected = upstream_answers(&upstream(rows, &old_cells), &call);
+    for asked in &queued {
+        let answers = table.respond_at(asked.snapshot(), &call).unwrap();
+        assert_eq!(
+            (answers.backend.as_str(), answers.generation),
+            ("wgpu", generation),
+            "{:?}",
+            answers.warnings
+        );
+        assert!(answers.bytes == old_expected);
+    }
+    assert_eq!(
+        wgpu.upload_counts(),
+        copies,
+        "the step was not copied while calls made against the device's blocks waited"
+    );
+    drop(queued);
+    let answers = table.respond_at(later.snapshot(), &call).unwrap();
+    assert_eq!(
+        (answers.backend.as_str(), answers.generation),
+        ("wgpu", served.generation)
+    );
+    assert!(answers.bytes == upstream_answers(&upstream(rows, &new_cells), &call));
+    assert_decodes_picked(
+        rows,
+        &new_cells,
+        &table.published_masks(),
+        &answers.bytes,
+        &picked,
+    );
+    drop(later);
+    assert_eq!(wgpu.upload_counts().copies, copies.copies + 1);
+}
+
+#[test]
+fn a_call_the_cpu_will_answer_is_not_queued_for_the_device() {
+    if wgpu().is_none() {
+        return;
+    }
+    let rows = 2048;
+    let cells = cells(rows, RING, 471);
+    // A table whose device failed: its next call is the CPU's, queued for the CPU's pool.
+    let backends = process(Settings::default());
+    let table = on(&backends, "wgpu", rows, 1, &cells);
+    backends.wgpu().unwrap().inject(Fault::Call);
+    let (call, _) = call_of(rows, 4, 472);
+    assert_eq!(table.respond(&call).unwrap().backend, "cpu");
+    assert!(!table.ask(4).on_device());
+    // A call made against blocks the device will never hold (a step since, copied): the CPU's.
+    let backends = process(Settings::default());
+    let table = on(&backends, "wgpu", rows, 1, &cells);
+    let old = table.snapshot();
+    serve_step(&table, rows, &self::cells(rows, RING, 473));
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    let answers = table.respond_at(&old, &call).unwrap();
+    assert_eq!(
+        (answers.backend.as_str(), answers.generation),
+        ("cpu", old.generation())
+    );
+}
+
+#[test]
 fn a_failure_while_a_step_is_copied_moves_the_table_to_the_cpu_and_every_answer_says_so() {
     if wgpu().is_none() {
         return;

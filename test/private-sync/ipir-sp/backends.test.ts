@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
 import {
   type IpirSpAddon,
@@ -6,7 +7,17 @@ import {
   type IpirSpFault,
   type IpirSpTable,
 } from "../../../src/private-sync/ipir-sp/index.js";
-import { addonOrSkip, GPU_REQUIRED, rowOf, rowsRead, tableCells, wallet, warnings, withSwitches } from "./helpers.js";
+import {
+  ADDON_FILE,
+  addonOrSkip,
+  GPU_REQUIRED,
+  rowOf,
+  rowsRead,
+  tableCells,
+  wallet,
+  warnings,
+  withSwitches,
+} from "./helpers.js";
 
 /**
  * The answer backends through the add-on: the probe's report, a setting that forces a backend, a probe that fails
@@ -26,6 +37,23 @@ const GPU = first?.picked === "wgpu";
 const BUILT = addon?.about.features.includes("wgpu") ?? false;
 const NO_WGPU = BUILT ? "failed (no GPU adapter" : "not-built (";
 
+/** The add-on's test-only hold of its pool work. */
+interface Hooks {
+  testHold(options: { answers?: string }): void;
+  testHolds(): { answersWaiting: number };
+}
+
+const hooks = (): Hooks => createRequire(import.meta.url)(ADDON_FILE) as Hooks;
+
+/** Waits, yielding to the event loop, until `done()` holds. */
+async function until(done: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`waited a minute for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
 /** Waits for `promise`, counting the ticks of a 2 ms timer meanwhile. */
 async function ticksDuring<T>(promise: Promise<T>): Promise<{ value: T; ticks: number }> {
   let ticks = 0;
@@ -42,6 +70,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
   afterAll(async () => {
     await ipir.testing.probeAgain(withSwitches());
   });
+  afterEach(() => hooks().testHold({ answers: "run" }));
 
   /** A table of `rows` × `cols` on the CPU and the bytes it answers `rowsRead` with, to compare others with. */
   async function reference(rows: number, cols: number, salt: number) {
@@ -314,6 +343,32 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       } finally {
         ipir.testing.uploads(false);
       }
+      free();
+    });
+
+    it("calls queued for the GPU when a step lands are answered there, and no thread for device calls answers on the CPU", async () => {
+      const rows = 2048;
+      const { call, expected, table, fresh, prepare, free } = await onTheGpu(rows, 27);
+      const generation = table.info().generation;
+      const prepared = await prepare();
+      const cpuBefore = ipir.testing.uploads()!.cpuAnswersOnDeviceThreads;
+      // Twelve calls queued: four held on the threads for device calls, eight waiting behind them.
+      hooks().testHold({ answers: "hold" });
+      const queued = Array.from({ length: 12 }, () => table.answer(call.bytes));
+      await until(() => hooks().testHolds().answersWaiting === 4, "four calls held on the threads for device calls");
+      const served = table.serve(prepared);
+      const later = Array.from({ length: 6 }, () => table.answer(fresh.call.bytes));
+      hooks().testHold({ answers: "run" });
+      const [old, now] = await Promise.all([Promise.all(queued), Promise.all(later)]);
+      for (const answered of old) {
+        expect(answered).toMatchObject({ backend: "wgpu", generation, warnings: [] });
+        expect(Buffer.compare(answered.answers, expected)).toBe(0);
+      }
+      for (const answered of now) {
+        expect(answered).toMatchObject({ backend: "wgpu", generation: served.generation, warnings: [] });
+        expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
+      }
+      expect(ipir.testing.uploads()!.cpuAnswersOnDeviceThreads).toBe(cpuBefore);
       free();
     });
 
