@@ -15,6 +15,9 @@
  * - **Buckets.** A nullifier's row is its bucket, its prefix's first bits: row = prefix >> (32 − bits) with
  *   bits = log2(`rows`); its table is prefix mod N. The answer is the whole row; the bucket's s-th record lies in
  *   unit ⌊s / records per row⌋ at slot s mod records per row.
+ * - **Safe integers.** Places are JavaScript numbers. A key whose columns would pass 2^53 − 1, or a place whose key
+ *   would, is refused with a `RangeError` naming it, never given inexactly. No key of the design comes near: a tree
+ *   position is below 2^32.
  */
 
 import { checkCount, type Profile, type Shape } from "./profile.js";
@@ -74,6 +77,8 @@ export function placeRecord(profile: Profile, recordBytes: number, layout: Layou
   const slot = r % g.recordsPerRow;
   const firstBlock = unit * g.blocksPerRecord;
   const firstColumn = firstBlock * profile.ring + slot * g.cellsPerRecord;
+  const lastColumn = firstColumn + g.cellsPerRecord - 1;
+  checkSafe(lastColumn, () => `the record of key ${key} lies past column 2^53 − 1 in tables of ${layout.rows} rows`);
   return {
     key,
     table,
@@ -84,8 +89,17 @@ export function placeRecord(profile: Profile, recordBytes: number, layout: Layou
     firstBlock,
     lastBlock: firstBlock + g.blocksPerRecord - 1,
     firstColumn,
-    lastColumn: firstColumn + g.cellsPerRecord - 1,
+    lastColumn,
   };
+}
+
+/**
+ * Throws a `RangeError` when `value`, the largest number a place gives, is not a safe integer: past 2^53 − 1 a number
+ * no longer holds every integer, so a column or key computed there may be wrong. Every smaller value of the place is
+ * then exact too.
+ */
+function checkSafe(value: number, problem: () => string): void {
+  if (!Number.isSafeInteger(value)) throw new RangeError(problem());
 }
 
 /** The key of the record at a table's unit, row and slot: the inverse of `placeRecord`. */
@@ -102,7 +116,9 @@ export function keyOf(
   if (!Number.isSafeInteger(at.row) || at.row < 0 || at.row >= layout.rows) throw new RangeError(`no row ${at.row} of ${layout.rows}`);
   if (!Number.isSafeInteger(at.slot) || at.slot < 0 || at.slot >= g.recordsPerRow) throw new RangeError(`no slot ${at.slot} of ${g.recordsPerRow}`);
   const index = at.unit * recordsPerBlock(g, layout.rows) + at.row * g.recordsPerRow + at.slot;
-  return index * layout.tables + at.table;
+  const key = index * layout.tables + at.table;
+  checkSafe(key, () => `the record at unit ${at.unit}, row ${at.row}, slot ${at.slot} of table ${at.table} has a key past 2^53 − 1`);
+  return key;
 }
 
 /**
@@ -188,7 +204,9 @@ export function bucketSlot(profile: Profile, recordBytes: number, index: number)
   const slot = index % g.recordsPerRow;
   const firstBlock = unit * g.blocksPerRecord;
   const firstColumn = firstBlock * profile.ring + slot * g.cellsPerRecord;
-  return { index, unit, slot, firstBlock, lastBlock: firstBlock + g.blocksPerRecord - 1, firstColumn, lastColumn: firstColumn + g.cellsPerRecord - 1 };
+  const lastColumn = firstColumn + g.cellsPerRecord - 1;
+  checkSafe(lastColumn, () => `a bucket's record ${index} lies past column 2^53 − 1`);
+  return { index, unit, slot, firstBlock, lastBlock: firstBlock + g.blocksPerRecord - 1, firstColumn, lastColumn };
 }
 
 /** A tree position's group: the key of its group record, and where its leaf lies in that record. */

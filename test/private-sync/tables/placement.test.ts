@@ -76,6 +76,83 @@ describe("a record's place", () => {
   });
 });
 
+describe("keys whose place passes 2^53 − 1", () => {
+  const MAX = BigInt(Number.MAX_SAFE_INTEGER);
+
+  /** The place of `key` in exact integers, as the rules of the table layout write it. */
+  function exact(bytes: number, rows: number, tables: number, key: number) {
+    const g = recordGeometry(p, bytes);
+    const k = BigInt(key);
+    const n = BigInt(tables);
+    const per = BigInt(rows * g.recordsPerRow);
+    const index = k / n;
+    const unit = index / per;
+    const slot = (index % per) % BigInt(g.recordsPerRow);
+    const firstBlock = unit * BigInt(g.blocksPerRecord);
+    const firstColumn = firstBlock * BigInt(p.ring) + slot * BigInt(g.cellsPerRecord);
+    return { lastBlock: firstBlock + BigInt(g.blocksPerRecord) - 1n, firstColumn, lastColumn: firstColumn + BigInt(g.cellsPerRecord) - 1n };
+  }
+
+  it("refuses a key whose columns would pass 2^53 − 1, naming the key", () => {
+    const layout = { rows: 2048, tables: 1 };
+    // Its last column would be 18,014,398,509,481,983, which no JavaScript number holds exactly.
+    expect(() => placeRecord(p, GROUP_RECORD_BYTES, layout, 2 ** 53 - 1)).toThrow(RangeError);
+    expect(() => placeRecord(p, GROUP_RECORD_BYTES, layout, 2 ** 53 - 1)).toThrow(/key 9007199254740991/);
+    // A record one block wide is many to a row: the same key's columns stay far below the limit.
+    expect(placeRecord(p, 98, { rows: 2048, tables: 3 }, 2 ** 53 - 1).lastColumn).toBeLessThan(2 ** 47);
+  });
+
+  /** Places `key` and checks it against the exact place: equal, or refused (naming the key) when its columns pass. */
+  function placedOrRefused(bytes: number, rows: number, tables: number, key: number): "placed" | "refused" {
+    const want = exact(bytes, rows, tables, key);
+    const what = `${bytes} B, ${rows} rows, ${tables} tables, key ${key}`;
+    if (want.lastColumn > MAX) {
+      expect(() => placeRecord(p, bytes, { rows, tables }, key), what).toThrow(new RegExp(`^the record of key ${key} lies past`));
+      return "refused";
+    }
+    const at = placeRecord(p, bytes, { rows, tables }, key);
+    expect([BigInt(at.firstColumn), BigInt(at.lastColumn), BigInt(at.lastBlock)], what).toEqual([want.firstColumn, want.lastColumn, want.lastBlock]);
+    return "placed";
+  }
+
+  it("around the key where a group record's columns pass 2^53 − 1, places it exactly or refuses it", () => {
+    const rng = seeded(0x2053);
+    const seen = { placed: 0, refused: 0 };
+    // Only one table of 2,048 rows reaches the limit with a safe key: a unit of 2 blocks per 2,048 keys, so the first
+    // unit whose columns pass 2^53 − 1 starts at key 2^52. Keys four units either side of it.
+    const firstUnit = 2 ** 53 / (2 * p.ring);
+    for (let i = 0; i < 4000; i++) seen[placedOrRefused(GROUP_RECORD_BYTES, 2048, 1, firstUnit * 2048 + rng.int(-4 * 2048, 4 * 2048 - 1))]++;
+    expect(seen.placed).toBeGreaterThan(1000);
+    expect(seen.refused).toBeGreaterThan(1000);
+    // With more rows or tables the same keys stay below the limit, the safe keys' last one included.
+    for (const [rows, tables] of [[4096, 1], [2048, 2], [6144, 3]] as const) {
+      for (const key of [2 ** 52, Number.MAX_SAFE_INTEGER]) expect(placedOrRefused(GROUP_RECORD_BYTES, rows, tables, key)).toBe("placed");
+    }
+  });
+
+  it("places every key up to 2^53 − 1 exactly for records one block wide", () => {
+    const rng = seeded(0x2054);
+    for (let i = 0; i < 3000; i++) {
+      const bytes = [98, 36, 64][i % 3]!;
+      expect(placedOrRefused(bytes, 2048 * rng.int(1, 16), rng.int(1, 5), Number.MAX_SAFE_INTEGER - rng.int(0, 2 ** 40))).toBe("placed");
+    }
+  });
+
+  it("refuses a unit, row and slot whose key would pass 2^53 − 1, naming the unit", () => {
+    const layout = { rows: 2048, tables: 3 };
+    expect(() => keyOf(p, 98, layout, { table: 2, unit: 2 ** 40, row: 0, slot: 0 })).toThrow(/unit 1099511627776/);
+    // The last unit whose keys are all safe still gives its key.
+    const lastUnit = Math.floor(Number.MAX_SAFE_INTEGER / 3 / 83_968) - 1;
+    expect(keyOf(p, 98, layout, { table: 2, unit: lastUnit, row: 2047, slot: 40 })).toBe(((lastUnit + 1) * 83_968 - 1) * 3 + 2);
+    expect(() => keyAtCell(p, 98, { rows: 2048, tables: 1 }, 0, 0, 2 ** 53 - 2048)).toThrow(/unit 4398046511103/);
+  });
+
+  it("refuses a bucket's record whose columns would pass 2^53 − 1, naming its index", () => {
+    expect(() => bucketSlot(p, 36, 2 ** 53 - 1)).toThrow(/record 9007199254740991/);
+    expect(bucketSlot(p, 36, 2 ** 40)).toMatchObject({ unit: Math.floor(2 ** 40 / 113), slot: 2 ** 40 % 113 });
+  });
+});
+
 describe("records per table, blocks holding records and requests", () => {
   it("gives every table ⌈(entries − k) / N⌉ records, an empty name none", () => {
     expect([0, 1, 2].map((k) => recordsInTable(50_000_000, 3, k))).toEqual([16_666_667, 16_666_667, 16_666_666]);
