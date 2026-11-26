@@ -30,8 +30,8 @@ import { CHANGE, type ChainBlock, FORK, LAST, LEDGER_8_CHANGE, parameterChain } 
 // `core-ledger-parameters` without a database (`src/backbone/core-ledger-parameters/`), on a chain whose blocks carry
 // the parameters the ledger adapters gave (`./ledger-parameters-chain.ts`: ledger 8 to 4, ledger 9 from 5, governance
 // changes at 2, 5 and 9, fee prices moved by system transactions):
-// - the block's parameters from its `ledger-state` item: the package's values, `globalTtl` 3,600 at a ledger 8 height
-//   whatever its parameter, each refusal named;
+// - the block's parameters from its `ledger-state` item: the package's values, `globalTtl` the parameter at every
+//   height, `shieldedRootTtl` 3,600 at a ledger 8 height whatever its parameter, each refusal named;
 // - the maps: an entry where a value changes and nowhere else; the same rebuilt from the backup rows; the parameters at
 //   every height are the change in force with the height's fee prices, byte for byte;
 // - the route's answer and refusals.
@@ -67,20 +67,22 @@ function replay(blocks: readonly ChainBlock[]): { history: ParameterHistory; cha
 }
 
 describe("a block's parameters (parametersOf)", () => {
-  it("are the package's values and bytes; globalTtl is the parameter under ledger 9, 3,600 under ledger 8", () => {
+  it("are the package's values and bytes; globalTtl is the parameter at every height; shieldedRootTtl the parameter under ledger 9, 3,600 under ledger 8", () => {
     for (const block of chain) {
       const { answer } = parametersOf(blockOf(block));
       const reading = packageReading(block.ledger, block.item.parameters);
       expect(answer.parameters).toEqual(block.item.parameters);
       expect(answer.height).toBe(BigInt(block.height));
-      expectPackageValues({ ...read(block.item.parameterValues), globalTtl: reading.globalTtl }, reading, `height ${block.height}`);
+      expectPackageValues(read(block.item.parameterValues), reading, `height ${block.height}`);
       expect(answer.dust).toEqual(reading.dust);
       expect(answer.feePrices).toEqual(read(block.item.parameterValues).feePrices);
-      expect(answer.globalTtl).toBe(block.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : reading.globalTtl);
+      expect(answer.globalTtl).toBe(reading.globalTtl);
+      expect(answer.shieldedRootTtl).toBe(block.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : reading.globalTtl);
     }
-    // Ledger 8's parameter is 1,209,600 from 2, as on Preprod; a ledger 8 height still answers 3,600.
+    // Ledger 8's parameter is 1,209,600 from 2, as on Preprod: globalTtl answers it; the shielded roots stay 3,600.
+    const changed = parametersOf(blockOf(chain[LEDGER_8_CHANGE]!)).answer;
     expect(renderedGlobalTtl(RAW.v8.LedgerParameters.deserialize(chain[LEDGER_8_CHANGE]!.item.parameters))).toBe(1_209_600n);
-    expect(parametersOf(blockOf(chain[LEDGER_8_CHANGE]!)).answer.globalTtl).toBe(3600n);
+    expect([changed.globalTtl, changed.shieldedRootTtl]).toEqual([1_209_600n, 3600n]);
   });
 
   it("refuses parameters the adapter did not read, naming why, and a block without its ledger-state item", () => {
@@ -119,6 +121,11 @@ describe("the maps", () => {
     expect(changes).toEqual([0, LEDGER_8_CHANGE, FORK, CHANGE]);
     expect(history.globalTtl.entries()).toEqual([
       [0n, 3600n],
+      [BigInt(LEDGER_8_CHANGE), 1_209_600n],
+      [BigInt(CHANGE), 7200n],
+    ]);
+    expect(history.shieldedRootTtl.entries()).toEqual([
+      [0n, 3600n],
       [BigInt(FORK), 1_209_600n],
       [BigInt(CHANGE), 7200n],
     ]);
@@ -146,7 +153,7 @@ describe("the maps", () => {
     const { history } = replay(chain);
     const rows = history.governance.entries().map(([height]) => rowOfChange(height, history.at(height)!));
     const rebuilt = ParameterHistory.of(rows, BigInt(LAST));
-    for (const map of ["globalTtl", "dust", "governance"] as const) expect(rebuilt[map].entries()).toEqual(history[map].entries());
+    for (const map of ["globalTtl", "shieldedRootTtl", "dust", "governance"] as const) expect(rebuilt[map].entries()).toEqual(history[map].entries());
     expect(rows.map((row) => changeOfRow(row))).toEqual(rows.map((row) => ({ height: row.height, ...history.at(row.height)! })));
     expect(rebuilt.through).toBe(BigInt(LAST));
   });
@@ -196,13 +203,13 @@ describe("the process item's governanceAt: only heights the maps cover", () => {
     await run(chain[CHANGE]!, false);
     expect(reader.governanceAt(BigInt(CHANGE))).toBeNull();
     expect(reader.governanceAt(1_000_000n)).toBeNull();
-    expect(reader.governanceAt(BigInt(CHANGE - 1))).toEqual({ globalTtl: before.globalTtl, dust: before.dust });
+    expect(reader.governanceAt(BigInt(CHANGE - 1))).toEqual({ globalTtl: before.globalTtl, shieldedRootTtl: before.shieldedRootTtl, dust: before.dust });
     // The change itself: global_ttl 7,200 from CHANGE on, 1,209,600 before it.
     const changed = parametersOf(blockOf(chain[CHANGE]!)).answer;
     expect([before.globalTtl, changed.globalTtl]).toEqual([1_209_600n, 7200n]);
     // Once its on-after-db-write ran, CHANGE is covered and answered; a height above it is not.
     await points["on-after-db-write"](p, blockOf(chain[CHANGE]!), handle(BigInt(CHANGE)) as ReadHandle);
-    expect(reader.governanceAt(BigInt(CHANGE))).toEqual({ globalTtl: changed.globalTtl, dust: changed.dust });
+    expect(reader.governanceAt(BigInt(CHANGE))).toEqual({ globalTtl: changed.globalTtl, shieldedRootTtl: changed.shieldedRootTtl, dust: changed.dust });
     expect(reader.governanceAt(BigInt(CHANGE + 1))).toBeNull();
   });
 });
@@ -233,6 +240,7 @@ describe("the route's handler (getParameters)", () => {
     expect(wire).toEqual({
       height: String(CHANGE),
       globalTtl: "7200",
+      shieldedRootTtl: "7200",
       dust: { nightDustRatio: "5000000000", generationDecayRate: "8267", dustGracePeriodSeconds: "3600" },
       feePrices: reading.feePrices,
       parameters: `0x${Buffer.from(chain[CHANGE]!.item.parameters).toString("hex")}`,

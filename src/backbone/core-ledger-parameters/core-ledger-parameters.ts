@@ -1,10 +1,13 @@
 /**
  * The core module `core-ledger-parameters`: the ledger parameters in force after the block at each height, as values
  * and as the ledger's serialization:
- * - `globalTtl`: how long a shielded path's root stays accepted after its block, in seconds. Under ledger 9 it is the
- *   parameter `global_ttl`, which also bounds the Dust roots and an intent's time to live. Under ledger 8 the zswap
- *   roots were kept {@link LEDGER_8_ROOT_WINDOW_SECONDS} seconds, fixed in the ledger's code (`zswap/src/ledger.rs`
- *   in ledger 8.1.0), whatever the parameter held, so that is the value at a ledger 8 height;
+ * - `globalTtl`: the ledger parameter `global_ttl`, in seconds, as the parameters hold it at every height, ledger 8's
+ *   included. Every ledger keeps the Dust roots a Dust spend is checked against this long, and bounds an intent's time
+ *   to live by it (`ledger/src/dust.rs`, `semantics.rs`); from ledger 9 on it also bounds the shielded roots;
+ * - `shieldedRootTtl`: how long a shielded (zswap) path's root stays accepted after its block, in seconds: `global_ttl`
+ *   from ledger 9 on; under ledger 8 the zswap roots were kept {@link LEDGER_8_ROOT_WINDOW_SECONDS} seconds, fixed in
+ *   the ledger's code (`zswap/src/ledger.rs` in ledger 8.1.0), whatever the parameter held, so that is its value at a
+ *   ledger 8 height;
  * - the Dust parameters (`nightDustRatio`, `generationDecayRate`, `dustGracePeriodSeconds`);
  * - the fee prices, which the ledger adjusts at the end of every block with transactions;
  * - the whole parameters, which a wallet prices a transaction with (`Transaction.feesWithMargin` takes them all: the
@@ -17,18 +20,19 @@
  *
  * **How values are kept. Marked for review**: this design (in-memory maps with a backup table, fee prices stored per
  * height, the latest parameters cached) is to be reviewed again. Why each part is as it is:
- * - Values changed only by governance (`global_ttl`, the Dust parameters, and the rest of the parameters but the fee
- *   prices) are answered from in-memory maps from the height each value takes effect at to the value
- *   (`{ 0: 3600, 3346139: 1209600 }`, `./history.ts`). They change rarely and have few rows, so they are also stored
- *   in a table as a backup (`core_ledger_parameters.changes`, one row a change), from which the maps are rebuilt at
- *   each start; answers come from the maps.
+ * - Values changed only by governance or with the ledger's version (`global_ttl`, the shielded root window, the Dust
+ *   parameters, and the rest of the parameters but the fee prices) are answered from in-memory maps from the height each
+ *   value takes effect at to the value (Mainnet's shielded root window `{ 0: 3600, 3346139: 1209600 }`,
+ *   `./history.ts`). They change rarely and have few rows, so they are also stored in a table as a backup
+ *   (`core_ledger_parameters.changes`, one row a change), from which the maps are rebuilt at each start; answers come
+ *   from the maps.
  * - Fee prices stay stored per height in a table (`core_ledger_parameters.fee_prices`, 80 bytes a height): the ledger
  *   changes them at every block with transactions.
  * - Most requests are for the latest heights, so the latest parameters are served from a cache: the answer at the last
  *   height this process committed, read from no table.
  *
- * A change is found by comparing the parameters after each block with those in force before it: `globalTtl`, the Dust
- * parameters, and the serialization but its fee prices. That also covers a change of the ledger's version, where the
+ * A change is found by comparing the parameters after each block with those in force before it: `globalTtl`,
+ * `shieldedRootTtl`, the Dust parameters, and the serialization but its fee prices. That also covers a change of the ledger's version, where the
  * layout changes. A `param-change` event at the height, when there is one, says the same; it is not the source.
  *
  * **At `on-start-db`** it builds the maps from the backup table and publishes its `process` item, a
@@ -74,12 +78,15 @@ export const LEDGER_8_ROOT_WINDOW_SECONDS = 3600n;
 /** What another module reads of the parameters, as the `process` item `ledger-parameters` (see the module comment). */
 export interface LedgerParameterReader {
   /**
-   * `globalTtl` and the Dust parameters in force at `height`, from the maps, with no read. Null below the first height
+   * `globalTtl`, `shieldedRootTtl` and the Dust parameters in force at `height`, from the maps, with no read. Null below
+   * the first height
    * stored, and above the last height the maps cover: the block being computed (from its `on-compute` to its
    * `on-after-db-write`, whose values are its `block` item `ledger-parameters`), a block committed whose
    * `on-after-db-write` has not run yet, and any height above. Read the height being computed from the block item.
    */
-  governanceAt(height: bigint): { readonly globalTtl: bigint; readonly dust: DustParameterValues } | null;
+  governanceAt(
+    height: bigint,
+  ): { readonly globalTtl: bigint; readonly shieldedRootTtl: bigint; readonly dust: DustParameterValues } | null;
   /**
    * The parameters at `height` (the cached latest ones, or read through `read`); null where none are stored or above
    * `read`'s committed height.
@@ -139,7 +146,9 @@ function readerOf(p: ProcessContext): LedgerParameterReader {
       const history = keptOf(p).history;
       if (history.through === null || height > history.through) return null;
       const governance = history.at(height);
-      return governance === null ? null : Object.freeze({ globalTtl: governance.globalTtl, dust: governance.dust });
+      return governance === null
+        ? null
+        : Object.freeze({ globalTtl: governance.globalTtl, shieldedRootTtl: governance.shieldedRootTtl, dust: governance.dust });
     },
     async at(height: bigint, read: Pick<ReadHandle, "query" | "height">) {
       return read.height === null || height > read.height ? null : answerAt(keptOf(p), read, height);
@@ -173,10 +182,11 @@ export function parametersOf(b: BlockContext): { readonly answer: LedgerParamete
     }
   }
   const dust: DustParameterValues = Object.freeze({ ...values.dust });
-  const globalTtl = item.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : values.globalTtl;
+  const globalTtl = values.globalTtl;
+  const shieldedRootTtl = item.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : globalTtl;
   return {
-    answer: Object.freeze({ height: b.height, globalTtl, dust, feePrices: Object.freeze(read), parameters }),
-    governance: { globalTtl, dust, parameters, feePricesOffset: offset },
+    answer: Object.freeze({ height: b.height, globalTtl, shieldedRootTtl, dust, feePrices: Object.freeze(read), parameters }),
+    governance: { globalTtl, shieldedRootTtl, dust, parameters, feePricesOffset: offset },
     feePrices,
   };
 }

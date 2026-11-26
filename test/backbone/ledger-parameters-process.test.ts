@@ -35,7 +35,7 @@ import {
  * - the backup table holds one row a change, at exactly 0, 2, 5 and 9, and the fee prices table one row a height;
  * - a watcher module reads the `process` item at each height: the latest height's parameters come from the cache, with
  *   no statement (counted through its read handle), an older height's from the tables, the same as its block item was;
- *   `globalTtl` and the Dust parameters come from the maps;
+ *   `globalTtl`, `shieldedRootTtl` and the Dust parameters come from the maps;
  * - after a restart the maps are rebuilt from the table and answer every height as before, the latest from the cache;
  *   a second change at 14 and a second restart rebuild them from changes at 0, 2, 5, 9 and 14 (in height order, not
  *   their text's);
@@ -68,7 +68,7 @@ interface Seen {
 /**
  * The watcher: at `on-compute` of h, reads through the module's `process` item the parameters at h − 1 (the latest,
  * which must come from the cache: no statement) and at h − 2 (from the tables: at least one), which must equal the block
- * items it kept; and `globalTtl` and the Dust parameters at every height it kept, from the maps. `expected` gives the
+ * items it kept; and `globalTtl`, `shieldedRootTtl` and the Dust parameters at every height it kept, from the maps. `expected` gives the
  * block item of heights another run kept.
  */
 function watcher(seen: Seen, expected: (height: bigint) => LedgerParametersAt | undefined): ModuleDeclaration {
@@ -108,7 +108,7 @@ function watcher(seen: Seen, expected: (height: bigint) => LedgerParametersAt | 
           const earlier = known(height);
           if (earlier === undefined) continue;
           const governance = reader.governanceAt(height);
-          check(`${b.height}: the maps at ${height}`, JSON.stringify(governance, plain) === JSON.stringify({ globalTtl: earlier.globalTtl, dust: earlier.dust }, plain));
+          check(`${b.height}: the maps at ${height}`, JSON.stringify(governance, plain) === JSON.stringify({ globalTtl: earlier.globalTtl, shieldedRootTtl: earlier.shieldedRootTtl, dust: earlier.dust }, plain));
           seen.checked.maps++;
         }
         check(`${b.height}: the reader refuses a height ahead`, (await reader.at(b.height, read)) === null);
@@ -169,7 +169,7 @@ async function run(
 /** The rows of both tables, as text. */
 async function tables(db: ProcessDatabase): Promise<{ changes: Record<string, unknown>[]; fees: Record<string, unknown>[] }> {
   const changes = await db.query(
-    "SELECT height::text AS height, global_ttl::text AS global_ttl, night_dust_ratio::text AS ratio, generation_decay_rate::text AS rate, dust_grace_period::text AS grace, encode(parameters, 'hex') AS parameters, fee_prices_offset FROM core_ledger_parameters.changes c ORDER BY c.height",
+    "SELECT height::text AS height, global_ttl::text AS global_ttl, shielded_root_ttl::text AS root_ttl, night_dust_ratio::text AS ratio, generation_decay_rate::text AS rate, dust_grace_period::text AS grace, encode(parameters, 'hex') AS parameters, fee_prices_offset FROM core_ledger_parameters.changes c ORDER BY c.height",
   );
   const fees = await db.query("SELECT height::text AS height, encode(fee_prices, 'hex') AS fee_prices FROM core_ledger_parameters.fee_prices f ORDER BY f.height");
   return { changes, fees };
@@ -207,11 +207,12 @@ describe.each(PROCESS_BACKENDS)("core-ledger-parameters through the process on $
       expect(first.items.get(BigInt(block.height)), `height ${block.height}`).toEqual(parametersOf(blockOf(block)).answer);
     }
     const stored = await tables(db);
-    expect(stored.changes.map((row) => [row.height, row.global_ttl, row.grace])).toEqual([
-      ["0", "3600", "10800"],
-      [String(LEDGER_8_CHANGE), "3600", "10800"],
-      [String(FORK), "1209600", "10800"],
-      [String(CHANGE), "7200", "3600"],
+    // global_ttl as the parameters hold it; the shielded root window 3,600 under ledger 8.
+    expect(stored.changes.map((row) => [row.height, row.global_ttl, row.root_ttl, row.grace])).toEqual([
+      ["0", "3600", "3600", "10800"],
+      [String(LEDGER_8_CHANGE), "1209600", "3600", "10800"],
+      [String(FORK), "1209600", "1209600", "10800"],
+      [String(CHANGE), "7200", "7200", "3600"],
     ]);
     for (const row of stored.changes) {
       expect(row.parameters, `change ${row.height}`).toBe(Buffer.from(itemAt(BigInt(row.height as string)).parameters).toString("hex"));
@@ -246,8 +247,8 @@ describe.each(PROCESS_BACKENDS)("core-ledger-parameters through the process on $
     expect(second.checked.cached).toBe(AFTER_RESTART - LAST);
     const after = await tables(db);
     expect(after.changes.slice(0, stored.changes.length)).toEqual(stored.changes);
-    expect(after.changes.slice(stored.changes.length).map((row) => [row.height, row.global_ttl, row.grace])).toEqual([
-      [String(SECOND_CHANGE), "1209600", "10800"],
+    expect(after.changes.slice(stored.changes.length).map((row) => [row.height, row.global_ttl, row.root_ttl, row.grace])).toEqual([
+      [String(SECOND_CHANGE), "1209600", "1209600", "10800"],
     ]);
     expect(after.fees).toHaveLength(AFTER_RESTART + 1);
 
@@ -265,6 +266,7 @@ describe.each(PROCESS_BACKENDS)("core-ledger-parameters through the process on $
       expect(got.json).toEqual({
         height: String(block.height),
         globalTtl: String(answer.globalTtl),
+        shieldedRootTtl: String(answer.shieldedRootTtl),
         dust: {
           nightDustRatio: String(answer.dust.nightDustRatio),
           generationDecayRate: String(answer.dust.generationDecayRate),
@@ -277,7 +279,7 @@ describe.each(PROCESS_BACKENDS)("core-ledger-parameters through the process on $
     expectAnswer(answers.latest!, chain[AFTER_RESTART]!);
     expectAnswer(answers.change!, chain[CHANGE]!);
     expectAnswer(answers.ledger8!, chain[LEDGER_8_CHANGE]!);
-    expect(answers.ledger8!.json.globalTtl).toBe("3600");
+    expect([answers.ledger8!.json.globalTtl, answers.ledger8!.json.shieldedRootTtl]).toEqual(["1209600", "3600"]);
     expect(answers.ahead).toEqual({ status: 400, json: { error: { code: "height-ahead", message: "the height is above the committed height" } } });
     for (const name of ["malformed", "negative"]) {
       expect(answers[name]!.status, name).toBe(400);

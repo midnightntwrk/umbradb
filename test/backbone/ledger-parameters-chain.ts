@@ -14,7 +14,7 @@ import { initialParameters, overwriteParameters, read, withChange } from "../led
  * made with the package, and blocks with a `DistributeReserve` system transaction move the fee prices:
  * - 0: ledger 8's initial parameters (`global_ttl` 3,600);
  * - {@link LEDGER_8_CHANGE}: ledger 8's `global_ttl` parameter set to 1,209,600, as Preprod's block 0 set it; the
- *   module still answers 3,600, a ledger 8 height's root window;
+ *   module answers it as `globalTtl`, and 3,600, a ledger 8 height's shielded root window, as `shieldedRootTtl`;
  * - {@link FORK}: ledger 9, `global_ttl` 1,209,600;
  * - {@link CHANGE}: `global_ttl` 7,200 and a Dust grace period of 3,600 s;
  * - {@link SECOND_CHANGE}: back to `global_ttl` 1,209,600 and a grace period of 10,800 s.

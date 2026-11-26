@@ -1,14 +1,15 @@
 /**
- * What `core-ledger-parameters` (`./core-ledger-parameters.ts`) holds in memory: the values governance changes, each
- * in a map from the height it takes effect at to the value (`global_ttl` `{ 0: 3600, 3346139: 1209600 }`), built from
- * the backup table `core_ledger_parameters.changes` (`./sql.ts`) and extended as changes are stored.
+ * What `core-ledger-parameters` (`./core-ledger-parameters.ts`) holds in memory: the values governance (or the
+ * ledger's version) changes, each in a map from the height it takes effect at to the value (Mainnet's shielded root
+ * window `{ 0: 3600, 3346139: 1209600 }`), built from the backup table `core_ledger_parameters.changes` (`./sql.ts`)
+ * and extended as changes are stored.
  *
  * - {@link HeightMap}: one such map. A value is added only where it differs from the one in force before it, so a map
  *   holds as many entries as its value had changes.
- * - {@link ParameterHistory}: three maps, `global_ttl`, the Dust parameters, and the rest of the parameters but the
- *   fee prices (`governance`, the serialization the change was stored with), and the last height they cover. The
- *   parameters at a height are the governance entry in force there with that height's fee prices put in its place
- *   ({@link answerOf}).
+ * - {@link ParameterHistory}: four maps, `global_ttl`, the shielded root window, the Dust parameters, and the rest of the
+ *   parameters but the fee prices (`governance`, the serialization the change was stored with), and the last height
+ *   they cover. The parameters at a height are the governance entry in force there with that height's fee prices put
+ *   in its place ({@link answerOf}).
  */
 
 import {
@@ -79,16 +80,20 @@ export interface StoredParameters {
 
 /** What changes only by governance (or with the ledger's version) in the parameters after a block. */
 export interface GovernanceValues extends StoredParameters {
-  /** How long a shielded path's root stays accepted, in seconds (see `./core-ledger-parameters.ts`). */
+  /** The ledger parameter `global_ttl`, in seconds, as the parameters hold it (see `./core-ledger-parameters.ts`). */
   readonly globalTtl: bigint;
+  /** How long a shielded path's root stays accepted, in seconds (see `./core-ledger-parameters.ts`). */
+  readonly shieldedRootTtl: bigint;
   readonly dust: DustParameterValues;
 }
 
 /** The parameters in force after the block at a height, as the module answers them. */
 export interface LedgerParametersAt {
   readonly height: bigint;
-  /** How long a shielded path's root stays accepted, in seconds (see `./core-ledger-parameters.ts`). */
+  /** The ledger parameter `global_ttl`, in seconds, as the parameters hold it (see `./core-ledger-parameters.ts`). */
   readonly globalTtl: bigint;
+  /** How long a shielded path's root stays accepted, in seconds (see `./core-ledger-parameters.ts`). */
+  readonly shieldedRootTtl: bigint;
   readonly dust: DustParameterValues;
   /** The fee prices, each a `FixedPoint`'s integer (the value × 2^64). */
   readonly feePrices: FeePriceValues;
@@ -132,6 +137,7 @@ export function answerOf(height: bigint, governance: GovernanceValues, feePrices
   return Object.freeze({
     height,
     globalTtl: governance.globalTtl,
+    shieldedRootTtl: governance.shieldedRootTtl,
     dust: governance.dust,
     feePrices: Object.freeze(feePricesOf(feePrices)),
     parameters,
@@ -143,6 +149,7 @@ export function changeOfRow(row: ChangeRow): GovernanceValues & { readonly heigh
   return {
     height: row.height,
     globalTtl: row.globalTtl,
+    shieldedRootTtl: row.shieldedRootTtl,
     dust: Object.freeze({
       nightDustRatio: row.nightDustRatio,
       generationDecayRate: row.generationDecayRate,
@@ -158,6 +165,7 @@ export function rowOfChange(height: bigint, values: GovernanceValues): ChangeRow
   return {
     height,
     globalTtl: values.globalTtl,
+    shieldedRootTtl: values.shieldedRootTtl,
     nightDustRatio: values.dust.nightDustRatio,
     generationDecayRate: values.dust.generationDecayRate,
     dustGracePeriodSeconds: values.dust.dustGracePeriodSeconds,
@@ -169,6 +177,7 @@ export function rowOfChange(height: bigint, values: GovernanceValues): ChangeRow
 /** The maps of the values governance changes (see the module comment). */
 export class ParameterHistory {
   readonly globalTtl = new HeightMap<bigint>((a, b) => a === b);
+  readonly shieldedRootTtl = new HeightMap<bigint>((a, b) => a === b);
   readonly dust = new HeightMap<DustParameterValues>(sameDust);
   readonly governance = new HeightMap<StoredParameters>(sameGovernance);
   #through: bigint | null;
@@ -197,12 +206,19 @@ export class ParameterHistory {
   /** Whether `values`, the governance values after block `height`, differ from those in force at `height` − 1. */
   differs(height: bigint, values: GovernanceValues): boolean {
     const before = this.at(height - 1n);
-    return before === null || before.globalTtl !== values.globalTtl || !sameDust(before.dust, values.dust) || !sameGovernance(before, values);
+    return (
+      before === null ||
+      before.globalTtl !== values.globalTtl ||
+      before.shieldedRootTtl !== values.shieldedRootTtl ||
+      !sameDust(before.dust, values.dust) ||
+      !sameGovernance(before, values)
+    );
   }
 
   /** Adds the change at `height` to each map whose value it changes, and covers the maps up to `height`. */
   add(change: GovernanceValues & { readonly height: bigint }): void {
     this.globalTtl.set(change.height, change.globalTtl);
+    this.shieldedRootTtl.set(change.height, change.shieldedRootTtl);
     this.dust.set(change.height, change.dust);
     this.governance.set(change.height, { parameters: change.parameters, feePricesOffset: change.feePricesOffset });
     this.#through = change.height;
@@ -216,9 +232,10 @@ export class ParameterHistory {
   /** The governance values in force at `height`; null below the first change. */
   at(height: bigint): GovernanceValues | null {
     const globalTtl = this.globalTtl.at(height);
+    const shieldedRootTtl = this.shieldedRootTtl.at(height);
     const dust = this.dust.at(height);
     const stored = this.governance.at(height);
-    if (globalTtl === undefined || dust === undefined || stored === undefined) return null;
-    return { globalTtl, dust, ...stored };
+    if (globalTtl === undefined || shieldedRootTtl === undefined || dust === undefined || stored === undefined) return null;
+    return { globalTtl, shieldedRootTtl, dust, ...stored };
   }
 }

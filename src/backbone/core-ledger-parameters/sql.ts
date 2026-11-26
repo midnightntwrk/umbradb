@@ -5,7 +5,9 @@
  * **`core_ledger_parameters.changes (height)`**: one row for each height whose parameters differ from the block
  * before's anywhere but in the fee prices, and for the first height stored. It is the backup of the maps the module
  * answers from (`./history.ts`), which are rebuilt from it:
- * - `global_ttl`: the value the module answers, in seconds (the parameter under ledger 9; 3,600 under ledger 8);
+ * - `global_ttl`: the ledger parameter `global_ttl`, in seconds, as the parameters hold it;
+ * - `shielded_root_ttl`: how long a shielded path's root stays accepted, in seconds (`global_ttl` from ledger 9 on;
+ *   3,600 under ledger 8, fixed in its code);
  * - `night_dust_ratio`, `generation_decay_rate`, `dust_grace_period`: the Dust parameters (`u64`, `u32`, seconds);
  * - `parameters`: the parameters after that height's block, in the ledger's tagged serialization;
  * - `fee_prices_offset`: where its 80 bytes of fee prices start.
@@ -37,6 +39,7 @@ export const LEDGER_PARAMETERS_MIGRATIONS: readonly { readonly id: string; reado
     sql: `CREATE TABLE ${CHANGES_TABLE} (
   height bigint PRIMARY KEY CHECK (height >= 0),
   global_ttl bigint NOT NULL CHECK (global_ttl >= 0),
+  shielded_root_ttl bigint NOT NULL CHECK (shielded_root_ttl >= 0),
   night_dust_ratio numeric NOT NULL CHECK (night_dust_ratio >= 0 AND night_dust_ratio < ${U64_LIMIT}),
   generation_decay_rate bigint NOT NULL CHECK (generation_decay_rate >= 0 AND generation_decay_rate < ${U32_LIMIT}),
   dust_grace_period bigint NOT NULL CHECK (dust_grace_period >= 0),
@@ -57,6 +60,7 @@ ${heightPartitionsSql(FEE_PRICES_TABLE)}`,
 export interface ChangeRow {
   readonly height: bigint;
   readonly globalTtl: bigint;
+  readonly shieldedRootTtl: bigint;
   readonly nightDustRatio: bigint;
   readonly generationDecayRate: bigint;
   readonly dustGracePeriodSeconds: bigint;
@@ -64,14 +68,15 @@ export interface ChangeRow {
   readonly feePricesOffset: number;
 }
 
-const INSERT_CHANGE_SQL = `INSERT INTO ${CHANGES_TABLE} (height, global_ttl, night_dust_ratio, generation_decay_rate,
-    dust_grace_period, parameters, fee_prices_offset)
-  VALUES ($1::bigint, $2::bigint, $3::numeric, $4::bigint, $5::bigint, $6::bytea, $7::integer)`;
+const INSERT_CHANGE_SQL = `INSERT INTO ${CHANGES_TABLE} (height, global_ttl, shielded_root_ttl, night_dust_ratio,
+    generation_decay_rate, dust_grace_period, parameters, fee_prices_offset)
+  VALUES ($1::bigint, $2::bigint, $3::bigint, $4::numeric, $5::bigint, $6::bigint, $7::bytea, $8::integer)`;
 
 const INSERT_FEE_PRICES_SQL = `INSERT INTO ${FEE_PRICES_TABLE} (height, fee_prices) VALUES ($1::bigint, $2::bytea)`;
 
 /** Every change, in height order (by the column, not its text): a few rows. */
-const SELECT_CHANGES_SQL = `SELECT height::text AS height, global_ttl::text AS global_ttl, night_dust_ratio::text AS night_dust_ratio,
+const SELECT_CHANGES_SQL = `SELECT height::text AS height, global_ttl::text AS global_ttl, shielded_root_ttl::text AS shielded_root_ttl,
+    night_dust_ratio::text AS night_dust_ratio,
     generation_decay_rate::text AS generation_decay_rate, dust_grace_period::text AS dust_grace_period, parameters,
     fee_prices_offset FROM ${CHANGES_TABLE} c ORDER BY c.height`;
 
@@ -82,6 +87,7 @@ export async function insertChange(w: Pick<BlockWriteHandle, "execute">, row: Ch
   await w.execute(INSERT_CHANGE_SQL, [
     row.height,
     row.globalTtl,
+    row.shieldedRootTtl,
     row.nightDustRatio,
     row.generationDecayRate,
     row.dustGracePeriodSeconds,
@@ -101,6 +107,7 @@ export async function selectChanges(read: Pick<ReadHandle, "query">): Promise<Ch
   return rows.map((row) => ({
     height: BigInt(row.height as string),
     globalTtl: BigInt(row.global_ttl as string),
+    shieldedRootTtl: BigInt(row.shielded_root_ttl as string),
     nightDustRatio: BigInt(row.night_dust_ratio as string),
     generationDecayRate: BigInt(row.generation_decay_rate as string),
     dustGracePeriodSeconds: BigInt(row.dust_grace_period as string),

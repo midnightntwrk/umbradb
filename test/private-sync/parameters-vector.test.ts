@@ -11,8 +11,8 @@ import { CHAINS, packageReading, rawParameters, READERS } from "../ledger/parame
 // The client documents' vector of the parameters route (`vectors/parameters/parameters.json`,
 // `docs/private-sync/common/parameters.md`): each answer is what the module answers for its parameters, which are real
 // ones (`test/ledger/fixtures/ledger-parameters/chains.json`); its values are the ledger package's reading of its
-// `parameters`, by every package of its ledger, `globalTtl` 3,600 at a ledger 8 height; it holds Mainnet, Preview and
-// Preprod, and both ledgers.
+// `parameters`, by every package of its ledger: `globalTtl` the parameter at every height, `shieldedRootTtl` 3,600 at a
+// ledger 8 height and the parameter from ledger 9 on; it holds Mainnet, Preview and Preprod, and both ledgers.
 
 interface VectorAnswer {
   readonly network: string;
@@ -21,6 +21,7 @@ interface VectorAnswer {
   readonly answer: {
     readonly height: string;
     readonly globalTtl: string;
+    readonly shieldedRootTtl: string;
     readonly dust: Readonly<Record<"nightDustRatio" | "generationDecayRate" | "dustGracePeriodSeconds", string>>;
     readonly feePrices: Readonly<Record<string, number>>;
     readonly parameters: string;
@@ -62,7 +63,8 @@ describe("the parameters vector", () => {
       expect(moduleAnswer(entry.ledger, BigInt(entry.answer.height), bytes)).toEqual(entry.answer);
       for (const reader of READERS[entry.ledger] as readonly Ledger[]) {
         const reading = packageReading(reader, bytes);
-        expect(entry.answer.globalTtl, reader).toBe(String(entry.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : reading.globalTtl));
+        expect(entry.answer.globalTtl, reader).toBe(String(reading.globalTtl));
+        expect(entry.answer.shieldedRootTtl, reader).toBe(String(entry.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : reading.globalTtl));
         expect(entry.answer.dust, reader).toEqual({
           nightDustRatio: String(reading.dust.nightDustRatio),
           generationDecayRate: String(reading.dust.generationDecayRate),
@@ -73,9 +75,9 @@ describe("the parameters vector", () => {
     });
   }
 
-  it("a ledger 8 height answers 3,600 while its parameters hold 1,209,600", () => {
+  it("a ledger 8 height answers globalTtl 1,209,600, as its parameters hold, and shieldedRootTtl 3,600", () => {
     const v8 = VECTOR.answers.find((entry) => entry.ledger === "v8")!;
-    expect(v8.answer.globalTtl).toBe("3600");
+    expect([v8.answer.globalTtl, v8.answer.shieldedRootTtl]).toEqual(["1209600", "3600"]);
     expect(packageReading("v8", fromHex(v8.answer.parameters.slice(2))).globalTtl).toBe(1_209_600n);
   });
 });

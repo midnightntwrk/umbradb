@@ -26,7 +26,9 @@ import { tapeSettings } from "./refcount-tapes.js";
  * - every height has its fee prices stored, and the parameters the module answers there (its backup rows' change in
  *   force with the height's fee prices) are the block's own bytes;
  * - the values it answers are the ledger package's for those bytes, read by every package of the height's ledger: the
- *   Dust parameters and fee prices from its accessors, `global_ttl` from its `toString()` (3,600 at a ledger 8 height);
+ *   Dust parameters and fee prices from its accessors, `globalTtl` the parameter `global_ttl` from its `toString()` at
+ *   every height, ledger 8's included, and `shieldedRootTtl` by its rule (3,600 at a ledger 8 height, `global_ttl` from
+ *   ledger 9 on); the maps of both hold an entry exactly where that value changes along the tape;
  * - its changes are exactly the heights whose parameters differ from the block before's in more than the fee prices,
  *   found from the packages' renderings alone;
  * - each `param-change` event says the `global_ttl` and Dust parameters the parameters after its block hold;
@@ -127,6 +129,11 @@ function checkReplay(replay: ParametersReplay, last: bigint): bigint[] {
   expect([...replay.kept.keys()], what).toEqual(Array.from({ length: Number(last) + 1 }, (_, i) => BigInt(i)));
   expect(replay.fees.size, what).toBe(Number(last) + 1);
   const expectedChanges: bigint[] = [];
+  const expectedTtl: [bigint, bigint][] = [];
+  const expectedRootTtl: [bigint, bigint][] = [];
+  const extend = (entries: [bigint, bigint][], height: bigint, value: bigint) => {
+    if (entries.at(-1)?.[1] !== value) entries.push([height, value]);
+  };
   let before: string | null = null;
   for (const [height, block] of replay.kept) {
     const fee = replay.fees.get(height);
@@ -136,11 +143,17 @@ function checkReplay(replay: ParametersReplay, last: bigint): bigint[] {
     for (const reader of READERS[block.ledger] as readonly Ledger[]) {
       const reading = packageReading(reader, block.parameters);
       expect(answer.dust, `${what} ${height} ${reader}: the Dust parameters`).toEqual(reading.dust);
-      expect(answer.globalTtl, `${what} ${height} ${reader}: globalTtl`).toBe(block.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : reading.globalTtl);
+      expect(answer.globalTtl, `${what} ${height} ${reader}: globalTtl`).toBe(reading.globalTtl);
+      expect(answer.shieldedRootTtl, `${what} ${height} ${reader}: shieldedRootTtl`).toBe(
+        block.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : reading.globalTtl,
+      );
       for (const [name, value] of Object.entries(answer.feePrices)) {
         expect(Number(value) / 2 ** 64, `${what} ${height} ${reader}: ${name}`).toBe(reading.feePrices[name as keyof typeof reading.feePrices]);
       }
     }
+    const ttl = packageReading(block.ledger, block.parameters).globalTtl;
+    extend(expectedTtl, height, ttl);
+    extend(expectedRootTtl, height, block.ledger === "v8" ? LEDGER_8_ROOT_WINDOW_SECONDS : ttl);
     const text = governanceText(block.ledger, block.parameters);
     if (text !== before) expectedChanges.push(height);
     before = text;
@@ -156,6 +169,8 @@ function checkReplay(replay: ParametersReplay, last: bigint): bigint[] {
   }
   const changes = replay.history.governance.entries().map(([height]) => height);
   expect(changes, `${what}: the changes`).toEqual(expectedChanges);
+  expect(replay.history.globalTtl.entries(), `${what}: the global_ttl map`).toEqual(expectedTtl);
+  expect(replay.history.shieldedRootTtl.entries(), `${what}: the shielded root window's map`).toEqual(expectedRootTtl);
   for (const table of ["core_ledger_parameters.changes", "core_ledger_parameters.fee_prices"]) {
     expect(replay.digests.some((row) => row.startsWith(`${table}@`)), `${what} ${table}`).toBe(true);
   }
@@ -176,7 +191,7 @@ export function parametersTapeTest(name: string, check: (replay: ParametersRepla
         check(replay, changes);
         const paramChanges = [...replay.kept].filter(([, block]) => block.paramChanges.length > 0).map(([height, block]) => `${height}×${block.paramChanges.length}`);
         console.info(
-          `parameters on ${name} (${replay.backend}): changes at ${changes.join(", ")}; globalTtl ${JSON.stringify(replay.history.globalTtl.entries(), (_, v) => (typeof v === "bigint" ? String(v) : v))}; param-change events ${paramChanges.join(", ") || "none"}`,
+          `parameters on ${name} (${replay.backend}): changes at ${changes.join(", ")}; globalTtl ${JSON.stringify(replay.history.globalTtl.entries(), (_, v) => (typeof v === "bigint" ? String(v) : v))}; shieldedRootTtl ${JSON.stringify(replay.history.shieldedRootTtl.entries(), (_, v) => (typeof v === "bigint" ? String(v) : v))}; param-change events ${paramChanges.join(", ") || "none"}`,
         );
         replays.push(replay);
       }

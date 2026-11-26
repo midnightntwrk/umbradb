@@ -47,12 +47,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   `ledger-state` item carries them beside the bytes (`LedgerStateItem.parameterValues`). Parameters the adapter cannot
   read do not fail the apply; the reason is carried instead (a WebAssembly trap still ends the ledger worker).
 - A core module, off by default, `core-ledger-parameters` (needs `core-ledger-state`; starts only at 0 or from a
-  backup): the parameters in force after the block at each height. `global_ttl` (3,600 at a ledger 8 height, the zswap
-  root window ledger 8 fixed in its code), the Dust parameters and the rest but the fee prices are kept in in-memory maps
-  from the height each takes effect at, with a backup table of one row a change (`core_ledger_parameters.changes`);
-  the fee prices are stored per height (`core_ledger_parameters.fee_prices`); the latest parameters are cached. Its
-  route `GET /core-ledger-parameters/v1/parameters` (`?height=`) answers `globalTtl`, the Dust parameters, the fee
-  prices and the whole parameters a wallet prices a transaction with; its `block` item `ledger-parameters`
+  backup): the parameters in force after the block at each height. `global_ttl` as the parameters hold it, the shielded
+  root window (3,600 at a ledger 8 height, fixed in its code; `global_ttl` from ledger 9 on), the Dust parameters and
+  the rest but the fee prices are kept in in-memory maps from the height each takes effect at, with a backup table of
+  one row a change (`core_ledger_parameters.changes`); the fee prices are stored per height
+  (`core_ledger_parameters.fee_prices`); the latest parameters are cached. Its route
+  `GET /core-ledger-parameters/v1/parameters` (`?height=`) answers `globalTtl`, `shieldedRootTtl`, the Dust parameters,
+  the fee prices and the whole parameters a wallet prices a transaction with; its `block` item `ledger-parameters`
   (`ledgerParametersItemOf`, `LedgerParametersAt`) and `process` item (`ledgerParameterReaderOf`,
   `LedgerParameterReader`) give them to other modules, with the types `DustParameterValues` and `FeePriceValues`. The
   route is in `docs/private-sync/common/parameters.md`, with a vector under `test/private-sync/vectors/parameters/`.

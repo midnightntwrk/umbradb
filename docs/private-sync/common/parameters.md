@@ -2,8 +2,8 @@
 
 UmbraDB's core module `core-ledger-parameters` keeps the ledger parameters in force after each block and answers
 them at one route (the [module guide](../../module-guide.md), "Ledger parameters"). A wallet reads it for two things:
-how long the paths it synced stay valid (`globalTtl`), and the parameters it prices a transaction with (the fee prices
-and the rest of the parameters).
+how long the paths it synced stay valid (`shieldedRootTtl` for a shielded path, `globalTtl` for a Dust path), and the
+parameters it prices a transaction with (the fee prices and the rest of the parameters).
 
 ## The route
 
@@ -14,6 +14,7 @@ no `height`, after the latest committed block. For example, Mainnet after block 
 {
   "height": "3617806",
   "globalTtl": "1209600",
+  "shieldedRootTtl": "1209600",
   "dust": { "nightDustRatio": "5000000000", "generationDecayRate": "8267", "dustGracePeriodSeconds": "10800" },
   "feePrices": {
     "overallPrice": 10,
@@ -40,7 +41,8 @@ hexadecimal.
 | Field | Unit | What it is |
 |---|---|---|
 | `height` | block | The block the parameters are in force after; they govern the next block |
-| `globalTtl` | seconds | How long a shielded path's root stays accepted after its block (below) |
+| `globalTtl` | seconds | The ledger parameter `global_ttl`, as the parameters hold it: how long a Dust path's root stays accepted, and the longest an intent may live (below) |
+| `shieldedRootTtl` | seconds | How long a shielded path's root stays accepted after its block: 3,600 under ledger 8, `global_ttl` from ledger 9 on (below) |
 | `dust.nightDustRatio` | specks per star | A Night output's Dust cap: the specks each of its stars generates at most (`night_dust_ratio`) |
 | `dust.generationDecayRate` | specks per star per second | How fast that Dust is generated, and lost once the Night is spent (`generation_decay_rate`) |
 | `dust.dustGracePeriodSeconds` | seconds | How far before its block a Dust spend's declared time may be (`dust_grace_period`) |
@@ -51,19 +53,20 @@ hexadecimal.
 The ledger holds each fee price as a fixed-point number, an integer over 2^64; `feePrices` gives each as the ledger
 package gives it to JavaScript (`LedgerParameters.feePrices`), and `parameters` holds them exactly.
 
-## What `globalTtl` means for a path
+## What `shieldedRootTtl` and `globalTtl` mean for a path
 
 A shielded spend proves its coin against a root of the zswap commitment tree, and the ledger accepts the root while it
-is among the roots of the last `globalTtl` seconds: at the end of each block it keeps the roots whose block time is
-within `global_ttl` of that block's time. So a path taken at height h, with h's root, can be spent until a block more
-than `globalTtl` seconds after h's block time ends; a wallet whose path is older syncs again before it spends. The
-same window bounds the Dust roots a Dust spend's declared time is checked against, and an intent's time to live (at
-most its block's time plus `global_ttl`).
+is among the roots of the last `shieldedRootTtl` seconds: at the end of each block it keeps the roots whose block time
+is within that window of the block's time. So a path taken at height h, with h's root, can be spent until a block more
+than `shieldedRootTtl` seconds after h's block time ends; a wallet whose path is older syncs again before it spends.
 
-- Under ledger 9, `globalTtl` is the ledger parameter `global_ttl`. Mainnet, Preprod and Preview hold 1,209,600 s
-  (14 days).
+The ledger parameter `global_ttl` (`globalTtl`) bounds the Dust roots a Dust spend is checked against in the same way,
+and an intent's time to live (at most its block's time plus `global_ttl`), under every ledger.
+
+- Under ledger 9 the zswap roots are kept `global_ttl` too, so `shieldedRootTtl` equals `globalTtl`. Mainnet, Preprod
+  and Preview hold 1,209,600 s (14 days).
 - Under ledger 8 the zswap roots were kept 3,600 s, fixed in the ledger's code, whatever the parameter held, so a
-  ledger 8 height answers 3,600. Its `parameters` still hold the parameter (1,209,600 on Preprod from block 0).
+  ledger 8 height answers `shieldedRootTtl` 3,600, and `globalTtl` the parameter (1,209,600 on Preprod from block 0).
 
 ## What the Dust parameters are for
 
