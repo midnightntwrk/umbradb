@@ -5,7 +5,7 @@
 //! Tables live in a registry by an integer handle; `release` removes one (an answer in flight keeps its table until it
 //! ends). Nothing heavy runs on the JavaScript thread, which only copies the bytes it is given. The work runs on two
 //! pools of threads (`ipir_sp_core::pools`, `pools()`): the main pool, rayon's global pool sized to the cores, and the
-//! build pool, half the cores at a lower priority, made at its first use:
+//! build pool, a quarter of the cores at a lower priority, made at its first use:
 //!
 //! - **Every array a call is given is read during the call only.** `build`, `addBuildCells`, `prepareBlock`, `write`
 //!   and `respond` copy what they need from their arrays before they return, so the caller may change, reuse or
@@ -224,8 +224,8 @@ pub fn sizes(rows: u32, cols: u32) -> Result<Sizes> {
 pub struct BuildOptions {
     /// The answer backend (`about().backends`); the CPU's by default.
     pub backend: Option<String>,
-    /// The pool the build runs on: `build` (the default: half the cores, at a lower priority, so that answers go on)
-    /// or `main` (where answers run: for a start, before anything is answered).
+    /// The pool the build runs on: `build` (the default: a quarter of the cores, at a lower priority, so that answers
+    /// go on) or `main` (where answers run: for a start, before anything is answered).
     pub pool: Option<String>,
 }
 

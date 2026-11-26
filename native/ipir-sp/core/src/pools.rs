@@ -2,8 +2,9 @@
 //!
 //! - **The main pool** is rayon's global pool: sized to the cores (or to `RAYON_NUM_THREADS`, as rayon reads it), at
 //!   the process's priority. Answers, a block's compile, and a build its caller sends there run on it.
-//! - **The build pool** is a second rayon pool for full builds, made at its first use and kept for the process: half
-//!   the cores, at least one, unless [`set_build_threads`] chose its size first; its threads are named
+//! - **The build pool** is a second rayon pool for full builds, made at its first use and kept for the process: a
+//!   quarter of the cores, at least one, unless [`set_build_threads`] chose its size first ([`default_build_threads`]
+//!   says why a quarter); its threads are named
 //!   [`BUILD_THREAD_PREFIX`] and their index, and each lowers its own priority when it starts ([`Priority`]), so that a
 //!   build gives way to answers on the same cores.
 //!
@@ -118,9 +119,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The build pool's size when none is set: half the cores the system gives this process, at least one.
+/// The build pool's size when none is set: a quarter of the cores the system gives this process, at least one.
+///
+/// The private sync's design gives full builds half the cores. Measured with `bench/private-sync/build-pools.ts` on an
+/// Apple M4 Max (16 cores), back-to-back full builds on a build pool of half the cores raised the p99 of the answers
+/// running beside them to 1.78 times their p99 alone, over the bound of 1.5 set for it; with a quarter of the cores it
+/// was 1.43, and a build took about as long (5.0 s against 4.8 s). A server that wants faster builds raises the size
+/// with [`set_build_threads`].
 pub fn default_build_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
+    std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 4).max(1))
 }
 
 /// Sets the build pool's size. It is fixed once: by the first call, or by the pool's first use (a build or [`status`])

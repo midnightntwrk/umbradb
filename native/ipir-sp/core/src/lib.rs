@@ -41,8 +41,8 @@
 //! global pool, so a caller chooses the pool by calling them inside `ThreadPool::install`.
 //!
 //! Two pools ([`pools`]): answers and a block's compile run on rayon's global pool, the main pool; full builds go to
-//! a second pool of half the cores whose threads run at a lower priority ([`pools::spawn_build`]), so that a build
-//! gives way to answers. A table's bytes are the same whichever pool built it.
+//! a second pool of a quarter of the cores whose threads run at a lower priority ([`pools::spawn_build`]), so that a
+//! build gives way to answers. A table's bytes are the same whichever pool built it.
 //!
 //! `unsafe` code is denied but in one private module: the two system calls a thread's priority takes on Linux and on
 //! macOS.

@@ -19,7 +19,8 @@ import { type IpirSpPoolName, type IpirSpTable, load } from "../../src/private-s
  * - **A**, alone: the calls, nothing else;
  * - **B**, the control: the same calls while full builds of a 12,288 × 26,624 table run back to back on the **main**
  *   pool, where the answers run;
- * - **C**: the same with the builds on the **build** pool (half the cores, at a lower priority).
+ * - **C**: the same with the builds on the **build** pool (a quarter of the cores by default, or `--build-threads`, at
+ *   a lower priority).
  *
  * The rounds alternate the phases' order (A B C, then C B A, …), and a phase's p99 is the median of its rounds'. In
  * each phase one block of a 16,384-row table is compiled again halfway (a chain block's update shares the main pool with

@@ -5,8 +5,8 @@
  *
  * - `load({ path?, onWarning?, maxAnswersInFlight?, buildThreads? })` → `IpirSpAddon`: `about`, `setup(rows)`,
  *   `sizes(rows, cols)`, `build({ rows, capacity, cells | blocks, backend?, pool? })` → `{ table, blockMasks,
- *   generation, buildMs, pool, warnings }`, `pools()`, `tableCount()`. Builds run on the build pool (half the cores,
- *   at a lower priority) unless `pool` is `main`, where answers and a block's compile run.
+ *   generation, buildMs, pool, warnings }`, `pools()`, `tableCount()`. Builds run on the build pool (a quarter of
+ *   the cores, at a lower priority) unless `pool` is `main`, where answers and a block's compile run.
  * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
  *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
  *   `answer(call)`, with the generation, the backend and the warnings), `masks(block)` and `publishedMasks()` (with

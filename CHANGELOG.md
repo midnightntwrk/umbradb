@@ -77,9 +77,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   caller of the add-on may rely on is in `docs/private-sync/ipir-sp/server-addon.md`. Nothing in UmbraDB uses it
   yet.
 - The IPIR+SP add-on works on two pools of threads. Answers and a block's compile run on the main pool, sized to the
-  cores; full builds of a table run on a build pool of half the cores whose threads run at a lower priority (nice 10
-  on Linux, the utility QoS class on macOS), so that a rebuild gives way to the answers, and a build holds none of
-  Node's own threads. A build may be sent to the main pool instead (`build({ …, pool: "main" })`); the build pool's
+  cores; full builds of a table run on a build pool of a quarter of the cores whose threads run at a lower priority
+  (nice 10 on Linux, the utility QoS class on macOS), so that a rebuild gives way to the answers, and a build holds
+  none of Node's own threads. The design gives builds half the cores; measured on an Apple M4 Max, half let builds
+  raise the answers' p99 to 1.78 times its value alone, over its bound of 1.5, and a quarter kept it at 1.43, so a
+  quarter is the default (`docs/operator-guide.md`). A build may be sent to the main pool instead (`build({ …, pool: "main" })`); the build pool's
   size is `load({ buildThreads })`; `pools()` reports each pool's threads, their priority as the system reports it and
   the builds running and waiting. A table is the same on either pool. The add-on's interface version is now 4: build
   it again (`npm run build:native`). `bench/private-sync/build-pools.ts` measures what full builds cost the answers on

@@ -1,7 +1,7 @@
-//! The two pools: full builds on the build pool, of half the cores, named, at a lower priority read back from the
-//! system; nothing of a build on the main pool's threads, and nothing of an answer or a block's compile on the build
-//! pool's; the same bytes from either pool; builds counted while they wait and run; a build's panic leaving the pool
-//! usable; the pool's size fixed at its first use.
+//! The two pools: full builds on the build pool, of a quarter of the cores, named, at a lower priority read back from
+//! the system; nothing of a build on the main pool's threads, and nothing of an answer or a block's compile on the
+//! build pool's; the same bytes from either pool; builds counted while they wait and run; a build's panic leaving the
+//! pool usable; the pool's size fixed at its first use.
 //!
 //! Each test holds the file's lock: some hold every thread of a pool, which the others would wait for.
 
@@ -118,13 +118,13 @@ fn lowered_from(start: Priority) -> Priority {
 }
 
 #[test]
-fn the_build_pool_has_half_the_cores_named_threads_and_a_lower_priority() {
+fn the_build_pool_has_a_quarter_of_the_cores_named_threads_and_a_lower_priority() {
     let _serial = serial();
     let [main, build] = pools::status().unwrap();
     let cores = std::thread::available_parallelism().unwrap().get();
-    assert_eq!(pools::default_build_threads(), (cores / 2).max(1));
+    assert_eq!(pools::default_build_threads(), (cores / 4).max(1));
     assert_eq!(build.pool, Pool::Build);
-    assert_eq!(build.threads, (cores / 2).max(1));
+    assert_eq!(build.threads, (cores / 4).max(1));
     assert_eq!(main.pool, Pool::Main);
     assert_eq!(main.threads, rayon::current_num_threads());
 

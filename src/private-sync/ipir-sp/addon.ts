@@ -88,7 +88,7 @@ export interface IpirSpSizes {
 
 /**
  * The add-on's two pools of threads. `main`: rayon's global pool, sized to the cores (`RAYON_NUM_THREADS` as rayon
- * reads it), where answers, a block's compile and a build sent there run. `build`: half the cores (or
+ * reads it), where answers, a block's compile and a build sent there run. `build`: a quarter of the cores (or
  * {@link LoadOptions.buildThreads}), its threads at a lower priority, where full builds run by default.
  */
 export type IpirSpPoolName = "main" | "build";
@@ -179,9 +179,10 @@ export interface LoadOptions {
    */
   readonly maxAnswersInFlight?: number;
   /**
-   * The build pool's thread count: a whole number of 1 or more; half the cores, at least 1, by default. The pool is
-   * made once a process, at its first use (a build or `pools()`), so the size is fixed by then: a load that gives
-   * another size afterwards is refused (`invalid`).
+   * The build pool's thread count: a whole number of 1 or more; a quarter of the cores, at least 1, by default (the
+   * design gives builds half the cores, but measured, half let builds raise the answers' p99 past its bound and a
+   * quarter did not: `docs/operator-guide.md`). The pool is made once a process, at its first use (a build or
+   * `pools()`), so the size is fixed by then: a load that gives another size afterwards is refused (`invalid`).
    */
   readonly buildThreads?: number;
 }

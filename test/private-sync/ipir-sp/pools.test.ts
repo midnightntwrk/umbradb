@@ -9,11 +9,11 @@ import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js
 import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
 
 /**
- * The add-on's two pools: full builds on the build pool (half the cores, its threads named and at a lower priority, read
- * back from the system: nice 10 on Linux, the utility QoS class on macOS), answers and a block's compile on the main
- * pool; a build that holds no libuv thread; the same bytes from either pool; a build's error and panic reaching its
- * promise; builds counted while they run; the build pool's size. Skipped, with the reason, when the add-on is not built
- * (`npm run build:native`). No test here times anything.
+ * The add-on's two pools: full builds on the build pool (a quarter of the cores, its threads named and at a lower
+ * priority, read back from the system: nice 10 on Linux, the utility QoS class on macOS), answers and a block's
+ * compile on the main pool; a build that holds no libuv thread; the same bytes from either pool; a build's error and
+ * panic reaching its promise; builds counted while they run; the build pool's size. Skipped, with the reason, when the
+ * add-on is not built (`npm run build:native`). No test here times anything.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -55,10 +55,10 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
   const ipir = addon as IpirSpAddon;
   const testing = (): Testing => createRequire(import.meta.url)(ADDON_FILE) as Testing;
 
-  it("has a build pool of half the cores whose threads run at a lower priority than the main pool's", () => {
+  it("has a build pool of a quarter of the cores whose threads run at a lower priority than the main pool's", () => {
     const { main, build } = ipir.pools();
     const cores = availableParallelism();
-    expect(build.threads).toBe(Math.max(1, Math.floor(cores / 2)));
+    expect(build.threads).toBe(Math.max(1, Math.floor(cores / 4)));
     expect(main.threads).toBe(Number(process.env.RAYON_NUM_THREADS) || cores);
     expect(build.warning).toBeUndefined();
     expect(main.lowered).toBe(false);
