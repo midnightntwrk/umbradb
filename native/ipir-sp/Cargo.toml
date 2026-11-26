@@ -1,6 +1,7 @@
 # The IPIR+SP Cargo workspace (README.md).
 #
-#   vendor/ipir-sp/  five crates of `valargroup/ipir-sp` at 791b528, copied unchanged (vendor/ORIGIN.md)
+#   vendor/ipir-sp/  five crates of `valargroup/ipir-sp` at 791b528, with the patches of patches/ (vendor/ORIGIN.md)
+#   checks/          the checks of those patches (`ipir-sp-checks`, UmbraDB's own)
 #
 # The layer over them, the server's add-on and the wallet's WebAssembly are added here as members of their own
 # (`core`, `node`, `wasm`); the vendored crates keep their folders and their tests, run with `-p <crate>`.
@@ -12,6 +13,7 @@ members = [
   "vendor/ipir-sp/ipir-native-client",
   "vendor/ipir-sp/ipir-sp",
   "vendor/ipir-sp/simplepir-kernel",
+  "checks",
 ]
 
 # The vendored crates take spiral-rs from their workspace, as upstream's root manifest declares it: Valar's fork, at

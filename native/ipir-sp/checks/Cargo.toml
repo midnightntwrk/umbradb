@@ -1,0 +1,17 @@
+# Checks of UmbraDB's local patches to the vendored IPIR+SP crates (README.md). UmbraDB's own code, beside the vendored
+# tree rather than in it, so that tree stays upstream plus the patches; never published.
+[package]
+name = "ipir-sp-checks"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+description = "Checks of UmbraDB's patches to the vendored IPIR+SP crates"
+
+[dependencies]
+ipir-sp = { path = "../vendor/ipir-sp/ipir-sp", features = ["native-reinspiring"] }
+reinspiring = { path = "../vendor/ipir-sp/reinspiring" }
+rand_chacha = "0.3.1"
+serde_json = "1.0"
+sha2 = "0.10"
