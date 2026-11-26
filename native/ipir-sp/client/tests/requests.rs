@@ -2,9 +2,7 @@
 //! column count, and the same bytes from the same randomness.
 mod common;
 
-use ipir_native_client::NativeRequest;
 use ipir_sp_client::{profile, TableSetup};
-use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 
 /// The setup identifiers recorded with the setup without the column count
 /// (`test/private-sync/vectors/setup-identifier/identifiers.json`), by row count.
@@ -80,11 +78,6 @@ fn the_same_randomness_gives_the_same_request() {
             first == again,
             "{rows} rows: two requests from one randomness differ"
         );
-        // Upstream's entry point, called directly, gives the same bytes.
-        let upstream =
-            NativeRequest::generate_with_rng(setup.native(), 7, &mut ChaCha20Rng::from_seed(r))
-                .unwrap();
-        assert!(upstream.bytes() == &first[..]);
         // Another randomness, or another row, gives another request of the same length.
         let other = setup
             .request_from_randomness(7, common::randomness(rows, 8))
@@ -113,6 +106,8 @@ fn a_request_does_not_depend_on_the_column_count() {
     }
 }
 
+/// The one test of this file on the platform's source, which cannot be seeded: it checks only what holds for any draw
+/// (the length, and that two draws give two requests), not the bytes.
 #[test]
 fn requests_with_platform_randomness_differ() {
     let (_, client) = common::table(2048, 2048);

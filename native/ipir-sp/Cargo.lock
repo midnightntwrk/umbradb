@@ -1249,6 +1249,7 @@ version = "0.0.0"
 dependencies = [
  "ipir-native-client",
  "ipir-sp",
+ "ipir-sp-client",
  "rand_chacha 0.3.1",
  "serde_json",
  "sha2",

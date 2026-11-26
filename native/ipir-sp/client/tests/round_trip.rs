@@ -11,7 +11,8 @@ fn answers_decode_to_the_true_cells() {
         assert_eq!(client.setup().id(), server.setup().id());
         for row in [0, 1, rows / 2 + 1, rows - 1] {
             let want = common::row_cells(rows, cols, row);
-            // From fixed randomness, and from the platform's.
+            // From fixed randomness, and from the platform's, which cannot be seeded: what is checked of it holds for
+            // any draw (the answer decodes to the true cells), not its bytes.
             let fixed = client
                 .request_from_randomness(row, common::randomness(rows, row))
                 .unwrap();

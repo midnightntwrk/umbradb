@@ -17,6 +17,16 @@
 //!
 //! A table is `rows × cols` cells of 16 bits, column-major on the server: cell (row, col) is `cells[col * rows + row]`.
 //! One request reads one whole row.
+//!
+//! What decoding checks, and what it does not: an answer is decoded only if it has the length of the table's width,
+//! names the table's setup and carries the SHA-256 of the request it answers, and the request's state was prepared
+//! with the masks it is decoded with. All of that is public, so it binds an answer to a setup and a request, not to a
+//! table's contents, to its masks or to a height. Nothing authenticates the answer's body: a server can send any body
+//! under a right header, and masks of the same setup with other contents (another table of the same rows, or the same
+//! table at another height) are accepted. Either way decoding gives other cells with no error. The cells are
+//! unauthenticated until the caller checks them against something it trusts: a path against the manifest's root, a
+//! record against what the wallet knows. As upstream says (`reinspiring/SECURITY.md`), an application must not expose
+//! secret-dependent response-validation behaviour to a malicious server.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +34,7 @@ use ipir_native_client::{
     NativeParams, NativePreparedPublished, NativeProfile, NativePublicSetup, NativePublished,
     NativeRequest, ReinspiringError, SecretDistribution,
 };
+#[cfg(feature = "seeded-requests")]
 use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 use std::fmt;
 
@@ -232,7 +243,9 @@ impl TableSetup {
 
     /// The bytes of a request for `row` whose secret, key and query come from `randomness`, without a state to decode
     /// its answer. Equal to [`Client::request_from_randomness`]'s bytes, and to a [`Client::request`] whose platform
-    /// source gave these 32 bytes. For tests and test vectors.
+    /// source gave these 32 bytes. For tests and test vectors: only with the feature `seeded-requests`, off by default,
+    /// so that a wallet's build has no entry that takes a request's randomness from its caller.
+    #[cfg(feature = "seeded-requests")]
     pub fn request_from_randomness(
         &self,
         row: usize,
@@ -247,10 +260,12 @@ impl TableSetup {
         Ok(request.bytes().to_vec())
     }
 
+    /// Refuses a row outside the table. The message gives the table's rows, never the row: the row is the one value
+    /// a request hides, and messages are logged.
     fn check_row(&self, row: usize) -> Result<(), Error> {
         if row >= self.rows() {
             return Err(Error::new(format!(
-                "row {row} is outside a table of {} rows",
+                "the row asked for is outside a table of {} rows",
                 self.rows()
             )));
         }
@@ -264,8 +279,9 @@ pub struct Client {
     prepared: NativePreparedPublished,
 }
 
-/// One request: the bytes to send, and its secret, which decodes the answer to exactly these bytes. It decodes only
-/// through the [`Client`] that made it.
+/// One request: the bytes to send, and its secret. It decodes only an answer that carries these bytes' SHA-256, only
+/// through the [`Client`] that made it (whose masks it was prepared with). It holds the secret until it is dropped;
+/// upstream erases the secret and the decoding's products then.
 pub struct RequestState {
     request: NativeRequest,
     rows: usize,
@@ -320,7 +336,9 @@ impl Client {
     }
 
     /// A request for `row` whose secret, key and query come from `randomness`. For tests only: a wallet's secret must
-    /// never come from anything another party can know or see twice.
+    /// never come from anything another party can know or see twice. Only with the feature `seeded-requests`, off by
+    /// default.
+    #[cfg(feature = "seeded-requests")]
     pub fn request_from_randomness(
         &self,
         row: usize,
@@ -335,6 +353,14 @@ impl Client {
     }
 
     /// Decodes the answer to `state`'s request into the row's `cols` cells.
+    ///
+    /// It refuses an answer of another length, one that names another setup or carries another request's SHA-256, and
+    /// a state prepared with other masks. These checks bind the answer to this setup and this request, not to the
+    /// table's contents, its masks or a height: a forged body under a right header, or this client's masks taken from
+    /// another table of the same setup, decodes with no error to other cells. The cells are unauthenticated until the
+    /// caller checks them (a path against the manifest's root, a record against what the wallet knows), and an
+    /// application must not expose secret-dependent response-validation behaviour to a malicious server (upstream's
+    /// `reinspiring/SECURITY.md`).
     pub fn decode(&self, state: &RequestState, answer: &[u8]) -> Result<Vec<u16>, Error> {
         let (rows, cols) = (self.setup.rows(), self.setup.cols());
         if state.shape() != (rows, cols) {
@@ -355,7 +381,8 @@ impl Client {
             .decode_prepared(&self.prepared, answer)
             .map_err(|e| {
                 Error::new(format!(
-                    "this answer is not the answer of this table to this request ({e})"
+                    "this answer is not bound to this request: it names another setup or another request, or the \
+                     request was prepared with other masks ({e})"
                 ))
             })?
             .into_iter()
