@@ -534,7 +534,36 @@ tables of the add-on, built at a start and changed at each chain block.
 - **Memory.** Every table is resident: its cells for its whole capacity and 33.6 MB a served column block (the add-on's
   memory, above). The follower reports the bytes of each table, and of a layout being built (`memory()`). A full build
   reads the database one unit of column blocks at a time; the JavaScript side holds one unit (64 MiB at 16,384 rows)
-  and yields between the pieces it reads, so routes keep answering while a rebuild is filled.
+  and yields between the pieces it reads, so routes keep answering while a rebuild is filled. The nullifier table is
+  the exception: placing every nullifier in its bucket is one pass over all of them on the JavaScript thread (about
+  1.4 s at 10 million, below), during which no route answers; at a start no route answers yet, and a rebuild of that
+  table comes every few months.
+- **What a chain block costs, measured** on 2026-11-26 on an Apple M4 Max (16 cores, 48 GB; load 17, 14 and 10 from
+  other work when it started) with `npx tsx bench/private-sync/table-follow.ts --out results.json`: each sync module
+  alone, its tables at the shapes of 10 million records plus the default chunk (`commitments` 16,384 × 30,720,
+  `nullifiers` 8,192 × 34,816, the shielded `paths` 10,240 × 16,384; the Dust `paths` 20,480 × 16,384, `first-coins`
+  12,288 × 26,624, `generation-paths` 10,240 × 16,384), on the CPU, from the preparation called to the height served.
+  The budget is 1 s.
+
+  | Chain block | `mod-shielded`, median (largest) | `mod-dust`, median (largest) |
+  |---|---|---|
+  | A usual block: one record of each table | 263 ms (279) | 290 ms (515) |
+  | 1,200 records filling the open block and starting the next | 613 ms | 638 ms |
+  | 1,200 outputs, nullifiers and leaves | 463 ms (576) | |
+  | One Night spent: a first coin and its generation leaf changed in place | | 170 ms (224) |
+  | Four Nights spent, in four blocks of each table | | 691 ms (700) |
+  | Every served block of `first-coins` (12) and every half of `generation-paths` (8) changed in place | | 1,723 ms (1,740) |
+  | Beside 2 calls of 32 requests a second: a usual block | 259 ms (272) | 285 ms (335) |
+  | Beside the calls: 1,200 records; four Nights; every block | 551 ms (691) | 799 ms (996); 2,291 ms (2,557) |
+
+  A column block's compile took 140 to 370 ms (about a third its hints, two thirds its packing); a table's blocks
+  compile one after another, the tables beside each other, so a height costs about its busiest table's compiles.
+  Serving a height took 1 to 15 ms, placing its records under 10 ms. Only the last Dust case goes over 1 s: 12 blocks of
+  `first-coins` one after another; it needs the blocks built on the GPU. The calls meanwhile took 666 ms (`mod-shielded`)
+  and 797 ms (`mod-dust`) at the median, at most 3.4 and 4.1 s, those held at the gate behind a block's compiles. A
+  start built `mod-shielded`'s tables in 15.3 s (2.88 GiB: `commitments` 1.41, `nullifiers` 0.91, `paths` 0.56) and
+  `mod-dust`'s in 8.4 s (2.33 GiB: `paths` 0.75, `first-coins` 1.02, `generation-paths` 0.56), on the main pool. Run the
+  script on the server itself to see what its cores do.
 
 ## Backups
 
