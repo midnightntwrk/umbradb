@@ -9,6 +9,7 @@ inside `../vendor/ipir-sp/`, so the vendored tree stays upstream plus the patche
 | `src/lib.rs` | The production profile (`ipir-sp-1`: d 2,048, q 2^54, 16-bit cells, two masks published at 29 bits, 49-bit queries, 22-bit answers), its setups without the column count (zero seed and snapshot), the sizes of requests, answers and masks, and upstream's noise report and certificate for one table |
 | `src/pack_digest.rs` | The digest of every word one column block's compile produces |
 | `src/respond_digest.rs` | The digests of whole answers of `NativeServer::respond` to fixed requests from fixed tables |
+| `src/answer_at_a_height.rs` | The test vectors of an answer at an earlier height: a table followed from A to B, one request, its answers at A and B |
 | `tests/` | The checks below |
 | `expected/setup-without-columns.json` | The values recorded on 2026-11-24 that the tests compare with |
 | `expected/pack-digests.json` | The digests of one block's compile, written by the build without the faster block compile |
@@ -19,6 +20,8 @@ inside `../vendor/ipir-sp/`, so the vendored tree stays upstream plus the patche
 | `examples/block_compile_time.rs`, `time-block-compile.sh` | Time one column block's compile, in both builds (below) |
 | `examples/respond_digests.rs` | Writes `expected/respond-digests.json` |
 | `examples/take_back_time.rs` | Times taking cells back from a first pass against the first pass (below) |
+| `examples/answer_at_a_height_vectors.rs` | Writes the client's test vectors, `test/private-sync/vectors/answer-at-a-height/answers.json` |
+| `examples/chosen_state_time.rs` | Times an answer at an earlier state against one at the current state, and a block's packing state stored and read back (below) |
 | `run-all.sh` | Runs every check, the full-size ones included |
 
 The crate turns on patch 0002's feature `fast-block-compile` by default (`[features]` in `Cargo.toml`), as the server's
@@ -120,6 +123,48 @@ cargo run --locked --release -p ipir-sp-checks --no-default-features --example r
   checks/expected/respond-digests.json
 ```
 
+## The checks of 0005, answer with a chosen matrix
+
+`tests/chosen_states.rs`, at the production profile with the setup without the column count. A table is followed
+through states A, B and C as a table layer follows the chain: at A two column blocks with records (49 cells side by
+side in a row); at B, in block 0, records appended and the last two cells of records changed in place; at C, in block 1,
+record ends changed in place, records across the edge of blocks 1 and 2, and records in block 3: the table grew by two
+blocks. Only the changed blocks are compiled again (0003), and `replace_block` hands back the state each compile
+replaces.
+
+| Test | What it shows |
+|---|---|
+| `earlier_states_are_answered_at_2048_rows`, `…_at_8192_rows` | From the table at C, `respond_earlier` at A (block 0's state kept at B and block 1's kept at C: two generations in one answer) and at B (block 0's current state, block 1's kept at C), with the cells changed since taken back, gives the bytes of the table built whole at that state, for requests of four rows (built for that state's shape: the same bytes as for C's), with the states as kept and as read back from bytes; the answer at A is two blocks' worth while the table has four, and decodes to A's cells. The free-standing steps give it too: `NativeServerRequest::read` for the narrower setup, the first pass taken back, `pack_blocks`. Negative control: block 0 packed at A with its current state changes block 0's part of the answer, and only it, and decodes to other cells there |
+| `stored_packing_states_round_trip_and_are_refused_where_they_do_not_belong` | A block's stored state is 33,587,456 bytes (a 200-byte header and upstream's payload), its header holds the magic, the setup identifier, the rows, the packing parameters' encoding and the payload's SHA-256; read back for a table of five blocks it has the same masks and matrix words, and written again the same bytes. Refused: another row count (the message names both), other seeds, upstream's `new` setup, a one-mask profile, cut short at six lengths, eight bytes after it, one damaged matrix byte; a state is not written for another setup |
+| `the_composed_steps_give_the_committed_answers` | `respond_earlier` with no change and no state chosen, `pack_response_with` with the table's own states given, and `pack_blocks` give the answers of `expected/respond-digests.json` (2,048 × 6,144, three requests) |
+
+`respond_gives_the_answers_it_gave_before` (0004's) still passes: `respond`, now packing through `pack_blocks`, gives
+the committed answers. The patch carries its own test as well (`chosen_state_tests` in `ipir-sp/src/native.rs`, d = 16,
+a two-mask and a one-mask profile: the same follow, the stored form's refusals, the steps against `respond`).
+
+`tests/answer_at_a_height_vectors.rs` reads the client's test vectors back
+(`test/private-sync/vectors/answer-at-a-height/answers.json`, `docs/private-sync/ipir-sp/answer-at-a-height.md`): the
+committed file is what the example writes (which checks, as it makes them, that the answer at A from the table at B is
+the table built whole at A's), and from the file alone the request rebuilt from its randomness is the request's bytes,
+each answer is bound to it and to the setup, and each decodes with that height's masks to the cells the file gives,
+the row's cells at that height. To write the file again (from `native/ipir-sp/`):
+
+```sh
+cargo run --locked --release -p ipir-sp-checks --example answer_at_a_height_vectors -- \
+  ../../test/private-sync/vectors/answer-at-a-height/answers.json
+```
+
+## Timing an answer at an earlier state
+
+`examples/chosen_state_time.rs [rows] [cols] [runs] [folder]` builds one table of the production profile (8,192 ×
+20,480 by default, random cells) and times `respond` against `respond_earlier` with 1 and 3 column blocks differing and
+100,000 cells taken back (each with its stages: reading the request, the first pass with the taking back, the packing,
+the encoding), after checking that answer against the table built whole at the earlier state; then one block's packing
+state: `packing_state_to_bytes`, its file written, read cold (written and read with macOS's `F_NOCACHE`, so the disk is
+read) and warm, `packing_state_from_bytes`, and the SHA-256 of its payload alone. Medians of the runs (9 by default)
+after a warm-up; one JSON line a measurement. The files go to `folder` and are removed. `libc`, a dev-dependency, gives
+the example `F_NOCACHE`.
+
 ## Timing taking cells back
 
 `examples/take_back_time.rs [rows] [cols] [runs]` builds one table of the production profile (8,192 × 20,480 by
@@ -148,7 +193,7 @@ cargo test --locked --release -p ipir-sp --features native-reinspiring,fast-bloc
 checks/run-all.sh [<folder for the reports and certificates>]
 ```
 
-The third and fourth commands run the tests patches 0003 and 0004 carry in `ipir-sp` (with upstream's tests of its
+The third and fourth commands run the tests patches 0003 to 0005 carry in `ipir-sp` (with upstream's tests of its
 native server, which its feature `native-reinspiring` compiles), without and with the faster block compile.
 
 The default run leaves out the one table of 32,768 × 32,768 cells (2^30 cells, about 2 GiB and half a minute):
