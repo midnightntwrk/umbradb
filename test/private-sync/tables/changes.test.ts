@@ -214,6 +214,23 @@ describe("what changed since the wallet's copy", () => {
     });
   });
 
+  it("changed counts appended records: a block that only gained appended records is read again by its changed height", () => {
+    // 10,410 → 10,500 first coins, all appended to block 0 (131,072 records at 2,048 rows); no record changed in place.
+    const copy = at(dustMainnet(), H, { "first-coins": { changed: [[H - 10]] }, "generation-paths": { changed: [[H - 10, H - 10]] } });
+    // The 90 new generation leaves (10,410 to 10,499) are group 40's offsets 170 to 255 (its second half, block 1) and
+    // group 41's 0 to 3 (its first half, block 0): both blocks of unit 0 got an appended leaf.
+    const appended = at(copy, H + 2, { "first-coins": { entries: 10_500, changed: [[H + 1]] }, "generation-paths": { changed: [[H + 1, H + 1]] } });
+    const names = (c: ReturnType<typeof changesSince>) => c.names.map((n) => [n.name, n.masks.map((m) => `${m.table}/${m.block}`)]);
+    expect(names(changesSince(copy, appended))).toEqual([
+      ["first-coins", ["0/0"]],
+      ["generation-paths", ["0/0", "0/1"]],
+    ]);
+    // A server that left changed at the copy's height for an append would leave the wallet a stale block: the rule is
+    // the server's to keep, as the document says.
+    const stale = at(copy, H + 2, { "first-coins": { entries: 10_500, changed: [[H - 10]] }, "generation-paths": { changed: [[H - 10, H - 10]] } });
+    expect(changesSince(copy, stale).names.map((n) => n.masks.length)).toEqual([0, 0]);
+  });
+
   it("a changed generation unit: its masks and its group roots again, cut at the full groups", () => {
     const copy = at(dustMainnet(), H, { "generation-paths": { changed: [[H - 10, H - 10]] } });
     const now = at(copy, H + 2, { "generation-paths": { changed: [[H + 2, H + 2]], etag: h("g1") } });

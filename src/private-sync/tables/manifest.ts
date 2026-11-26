@@ -92,8 +92,9 @@ const RECORD_TABLE: readonly NameField[] = ["fileBytes", "tableBytes", "entries"
 const GROUP_TABLE: readonly NameField[] = ["fileBytes", "tableBytes", "tables", "rows", "cols", "root", "openRoot"];
 
 /**
- * The names of both sync modules, in each module's canonical order. Which names carry `changed` (records changed in
- * place, per table and column block the last height it changed) is their `fields`: adding it to a name is that entry.
+ * The names of both sync modules, in each module's canonical order. Which names carry `changed` (the tables whose
+ * records change in place; per table and column block, the last height any cell of the block changed) is their
+ * `fields`: adding it to a name is that entry.
  */
 export const MANIFEST_NAMES: readonly NameDescription[] = Object.freeze([
   {
@@ -231,7 +232,12 @@ export interface NameEntry {
   readonly cols?: number;
   readonly root?: string;
   readonly openRoot?: string;
-  /** Per table, per served column block (`cols / ring` of them), the last height it changed. */
+  /**
+   * Per table, per served column block (`cols / ring` of them), the last height at which any cell of the block changed:
+   * a record appended to it or one changed in place. A block no record has written yet carries the height its unit was
+   * first served. A wallet reads again the blocks whose height is above its copy's, and every block of a unit new to it
+   * whatever its height (`changesSince`).
+   */
   readonly changed?: readonly (readonly number[])[];
   readonly etag: string;
 }

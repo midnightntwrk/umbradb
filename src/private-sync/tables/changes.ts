@@ -13,7 +13,8 @@
  *   to 255 in the second, so a group that was already in the copy is read again only in the half or halves that
  *   gained leaves. A block that was full and stayed so is not read again.
  * - **Masks of a table that carries `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose
- *   `changed` is above the copy's height.
+ *   `changed` is above the copy's height. `changed` is the last height any cell of the block changed, appended
+ *   records included, so a block that only gained records is read again by it.
  * - **Every block of a unit new to the wallet**, in every table it keeps masks of: the units that hold records now and
  *   held none in the copy, every block of them, though a record may have written only one (a new group unit's second
  *   half has no leaf until its group passes 128). The wallet ends with the masks a fresh wallet downloads: every block
