@@ -175,6 +175,18 @@ describe("the query route", () => {
     expect(((await outcome(() => throwing.handle({ height: m.height, name: "commitments" }, body))) as Refusal).code).toBe("bad-call");
   });
 
+  it("lets a state with no manifest of a height inside its window through as the server's failure, on both routes", async () => {
+    const m = shieldedMainnet();
+    const holed = new Module({ ...stateOf([m]), manifest: () => undefined });
+    const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
+    await expect(queryRoute(holed, standInAnswerer(holed, refuse), toError).handle({ height: m.height, name: "commitments" }, body)).rejects.toThrow(
+      "mod-shielded has no manifest of height 3605000, inside its window 3605000 to 3605000",
+    );
+    await expect(masksRoute(holed, standInMasksSource(IPIR_SP_1), toError).handle({ height: m.height, name: "commitments", table: 0, block: 0 })).rejects.toThrow(
+      /no manifest of height 3605000/,
+    );
+  });
+
   it("refuses to answer from a manifest of another profile than the route's", async () => {
     const m = tinyShielded();
     const module = new Module(servedState({ module: "mod-shielded", genesis: m.genesis, prefix: "/mod-shielded", manifests: [m] }));

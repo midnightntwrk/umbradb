@@ -203,6 +203,9 @@ describe("resolveHeight", () => {
     expect(() => resolveHeight(holed, { height: LATEST - 3 })).toThrow("mod-shielded has no manifest of height 3604997, inside its window 3604981 to 3605000");
     expect(() => resolveHeight({ ...state, manifest: () => shieldedMainnet() }, { height: LATEST - 3 })).toThrow(/no manifest of height 3604997/);
     for (const height of [-1, 1.5, Number.NaN]) expect(() => resolveHeight(state, { height })).toThrow(RangeError);
+    // A state that gives no oldest serves its latest height alone.
+    const { oldest: _, ...latestOnly } = state;
+    expect([code(resolved(latestOnly, LATEST)), code(resolved(latestOnly, LATEST - 1))]).toEqual([LATEST, "height-gone"]);
   });
 
   it("throws a Refused, an Error whose message is the refusal's", () => {

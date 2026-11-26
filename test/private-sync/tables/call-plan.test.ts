@@ -129,6 +129,9 @@ describe("the wallet's half: planning, assembling and splitting calls", () => {
     const seen = new Set(Array.from({ length: 400 }, () => cryptoRandom(4)));
     expect([...seen].sort()).toEqual([0, 1, 2, 3]);
     expect(cryptoRandom(2 ** 32)).toBeLessThan(2 ** 32);
+    // A bound just over 2^31 rejects about half of the draws, which are drawn again: every value stays below it.
+    const draws = Array.from({ length: 64 }, () => cryptoRandom(2 ** 31 + 1));
+    expect(draws.every((x) => Number.isInteger(x) && x >= 0 && x <= 2 ** 31)).toBe(true);
     for (const bound of [0, -1, 1.5, 2 ** 32 + 1, Number.NaN]) expect(() => cryptoRandom(bound)).toThrow(RangeError);
   });
 
