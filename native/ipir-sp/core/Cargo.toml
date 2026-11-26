@@ -1,0 +1,36 @@
+# The server's half of IPIR+SP (../README.md): a table allocated for a capacity of column blocks, of which only the
+# blocks holding records are compiled, answered and published; its cells written in place; one block compiled alone or
+# added; a call of several requests answered through one seam that answer backends attach to. The server's add-on
+# (`../node/`) wraps it.
+#
+# It takes the profile and the public setup from the wallet's crate (`../client/`), which has no server code, so the
+# profile is written once and the WebAssembly still links nothing of this crate. It re-exports nothing of it.
+#
+# The faster block compile (`fast-block-compile`, patch 0002) is on by default: this crate builds the server, which
+# handles no wallet's secret. `--no-default-features` builds upstream's compile; the tests pass in both builds.
+[package]
+name = "ipir-sp-core"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+description = "The server's half of IPIR+SP: tables by capacity, compiled block by block, answering calls of requests"
+
+[features]
+default = ["fast-block-compile"]
+fast-block-compile = ["ipir-sp/fast-block-compile"]
+
+[dependencies]
+ipir-native-client = { path = "../vendor/ipir-sp/ipir-native-client" }
+ipir-sp = { path = "../vendor/ipir-sp/ipir-sp", features = ["native-reinspiring"] }
+ipir-sp-client = { path = "../client" }
+reinspiring = { path = "../vendor/ipir-sp/reinspiring" }
+rayon = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+# The client with `seeded-requests`: the tests' requests come from fixed randomness.
+ipir-sp-client = { path = "../client", features = ["seeded-requests"] }
+rand_chacha = "0.3.1"
+serde_json = "1.0"

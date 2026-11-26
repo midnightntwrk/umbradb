@@ -1256,6 +1256,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipir-sp-core"
+version = "0.0.0"
+dependencies = [
+ "ipir-native-client",
+ "ipir-sp",
+ "ipir-sp-client",
+ "rand_chacha 0.3.1",
+ "rayon",
+ "reinspiring",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "ipir-sp-wasm"
 version = "0.0.0"
 dependencies = [
