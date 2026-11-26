@@ -74,8 +74,10 @@ export const LEDGER_8_ROOT_WINDOW_SECONDS = 3600n;
 /** What another module reads of the parameters, as the `process` item `ledger-parameters` (see the module comment). */
 export interface LedgerParameterReader {
   /**
-   * `globalTtl` and the Dust parameters in force at `height`, from the maps, with no read; for a height this process
-   * committed (or the one it computes, for which the `block` item holds them). Null below the first height stored.
+   * `globalTtl` and the Dust parameters in force at `height`, from the maps, with no read. Null below the first height
+   * stored, and above the last height the maps cover: the block being computed (from its `on-compute` to its
+   * `on-after-db-write`, whose values are its `block` item `ledger-parameters`), a block committed whose
+   * `on-after-db-write` has not run yet, and any height above. Read the height being computed from the block item.
    */
   governanceAt(height: bigint): { readonly globalTtl: bigint; readonly dust: DustParameterValues } | null;
   /**
@@ -134,7 +136,9 @@ async function answerAt(kept: Kept, read: Pick<ReadHandle, "query" | "height">, 
 function readerOf(p: ProcessContext): LedgerParameterReader {
   return Object.freeze({
     governanceAt(height: bigint) {
-      const governance = keptOf(p).history.at(height);
+      const history = keptOf(p).history;
+      if (history.through === null || height > history.through) return null;
+      const governance = history.at(height);
       return governance === null ? null : Object.freeze({ globalTtl: governance.globalTtl, dust: governance.dust });
     },
     async at(height: bigint, read: Pick<ReadHandle, "query" | "height">) {

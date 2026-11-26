@@ -2,11 +2,13 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   answerOf,
+  CORE_LEDGER_PARAMETERS,
   changeOfRow,
   HeightMap,
   LEDGER_8_ROOT_WINDOW_SECONDS,
   LEDGER_PARAMETERS_ITEM,
   type LedgerParametersAt,
+  ledgerParameterReaderOf,
   ledgerParametersItemOf,
   ParameterHistory,
   parametersJson,
@@ -16,9 +18,10 @@ import {
   rowOfChange,
 } from "../../src/backbone/core-ledger-parameters/index.js";
 import { LEDGER_STATE_ITEM, type LedgerStateItem } from "../../src/backbone/core-ledger-state/core-ledger-state.js";
-import type { ReadHandle } from "../../src/db/api.js";
+import type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "../../src/db/api.js";
 import { FEE_PRICES_BYTES } from "../../src/ledger/types.js";
-import type { BlockContext } from "../../src/modules/declaration.js";
+import type { BlockContext, PointCallbacks, ProcessContext } from "../../src/modules/declaration.js";
+import type { TopicSink } from "../../src/modules/topic.js";
 import { RouteError } from "../../src/modules/route.js";
 import { expectPackageValues, packageReading, read, renderedGlobalTtl } from "../ledger/parameter-checks.js";
 import { RAW } from "../ledger/adapter-fixtures.js";
@@ -167,6 +170,40 @@ describe("the maps", () => {
     ]);
     expect(map.size).toBe(3);
     expect(() => map.set(20n, 3)).toThrow("a height map is extended only above its last entry (20), not at 20");
+  });
+});
+
+describe("the process item's governanceAt: only heights the maps cover", () => {
+  it("answers null for a change's height after its commit and before its on-after-db-write, and far above; the height once covered", async () => {
+    const points = CORE_LEDGER_PARAMETERS.points as PointCallbacks;
+    const items = new Map<string, unknown>();
+    const p: ProcessContext = { items, revisions: [], publish: (item, value) => void items.set(item, value) };
+    const handle = (height: bigint | null) => ({ height, query: async () => [], execute: async () => 0 });
+    await points["on-start-db"](p, handle(null) as SchemaWriteHandle);
+    const reader = ledgerParameterReaderOf(p);
+    const run = async (block: ChainBlock, after: boolean) => {
+      const b = blockOf(block);
+      const height = BigInt(block.height);
+      await points["on-compute"](p, b, handle(height - 1n) as ReadHandle, { put: () => {} });
+      // The block being computed: not in the maps yet; its value is the block item's.
+      expect(reader.governanceAt(height), `${height} at on-compute`).toBeNull();
+      await points["on-db-write"](p, b, handle(height - 1n) as BlockWriteHandle, {} as TopicSink);
+      if (after) await points["on-after-db-write"](p, b, handle(height) as ReadHandle);
+    };
+    for (const block of chain.slice(0, CHANGE)) await run(block, true);
+    const before = parametersOf(blockOf(chain[CHANGE - 1]!)).answer;
+    // Block CHANGE committed (its rows written), its on-after-db-write still to come: the maps cover CHANGE - 1 only.
+    await run(chain[CHANGE]!, false);
+    expect(reader.governanceAt(BigInt(CHANGE))).toBeNull();
+    expect(reader.governanceAt(1_000_000n)).toBeNull();
+    expect(reader.governanceAt(BigInt(CHANGE - 1))).toEqual({ globalTtl: before.globalTtl, dust: before.dust });
+    // The change itself: global_ttl 7,200 from CHANGE on, 1,209,600 before it.
+    const changed = parametersOf(blockOf(chain[CHANGE]!)).answer;
+    expect([before.globalTtl, changed.globalTtl]).toEqual([1_209_600n, 7200n]);
+    // Once its on-after-db-write ran, CHANGE is covered and answered; a height above it is not.
+    await points["on-after-db-write"](p, blockOf(chain[CHANGE]!), handle(BigInt(CHANGE)) as ReadHandle);
+    expect(reader.governanceAt(BigInt(CHANGE))).toEqual({ globalTtl: changed.globalTtl, dust: changed.dust });
+    expect(reader.governanceAt(BigInt(CHANGE + 1))).toBeNull();
   });
 });
 

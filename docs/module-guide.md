@@ -829,8 +829,8 @@ configSchema: z.object({
   `core_ledger_parameters.fee_prices` (80 bytes); the latest height's parameters are cached. Its `block` item
   `ledger-parameters`, read with `ledgerParametersItemOf(block)`, is the parameters after the block
   (`LedgerParametersAt`); its `process` item, read with `ledgerParameterReaderOf(processContext)`
-  (`LedgerParameterReader`), gives `governanceAt(height)` from the maps and `at(height, read)` for a committed height.
-  Its route `GET /core-ledger-parameters/v1/parameters` (`?height=`, the latest by default) is in
+  (`LedgerParameterReader`), gives `governanceAt(height)` from the maps, null above the last height they cover (the
+  block being computed included: read it from the block item), and `at(height, read)` for a committed height. Its route `GET /core-ledger-parameters/v1/parameters` (`?height=`, the latest by default) is in
   [`private-sync/common/parameters.md`](private-sync/common/parameters.md). It fails a block whose parameters the
   adapter did not read, naming why; a server without it applies such a block.
 - **Contract logs.** Require `contract-logs`, not a provider: the operator picks one, and one may hand over to the
