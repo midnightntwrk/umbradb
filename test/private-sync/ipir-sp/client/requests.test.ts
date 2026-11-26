@@ -83,6 +83,8 @@ describe("a request from the WebAssembly equals the Rust client's from the same 
     expect(made[2]).not.toBe(v.sha256);
   });
 
+  // The platform's source cannot be seeded: this checks what holds for any two draws (the length, the header, two
+  // requests), not the bytes.
   it("with the platform's randomness, two requests for one row differ", async () => {
     const ipir = await instantiateIpirClient(wasmBytes());
     const table = narrowest(2048);

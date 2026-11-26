@@ -6,6 +6,8 @@
 export {
   instantiateIpirClient,
   IPIR_CLIENT_FUNCTIONS,
+  IPIR_CLIENT_TOOLCHAIN_EXPORTS,
+  IPIR_CLIENT_WASM_SHA256,
   IpirClient,
   IpirClientError,
   type IpirClientExports,

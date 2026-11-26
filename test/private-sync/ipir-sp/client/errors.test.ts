@@ -12,7 +12,8 @@ import { fromHex, rowCells, scriptedRandom, tableVectors, vectorFile, wasmBytes 
 /**
  * What the client refuses: each a clear error that leaves the instance usable, never a trap. Checked through this
  * layer and, under it, on the module's exports themselves, where a handle that was freed, never made or of another
- * kind is refused by the module and not read as memory.
+ * kind is refused by the module and not read as memory. A request's state is freed by its first decode, whatever the
+ * outcome, so each refused decode below uses a request of its own.
  */
 
 const narrow = (): ReturnType<typeof tableVectors>[number] => tableVectors().find((t) => t.cols === 2048 && t.rows === 2048)!;
@@ -35,32 +36,40 @@ describe("the layer's refusals leave the instance usable", () => {
       /^cannot open the IPIR\+SP table: these masks are not those of a 2048 × 2048 table of this profile/,
     );
     const client = ipir.client({ rows: 2048, cols: 2048, masks });
-    for (const row of [-1, 2048, 1.5, Number.NaN]) {
-      expect(() => client.request(row)).toThrow(new IpirClientError(`row ${row} is outside a table of 2048 rows`));
+    // The message gives the table's rows, never the row asked for.
+    for (const row of [-1, 2048, 4095, 123_456, 1.5, Number.NaN]) {
+      expect(() => client.request(row)).toThrow(new IpirClientError("the row asked for is outside a table of 2048 rows"));
     }
     const read = t.reads[0]!;
-    random.next(fromHex(read.randomness));
-    const { state } = client.request(read.row);
     const answer = vectorFile(read.answer);
-    expect(() => client.decode(state, answer.subarray(1))).toThrow(
+    const refused = client.request(read.row);
+    expect(() => client.decode(refused.state, answer.subarray(1))).toThrow(
       new IpirClientError("an answer from this table is 5700 bytes, got 5699"),
     );
+    // A refused decode frees the state too.
+    expect(refused.state.freed).toBe(true);
+    expect(() => client.decode(refused.state, answer)).toThrow(new IpirClientError("this request state was freed"));
     // The answer of another setup, of the same length (a table of 8,192 rows and 2,048 columns).
     const foreign = vectorFile(other().reads[0]!.answer);
     expect(foreign.length).toBe(answer.length);
-    expect(() => client.decode(state, foreign)).toThrow(
-      /^cannot decode the IPIR\+SP answer: this answer is not the answer of this table to this request/,
+    const forForeign = client.request(read.row);
+    expect(() => client.decode(forForeign.state, foreign)).toThrow(
+      /^cannot decode the IPIR\+SP answer: this answer is not bound to this request/,
     );
+    expect(forForeign.state.freed).toBe(true);
     // The answer to another request of this table.
-    expect(() => client.decode(state, vectorFile(t.reads[1]!.answer))).toThrow(
-      /^cannot decode the IPIR\+SP answer: this answer is not the answer of this table to this request/,
+    expect(() => client.decode(client.request(read.row).state, vectorFile(t.reads[1]!.answer))).toThrow(
+      /^cannot decode the IPIR\+SP answer: this answer is not bound to this request/,
     );
-    // A state made elsewhere, and a state used after it was freed.
+    // A state made elsewhere.
     expect(() => client.decode({ freed: false, free() {} }, answer)).toThrow(
       new IpirClientError("this request state was not made by this table client"),
     );
+    random.next(fromHex(read.randomness));
+    const { state } = client.request(read.row);
     expect(client.decode(state, answer)).toEqual(rowCells(2048, 2048, read.row));
-    state.free();
+    // A decoded state is freed: it does not decode again, and freeing it again does nothing.
+    expect(state.freed).toBe(true);
     state.free();
     expect(() => client.decode(state, answer)).toThrow(new IpirClientError("this request state was freed"));
     // After every refusal the instance still makes and decodes requests.
@@ -79,7 +88,7 @@ describe("the layer's refusals leave the instance usable", () => {
     expect(fresh.decode(last.state, answer)).toEqual(rowCells(2048, 2048, read.row));
   });
 
-  it("a random source that gives nothing, or the same bytes twice, fails the request and not the instance", async () => {
+  it("once a table is open, a random source that gives nothing, or the same bytes twice, fails the request and not the instance", async () => {
     let mode: "zero" | "same" | "fresh" = "fresh";
     const stream = scriptedRandom();
     const ipir = await instantiateIpirClient(wasmBytes(), {
@@ -100,6 +109,34 @@ describe("the layer's refusals leave the instance usable", () => {
     expect(() => client.request(1)).toThrow(/OS entropy unavailable/);
     mode = "fresh";
     const read = t.reads[2]!;
+    stream.next(fromHex(read.randomness));
+    const { state } = client.request(read.row);
+    expect(client.decode(state, vectorFile(read.answer))).toEqual(rowCells(2048, 2048, read.row));
+  });
+
+  it("a random source that gives nothing, or the same bytes twice, from the start: opening a table is refused, the instance stays usable", async () => {
+    let mode: "zero" | "same" | "fresh" = "zero";
+    const stream = scriptedRandom();
+    const ipir = await instantiateIpirClient(wasmBytes(), {
+      random: (target) => {
+        if (mode === "zero") return; // writes nothing: the module zeroed the buffer
+        if (mode === "same") target.fill(7);
+        else stream.source(target);
+      },
+    });
+    const t = narrow();
+    const masks = vectorFile(t.masks);
+    const refusal = new IpirClientError(
+      "cannot open the IPIR+SP table: the host's random source (env.fill_random) wrote nothing, or gave the same " +
+        "bytes twice: no table was opened",
+    );
+    expect(() => ipir.client({ rows: 2048, cols: 2048, masks })).toThrow(refusal);
+    mode = "same";
+    expect(() => ipir.client({ rows: 2048, cols: 2048, masks })).toThrow(refusal);
+    // No trap: the same instance opens the table once its source works.
+    mode = "fresh";
+    const client = ipir.client({ rows: 2048, cols: 2048, masks });
+    const read = t.reads[1]!;
     stream.next(fromHex(read.randomness));
     const { state } = client.request(read.row);
     expect(client.decode(state, vectorFile(read.answer))).toEqual(rowCells(2048, 2048, read.row));
@@ -202,8 +239,10 @@ describe("the module's exports refuse what does not fit, with a message and with
     const out = w.alloc(len) >>> 0;
     expect(w.request_new(999, 0, out, len)).toBe(0);
     expect(error()).toBe("no client 999: it was freed, or never made");
-    expect(w.request_new(client, 2048, out, len)).toBe(0);
-    expect(error()).toBe("row 2048 is outside a table of 2048 rows");
+    for (const outsideRow of [2048, 4095, 2 ** 32 - 1]) {
+      expect(w.request_new(client, outsideRow, out, len)).toBe(0);
+      expect(error()).toBe("the row asked for is outside a table of 2048 rows");
+    }
     expect(w.request_new(client, 0, out, len - 1)).toBe(0);
     expect(error()).toBe(`a request to a table of 2048 rows is ${len} bytes, the buffer is ${len - 1}`);
     expect(w.request_new(client, 0, w.memory.buffer.byteLength - 4, len)).toBe(0);
@@ -218,21 +257,19 @@ describe("the module's exports refuse what does not fit, with a message and with
     const rowLen = 2 * 2048;
     const row = w.alloc(rowLen) >>> 0;
     const cells = () => new Uint16Array(w.memory.buffer.slice(row, row + rowLen));
-    expect(w.decode(client, state, a, answer.length, row, rowLen)).toBe(0);
-    expect(cells()).toEqual(rowCells(2048, 2048, read.row));
 
-    // The answer to another request.
+    // Each refusal leaves the state as it was: the answer to another request, an answer of another length, a buffer
+    // of another length or outside the memory, handles of the wrong kind or of another client.
     const otherAnswer = vectorFile(t.reads[1]!.answer);
     const o = put(otherAnswer);
     expect(w.decode(client, state, o, otherAnswer.length, row, rowLen)).toBe(-1);
-    expect(error()).toMatch(/^this answer is not the answer of this table to this request/);
+    expect(error()).toMatch(/^this answer is not bound to this request/);
     expect(w.decode(client, state, a, answer.length - 1, row, rowLen)).toBe(-1);
     expect(error()).toBe(`an answer from a table of 2048 columns is ${responseBytes(2048)} bytes, got ${answer.length - 1}`);
     expect(w.decode(client, state, a, answer.length, row, rowLen - 2)).toBe(-1);
     expect(error()).toBe(`a row of a table of 2048 columns is ${rowLen} bytes, the buffer is ${rowLen - 2}`);
     expect(w.decode(client, state, a, answer.length, w.memory.buffer.byteLength - 2, rowLen)).toBe(-1);
     expect(error()).toMatch(/^the row's buffer: 4096 bytes at \d+ are not inside the module's memory$/);
-    // Handles of the wrong kind, or of another client.
     expect(w.decode(client, client, a, answer.length, row, rowLen)).toBe(-1);
     expect(error()).toBe(`no request state ${client}: it was freed, or never made`);
     expect(w.decode(state, state, a, answer.length, row, rowLen)).toBe(-1);
@@ -240,32 +277,37 @@ describe("the module's exports refuse what does not fit, with a message and with
     const second = w.client_new(2048, 2048, m, masks.length);
     expect(w.decode(second, state, a, answer.length, row, rowLen)).toBe(-1);
     expect(error()).toBe(`request state ${state} was made by client ${client}, not client ${second}`);
-    // Use after free.
-    w.request_free(state);
-    w.request_free(state);
+
+    // The state still decodes its own answer, and that decode frees it.
+    expect(w.decode(client, state, a, answer.length, row, rowLen)).toBe(0);
+    expect(cells()).toEqual(rowCells(2048, 2048, read.row));
     expect(w.decode(client, state, a, answer.length, row, rowLen)).toBe(-1);
     expect(error()).toBe(`no request state ${state}: it was freed, or never made`);
+    // Freeing a handle that is gone is ignored.
+    w.request_free(state);
+    w.request_free(state);
 
     // The same randomness twice in a row is refused (the module's freshness check), without a trap.
-    random.next(fromHex(read.randomness));
-    expect(w.request_new(second, read.row, out, len)).toBe(0);
+    const other = t.reads[2]!;
+    random.next(fromHex(other.randomness));
+    const first = w.request_new(second, other.row, out, len);
+    expect(first).not.toBe(0);
+    random.next(fromHex(other.randomness));
+    expect(w.request_new(second, other.row, out, len)).toBe(0);
     expect(error()).toBe("IPIR+SP: invalid parameters: OS entropy unavailable");
-    // After every refusal the instance still makes a request and decodes its answer: one draw from the stream comes
-    // between, so the vector's randomness is no longer the previous draw.
-    const between = w.request_new(second, 5, out, len);
-    expect(between).not.toBe(0);
-    w.request_free(between);
-    random.next(fromHex(read.randomness));
-    const again = w.request_new(second, read.row, out, len);
-    expect(again).toBeGreaterThan(state);
-    expect(w.decode(second, again, a, answer.length, row, rowLen)).toBe(0);
-    expect(cells()).toEqual(rowCells(2048, 2048, read.row));
+    // After every refusal the instance still makes a request and decodes its answer.
+    const otherAnswerBytes = vectorFile(other.answer);
+    const oa = put(otherAnswerBytes);
+    expect(w.decode(second, first, oa, otherAnswerBytes.length, row, rowLen)).toBe(0);
+    expect(cells()).toEqual(rowCells(2048, 2048, other.row));
     // Freeing a client frees its request states; unknown handles are ignored when freed.
+    const pending = w.request_new(second, 5, out, len);
+    expect(pending).toBeGreaterThan(first);
     w.client_free(second);
-    expect(w.decode(second, again, a, answer.length, row, rowLen)).toBe(-1);
+    expect(w.decode(second, pending, a, answer.length, row, rowLen)).toBe(-1);
     expect(error()).toBe(`no client ${second}: it was freed, or never made`);
     w.client_free(second);
-    w.request_free(again);
+    w.request_free(pending);
     expect(w.alloc(2 ** 32 - 1)).toBe(0);
     expect(error()).toBe(`cannot reserve ${2 ** 32 - 1} bytes`);
     w.dealloc(0, 10);
@@ -274,11 +316,74 @@ describe("the module's exports refuse what does not fit, with a message and with
       [row, rowLen],
       [a, answer.length],
       [o, otherAnswer.length],
+      [oa, otherAnswerBytes.length],
       [m, masks.length],
     ] as const) {
       w.dealloc(ptr, size);
     }
     w.client_free(client);
     expect(masks.length).toBe(masksBytes(2048));
+  });
+});
+
+/**
+ * Where the module lets its memory be read, a request's secret can be found in it: 2,048 coefficients, each stored as
+ * a 64-bit word, from the profile's Gaussian (at most 65 in absolute value) modulo 2^54, so each word is at most 65
+ * or at least 2^54 − 65, about half of them the latter. The search counts runs of such words, a secret for each
+ * 2,048 of them; nothing else in the module's memory has had that shape. It finds the secret while its state lives and
+ * nothing once the state is decoded or freed.
+ */
+function secretsInMemory(memory: WebAssembly.Memory): number {
+  const words = new BigUint64Array(memory.buffer);
+  const q = 1n << 54n;
+  let found = 0;
+  let run = 0;
+  let negative = 0;
+  const end = (): void => {
+    if (negative >= run / 4) found += Math.floor(run / 2048);
+    run = 0;
+    negative = 0;
+  };
+  for (const word of words) {
+    if (word <= 65n) run++;
+    else if (word >= q - 65n && word < q) {
+      run++;
+      negative++;
+    } else end();
+  }
+  end();
+  return found;
+}
+
+describe("a request's secret is erased from the module's memory once its state is decoded or freed", () => {
+  it("found while the state lives, gone after a decode, after request_free and after client_free", async () => {
+    const { w, random, put } = await rawModule();
+    const t = narrow();
+    const masks = vectorFile(t.masks);
+    const m = put(masks);
+    const client = w.client_new(2048, 2048, m, masks.length);
+    expect(secretsInMemory(w.memory)).toBe(0);
+    const len = requestBytes(2048);
+    const out = w.alloc(len) >>> 0;
+    const rowLen = 2 * 2048;
+    const row = w.alloc(rowLen) >>> 0;
+
+    const read = t.reads[0]!;
+    random.next(fromHex(read.randomness));
+    const decoded = w.request_new(client, read.row, out, len);
+    expect(secretsInMemory(w.memory)).toBe(1);
+    const answer = vectorFile(read.answer);
+    const a = put(answer);
+    expect(w.decode(client, decoded, a, answer.length, row, rowLen)).toBe(0);
+    expect(secretsInMemory(w.memory)).toBe(0);
+
+    const freed = w.request_new(client, 1, out, len);
+    const kept = w.request_new(client, 2, out, len);
+    expect(secretsInMemory(w.memory)).toBe(2);
+    w.request_free(freed);
+    expect(secretsInMemory(w.memory)).toBe(1);
+    w.client_free(client);
+    expect(secretsInMemory(w.memory)).toBe(0);
+    expect(kept).toBeGreaterThan(freed);
   });
 });
