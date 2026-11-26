@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type IpirClientExports,
   instantiateIpirClient,
@@ -140,6 +140,38 @@ describe("the layer's refusals leave the instance usable", () => {
     stream.next(fromHex(read.randomness));
     const { state } = client.request(read.row);
     expect(client.decode(state, vectorFile(read.answer))).toEqual(rowCells(2048, 2048, read.row));
+  });
+
+  it("a trap while decoding frees the state in the layer and leaves the instance refusing every later call", async () => {
+    // The module's decode made to trap, as a panic would: the real exports with decode replaced.
+    const real = WebAssembly.instantiate.bind(WebAssembly);
+    const spy = vi.spyOn(WebAssembly, "instantiate").mockImplementation((async (
+      module: WebAssembly.Module,
+      imports?: WebAssembly.Imports,
+    ) => {
+      const instance = await real(module, imports);
+      const exports = {
+        ...instance.exports,
+        decode: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+      };
+      return { exports } as unknown as WebAssembly.Instance;
+    }) as typeof WebAssembly.instantiate);
+    try {
+      const random = scriptedRandom();
+      const ipir = await instantiateIpirClient(wasmBytes(), { random: random.source });
+      const t = narrow();
+      const client = ipir.client({ rows: 2048, cols: 2048, masks: vectorFile(t.masks) });
+      const { state } = client.request(0);
+      expect(() => client.decode(state, vectorFile(t.reads[0]!.answer))).toThrow(
+        "the IPIR+SP client's WebAssembly failed (unreachable); make a new instance",
+      );
+      expect(state.freed).toBe(true);
+      expect(() => client.request(0)).toThrow(/can no longer be used: an earlier call failed \(unreachable\)/);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("a random source that throws leaves the instance refusing every later call", async () => {

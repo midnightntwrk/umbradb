@@ -364,12 +364,7 @@ export class IpirTableClient {
     const { state, bytes } = this.#instance.with([length], ([out]) => {
       const state = w.request_new(handle, row, out!, length) >>> 0;
       if (state === 0) throw this.#instance.refusal("cannot make an IPIR+SP request");
-      try {
-        return { state, bytes: new Uint8Array(w.memory.buffer, out!, length).slice() };
-      } catch (error) {
-        w.request_free(state);
-        throw error;
-      }
+      return { state, bytes: new Uint8Array(w.memory.buffer, out!, length).slice() };
     });
     const slot: Slot = { handle: state, table: this };
     this.#slots.add(slot);
