@@ -7,7 +7,7 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 
 | File | What it is |
 |---|---|
-| `0001-setup-without-columns.patch` | The patches, numbered in the order they apply |
+| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch` | The patches, numbered in the order they apply |
 | `apply.sh` | Builds the tree: a fresh `git archive` of the pinned commit, less the paths left out, with the patches applied |
 | `../vendor/check-copy.sh` | Builds the tree with `apply.sh` in a scratch folder and compares it with `../vendor/ipir-sp/`, file by file |
 
@@ -16,9 +16,14 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 | Patch | Crate, function | What it changes | Why | State |
 |---|---|---|---|---|
 | 0001 | `ipir-native-client`, `NativePublicSetup` | Adds `new_without_columns`: the setup identifier hashes the rows but not the column count, under its own domain tag (`/umbradb-without-columns-v1/`). `new` is unchanged. | The query polynomials and the packing setup are expanded from the identifier. Without the column count in it, a table can gain column blocks and the masks and packing matrices of the blocks it has stay the same. | Applied. Its test and upstream's tests of the crate pass, upstream's recorded setup identifiers among them; checks 1 to 4 below pass (`../checks/`); check 5 is open. |
+| 0002 | `reinspiring`: `LiftContext::prepare_public_dot`, `public_dot` and the two-prime reconstruction, `decompose`, `tau_coeffs`, `aggregate_masks`, `compile_fast`, the ring FFT of compilation, `NativeMatrix::from_blocks`; the new module `lazy_ntt`. `ipir-sp`: its manifest | A faster CPU compile of a column block (hints and packing state) with every output word the same, behind the Cargo feature `fast-block-compile`, off by default. With the feature, the benchmark's code; without it, upstream's, kept in the tree. Adds one hidden read-only accessor, `NativePreprocessed::matrix()`, in both builds. | The compile of a changed column block runs at every chain block; the NVIDIA benchmark measured it about 3 times faster with this change (1.16 s to 0.41 s for a 2,048-row block on a Ryzen 7 2700X); on an Apple M4 Max, 329 to 93 ms at 2,048 rows and 608 to 188 ms at 32,768 (2026-11-26, `../checks/time-block-compile.sh`). | Applied. Upstream's tests pass in both builds, the benchmark's new tests with the feature; the output digests of both builds equal the committed ones (`../checks/`). |
+| 0003 | `ipir-sp`, `NativeServer` | Compiles one column block alone and puts separately compiled blocks into a table: `NativeServerBlock`, `NativeServer::block_hints`, `compile_block`, `from_blocks`, `replace_block`, `push_block`. Upstream's whole build is unchanged. | A chain block recompiles only the column blocks it touched, and a table gains a column block without compiling the others again. | Applied. Its test passes in both builds of 0002; tables put together from blocks compiled alone equal whole builds (`../checks/`). |
 
-Every place a patch changes carries a comment naming it (`UmbraDB patch 0001`), so a reader of a vendored file sees
-what is not upstream's.
+The later planned changes, "take records back" and "answer with a chosen matrix", will be 0004 and 0005 (the design's
+first list, written before 0002 was taken from the benchmark, numbered them 0003 and 0004).
+
+Every place a patch changes carries a comment naming it (`UmbraDB patch 0001`, `0002`, `0003`), so a reader of a
+vendored file sees what is not upstream's.
 
 ## Privacy of the setup without the column count (0001)
 
@@ -68,6 +73,69 @@ The checks, in `../checks/` (its `README.md` says how to run them):
 5. An independent cryptographic review, and the question put to upstream's maintainers: open. Until both answer, the
    setup without the column count is UmbraDB's assumption, stated here.
 
+## The faster block compile (0002)
+
+The change is the NVIDIA benchmark's patch 0002 (`midnight-experiments/ipir-benchmark-nvidia`, commit `d400e43b`, its
+pull request 4, since merged into its `main` with the patch unchanged), whose notes,
+`ipir/patches/0002-faster-block-compile.md` there, explain each change and why the output words stay the same. The
+benchmark replaces the functions in place; here each replaced function or statement stays as upstream wrote it under
+`#[cfg(not(feature = "fast-block-compile"))]`, and the benchmark's version is under `#[cfg(feature =
+"fast-block-compile")]`. Code that replaces nothing (`lazy_ntt`, `compile_fast_owned`, the three-prime reconstruction,
+the scratch-row ring FFT stage) is compiled with the feature only.
+
+- **The switch.** `reinspiring`'s feature `fast-block-compile` is off by default, so the vendored crates build
+  upstream's code unless a crate asks for it; `ipir-sp` forwards it. The crate that builds the server turns it on: until
+  the server's add-on exists, `../checks/` does by default, and `--no-default-features` there is upstream's compile.
+  Cargo turns a feature on for every crate of one build, so a crate that must keep it off is built by a command of its
+  own.
+- **Both builds are tested.** Upstream's tests of `reinspiring`, `ipir-native-client` and `ipir-sp` run without and
+  with `--features reinspiring/fast-block-compile`. The benchmark's new tests compare each new routine word for word
+  with the code it replaces: `lazy_ntt`'s transforms with spiral-rs's, the reconstructions with the division formula,
+  `public_dot` with spiral-rs's path at production shapes (these run with the feature); `decompose` with the `i128`
+  definition for every admitted profile, `tau_coeffs` with the general loop, and the ring FFT's handling of a longer row
+  (these run in both builds). `../checks/tests/pack_digest.rs` hashes every word of one column block's compile at
+  2,048 to 32,768 rows and three cell streams, and both builds must give the digests the build without the feature
+  wrote (`../checks/expected/pack-digests.json`).
+- **What the server's compile handles.** The table's cells (public data the server built), the public setup and the
+  masks it expands to. The server holds no client secret. In the production profile (two masks) the server's answer
+  does not reach the reconstruction below either; in a one-mask profile it can, with the key bodies a request uploads,
+  which are ciphertexts.
+- **Two changed functions also see a wallet's secret**, in `reinspiring`, which the client uses too:
+  - the two-prime reconstruction (`LiftContext::reconstruct_two`), reached by `NativeRequest::prepare_decode` →
+    `NativeDecoder::prepare_request` → `LiftContext::sum_cached`, on products of the masks with the request's secret.
+    The benchmark's notes name it.
+  - `tau_coeffs`, called on the secret's coefficients when a request's packing keys are made
+    (`NativeKeys::generate_one_key`, `generate`) and in the two-mask decryption. The benchmark's notes do not name it.
+
+  In both, a variable-time `%` becomes masks or a Shoup multiply and a branch-free select. No division that depends on
+  the data is left, but neither version is a constant-time guarantee. **A client build, and any build that holds a
+  wallet's secret, keeps the feature off** and runs upstream's code: the wallet's WebAssembly must not turn it on, and
+  must not be built in one Cargo command with a crate that does. The stock code stays in the tree for that build.
+
+## Compile one block (0003)
+
+Upstream builds a table whole: `NativeServer::build_with_concurrency` makes, for each column block, the hints (one
+`LiftContext::public_dot` of a column's `rows / d` polynomials with the setup's query polynomials, per column) and then
+the packing state (`NativePreprocessed::build_two_mask`, or `build` for a one-mask profile), and re-tiles the cells for
+the host's scan (`PreparedU16Query::interleave_columns` on bands of 16 columns, where
+`PreparedU16Query::supports_interleaved`). All of a block's compiled state reads only its own columns, the query
+polynomials and the packing setup. The patch calls the same functions for one block, and adds what upstream keeps
+private, putting blocks into a table:
+
+- `NativeServer::block_hints(setup, cells)`: one block's hints. `NativeServer::compile_block(setup, cells)`: the
+  hints and then the packing state, as a `NativeServerBlock` that keeps the block's cells, its setup identifier, its
+  row count and its timing.
+- `NativeServer::from_blocks(setup, blocks)`: a table of those blocks, in order; `replace_block(index, block)` replaces
+  one block of a table and touches no other; `push_block(wider setup, block)` adds one at the end. Each refuses a
+  block compiled for another setup identifier or row count.
+- Hidden read-only accessors for the checks: `NativeServer::preprocessed()`, `NativeServer::stored_cells()`,
+  `NativeServerBlock::preprocessed()`.
+
+A block compiled with a one-block setup equals that block of a wider table only because of 0001: the setup without the
+column count gives the same identifier, query polynomials and packing setup at every width. With upstream's `new`, the
+identifier hashes the width, so `from_blocks` refuses a block compiled for another width and `push_block` refuses the
+wider setup. The patch's own test uses `NativePreprocessed::matrix()` from 0002, so 0003 needs 0002 to build.
+
 ## Taking the copy again from a newer upstream
 
 1. Put the new commit in `apply.sh` and in `../vendor/ORIGIN.md`.
@@ -77,6 +145,6 @@ The checks, in `../checks/` (its `README.md` says how to run them):
    `vendor/ipir-sp/` (for example `git diff --no-index`), keep its number, and run step 2 again. A patch upstream has
    taken is refused as already applied: remove it, and its row here.
 4. Start `../Cargo.lock` again from upstream's root lock at the new commit, as `../vendor/ORIGIN.md` describes.
-5. Run the crates' tests and the checks (`../README.md`), then `../vendor/check-copy.sh`.
+5. Run the crates' tests in both builds of 0002 and the checks (`../README.md`), then `../vendor/check-copy.sh`.
 
 `apply.sh` refuses a destination that already holds files: it never applies a patch to a tree twice.

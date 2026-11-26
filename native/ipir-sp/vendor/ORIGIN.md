@@ -85,6 +85,12 @@ changes and why in `../patches/README.md`:
 
 - `0001-setup-without-columns.patch`: `ipir-native-client` gains `NativePublicSetup::new_without_columns`, a setup
   identifier that does not hash the column count.
+- `0002-faster-block-compile.patch`: `reinspiring` gains the feature `fast-block-compile` (off by default; `ipir-sp`
+  forwards it), a faster CPU compile of a column block with the same output words, taken from the NVIDIA benchmark's
+  patch 0002 (`midnight-experiments/ipir-benchmark-nvidia` at `d400e43b`); upstream's code stays for the build without
+  it.
+- `0003-compile-one-block.patch`: `ipir-sp` gains `NativeServer::compile_block` and the calls that put separately
+  compiled column blocks into a table (`from_blocks`, `replace_block`, `push_block`).
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.
