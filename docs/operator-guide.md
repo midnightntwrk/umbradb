@@ -440,7 +440,9 @@ the ones after it that pass take the tables that do not fit it.
 table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
 block, held from the build to the release) plus the scratch of one call of 32 requests (13 MiB at 2,048 × 2,048, 86 MiB
 at 14,336 × 34,816, 167 MiB at 32,768 × 32,768) fit it. Without a budget only the device's limits and its refusals
-decide. A table that does not fit is answered by the CPU; it never fails the build.
+decide. A table that does not fit is answered by the CPU; it never fails the build. While a step of a table (a block
+compiled again, a set of blocks served together) is copied to the GPU, its blocks' cells and compiled matrices are held
+there once more for the copy's length (`rows × 4 KiB` and 32 MiB a block), outside the budget.
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
 answers it: the block's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment.
@@ -462,13 +464,16 @@ host bytes.
   `VK_EXT_memory_budget` (the IPIR benchmark repository's `tools/hide-memory-budget-layer/`) works around it for a
   developer; the add-on neither ships nor loads it.
 
-**While it runs.** A call whose GPU fails (a lost device, a buffer it refuses) is answered by the CPU, with the warning
-`the wgpu backend failed to answer a call of N requests (…); the CPU answered it`, and that table is answered by the
-CPU from then on, each answer with a warning that says why; the other tables stay on the GPU. A failure while the GPU
-copies blocks the table served shows at the table's next call, the same way. An answer is never lost to a device. A
-call to a table on the GPU waits for the device on one of the add-on's four threads for device calls, never on a
-worker of the pool that answers on the CPU. A table's `info()` gives the backend that answers it, why it is not on
-the process's backend, and its bytes on the device.
+**While it runs.** A step of a table returns at once: its blocks reach the GPU together, in one submission, a moment
+later, on a thread of their own or with the table's next call. A call made before the step is answered from the blocks
+it was asked against (on the GPU while the GPU still holds them, else by the CPU), and says that generation; a call made
+after it gets the step's blocks. A call whose GPU fails (a lost device, a buffer it refuses) is answered by the CPU,
+with the warning `the wgpu backend failed to answer a call of N requests (…); the CPU answered it`, and that table is
+answered by the CPU from then on, each answer with a warning that says why; the other tables stay on the GPU. A failure
+while the GPU copies blocks the table served shows at the table's next call, the same way. An answer is never lost to a
+device. A call to a table on the GPU waits for the device on one of the add-on's four threads for device calls, never on
+a worker of the pool that answers on the CPU. A table's `info()` gives the backend that answers it, why it is not on the
+process's backend, and its bytes on the device.
 
 ## Backups
 

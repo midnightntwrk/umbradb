@@ -75,6 +75,10 @@ the published masks (`request-and-answer.md`).
   served) is not a refusal: the CPU answers that call, with a warning, and the table is answered by the CPU from then
   on, as when its backend fails when told. `info()` says which backend answers a table and why (`backendReason`). An
   answer is never lost to a device, and its bytes do not depend on the backend.
+- **A step reaches a GPU whole.** The GPU backend records a step's blocks at once when it is told, returns, and copies
+  them to the GPU together, in one submission, on a thread of its own or at the table's next call. The GPU answers a
+  call only when it holds exactly the blocks the call was asked against; otherwise the CPU answers it. So an answer
+  says the generation of the blocks it was made with, whichever backend made it.
 - **A table on a GPU is answered on the add-on's threads for device calls**, four of them, which wait while the
   device works; a table on the CPU is answered on the add-on's pool. No worker of that pool waits for a device.
 

@@ -96,7 +96,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   process's tables. A table that does not fit the device or the memory budget (`load({ memoryBudget })`) goes to the
   next listed backend, and a table whose device fails, when it is told of a change or when it answers, is answered by
   the CPU from then on, each answer with a warning; every backend gives the same bytes. A call to a table on a GPU is
-  answered on one of the add-on's threads for device calls, so no worker of the CPU's pool waits for a device.
+  answered on one of the add-on's threads for device calls, so no worker of the CPU's pool waits for a device. A step
+  of a table (a block compiled again, blocks served together) returns at once and reaches the GPU whole, in one
+  submission; an answer made on the GPU is made from exactly the blocks of the generation it says.
   `IpirSpAddon.backends()` gives the probe's report, `IpirSpTable.info()` the table's backend, why it is there and its
   bytes on the device. The add-on's crate builds `wgpu` by default (Cargo feature `wgpu`);
   `npm run build:native -- --no-default-features --features fast-block-compile` builds it without. The operator
