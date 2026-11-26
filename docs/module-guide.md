@@ -601,10 +601,12 @@ counts and queue (after a restart, for one).
     When HTTP needs another answer than the kind's (a 410, a 409 with `Retry-After`, a body of your own), give the
     error an HTTP hint, as a route has `http`:
     `new RouteError("out-of-range", "height-gone", message, { http: { status: 410, headers?, body? } })`. HTTP answers
-    with `status` (400 to 599) in place of the kind's, adds `headers` (`{ "Retry-After": "2" }`; not one UmbraDB writes
-    itself, such as `Content-Type`, `ETag` or `X-Umbra-…`, which is refused when the error is made) and sends `body`, a
-    JSON value, in place of `{ "error": … }`; without `body`, the envelope with the hint's status. Every other
-    transport still writes the kind. Keep the input out of the body, as out of a message.
+    with `status` (400 to 599) in place of the kind's, adds `headers` (`{ "Retry-After": "2" }`; not one UmbraDB or
+    Node.js writes itself, such as `Content-Type`, `ETag`, `Date`, `Keep-Alive` or `X-Umbra-…`, nor one that changes
+    how the answer is carried, `Content-Encoding`, `TE`, `Trailer` or `Upgrade`, nor `__proto__`: each is refused when
+    the error is made) and sends `body`, a JSON value, in place of `{ "error": … }`; without `body`, the envelope with
+    the hint's status. Every other transport still writes the kind. Keep the input out of the body, as out of a
+    message.
 
   - **`http`** (optional) says how HTTP serves the route: `GET` or `POST`, and a path under `/<your-module-id>`.
     Without it the route is `POST /<your-module-id>/<name>`.
@@ -684,13 +686,15 @@ counts and queue (after a restart, for one).
     here (`:height`). The body is not in it.
   - **`body`** is a `Uint8Array` of its own, the bytes exactly as sent: never decoded or parsed, empty when there
     are none. UmbraDB does not read the request's `Content-Type`; clients send `application/octet-stream`.
-  - **`maxRequestBytes`** (a positive integer; the module API's 1 MiB without it) is this route's body limit. A body
-    above it is refused 413 `request-too-large`, and your handler is not called: the body is counted as it arrives
-    and refused the moment it passes the limit. The connection is closed after the 413. A body up to the limit is held in memory while the request runs, so set the
-    limit at the largest query you answer, not above it.
+  - **`maxRequestBytes`** (a positive integer up to 16 MiB; the module API's 1 MiB without it) is this route's body
+    limit. A body above it is refused 413 `request-too-large`, and your handler is not called: the body is counted as
+    it arrives and refused the moment it passes the limit. The connection is closed after the 413. A body up to the
+    limit is held in memory, once, while the request runs, so set the limit at the largest query you answer, not above
+    it. Only a binary query route takes `maxRequestBytes`: on a route or a binary route it is refused at startup.
   - **The answer** is your `BinaryFile`, sent whole (200) with its `Content-Type`, `Content-Length` and `ETag` if it
-    has one. `Range` and `If-Match` are not read on a `POST`. `maxAnswerBytes` (1 MiB by default) caps it as a binary
-    route's (429 `answer-too-large`). Errors, the height and the context are a route's; a `GET` to the route is 405.
+    has one. `Range` and `If-Match` are not read on a `POST`. `maxAnswerBytes` (up to 64 MiB; 1 MiB by default) caps
+    it as a binary route's (429 `answer-too-large`). A limit above 16 MiB of body or 64 MiB of answer is refused at
+    startup, naming the route. Errors, the height and the context are a route's; a `GET` to the route is 405.
 - **Raw HTTP handlers**, for what is HTTP by nature (a GraphQL endpoint, a file). No other transport serves them, and
   the path, the status and the headers are yours. `api.http(method, path, handler)` takes `GET` or `POST` and a path of `/` and segments, each a literal
   (letters, digits and ``-._~!$&'()*+,;=@``) or a parameter `:name`; a literal wins over a parameter. The handler gets

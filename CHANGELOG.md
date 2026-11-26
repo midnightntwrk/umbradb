@@ -34,13 +34,18 @@ adheres to [Semantic Versioning](https://semver.org/).
   ranges, `ETag`/`If-Match` and a per-route answer size limit.
 - Binary query routes (`defineBinaryQueryRoute`, `api.binaryQueryRoute`): API endpoints that take a body of bytes by
   `POST` and answer bytes, with path and query parameters checked as a `GET`'s and a per-route body limit,
-  `maxRequestBytes`, that may be above the 1 MiB default. The module API now finds the route before it reads a
-  body, to read it up to that route's limit; a body over the limit is answered 413 `request-too-large` the moment
-  it passes it, as before, on the listener, the handlers a host mounts and the fetch-style handler. Every other
-  route keeps 1 MiB.
+  `maxRequestBytes`, that may be above the 1 MiB default, up to 16 MiB (64 MiB for `maxAnswerBytes`; a declaration
+  above either, or a `maxRequestBytes` on another kind of route, is refused at startup). The module API now finds the
+  route before it reads a body, to read it up to that route's limit; a body over the limit is answered 413
+  `request-too-large` the moment it passes it, as before, on the listener, the handlers a host mounts and the
+  fetch-style handler, and is never joined. A body within the limit is held once while its handler runs, its pieces
+  released once joined; one whose memory cannot be had is answered 500 `internal-error`. Every other route keeps
+  1 MiB.
 - `RouteError` takes an HTTP hint, `new RouteError(kind, code, message, { http: { status, headers?, body? } })`, so a
   route can refuse with a status its kind does not give (410, 409 with `Retry-After`), headers beside the core's and a
-  JSON body of its own; other transports still write the kind.
+  JSON body of its own; other transports still write the kind. A header the core or Node.js writes, one that changes
+  how the answer is carried (`Content-Encoding`, `TE`, `Trailer`, `Upgrade`) and `__proto__` are refused when the
+  error is made.
 - Recorded history files: a configuration's `history: "<file>"` supplies every revision the database ran up to the
   file's height, so the configuration lists only what it runs now. `umbradb restore` writes the backup's history there
   once it commits, refusing with `backup-history-mismatch` when the file holds another history unless given

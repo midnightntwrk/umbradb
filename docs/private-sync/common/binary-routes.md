@@ -71,12 +71,15 @@ the query string may carry more, as the route says.
   the route gives one). `Range` and `If-Match` are not read on a `POST`: the answer is always whole.
   ([query])
 - **The route's body limit.** Each query route takes a body of at most its own number of bytes (1 MiB unless the
-  route says more; the sync modules state theirs with each query). A larger body is `413`, code
-  `request-too-large`, with `Connection: close`, and the route never sees it. ([query-too-large])
+  route says more, never more than 16 MiB; the sync modules state theirs with each query). A larger body is `413`,
+  code `request-too-large`, with `Connection: close`, and the route never sees it. ([query-too-large])
   - The body is counted as it arrives, with a `Content-Length` or chunked, and refused the moment it passes the
-    limit.
+    limit. A `Content-Length` above the limit is not refused by itself: the `413` comes once the bytes pass the limit.
+  - So a request with `Expect: 100-continue` is answered `100 Continue` whatever its `Content-Length`, and a body over
+    the limit is refused only after it starts to arrive.
   - The server closes the connection after the `413` without reading the rest. A client still sending a body far
-    over the limit may then meet a reset: check the size before sending, and open a new connection after a `413`.
+    over the limit may then meet a reset in place of the `413` (the further over, the likelier): check the size
+    before sending, and open a new connection after a `413` or a reset.
 - **A `Content-Length` smaller than what is sent** passes only the bytes it declares: what follows is read as the
   next request on the connection, not as part of the body.
 - **Errors of the request**: a `GET` to a query route is `405 Method Not Allowed` with `Allow: POST` (and a `POST` to
@@ -103,7 +106,7 @@ UmbraDB's own codes, in `{ "error": { "code", "message" } }`:
 | 413 | `request-too-large` | A body over the route's limit; the connection is closed |
 | 416 | `range-not-satisfiable` | No byte of the range is in the file |
 | 429 | `answer-too-large` | An answer over the route's answer limit |
-| 500 | `internal-error` | A failure of the server, never the request's |
+| 500 | `internal-error` | A failure of the server, never the request's (one that could not hold a body within the limit included) |
 | 503 | `no-committed-height` | No block has committed yet |
 | 504 | `query-timeout` | The database took too long to read |
 
