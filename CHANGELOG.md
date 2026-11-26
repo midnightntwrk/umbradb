@@ -45,7 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/).
   (`ApplyOutput.parameterValues`): `global_ttl`, which no package exposes, and the fee prices from the parameters'
   serialization, checked against the package, and the Dust parameters from its accessors. `core-ledger-state`'s
   `ledger-state` item carries them beside the bytes (`LedgerStateItem.parameterValues`). Parameters the adapter cannot
-  read never fail the apply; the reason is carried instead.
+  read do not fail the apply; the reason is carried instead (a WebAssembly trap still ends the ledger worker).
 - A core module, off by default, `core-ledger-parameters` (needs `core-ledger-state`; starts only at 0 or from a
   backup): the parameters in force after the block at each height. `global_ttl` (3,600 at a ledger 8 height, the zswap
   root window ledger 8 fixed in its code), the Dust parameters and the rest but the fee prices are kept in in-memory maps

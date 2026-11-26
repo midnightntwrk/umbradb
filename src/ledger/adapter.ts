@@ -61,7 +61,7 @@
  *   dropped where it does not (v8).
  * - The parameters after the block come with their serialization and the values {@link parameterValuesOf} reads of
  *   them (`global_ttl`, the Dust parameters, the fee prices); what it cannot read is carried as a reason, so the
- *   parameters never fail the apply.
+ *   parameters do not fail the apply. A trap of the package ends the worker, as anywhere.
  */
 
 import { createHash } from "node:crypto";
@@ -839,9 +839,10 @@ const SECONDS_LIMIT = 2n ** 63n;
 /**
  * What the adapter reads of `parameters`, the ledger parameters after a block, whose tagged serialization is `bytes`
  * ({@link LedgerParameterValues}): the Dust parameters from the package's accessors, `global_ttl` and the fee prices
- * by {@link parameterLayoutOf}, each fee price checked against the package's number. It never throws: anything it
- * cannot read, or that is not in its form (an integer in its range), gives the reason instead
- * ({@link UnreadParameterValues}), so applying a block never fails on the parameters.
+ * by {@link parameterLayoutOf}, each fee price checked against the package's number. Anything it cannot read, or that
+ * is not in its form (an integer in its range), gives the reason instead ({@link UnreadParameterValues}), so applying a
+ * block does not fail on the parameters. A `WebAssembly.RuntimeError` is passed on: a trap leaves the package in no
+ * known state, and the worker ends its thread on one (`./worker/run.ts`).
  */
 export function parameterValuesOf(parameters: RawParameters, bytes: Uint8Array): LedgerParameterValues | UnreadParameterValues {
   let costModel: RawParameters["transactionCostModel"] | undefined;
@@ -873,6 +874,7 @@ export function parameterValuesOf(parameters: RawParameters, bytes: Uint8Array):
       feePricesOffset: layout.feePricesOffset,
     };
   } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) throw error;
     return { unread: error instanceof Error ? error.message : String(error) };
   } finally {
     freeGot(costModel);

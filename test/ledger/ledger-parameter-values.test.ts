@@ -23,7 +23,8 @@ import {
 //   the package's own `toString()` shows, the Dust parameters its accessors', each fee price its number;
 // - the layout is refused, with the reason carried and nothing thrown, where it does not fit: an unknown tag, bytes
 //   missing or left over, a cost model or Dust parameters not at their place, a fee price that is not the package's, a
-//   value out of its form, and parameters without the package's accessors;
+//   value out of its form, parameters without the package's accessors, and an accessor that throws; a WebAssembly trap
+//   in an accessor is passed on, for the worker to end its thread;
 // - the adapter's apply carries the values beside the bytes, and a parameter change made with the package (an
 //   `OverwriteParameters` system transaction) is read.
 
@@ -161,6 +162,42 @@ describe("what the layout refuses: the reason carried, nothing thrown", () => {
   it("parameters without the package's accessors", () => {
     const bare = { serialize: () => bytes } as unknown as RawParameters;
     expect(parameterValuesOf(bare, bytes)).toEqual({ unread: expect.stringMatching(/serialize/) });
+  });
+
+  it("a package whose accessors throw: an error becomes the reason; a WebAssembly trap is passed on", () => {
+    const raw = rawParameters(ledger, bytes);
+    try {
+      /** `raw` with the accessor or method at `where` throwing `error`, every other one the package's. */
+      const throwing = (where: "transactionCostModel" | "dust" | "feePrices" | "costModel.serialize" | "dust.serialize", error: unknown): RawParameters => {
+        const fail = () => {
+          throw error;
+        };
+        const costModel = raw.transactionCostModel;
+        const dust = raw.dust;
+        return {
+          get transactionCostModel() {
+            if (where === "transactionCostModel") fail();
+            return where === "costModel.serialize" ? { serialize: fail } : costModel;
+          },
+          get dust() {
+            if (where === "dust") fail();
+            return where === "dust.serialize" ? { ...dust, serialize: fail } : dust;
+          },
+          get feePrices() {
+            if (where === "feePrices") fail();
+            return raw.feePrices;
+          },
+        } as unknown as RawParameters;
+      };
+      for (const where of ["transactionCostModel", "dust", "feePrices", "costModel.serialize", "dust.serialize"] as const) {
+        expect(parameterValuesOf(throwing(where, new Error(`${where} failed`)), bytes), where).toEqual({ unread: `${where} failed` });
+        expect(parameterValuesOf(throwing(where, "a thrown text"), bytes), where).toEqual({ unread: "a thrown text" });
+        const trap = new WebAssembly.RuntimeError("unreachable");
+        expect(() => parameterValuesOf(throwing(where, trap), bytes), where).toThrow(trap);
+      }
+    } finally {
+      raw.free();
+    }
   });
 
   it("negative control: a changed global_ttl or grace period is read as the package reads it", () => {

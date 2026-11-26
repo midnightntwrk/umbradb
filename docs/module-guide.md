@@ -819,8 +819,8 @@ configSchema: z.object({
   without them applies it.
 - **Ledger parameters.** The `ledger-state` item also has `parameterValues`: what the ledger adapter read of the
   parameters after the block with the block's package (`global_ttl`, the Dust parameters, the fee prices as fixed-point
-  integers, and where the fee prices sit in the bytes), or `{ unread }` with why it could not; the apply never fails on
-  them. `core-ledger-parameters` (needs `core-ledger-state`; from 0 or a restored backup) keeps the parameters in force
+  integers, and where the fee prices sit in the bytes), or `{ unread }` with why it could not; the apply does not fail
+  on them (a WebAssembly trap still ends the ledger worker). `core-ledger-parameters` (needs `core-ledger-state`; from 0 or a restored backup) keeps the parameters in force
   after each block: `globalTtl` (how long a shielded path's root stays accepted, in seconds: the parameter under ledger
   9, 3,600 under ledger 8), the Dust parameters, the fee prices and the whole serialization. What changes only by
   governance is answered from in-memory maps from the height each value takes effect at, rebuilt at each start from
