@@ -7,14 +7,15 @@ name: IPIR+SP crates
 # native/ipir-sp/rust-toolchain.toml pins, with their default features and then with every feature as upstream's own
 # workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
 # upstream's degree-2,048 round trip, the tests of ipir-sp's native server (with the patches' own), the checks of the
-# patches (native/ipir-sp/checks/) and the wallet's client crate (native/ipir-sp/client/), the tests and the checks
-# each in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories`
-# reports published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's
-# committed WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript
-# tests of the WebAssembly client. Nothing here is in the npm package, so the workflow runs when the workspace, the
-# client's TypeScript layer or tests, the test vectors its crates read back, or this file changes, and weekly, so that
-# a new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a
-# change.
+# patches (native/ipir-sp/checks/) and the wallet's client crate (native/ipir-sp/client/), the tests and the checks each
+# in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories` reports
+# published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's committed
+# WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript tests of the
+# WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) in both builds, builds the
+# server's N-API add-on and runs the TypeScript tests that need it, which elsewhere are skipped. Nothing here is in the
+# npm package, so the workflow runs when the workspace, the TypeScript over it or its tests, the test vectors its crates
+# read back, or this file changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no
+# longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -23,10 +24,11 @@ on:
   pull_request:
     paths:
       - "native/ipir-sp/**"
-      - "src/private-sync/ipir-sp/client/**"
-      - "test/private-sync/ipir-sp/client/**"
+      - "src/private-sync/ipir-sp/**"
+      - "test/private-sync/ipir-sp/**"
       - "test/private-sync/vectors/setup-identifier/**"
       - "test/private-sync/vectors/ipir-sp-client/**"
+      - "test/private-sync/vectors/ipir-sp/**"
       - "test/private-sync/vectors/answer-at-a-height/**"
       - ".github/workflows/ipir-sp.yml"
   push:
@@ -34,10 +36,11 @@ on:
       - main
     paths:
       - "native/ipir-sp/**"
-      - "src/private-sync/ipir-sp/client/**"
-      - "test/private-sync/ipir-sp/client/**"
+      - "src/private-sync/ipir-sp/**"
+      - "test/private-sync/ipir-sp/**"
       - "test/private-sync/vectors/setup-identifier/**"
       - "test/private-sync/vectors/ipir-sp-client/**"
+      - "test/private-sync/vectors/ipir-sp/**"
       - "test/private-sync/vectors/answer-at-a-height/**"
       - ".github/workflows/ipir-sp.yml"
   schedule:
@@ -243,3 +246,49 @@ jobs:
 
       - name: Tests of the client's layer over the committed WebAssembly
         run: npx vitest run test/private-sync/ipir-sp/client test/private-sync/boundary.test.ts
+
+  addon:
+    name: the server's tables and add-on
+    runs-on: ubuntu-24.04
+    # Two cold release builds of the crate graph (with and without the faster block compile) and the add-on's.
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # The add-on's TypeScript tests fail instead of skipping when it is not built.
+      UMBRADB_IPIR_SP_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install the pinned toolchain
+        working-directory: native/ipir-sp
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+
+      - name: Tests of the server's tables
+        # Every step of a table compared with upstream's server, and the committed vectors
+        # (test/private-sync/vectors/ipir-sp/), with the faster block compile (the default).
+        working-directory: native/ipir-sp
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-core
+
+      - name: Tests of the server's tables on upstream's compile
+        working-directory: native/ipir-sp
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-core --no-default-features
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the add-on
+        run: npm run build:native
+
+      - name: The TypeScript tests with the add-on
+        # The layer, the acceptance tests at the default shapes, the server's vectors through the add-on, and the
+        # WebAssembly client decoding the add-on's answers.
+        run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts
