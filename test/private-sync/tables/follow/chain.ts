@@ -69,19 +69,74 @@ export class TestChain {
   /** Source reads, for the tests that count them. */
   readonly reads: { readonly name: string; readonly height: number; readonly first: number; readonly end: number }[] = [];
 
-  /** A chain from `stream`, its names at `start` with their initial items. */
-  constructor(stream: string, specs: readonly NameSpec[], start: number) {
+  /** A chain from `stream`, its names at `start` with their initial items (drawn, or the ones given). */
+  constructor(stream: string, specs: readonly NameSpec[], start: number, initial?: ReadonlyMap<string, Items>) {
     const digest = createHash("sha256").update(stream).digest();
     this.#random = seeded(digest.readUInt32LE(0));
+    this.stream = stream;
     this.start = start;
     this.specs = new Map(specs.map((s) => [s.name, s]));
     const made = new Map<string, number>();
     for (const spec of specs) {
       const count = spec.sameAs === undefined ? spec.initial : made.get(spec.sameAs)!;
       made.set(spec.name, count);
-      this.#initial.set(spec.name, Array.from({ length: count }, (_, i) => this.#item(spec, start, i)));
-      this.#counts.set(spec.name, count);
+      const items = initial?.get(spec.name) ?? Array.from({ length: count }, (_, i) => this.#item(spec, start, i));
+      this.#initial.set(spec.name, [...items]);
+      this.#counts.set(spec.name, items.length);
     }
+  }
+
+  /** The stream the chain was drawn from. */
+  readonly stream: string;
+
+  /**
+   * The chain as data: its profile, its stream, its start, each name's initial items and every chain block's changes,
+   * bytes in base64. Pull requests that follow tables at past heights replay it.
+   */
+  toJson(profile: Profile): unknown {
+    const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
+    const item = (x: Uint8Array | Nullifier) => (x instanceof Uint8Array ? b64(x) : { prefix: x.prefix, record: b64(x.record) });
+    return {
+      about: "A test chain of the table follower: each name's items at the start, then each chain block's changes by name (records and leaves appended, rewrites in place, nullifiers), bytes in base64. Drawn from the named stream by test/private-sync/tables/follow/chain.ts.",
+      profile,
+      stream: this.stream,
+      start: this.start,
+      names: [...this.specs.values()].map((spec) => ({ ...spec, prefix: undefined, initial: this.#initial.get(spec.name)!.map(item) })),
+      blocks: this.blocks.map((block) => ({
+        height: block.height,
+        changes: Object.fromEntries(
+          Object.entries(block.changes).map(([name, c]) => [
+            name,
+            {
+              ...(c.appended === undefined ? {} : { appended: c.appended.map(b64) }),
+              ...(c.rewritten === undefined ? {} : { rewritten: c.rewritten.map((r) => ({ key: r.key, offset: r.offset, bytes: b64(r.bytes) })) }),
+              ...(c.nullifiers === undefined ? {} : { nullifiers: c.nullifiers.map(item) }),
+            },
+          ]),
+        ),
+      })),
+    };
+  }
+
+  /** A chain from its data (`toJson`). */
+  static fromJson(json: any): TestChain {
+    const bytes = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "base64"));
+    const item = (x: string | { prefix: number; record: string }): Uint8Array | Nullifier => (typeof x === "string" ? bytes(x) : { prefix: x.prefix, record: bytes(x.record) });
+    const specs: NameSpec[] = json.names.map(({ initial: _initial, ...spec }: any) => spec);
+    const initial = new Map<string, Items>(json.names.map((n: any) => [n.name, n.initial.map(item)]));
+    const chain = new TestChain(json.stream, specs, json.start, initial);
+    for (const block of json.blocks) {
+      const changes: Record<string, BlockChanges> = {};
+      for (const [name, c] of Object.entries<any>(block.changes)) {
+        changes[name] = {
+          ...(c.appended === undefined ? {} : { appended: c.appended.map(bytes) }),
+          ...(c.rewritten === undefined ? {} : { rewritten: c.rewritten.map((r: any) => ({ key: r.key, offset: r.offset, bytes: bytes(r.bytes) })) }),
+          ...(c.nullifiers === undefined ? {} : { nullifiers: c.nullifiers.map(item) }),
+        };
+      }
+      if (chain.push(changes) !== block.height) throw new RangeError(`the chain's block ${block.height} is not the next height`);
+    }
+    return chain;
   }
 
   #byte = (): number => this.#random.int(0, 255);
