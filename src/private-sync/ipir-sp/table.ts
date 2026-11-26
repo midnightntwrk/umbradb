@@ -26,6 +26,43 @@ export interface IpirSpTableInfo {
   readonly packingBytes: number;
   /** Blocks written since they were last compiled. */
   readonly pending: readonly number[];
+  /** The numbers of the blocks prepared and not served yet. */
+  readonly prepared: readonly number[];
+}
+
+/** A run of cells along one row, from column `col` of the table (cell i at column `col + i`). */
+export interface IpirSpRun {
+  readonly row: number;
+  readonly col: number;
+  readonly cells: Uint16Array;
+}
+
+/** A block's new cells, for {@link IpirSpTable.prepareBlock}. */
+export interface IpirSpBlockEdits {
+  /** All of the block's cells, `rows × 2,048`, column-major. Without them, the block's cells as they are. */
+  readonly cells?: Uint16Array;
+  /** Runs written over those cells, each inside the block. */
+  readonly runs?: readonly IpirSpRun[];
+}
+
+/** A block compiled aside by {@link IpirSpTable.prepareBlock}, not served yet. */
+export interface IpirSpPrepared {
+  /** The number {@link IpirSpTable.serve} and {@link IpirSpTable.discard} take. */
+  readonly id: number;
+  readonly block: number;
+  /** The block's masks once it is served (no header). */
+  readonly masks: Uint8Array;
+  readonly hintsMs: number;
+  readonly packingMs: number;
+  readonly compileMs: number;
+}
+
+/** What {@link IpirSpTable.serve} did. */
+export interface IpirSpServed {
+  /** The count of served blocks after it. */
+  readonly blocks: number;
+  /** The blocks served, in increasing order. */
+  readonly served: readonly number[];
 }
 
 /** What {@link IpirSpTable.compileBlock} did. */
@@ -58,6 +95,13 @@ export interface TableModule {
   respond(handle: number, call: Uint8Array): Promise<IpirSpAnswers>;
   masks(handle: number, block: number): Uint8Array;
   publishedMasks(handle: number): Uint8Array;
+  prepareBlock(
+    handle: number,
+    block: number,
+    edits: { cells?: Uint16Array; runs?: IpirSpRun[] },
+  ): Promise<{ prepared: number; block: number; masks: Uint8Array; hintsMs: number; packingMs: number; compileMs: number }>;
+  serveBlocks(handle: number, prepared: number[]): IpirSpServed;
+  discardPrepared(handle: number, prepared: number): boolean;
   release(handle: number): boolean;
   info(handle: number): IpirSpTableInfo | null;
 }
@@ -163,7 +207,8 @@ export class IpirSpTable {
 
   /**
    * Answers a call: requests laid end to end, each of this table's request length. Resolves to the answers laid end
-   * to end, in the same order. Rejects with an {@link IpirSpError} of kind `refused`, answering nothing, when the
+   * to end, in the same order, made with the blocks the table serves when this is called (a block served after does
+   * not reach it). Rejects with an {@link IpirSpError} of kind `refused`, answering nothing, when the
    * scheme refuses a request of the call. Runs off the JavaScript thread.
    */
   async respond(call: Uint8Array): Promise<Uint8Array> {
@@ -176,6 +221,50 @@ export class IpirSpTable {
     const answers = await this.#await((handle) => this.#module.respond(handle, call));
     for (const warning of answers.warnings) this.#onWarning(warning);
     return { ...answers, answers: plain(answers.answers) };
+  }
+
+  /**
+   * Compiles block `block` aside, off the JavaScript thread, from its new cells or the runs written into it, without
+   * serving it: answers do not see it, and the table's cells do not change, until {@link IpirSpTable.serve}. The
+   * add-on reads the arrays given on its own threads: leave them unchanged until the promise settles.
+   */
+  prepareBlock(block: number, edits: IpirSpBlockEdits = {}): Promise<IpirSpPrepared> {
+    whole(block, "block");
+    if (edits.cells !== undefined && !(edits.cells instanceof Uint16Array)) {
+      throw new IpirSpError("invalid", "a block's cells are a Uint16Array");
+    }
+    const runs = (edits.runs ?? []).map((run) => {
+      if (!(run.cells instanceof Uint16Array)) throw new IpirSpError("invalid", "a run's cells are a Uint16Array");
+      return { row: whole(run.row, "a run's row"), col: whole(run.col, "a run's col"), cells: run.cells };
+    });
+    const given = { ...(edits.cells === undefined ? {} : { cells: edits.cells }), ...(runs.length > 0 ? { runs } : {}) };
+    return this.#await(async (handle) => {
+      const p = await this.#module.prepareBlock(handle, block, given);
+      return {
+        id: p.prepared,
+        block: p.block,
+        masks: plain(p.masks),
+        hintsMs: p.hintsMs,
+        packingMs: p.packingMs,
+        compileMs: p.compileMs,
+      };
+    });
+  }
+
+  /**
+   * Serves prepared blocks together, at once and on the calling thread: an answer called before sees none of them,
+   * one called after sees all of them. All are checked first; a refusal (kind `invalid`) serves none and keeps them
+   * prepared.
+   */
+  serve(prepared: readonly (number | IpirSpPrepared)[]): IpirSpServed {
+    const ids = prepared.map((p) => whole(typeof p === "number" ? p : p.id, "a prepared block's number"));
+    return this.#call((handle) => this.#module.serveBlocks(handle, ids));
+  }
+
+  /** Drops a prepared block. False if the table has none of that number. */
+  discard(prepared: number | IpirSpPrepared): boolean {
+    const id = whole(typeof prepared === "number" ? prepared : prepared.id, "a prepared block's number");
+    return this.#call((handle) => this.#module.discardPrepared(handle, id));
   }
 
   /** A served block's masks (no header). */

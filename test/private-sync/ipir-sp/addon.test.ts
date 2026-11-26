@@ -169,6 +169,56 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
         w.free();
         table.release();
       });
+
+      it("blocks prepared aside are served together, and a call answers with the blocks served when it was made", async () => {
+        const rows = 2048;
+        const cells = tableCells(rows, 3 * RING, 21);
+        const { table, blockMasks } = await ipir.build({
+          rows,
+          capacity: 4,
+          cells: cells.subarray(0, 2 * rows * RING),
+          backend,
+        });
+        const oldMasks = table.publishedMasks();
+        // Once served: block 1 with a record written by a run, block 2 from whole new cells.
+        const after = cells.slice();
+        const record = Uint16Array.from({ length: 49 }, (_, i) => 0xc000 + i);
+        record.forEach((value, i) => {
+          after[(RING + 300 + i) * rows + 1234] = value;
+        });
+        const one = await table.prepareBlock(1, { runs: [{ row: 1234, col: RING + 300, cells: record }] });
+        const two = await table.prepareBlock(2, { cells: cells.slice(2 * rows * RING) });
+        expect([one.block, two.block]).toEqual([1, 2]);
+        expect(table.info()).toMatchObject({ blocks: 2, prepared: [one.id, two.id], pending: [] });
+        const read = [...rowsRead(rows), 1234];
+        // A call made just before the serve, in the same turn of the event loop, answers with the old blocks.
+        const before = await wallet({ rows, cols: 2 * RING, masks: oldMasks });
+        const early = before.call(read);
+        const answering = table.respond(early.bytes);
+        expect(table.serve([two, one])).toEqual({ blocks: 3, served: [1, 2] });
+        const old = await answering;
+        expect(old.length).toBe(read.length * responseBytes(2 * RING));
+        early.decode(old).forEach((row, i) => expect(row).toEqual(rowOf(cells.subarray(0, 2 * rows * RING), rows, read[i]!)));
+        // After it, both new blocks at once.
+        expect(table.info()).toMatchObject({ blocks: 3, prepared: [] });
+        expect(table.masks(0)).toEqual(blockMasks[0]);
+        expect(table.masks(1)).toEqual(one.masks);
+        expect(table.masks(2)).toEqual(two.masks);
+        const now = await wallet({ rows, cols: 3 * RING, masks: table.publishedMasks() });
+        const late = now.call(read);
+        late.decode(await table.respond(late.bytes)).forEach((row, i) => expect(row).toEqual(rowOf(after, rows, read[i]!)));
+        // A block written after it was prepared is refused, and stays prepared until discarded.
+        const stale = await table.prepareBlock(0);
+        table.write(0, 0, Uint16Array.of(1));
+        expect(() => table.serve([stale])).toThrow(
+          expect.objectContaining({ kind: "invalid", message: expect.stringContaining("changed since prepared block") }),
+        );
+        expect(table.discard(stale)).toBe(true);
+        expect(table.info().prepared).toEqual([]);
+        before.free();
+        now.free();
+        table.release();
+      });
     });
   }
 

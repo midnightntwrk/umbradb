@@ -7,15 +7,17 @@
 //!
 //! - `build` and `compileBlock` run on rayon's pool (one per process, sized to the cores) and settle their promise from
 //!   there, so no libuv thread waits on them;
-//! - `respond` runs on a libuv thread, which waits while rayon's pool answers, so no worker of the pool waits for
-//!   anything but the work.
+//! - `respond` takes the table's served blocks when it is called, then answers on a libuv thread, which waits while
+//!   rayon's pool works, so no worker of the pool waits for anything but the work;
+//! - `prepareBlock` compiles a block aside on rayon's pool; `serveBlocks` serves prepared blocks together, at once,
+//!   on the calling thread (it only swaps them in under the table's lock).
 //!
 //! An error's message starts with its kind in brackets: `[refused]` (a request the scheme refuses: nothing was
 //! answered), `[invalid]` (a use the table does not allow, a released handle) or `[failed]` (the code failed). Every
 //! call catches a panic and reports it as `[failed]` instead of ending the process.
 
 use ipir_sp_client::profile;
-use ipir_sp_core::{Error as CoreError, Table, BLOCK_MASKS_BYTES};
+use ipir_sp_core::{Error as CoreError, Run, Snapshot, Table, BLOCK_MASKS_BYTES};
 use napi::bindgen_prelude::*;
 use napi::JsDeferred;
 use napi_derive::napi;
@@ -188,8 +190,8 @@ pub struct Built {
     pub build_ms: f64,
 }
 
-/// Cuts `cells` (column-major blocks end to end) into blocks of `rows × RING` cells.
-fn blocks_of(cells: &[u16], rows: u32) -> Result<Vec<Vec<u16>>> {
+/// Checks that `cells` (column-major blocks end to end) are whole blocks of `rows × RING` cells.
+fn check_blocks(cells: &[u16], rows: u32) -> Result<usize> {
     let block_len = rows as usize * profile::RING;
     if block_len == 0 || cells.is_empty() || !cells.len().is_multiple_of(block_len) {
         return Err(invalid(format!(
@@ -197,7 +199,12 @@ fn blocks_of(cells: &[u16], rows: u32) -> Result<Vec<Vec<u16>>> {
             cells.len()
         )));
     }
-    Ok(cells.chunks_exact(block_len).map(<[u16]>::to_vec).collect())
+    Ok(block_len)
+}
+
+/// Cuts whole blocks of cells into one vector a block (a copy, made on the pool's thread).
+fn blocks_of(cells: &[u16], block_len: usize) -> Vec<Vec<u16>> {
+    cells.chunks_exact(block_len).map(<[u16]>::to_vec).collect()
 }
 
 /// Hands a built table to the JavaScript thread, which registers it, or rejects.
@@ -225,7 +232,7 @@ fn settle_build(
 
 /// Allocates a table of `rows` rows for `capacity` column blocks, from `cells`: the served blocks' cells,
 /// column-major, blocks end to end (at least one block). Resolves to its handle and each served block's masks. The
-/// cells are copied on the calling thread; the build runs on rayon's pool.
+/// cells are read on rayon's pool, where the build runs: the caller leaves them unchanged until the promise settles.
 #[napi(ts_return_type = "Promise<Built>")]
 pub fn build<'env>(
     env: &'env Env,
@@ -242,7 +249,7 @@ pub fn build<'env>(
         ));
     }
     guarded("build", || ipir_sp_core::sizes(rows as usize, cols))?;
-    let blocks = blocks_of(&cells, rows)?;
+    let block_len = check_blocks(&cells, rows)?;
     let name = options
         .and_then(|o| o.backend)
         .unwrap_or_else(|| ipir_sp_core::CPU.to_string());
@@ -255,6 +262,8 @@ pub fn build<'env>(
     let (deferred, promise) = env.create_deferred()?;
     rayon::spawn(move || {
         let started = std::time::Instant::now();
+        let blocks = blocks_of(&cells, block_len);
+        drop(cells);
         let result = guarded("build", || {
             Table::build(rows as usize, capacity as usize, blocks, backend)
         });
@@ -275,7 +284,7 @@ pub fn build_on_upstream_setup<'env>(
     seed: Uint8Array,
     snapshot: Uint8Array,
 ) -> Result<Object<'env>> {
-    let blocks = blocks_of(&cells, rows)?;
+    let block_len = check_blocks(&cells, rows)?;
     let bytes32 = |value: &[u8], what: &str| -> Result<[u8; 32]> {
         value
             .try_into()
@@ -288,6 +297,8 @@ pub fn build_on_upstream_setup<'env>(
     let (deferred, promise) = env.create_deferred()?;
     rayon::spawn(move || {
         let started = std::time::Instant::now();
+        let blocks = blocks_of(&cells, block_len);
+        drop(cells);
         let result = guarded("build", || {
             Table::build_on_upstream_setup(
                 rows as usize,
@@ -372,6 +383,7 @@ pub struct Answers {
 
 pub struct RespondTask {
     table: Arc<Table>,
+    snapshot: Snapshot,
     call: Vec<u8>,
 }
 
@@ -380,7 +392,9 @@ impl Task for RespondTask {
     type JsValue = Answers;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        guarded("answer", || self.table.respond(&self.call))
+        guarded("answer", || {
+            self.table.respond_at(&self.snapshot, &self.call)
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Answers> {
@@ -393,15 +407,126 @@ impl Task for RespondTask {
     }
 }
 
-/// Answers a call: requests laid end to end, each `requestBytes` of the table's rows. Every request is checked first;
-/// one the scheme refuses refuses the call (`[refused]`). Copies the call on the calling thread and answers on a libuv
+/// Answers a call: requests laid end to end, each `requestBytes` of the table's rows. The answer works on the blocks
+/// the table serves now, when it is called, whatever is served before it runs. Every request is checked first; one
+/// the scheme refuses refuses the call (`[refused]`). Copies the call on the calling thread and answers on a libuv
 /// thread with rayon's pool.
 #[napi(ts_return_type = "Promise<Answers>")]
 pub fn respond(handle: u32, call: Uint8Array) -> Result<AsyncTask<RespondTask>> {
+    let table = table(handle)?;
+    let snapshot = table.snapshot();
     Ok(AsyncTask::new(RespondTask {
-        table: table(handle)?,
+        table,
+        snapshot,
         call: call.to_vec(),
     }))
+}
+
+/// A run of cells along one row from column `col` of the table, inside the block prepared.
+#[napi(object)]
+pub struct BlockRun {
+    pub row: u32,
+    pub col: u32,
+    pub cells: Uint16Array,
+}
+
+/// A block's new cells: all of them (`rows × 2,048`, column-major), or runs written over its cells as they are, or
+/// both (the runs over the cells given).
+#[napi(object)]
+pub struct BlockEdits {
+    pub cells: Option<Uint16Array>,
+    pub runs: Option<Vec<BlockRun>>,
+}
+
+#[napi(object)]
+pub struct Prepared {
+    /// The number `serveBlocks` and `discardPrepared` take.
+    pub prepared: u32,
+    pub block: u32,
+    /// The block's masks once served (`blockMasksBytes`, no header).
+    pub masks: Buffer,
+    pub hints_ms: f64,
+    pub packing_ms: f64,
+    pub compile_ms: f64,
+}
+
+/// Compiles block `block` aside, without serving it, from its new cells or the runs written into it (`edits`). The
+/// cells are read and copied on rayon's pool, where the block is compiled: the caller leaves them unchanged until the
+/// promise settles. Answers do not see the block, and the table's cells do not change, until `serveBlocks`.
+#[napi(ts_return_type = "Promise<Prepared>")]
+pub fn prepare_block<'env>(
+    env: &'env Env,
+    handle: u32,
+    block: u32,
+    edits: Option<BlockEdits>,
+) -> Result<Object<'env>> {
+    let table = table(handle)?;
+    let (cells, runs) = edits.map_or((None, Vec::new()), |e| {
+        (e.cells, e.runs.unwrap_or_default())
+    });
+    let (deferred, promise) = env.create_deferred()?;
+    rayon::spawn(move || {
+        let result = guarded("compile", || {
+            let runs: Vec<Run<'_>> = runs
+                .iter()
+                .map(|run| Run {
+                    row: run.row as usize,
+                    col: run.col as usize,
+                    cells: &run.cells,
+                })
+                .collect();
+            table.prepare_block(block as usize, cells.as_deref(), &runs)
+        });
+        drop(runs);
+        drop(cells);
+        match result.and_then(|p| {
+            u32::try_from(p.id)
+                .map(|id| (id, p))
+                .map_err(|_| kind_error("failed", "prepared block numbers ran out"))
+        }) {
+            Ok((id, p)) => deferred.resolve(Box::new(move |_env| {
+                Ok(Prepared {
+                    prepared: id,
+                    block: p.index as u32,
+                    masks: p.masks.into(),
+                    hints_ms: ms(p.timing.hints),
+                    packing_ms: ms(p.timing.packing),
+                    compile_ms: ms(p.timing.total),
+                })
+            })
+                as Box<dyn FnOnce(Env) -> Result<Prepared> + Send>),
+            Err(error) => deferred.reject(error),
+        }
+    });
+    Ok(promise)
+}
+
+#[napi(object)]
+pub struct ServedBlocks {
+    /// The count of served blocks after it.
+    pub blocks: u32,
+    /// The blocks served, in increasing order.
+    pub served: Vec<u32>,
+}
+
+/// Serves the prepared blocks `prepared` of the table together, at once: an answer called before sees none of them,
+/// one called after sees all. All are checked first; a refusal serves none and keeps them prepared. The blocks they
+/// replace are dropped (freed once no answer uses them).
+#[napi]
+pub fn serve_blocks(handle: u32, prepared: Vec<u32>) -> Result<ServedBlocks> {
+    let table = table(handle)?;
+    let ids: Vec<u64> = prepared.into_iter().map(u64::from).collect();
+    let served = guarded("serve", || table.serve(&ids))?;
+    Ok(ServedBlocks {
+        blocks: served.served as u32,
+        served: served.indexes.into_iter().map(|i| i as u32).collect(),
+    })
+}
+
+/// Drops a prepared block. False if the table has none of that number.
+#[napi]
+pub fn discard_prepared(handle: u32, prepared: u32) -> Result<bool> {
+    Ok(table(handle)?.discard(u64::from(prepared)))
 }
 
 /// A served block's masks (`blockMasksBytes`, no header).
@@ -442,6 +567,8 @@ pub struct TableInfo {
     pub packing_bytes: f64,
     /// Blocks written since they were last compiled.
     pub pending: Vec<u32>,
+    /// The numbers of the blocks prepared and not served yet.
+    pub prepared: Vec<u32>,
 }
 
 /// The table under `handle`, or null when there is none.
@@ -460,6 +587,7 @@ pub fn info(handle: u32) -> Option<TableInfo> {
         cells_bytes: info.cells_bytes as f64,
         packing_bytes: info.packing_bytes as f64,
         pending: info.pending.into_iter().map(|b| b as u32).collect(),
+        prepared: info.prepared.into_iter().map(|(id, _)| id as u32).collect(),
     })
 }
 

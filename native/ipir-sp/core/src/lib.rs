@@ -6,6 +6,11 @@
 //! for the first time when records reach it ([`Table::compile_block`]); a call of several requests is answered at once
 //! ([`Table::respond`]).
 //!
+//! A chain block that changes several column blocks of a table publishes them together: each is compiled aside
+//! ([`Table::prepare_block`], from its new cells or the runs written into it), then all are served in one step under
+//! the table's lock ([`Table::serve`]), so an answer sees all of them or none. An answer works on the served blocks
+//! of the moment it was asked ([`Table::snapshot`], [`Table::respond_at`]).
+//!
 //! Every table's setup is the one without the column count, with 32 zero bytes as seed and snapshot (the wallet's
 //! crate, `ipir-sp-client`): it depends on the rows alone, so a block's compiled state and masks are the same whatever
 //! the table's width, and a table grows by a block without touching the others. A table's answers, masks and compiled
@@ -37,7 +42,8 @@ pub use backend::{backend, backends, AnswerBackend, AnswerFailure, CpuBackend, T
 pub use error::{Error, ErrorKind};
 pub use request::CheckedRequest;
 pub use table::{
-    Answers, BlockTiming, CompiledBlock, MatrixWords, ServedBlock, Table, TableInfo, TableView,
+    Answers, BlockTiming, CompiledBlock, MatrixWords, PreparedBlock, Run, ServedBlock, ServedSet,
+    Snapshot, Table, TableInfo, TableView,
 };
 
 use ipir_sp_client::{check_shape, profile, TableSetup};

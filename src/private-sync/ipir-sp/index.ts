@@ -5,8 +5,9 @@
  *
  * - `load({ path?, onWarning? })` → `IpirSpAddon`: `about`, `setup(rows)`, `sizes(rows, cols)`,
  *   `build({ rows, capacity, cells, backend? })` → `{ table, blockMasks, buildMs }`, `tableCount()`.
- * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `respond(call)` (and `answer(call)`, with the
- *   backend and the warnings), `masks(block)`, `publishedMasks()`, `info()`, `release()`.
+ * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
+ *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
+ *   `answer(call)`, with the backend and the warnings), `masks(block)`, `publishedMasks()`, `info()`, `release()`.
  *
  * The wallet's client, over its WebAssembly, is `./client/index.ts`.
  */
@@ -26,4 +27,13 @@ export {
   type LoadOptions,
 } from "./addon.js";
 export { IpirSpError, type IpirSpErrorKind } from "./errors.js";
-export { type IpirSpAnswers, type IpirSpCompiled, IpirSpTable, type IpirSpTableInfo } from "./table.js";
+export {
+  type IpirSpAnswers,
+  type IpirSpBlockEdits,
+  type IpirSpCompiled,
+  type IpirSpPrepared,
+  type IpirSpRun,
+  type IpirSpServed,
+  IpirSpTable,
+  type IpirSpTableInfo,
+} from "./table.js";

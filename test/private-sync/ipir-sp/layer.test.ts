@@ -35,6 +35,9 @@ const NAMES = [
   "respond",
   "masks",
   "publishedMasks",
+  "prepareBlock",
+  "serveBlocks",
+  "discardPrepared",
   "release",
   "info",
   "tableCount",
@@ -75,6 +78,9 @@ const PROFILE = {
 };
 
 const ABOUT = { abi: ADDON_ABI, version: "0.0.0", features: ["fast-block-compile"], backends: ["cpu"] };
+
+/** What the stand-in's `prepareBlock` was given, in order. */
+const seenEdits: unknown[] = [];
 
 /** A stand-in that answers like the add-on for one table under handle 7. */
 function working(extra: Fake = {}): Fake {
@@ -121,7 +127,14 @@ function working(extra: Fake = {}): Fake {
             cellsBytes: 1,
             packingBytes: 2,
             pending: [],
+            prepared: [],
           },
+    prepareBlock: async (_h: number, block: number, edits: unknown) => {
+      seenEdits.push(edits);
+      return { prepared: 9, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3 };
+    },
+    serveBlocks: (_h: number, prepared: number[]) => ({ blocks: 2, served: prepared }),
+    discardPrepared: (_h: number, prepared: number) => prepared === 9,
     tableCount: () => (released ? 0 : 1),
     ...extra,
   };
@@ -251,6 +264,44 @@ describe("the layer's objects over the add-on", () => {
     }
     expect((await rejection(table.compileBlock(0))).kind).toBe("released");
     expect((await rejection(table.respond(new Uint8Array(1)))).kind).toBe("released");
+  });
+
+  it("prepares blocks aside and serves them together", async () => {
+    fake.current = working();
+    seenEdits.length = 0;
+    const addon = load({ path: standIn() });
+    const { table } = await addon.build({ rows: 2048, capacity: 2, cells: new Uint16Array(1) });
+    const cells = new Uint16Array(4);
+    const run = { row: 3, col: 2048, cells: Uint16Array.of(7) };
+    const prepared = await table.prepareBlock(1, { cells, runs: [run] });
+    expect(prepared).toEqual({ id: 9, block: 1, masks: new Uint8Array([5]), hintsMs: 1, packingMs: 2, compileMs: 3 });
+    expect(prepared.masks.constructor).toBe(Uint8Array);
+    await table.prepareBlock(0);
+    await table.prepareBlock(0, { runs: [] });
+    expect(seenEdits).toEqual([{ cells, runs: [run] }, {}, {}]);
+    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, served: [9, 4] });
+    expect(table.discard(prepared)).toBe(true);
+    expect(table.discard(8)).toBe(false);
+    expect(table.info().prepared).toEqual([]);
+    expect(() => table.prepareBlock(0, { cells: [1] as unknown as Uint16Array })).toThrow(
+      "a block's cells are a Uint16Array",
+    );
+    expect(() => table.prepareBlock(0, { runs: [{ row: 0, col: 0, cells: [1] as unknown as Uint16Array }] })).toThrow(
+      "a run's cells are a Uint16Array",
+    );
+    expect(() => table.prepareBlock(0, { runs: [{ row: -1, col: 0, cells: Uint16Array.of(1) }] })).toThrow(
+      /a run's row must be/,
+    );
+    expect(() => table.prepareBlock(1.5)).toThrow(/block must be/);
+    expect(() => table.serve([-2])).toThrow(/a prepared block's number must be/);
+    expect(() => table.discard(Number.NaN)).toThrow(/a prepared block's number must be/);
+    fake.current.serveBlocks = () => {
+      throw new Error("[invalid] block 3 cannot be served before block 2: a table serves its first blocks");
+    };
+    expect(() => table.serve([1])).toThrow(expect.objectContaining({ kind: "invalid" }));
+    table.release();
+    expect(() => table.serve([1])).toThrow(expect.objectContaining({ kind: "released" }));
+    expect((await rejection(table.prepareBlock(0))).kind).toBe("released");
   });
 
   it("refuses arguments the add-on cannot take, before calling it", async () => {

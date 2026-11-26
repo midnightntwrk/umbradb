@@ -64,7 +64,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   yet.
 - The server's IPIR+SP tables and their N-API add-on. `native/ipir-sp/core/` holds a table allocated for a capacity of
   column blocks, of which only the blocks holding records are compiled, answered and published: its cells are written
-  in place, one block is compiled alone or added, and a call of several requests is answered at once, each answer
+  in place, one block is compiled alone or added, several blocks are compiled aside and served together at one
+  moment, and a call of several requests is answered at once, with the blocks served when it was made, each answer
   byte-equal to upstream's server on the same cells. `native/ipir-sp/node/` is the add-on, built for the host by
   `npm run build:native`; `src/private-sync/ipir-sp/` is its TypeScript layer (`load()`, `IpirSpAddon`,
   `IpirSpTable`). The add-on is optional and not in the npm package: without it `load()` throws an error naming the

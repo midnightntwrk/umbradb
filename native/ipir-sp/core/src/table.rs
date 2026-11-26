@@ -11,6 +11,7 @@ use reinspiring::{
     lift_ntt::{LiftContext, PreparedPublicDot},
     native::NativePreprocessed,
 };
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -46,14 +47,25 @@ struct HintContext {
 struct State {
     slots: Vec<Slot>,
     served: usize,
+    /// Blocks compiled aside by [`Table::prepare_block`], by number, until [`Table::serve`] or [`Table::discard`].
+    prepared: BTreeMap<u64, Prepared>,
+    next_prepared: u64,
+}
+
+/// A block compiled aside: the block's index, the count of writes to it its cells started from, and the block.
+struct Prepared {
+    base: u64,
+    block: Arc<ServedBlock>,
 }
 
 /// One column block: its cells as written, and the compiled block answers use.
 struct Slot {
     /// Column-major, `rows × RING`. Shared with the compiled block until a write copies it.
     cells: Arc<Vec<u16>>,
-    /// Counts the writes to this block; a compile carries the count of the cells it compiled.
+    /// Counts the changes of this block's cells (writes, prepared blocks served).
     version: u64,
+    /// The count of changes the served block's cells were taken at: a compile of older cells never replaces it.
+    served_version: u64,
     served: Option<Arc<ServedBlock>>,
 }
 
@@ -62,7 +74,6 @@ struct Slot {
 pub struct ServedBlock {
     index: usize,
     rows: usize,
-    version: u64,
     cells: Arc<Vec<u16>>,
     pre: NativePreprocessed,
     masks: Vec<u8>,
@@ -150,6 +161,50 @@ impl ServedBlock {
     }
 }
 
+/// The served blocks of a table at one moment ([`Table::snapshot`]): the state an answer that starts now answers
+/// with, however long it waits to run.
+#[derive(Clone)]
+pub struct Snapshot {
+    table: u64,
+    blocks: Vec<Arc<ServedBlock>>,
+}
+
+impl Snapshot {
+    /// The served blocks, in order.
+    pub fn blocks(&self) -> &[Arc<ServedBlock>] {
+        &self.blocks
+    }
+}
+
+/// A run of cells along one row, from column `col` of the table (cell i at column `col + i`).
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    pub row: usize,
+    pub col: usize,
+    pub cells: &'a [u16],
+}
+
+/// A block compiled aside by [`Table::prepare_block`], not served yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedBlock {
+    /// The number [`Table::serve`] and [`Table::discard`] take, unique in the table.
+    pub id: u64,
+    pub index: usize,
+    /// The block's published masks once it is served ([`crate::BLOCK_MASKS_BYTES`]).
+    pub masks: Vec<u8>,
+    pub timing: BlockTiming,
+}
+
+/// What [`Table::serve`] did.
+pub struct ServedSet {
+    /// The count of served blocks after it.
+    pub served: usize,
+    /// The indexes served, in increasing order.
+    pub indexes: Vec<usize>,
+    /// The compiled blocks they replaced (none for a block served for the first time), handed back to the caller.
+    pub previous: Vec<Arc<ServedBlock>>,
+}
+
 /// One state of a table, as an answer sees it: the compiled blocks served when it was taken.
 pub struct TableView<'a> {
     table: &'a Table,
@@ -221,6 +276,8 @@ pub struct TableInfo {
     pub packing_bytes: usize,
     /// Blocks whose cells were written since they were last compiled (or, past the served ones, ever written).
     pub pending: Vec<usize>,
+    /// Blocks compiled aside and not served yet: (number, index), by number.
+    pub prepared: Vec<(u64, usize)>,
 }
 
 impl Table {
@@ -335,12 +392,14 @@ impl Table {
             .map(|cells| Slot {
                 cells: Arc::new(cells),
                 version: 0,
+                served_version: 0,
                 served: None,
             })
             .collect();
         slots.extend((served..capacity).map(|_| Slot {
             cells: Arc::new(vec![0u16; block_len]),
             version: 0,
+            served_version: 0,
             served: None,
         }));
         let compiled = slots
@@ -348,7 +407,7 @@ impl Table {
             .take(served)
             .enumerate()
             .map(|(index, slot)| {
-                compile_cells(&setup, &context, index, slot.cells.clone(), 0).map(Arc::new)
+                compile_cells(&setup, &context, index, slot.cells.clone()).map(Arc::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let masks = compiled.iter().map(|block| block.masks.clone()).collect();
@@ -363,6 +422,8 @@ impl Table {
             state: RwLock::new(State {
                 slots: Vec::new(),
                 served: 0,
+                prepared: BTreeMap::new(),
+                next_prepared: 1,
             }),
         };
         {
@@ -414,8 +475,9 @@ impl Table {
         self.backend.name()
     }
 
-    /// The served blocks now: one state of the table, which a compile that follows does not change.
-    pub fn view(&self) -> TableView<'_> {
+    /// The served blocks now: one state of the table, which a compile or a serve that follows does not change. An
+    /// answer started with it ([`Table::respond_at`]) answers with these blocks, however late it runs.
+    pub fn snapshot(&self) -> Snapshot {
         let state = self.read_state();
         let blocks = state.slots[..state.served]
             .iter()
@@ -425,9 +487,18 @@ impl Table {
                     .expect("every block below the served count is compiled")
             })
             .collect();
+        Snapshot {
+            table: self.number,
+            blocks,
+        }
+    }
+
+    /// The served blocks now, as a backend sees them ([`Table::snapshot`]).
+    pub fn view(&self) -> TableView<'_> {
+        let snapshot = self.snapshot();
         TableView {
             table: self,
-            blocks,
+            blocks: snapshot.blocks,
         }
     }
 
@@ -471,7 +542,8 @@ impl Table {
     /// Compiles block `index` from its cells as written: again, when it is served, or for the first time when it is
     /// the first block past the served ones (records reached it), which serves it. The block is compiled outside the
     /// lock, so answers go on meanwhile with the block's old state, and put in place under it. The compiled block it
-    /// replaces is handed back. When two compiles of one block overlap, the one of the later cells stays.
+    /// replaces is handed back. When two compiles of one block overlap, or a prepared block of it is served while it
+    /// runs, the later cells stay.
     pub fn compile_block(&self, index: usize) -> Result<CompiledBlock, Error> {
         let (cells, version) = {
             let state = self.read_state();
@@ -495,18 +567,17 @@ impl Table {
             let slot = &state.slots[index];
             (slot.cells.clone(), slot.version)
         };
-        let block = Arc::new(compile_cells(
-            &self.setup,
-            &self.context,
-            index,
-            cells,
-            version,
-        )?);
+        let block = Arc::new(compile_cells(&self.setup, &self.context, index, cells)?);
         let mut state = self.write_state();
         let served = state.served;
         let slot = &mut state.slots[index];
-        if let Some(current) = slot.served.as_ref().filter(|b| b.version > version) {
-            // A compile of later cells finished first: it stays, and this one is dropped.
+        if let Some(current) = slot
+            .served
+            .as_ref()
+            .filter(|_| slot.served_version > version)
+        {
+            // Later cells were served while this compile ran (another compile, or a prepared block): they stay,
+            // and this one is dropped.
             return Ok(CompiledBlock {
                 index,
                 masks: current.masks.clone(),
@@ -516,6 +587,7 @@ impl Table {
             });
         }
         let previous = slot.served.replace(block.clone());
+        slot.served_version = version;
         self.backend
             .changed(self.number, TableChange::BlockCompiled { block: &block });
         if index == served {
@@ -534,6 +606,169 @@ impl Table {
             timing: block.timing,
             previous,
         })
+    }
+
+    /// Compiles block `index` aside, without serving it: from `cells` (the block's `rows × RING` cells,
+    /// column-major) when given, else from its cells as written, with `runs` written over them (each inside the
+    /// block). The copy and the compile run on the calling thread and the current rayon pool; the table's lock is taken
+    /// only to read the block's cells and to keep the result. Answers do not see the block until [`Table::serve`]; the
+    /// table's own cells do not change until then either.
+    pub fn prepare_block(
+        &self,
+        index: usize,
+        cells: Option<&[u16]>,
+        runs: &[Run<'_>],
+    ) -> Result<PreparedBlock, Error> {
+        let rows = self.rows();
+        if index >= self.capacity {
+            return Err(Error::invalid(format!(
+                "block {index} is outside a table allocated for {} column blocks",
+                self.capacity
+            )));
+        }
+        if let Some(cells) = cells {
+            if cells.len() != rows * RING {
+                return Err(Error::invalid(format!(
+                    "a column block of a {rows}-row table is {} cells, got {}",
+                    rows * RING,
+                    cells.len()
+                )));
+            }
+            check_plaintexts(&self.setup, cells.iter().copied())?;
+        }
+        let (start, end) = (index * RING, (index + 1) * RING);
+        for run in runs {
+            if run.cells.is_empty()
+                || run.row >= rows
+                || run.col < start
+                || run.col + run.cells.len() > end
+            {
+                return Err(Error::invalid(format!(
+                    "a run of {} cells at row {} from column {} is not inside block {index} (columns {start} to {})",
+                    run.cells.len(),
+                    run.row,
+                    run.col,
+                    end - 1
+                )));
+            }
+            check_plaintexts(&self.setup, run.cells.iter().copied())?;
+        }
+        let (base, version) = {
+            let state = self.read_state();
+            let slot = &state.slots[index];
+            (slot.cells.clone(), slot.version)
+        };
+        let mut new = match cells {
+            Some(cells) => cells.to_vec(),
+            None => base.as_ref().clone(),
+        };
+        drop(base);
+        for run in runs {
+            for (i, &value) in run.cells.iter().enumerate() {
+                new[(run.col - start + i) * rows + run.row] = value;
+            }
+        }
+        let block = Arc::new(compile_cells(
+            &self.setup,
+            &self.context,
+            index,
+            Arc::new(new),
+        )?);
+        let mut state = self.write_state();
+        let id = state.next_prepared;
+        state.next_prepared += 1;
+        let prepared = PreparedBlock {
+            id,
+            index,
+            masks: block.masks.clone(),
+            timing: block.timing,
+        };
+        state.prepared.insert(
+            id,
+            Prepared {
+                base: version,
+                block,
+            },
+        );
+        Ok(prepared)
+    }
+
+    /// Serves the prepared blocks `ids` together, in one step under the table's lock: an answer sees all of them or
+    /// none. Each block's cells become the table's, and the compiled block it replaces is handed back. All are
+    /// checked before any is served, so a refusal serves none and keeps them all prepared: an unknown number, two of
+    /// one block, a block whose cells changed since it was prepared (a write, or another prepared block served), a
+    /// block past the served ones that does not continue them.
+    pub fn serve(&self, ids: &[u64]) -> Result<ServedSet, Error> {
+        let mut state = self.write_state();
+        if ids.is_empty() {
+            return Err(Error::invalid("serve takes at least one prepared block"));
+        }
+        let mut chosen: Vec<(usize, u64)> = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let prepared = state.prepared.get(&id).ok_or_else(|| {
+                Error::invalid(format!(
+                    "no prepared block {id}: it was served, discarded, or never made"
+                ))
+            })?;
+            let index = prepared.block.index;
+            if chosen.iter().any(|&(other, _)| other == index) {
+                return Err(Error::invalid(format!(
+                    "two prepared blocks of block {index} in one serve"
+                )));
+            }
+            if state.slots[index].version != prepared.base {
+                return Err(Error::invalid(format!(
+                    "block {index}'s cells changed since prepared block {id} was made from them: prepare it again"
+                )));
+            }
+            chosen.push((index, id));
+        }
+        chosen.sort_unstable();
+        let mut served = state.served;
+        for &(index, _) in &chosen {
+            if index == served {
+                served += 1;
+            } else if index > served {
+                return Err(Error::invalid(format!(
+                    "block {index} cannot be served before block {served}: a table serves its first blocks"
+                )));
+            }
+        }
+        if served > state.served && !self.growable {
+            return Err(Error::invalid(
+                "a table on a setup that hashes its column count cannot gain a block",
+            ));
+        }
+        let mut previous = Vec::new();
+        for &(index, id) in &chosen {
+            let prepared = state.prepared.remove(&id).expect("checked above");
+            let slot = &mut state.slots[index];
+            slot.cells = prepared.block.cells.clone();
+            slot.version += 1;
+            slot.served_version = slot.version;
+            self.backend.changed(
+                self.number,
+                TableChange::BlockCompiled {
+                    block: &prepared.block,
+                },
+            );
+            previous.extend(slot.served.replace(prepared.block));
+        }
+        if served > state.served {
+            state.served = served;
+            self.backend
+                .changed(self.number, TableChange::Served { blocks: served });
+        }
+        Ok(ServedSet {
+            served,
+            indexes: chosen.iter().map(|&(index, _)| index).collect(),
+            previous,
+        })
+    }
+
+    /// Drops a prepared block. False if there was none of that number.
+    pub fn discard(&self, id: u64) -> bool {
+        self.write_state().prepared.remove(&id).is_some()
     }
 
     /// A served block's published masks ([`crate::BLOCK_MASKS_BYTES`], no header).
@@ -571,8 +806,20 @@ impl Table {
     /// gives for the served blocks. When a backend other than the CPU fails, the CPU answers the call and a warning
     /// says so.
     pub fn respond(&self, call: &[u8]) -> Result<Answers, Error> {
+        self.respond_at(&self.snapshot(), call)
+    }
+
+    /// As [`Table::respond`], with the served blocks of `snapshot`, taken when the call arrived: blocks compiled or
+    /// served since do not reach it.
+    pub fn respond_at(&self, snapshot: &Snapshot, call: &[u8]) -> Result<Answers, Error> {
+        if snapshot.table != self.number {
+            return Err(Error::invalid("this snapshot is another table's"));
+        }
         let requests = request::check_call(&self.setup, call)?;
-        let view = self.view();
+        let view = TableView {
+            table: self,
+            blocks: snapshot.blocks.clone(),
+        };
         let mut warnings = Vec::new();
         let mut by = self.backend.name().to_string();
         let attempt = catch_unwind(AssertUnwindSafe(|| self.backend.answer(&view, &requests)));
@@ -652,6 +899,11 @@ impl Table {
                 .map(|block| block.pre.coefficient_bytes())
                 .sum(),
             pending,
+            prepared: state
+                .prepared
+                .iter()
+                .map(|(&id, prepared)| (id, prepared.block.index))
+                .collect(),
         }
     }
 
@@ -706,7 +958,6 @@ fn compile_cells(
     context: &HintContext,
     index: usize,
     cells: Arc<Vec<u16>>,
-    version: u64,
 ) -> Result<ServedBlock, Error> {
     let start = Instant::now();
     let p = setup.profile();
@@ -736,7 +987,6 @@ fn compile_cells(
     Ok(ServedBlock {
         index,
         rows,
-        version,
         cells,
         pre,
         masks,
