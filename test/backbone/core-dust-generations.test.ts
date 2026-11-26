@@ -11,12 +11,13 @@ import {
   UPDATES_TABLE,
   writeGenerationRows,
 } from "../../src/backbone/core-dust-generations/index.js";
+import { dustSpendsOf } from "../../src/backbone/core-dust-spends/index.js";
 import type { Database } from "../../src/db/api.js";
 import type { DustFirstCoin, DustGenerationUpdate, LedgerEvent } from "../../src/ledger/types.js";
 import { BACKENDS } from "../db/backends.js";
 import { hex } from "../ledger/adapter-fixtures.js";
-import { MAINNET, placeOf, PREPROD } from "../ledger/dust-event-checks.js";
-import { dustBlock, ledgerEventsAt, otherEvent, readEvent, recordingWriter } from "./dust-modules.js";
+import { BROKEN_AT, brokenDustEvents, brokenLedgerEvent, MAINNET, placeOf, PREPROD } from "../ledger/dust-event-checks.js";
+import { dustBlock, ledgerEventsAt, otherEvent, readEvent, recordingWriter, withEventAt } from "./dust-modules.js";
 
 /**
  * `core-dust-generations`: each Dust first coin and generation update of ledger 9 or later, from the `ledger-events`
@@ -25,6 +26,10 @@ import { dustBlock, ledgerEventsAt, otherEvent, readEvent, recordingWriter } fro
  *   with the adapter's values; a block of ledger 8 has none, and neither has a block of spends only;
  * - a ledger 9 Dust event without its values, with another kind's, a ledger 8 or non-Dust event with values, and a
  *   first coin whose generation index is not the extracted tree index fail the block, naming it;
+ * - what the ledger makes agree within an event, broken (each of the six of `brokenDustEvents`), fails the block,
+ *   naming the event and the field; `core-dust-spends` reads the same block (the process runs are
+ *   `./dust-generation-checks.test.ts`);
+ * - a row holds what the tables store: none of the values only the check reads;
  * - its item at `on-compute`, its writes at `on-db-write`, its declaration;
  * - its tables on PostgreSQL and PGlite: the rows read back as written, the `CHECK`s, the `(generation_index, height)`
  *   indexes.
@@ -35,14 +40,24 @@ import { dustBlock, ledgerEventsAt, otherEvent, readEvent, recordingWriter } fro
 const PREPROD_HEIGHTS = [3_348_434, 3_349_598, 3_349_602, 3_349_822, 3_349_837, 3_349_867];
 const MAINNET_HEIGHTS = [3_346_595, 3_346_606, 3_346_896];
 
-/** The first coins and updates the fixture holds at `height`, in chain order, as the adapter reads them. */
+/**
+ * The first coins and updates the fixture holds at `height`, in chain order, as the adapter reads them, each without
+ * the values only the module's check reads.
+ */
 function expectedAt(fixture: typeof PREPROD, height: number) {
   const events = fixture.events.filter((event) => event.height === height);
-  const row = <T>(kind: string) =>
-    events
-      .filter((event) => event.kind === kind)
-      .map((event) => ({ ...(readEvent(event).dust as T), transaction: event.txIndex, eventIndex: event.eventIndex }));
-  return { firstCoins: row<DustFirstCoin>("dust-initial-utxo"), updates: row<DustGenerationUpdate>("dust-generation-dtime-update") };
+  const of = (kind: string) => events.filter((event) => event.kind === kind);
+  const place = (event: (typeof events)[number]) => ({ transaction: event.txIndex, eventIndex: event.eventIndex });
+  return {
+    firstCoins: of("dust-initial-utxo").map((event) => {
+      const { seq: _seq, recordOwner: _owner, recordInitialNonce: _nonce, ...stored } = readEvent(event).dust as DustFirstCoin;
+      return { ...stored, ...place(event) };
+    }),
+    updates: of("dust-generation-dtime-update").map((event) => {
+      const { pathLength: _length, computedLeaf: _leaf, ...stored } = readEvent(event).dust as DustGenerationUpdate;
+      return { ...stored, ...place(event) };
+    }),
+  };
 }
 
 describe("core-dust-generations' rows", () => {
@@ -90,6 +105,35 @@ describe("core-dust-generations' rows", () => {
     }
     expect(() => dustGenerationsOf(dustBlock(5, undefined, "v9"))).toThrow(/no ledger-events item core-dust-generations can read/);
     expect(() => dustGenerationsOf(dustBlock(5, [], ""))).toThrow(/no ledger-version item/);
+  });
+
+  for (const broken of brokenDustEvents()) {
+    it(`fails the block for ${broken.name}, naming the event and the field; core-dust-spends reads the same block`, () => {
+      const events = withEventAt(ledgerEventsAt(PREPROD, BROKEN_AT), broken.source, brokenLedgerEvent(broken));
+      const block = dustBlock(BROKEN_AT, events, "v9");
+      const at = `^core-dust-generations: block ${BROKEN_AT}, transaction ${broken.source.txIndex}, event ${broken.source.eventIndex} `;
+      expect(() => dustGenerationsOf(block)).toThrow(new RegExp(`${at}\\(${broken.source.kind}\\): the event disagrees with itself: `));
+      expect(() => dustGenerationsOf(block)).toThrow(broken.message);
+      // A server without core-dust-generations: the spends of the same block are read as they are.
+      expect(dustSpendsOf(block)).toEqual(dustSpendsOf(dustBlock(BROKEN_AT, ledgerEventsAt(PREPROD, BROKEN_AT), "v9")));
+      expect(dustSpendsOf(block)).toHaveLength(2);
+    });
+  }
+
+  it("lists every disagreement of an event, and stores no value only the check reads", () => {
+    // The first coin with its record's owner changed, and then its record's nonce and its seq too.
+    const owner = brokenDustEvents()[0] as ReturnType<typeof brokenDustEvents>[number];
+    const coin = brokenLedgerEvent(owner);
+    const all = { ...coin, dust: { ...(coin.dust as DustFirstCoin), recordInitialNonce: new Uint8Array(32), seq: 1 } };
+    expect(() => dustGenerationsOf(dustBlock(BROKEN_AT, withEventAt(ledgerEventsAt(PREPROD, BROKEN_AT), owner.source, all), "v9"))).toThrow(
+      /generation\.owner is not its output's owner; generation\.nonce is not its output's backingNight; output\.seq is not 0: 1$/,
+    );
+    const rows = dustGenerationsOf(dustBlock(BROKEN_AT, ledgerEventsAt(PREPROD, BROKEN_AT), "v9"));
+    for (const row of rows.firstCoins) expect(Object.keys(row).filter((key) => ["seq", "recordOwner", "recordInitialNonce"].includes(key))).toEqual([]);
+    for (const row of rows.updates) {
+      expect(Object.keys(row).filter((key) => ["pathLength", "computedLeaf"].includes(key))).toEqual([]);
+      expect(typeof row.dtime).toBe("bigint");
+    }
   });
 
   it("puts its item at on-compute, frozen, and writes each list in one statement at on-db-write, none for an empty one", async () => {

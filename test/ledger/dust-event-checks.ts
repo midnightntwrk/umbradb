@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { ledgerEventOf, type RawEvent } from "../../src/ledger/adapter.js";
+import { dustFieldsOf, fieldBytes, ledgerEventOf, type RawEvent } from "../../src/ledger/adapter.js";
 import type {
   DustEventFields,
   DustFirstCoin,
@@ -24,6 +24,10 @@ import { fromHex, hex, type Ledger, RAW, type RawPackage } from "./adapter-fixtu
  * (bytes 0 to 30 as a field element), an inner node `transient_hash` of its two children, an empty subtree 0. So the
  * root over positions 0 to n − 1 is computed from the stored values alone ({@link treeRoot}); the stored root is that
  * element's 32 little-endian bytes after the tag byte `0x73`, or `00` for an empty tree.
+ *
+ * **Broken events** ({@link brokenDustEvents}): a real first coin's or update's content with one of the six things the
+ * ledger makes agree within an event broken, what the adapter should carry of it, and what `core-dust-generations`
+ * says when it refuses its block.
  */
 
 /** A Dust event of a fixture, as `core_ledger_state.events` stores it, with its block's ledger. */
@@ -236,9 +240,11 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
         adapter: {
           initialValue: text(dust.initialValue),
           owner: hex(dust.owner),
-          recordOwner: hex(dust.owner),
+          recordOwner: hex(dust.recordOwner),
           nonce: hex(dust.nonce),
           initialNonce: hex(dust.initialNonce),
+          recordInitialNonce: hex(dust.recordInitialNonce),
+          seq: String(dust.seq),
           creationTime: text(dust.creationTime),
           commitmentIndex: text(dust.commitmentIndex),
           commitment: hex(dust.commitment),
@@ -252,6 +258,8 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
           recordOwner: element(generation.owner),
           nonce: element(pkg.nonce),
           initialNonce: String(generation.nonce),
+          recordInitialNonce: String(generation.nonce),
+          seq: String(pkg.seq),
           creationTime: String(pkg.ctime),
           commitmentIndex: String(poc.position),
           commitment: String(poc.commitment),
@@ -269,6 +277,7 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
           dtime: text(dust.dtime),
           nightValue: text(dust.nightValue),
           generationLeaf: hex(dust.generationLeaf),
+          computedLeaf: hex(dust.computedLeaf),
         },
         reference: {
           owner: element(poc.owner),
@@ -276,7 +285,125 @@ export function againstReference(dust: DustEventFields, reference: ReferenceValu
           dtime: poc.dtime === null ? null : String(poc.dtime),
           nightValue: String(pkg.value),
           generationLeaf: String(pkg.leafHash),
+          // The ledger's leaf is its record's hash.
+          computedLeaf: String(pkg.leafHash),
         },
       };
   }
+}
+
+/** A package event with `content`, as the adapter is handed one: its bytes `bytes`, freed by the adapter. */
+export function rawEventOf(content: Record<string, unknown>, bytes: Uint8Array): RawEvent & { free(): void } {
+  return {
+    source: { logicalSegment: 0, physicalSegment: 0 },
+    content: content as RawEvent["content"],
+    serialize: () => bytes,
+    toString: () => "",
+    free() {},
+  };
+}
+
+/** The Preprod block whose events {@link brokenDustEvents} breaks: two updates, a first coin and two spends. */
+export const BROKEN_AT = 3_349_598;
+
+/**
+ * One of the six things a ledger 9 Dust event gives that the ledger always makes agree, broken in a real event's
+ * content (Preprod {@link BROKEN_AT}'s first coin or first update, as the v9 package gives it), and nothing else broken.
+ */
+export interface BrokenDustEvent {
+  /** What is broken, for a test's title. */
+  readonly name: string;
+  /** The fixture event it is made from. */
+  readonly source: FixtureEvent;
+  /** The package's content of that event, broken. */
+  readonly content: Record<string, unknown>;
+  /** What the adapter's values carry of it (a part of `LedgerEvent.dust`). */
+  readonly carried: Readonly<Record<string, unknown>>;
+  /** What `core-dust-generations` says when it refuses the block. */
+  readonly message: RegExp;
+}
+
+/** The package's content of a fixture event, read with the v9 package (the package's event freed). */
+export function contentOfEvent(event: FixtureEvent): Record<string, unknown> {
+  const raw = RAW.v9.Event.deserialize(fromHex(event.bytes));
+  try {
+    return raw.content as unknown as Record<string, unknown>;
+  } finally {
+    (raw as unknown as { free(): void }).free();
+  }
+}
+
+/** The Dust values the adapter reads from `content` with the v9 package. */
+const valuesOf = (content: Record<string, unknown>, kind: LedgerEventKind): DustEventFields =>
+  dustFieldsOf(content, kind, RAW.v9 as never) as DustEventFields;
+
+/** The six broken events (see {@link BrokenDustEvent}). */
+export function brokenDustEvents(): BrokenDustEvent[] {
+  const at = PREPROD.events.filter((event) => event.height === BROKEN_AT);
+  const coinEvent = at.find((event) => event.kind === "dust-initial-utxo") as FixtureEvent;
+  const updateEvent = at.find((event) => event.kind === "dust-generation-dtime-update") as FixtureEvent;
+  const coin = contentOfEvent(coinEvent);
+  const output = coin.output as Record<string, unknown>;
+  const generation = coin.generation as Record<string, unknown>;
+  const original = valuesOf(coin, "dust-initial-utxo") as DustFirstCoin;
+  const content = contentOfEvent(updateEvent);
+  const update = content.update as Record<string, unknown>;
+  const annotation = update.annotation as Record<string, unknown>;
+  const changed = valuesOf(content, "dust-generation-dtime-update") as DustGenerationUpdate;
+  const withUpdate = (change: Record<string, unknown>) => ({ ...content, update: { ...update, ...change } });
+  // A record without its dtime, with the leaf of that record carried, so that only the dtime disagrees.
+  const unspent = { ...annotation, dtime: undefined };
+  const unspentLeaf = (valuesOf(withUpdate({ annotation: unspent }), "dust-generation-dtime-update") as DustGenerationUpdate).computedLeaf;
+  const otherOwner = (generation.owner as bigint) + 1n;
+  return [
+    {
+      name: "a first coin whose record has another owner",
+      source: coinEvent,
+      content: { ...coin, generation: { ...generation, owner: otherOwner } },
+      carried: { owner: original.owner, recordOwner: fieldBytes(otherOwner) },
+      message: /\(dust-initial-utxo\): .*generation\.owner is not its output's owner/,
+    },
+    {
+      name: "a first coin whose record has another initial nonce",
+      source: coinEvent,
+      content: { ...coin, generation: { ...generation, nonce: "00".repeat(32) } },
+      carried: { initialNonce: original.initialNonce, recordInitialNonce: new Uint8Array(32) },
+      message: /\(dust-initial-utxo\): .*generation\.nonce is not its output's backingNight/,
+    },
+    {
+      name: "a first coin whose seq is not 0",
+      source: coinEvent,
+      content: { ...coin, output: { ...output, seq: 1 } },
+      carried: { seq: 1 },
+      message: /\(dust-initial-utxo\): .*output\.seq is not 0: 1/,
+    },
+    {
+      name: "an update whose record has no dtime",
+      source: updateEvent,
+      content: withUpdate({ annotation: unspent, leafHash: hex(unspentLeaf) }),
+      carried: { dtime: null, generationLeaf: unspentLeaf, computedLeaf: unspentLeaf },
+      message: /\(dust-generation-dtime-update\): .*update\.annotation\.dtime is the unspent Night's/,
+    },
+    {
+      name: "an update whose path is not the generation tree's depth",
+      source: updateEvent,
+      // Without the leaf's own entry: entry k is the old entry k + 1, so the index read is the old one shifted down.
+      content: withUpdate({ path: (update.path as unknown[]).slice(1) }),
+      carried: { pathLength: 31, generationIndex: changed.generationIndex >> 1n },
+      message: /\(dust-generation-dtime-update\): .*update\.path does not have the generation tree's 32 entries: 31/,
+    },
+    {
+      name: "an update whose carried leaf is not its record's hash",
+      source: updateEvent,
+      content: withUpdate({ leafHash: `${"00".repeat(31)}01` }),
+      carried: { generationLeaf: fromHex(`${"00".repeat(31)}01`), computedLeaf: changed.generationLeaf },
+      message: /\(dust-generation-dtime-update\): .*update\.leafHash is not its record's hash/,
+    },
+  ];
+}
+
+/** `broken` read by the adapter with the v9 package, as its block's apply reads it. */
+export function brokenLedgerEvent(broken: BrokenDustEvent): LedgerEvent {
+  const kind = broken.source.kind;
+  return ledgerEventOf(rawEventOf(broken.content, fromHex(broken.source.bytes)), kind, broken.source.txIndex, RAW.v9 as never);
 }

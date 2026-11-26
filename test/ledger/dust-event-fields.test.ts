@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { generationDisagreements } from "../../src/backbone/core-dust-generations/core-dust-generations.js";
 import { dustFieldsOf, ledgerEventOf, type RawEvent } from "../../src/ledger/adapter.js";
-import type { DustEventFields, DustFirstCoin, DustSpend, LedgerEventKind } from "../../src/ledger/types.js";
+import type { DustEventFields, DustFirstCoin, DustGenerationUpdate, DustSpend, LedgerEventKind } from "../../src/ledger/types.js";
 import { fromHex, hex, RAW } from "./adapter-fixtures.js";
 import {
   adapterEventOf,
   againstReference,
+  brokenDustEvents,
+  brokenLedgerEvent,
+  contentOfEvent,
   dustOf,
   dustValues,
   FIXTURES,
@@ -27,6 +31,9 @@ import {
 //   values give, have the roots the chain's state stored, at every height where the fixture holds the whole era up to
 //   it; and at every stored state, positions and indexes run from the first free one before to the one after;
 // - ledger 8's Dust events carry no values, and each era's package refuses the other's bytes;
+// - a field in another form fails, naming it; what the ledger makes agree within an event (a first coin's owner and
+//   its record's, an update's path length and leaf, …), broken, does not fail: both sides are carried, as they are,
+//   for `core-dust-generations` to check; every real event agrees;
 // - one byte of a stored field changed in the event's bytes: the event fails to decode, or that field reads otherwise.
 
 /** The fixture's ledger 9 events, with their reference values in the same order. */
@@ -81,10 +88,13 @@ describe("every ledger 9 Dust event of Preprod and Mainnet, read by each ledger 
           } else if (dust.kind === "first-coin") {
             expect(dust.generationIndex, at).toBe(stored.treeIndex);
             // Every first coin's record is created unspent, and its coin is its Night's first (seq 0, not stored).
-            expect([dust.dtime, reference.package.seq], at).toEqual([null, 0]);
+            expect([dust.dtime, dust.seq], at).toEqual([null, 0]);
           } else {
             expect(stored, at).toEqual({ nullifier: null, commitment: null, treeIndex: null });
+            expect(dust.pathLength, at).toBe(32);
           }
+          // Each agrees with itself as the ledger makes it: none would stop core-dust-generations.
+          if (dust.kind !== "spend") expect(generationDisagreements(dust), at).toEqual([]);
         }
       }
     });
@@ -237,18 +247,22 @@ describe("dustFieldsOf: a field in an unexpected form fails, naming it", () => {
     for (const [change, error] of cases) expect(() => read({ ...spend, ...change }, "dust-spend-processed"), String(error)).toThrow(error);
   });
 
-  it("a first coin: its output, its record's owner and nonce, its seq, its nonce's text", () => {
+  it("a first coin: its output, its record, its seq, its nonce's text", () => {
     const coin = contentOf("dust-initial-utxo");
     const output = coin.output as Record<string, unknown>;
     const generation = coin.generation as Record<string, unknown>;
     const cases: [Record<string, unknown>, RegExp][] = [
       [{ output: undefined }, /dust-initial-utxo event whose output is missing/],
       [{ generation: null }, /generation is missing/],
-      [{ generation: { ...generation, owner: (generation.owner as bigint) + 1n } }, /generation.owner is not its output's owner/],
-      [{ generation: { ...generation, nonce: "00".repeat(32) } }, /generation.nonce is not its output's backingNight/],
+      [{ generation: { ...generation, owner: -1n } }, /generation.owner is not a field element: -1/],
+      [{ generation: { ...generation, nonce: 5 } }, /generation.nonce is not 32 bytes of hexadecimal/],
       [{ generation: { ...generation, value: -2n } }, /generation.value is not an integer/],
       [{ generation: { ...generation, dtime: new Date(Number.NaN) } }, /generation.dtime is not a time in whole seconds/],
-      [{ output: { ...output, seq: 1 } }, /output.seq is not 0: 1/],
+      [{ output: { ...output, seq: -1 } }, /output.seq is not an integer from 0 below 2\^32: -1/],
+      [{ output: { ...output, seq: 2 ** 32 } }, /output.seq is not an integer from 0 below 2\^32/],
+      [{ output: { ...output, seq: 0.5 } }, /output.seq is not an integer/],
+      [{ output: { ...output, seq: 0n } }, /output.seq is not an integer/],
+      [{ output: { ...output, owner: "ab" } }, /output.owner is not a field element/],
       [{ output: { ...output, backingNight: "AB".repeat(32) } }, /output.backingNight is not 32 bytes of hexadecimal/],
       [{ output: { ...output, ctime: new Date(-1_000) } }, /output.ctime is not a time in whole seconds/],
       [{ output: { ...output, mtIndex: -1n } }, /output.mtIndex is not an integer/],
@@ -261,20 +275,19 @@ describe("dustFieldsOf: a field in an unexpected form fails, naming it", () => {
     expect(hex(spent.generationLeaf)).not.toBe(hex((read(coin, "dust-initial-utxo") as DustFirstCoin).generationLeaf));
   });
 
-  it("an update: its record, its path, its leaf", () => {
+  it("an update: its record, its path's form, its leaf's text", () => {
     const content = contentOf("dust-generation-dtime-update");
     const update = content.update as Record<string, unknown>;
     const path = update.path as Record<string, unknown>[];
     const annotation = update.annotation as Record<string, unknown>;
     const cases: [Record<string, unknown>, RegExp][] = [
-      [{ path: path.slice(1) }, /update.path does not have the generation tree's 32 entries/],
-      [{ path: undefined }, /update.path does not have/],
+      [{ path: undefined }, /update.path is not a list/],
+      [{ path: { length: 32 } }, /update.path is not a list/],
       [{ path: path.map((entry, k) => (k === 3 ? { ...entry, goesLeft: 1 } : entry)) }, /update.path\[3\].goesLeft is not a boolean/],
-      [{ leafHash: `${"00".repeat(31)}01` }, /update.leafHash is not its record's hash/],
+      [{ path: [...path.slice(0, 31), null] }, /update.path\[31\].goesLeft is not a boolean/],
       [{ leafHash: 7n }, /update.leafHash is not 32 bytes of hexadecimal/],
-      [{ annotation: { ...annotation, dtime: undefined } }, /update.annotation.dtime is the unspent Night's/],
-      // A record changed in any field no longer hashes to the carried leaf.
-      [{ annotation: { ...annotation, value: (annotation.value as bigint) + 1n } }, /update.leafHash is not its record's hash/],
+      [{ annotation: { ...annotation, owner: 2n ** 255n } }, /update.annotation.owner is not a field element/],
+      [{ annotation: { ...annotation, dtime: new Date(1_500) } }, /update.annotation.dtime is not a time in whole seconds/],
       [{ annotation: undefined }, /update.annotation is missing/],
     ];
     for (const [change, error] of cases) {
@@ -287,6 +300,49 @@ describe("dustFieldsOf: a field in an unexpected form fails, naming it", () => {
       (u) => (read({ ...content, update: u }, "dust-generation-dtime-update") as DustEventFields & { generationIndex: bigint }).generationIndex,
     );
     expect((before as bigint) ^ (after as bigint)).toBe(2n ** 31n);
+    // A record changed in any field has another computed leaf; the carried one stays as the event has it.
+    const changed = read({ ...content, update: { ...update, annotation: { ...annotation, value: (annotation.value as bigint) + 1n } } }, "dust-generation-dtime-update") as DustGenerationUpdate;
+    const unchanged = read(content, "dust-generation-dtime-update") as DustGenerationUpdate;
+    expect(hex(changed.generationLeaf)).toBe(hex(unchanged.generationLeaf));
+    expect(hex(changed.computedLeaf)).not.toBe(hex(unchanged.computedLeaf));
+    expect(hex(unchanged.computedLeaf)).toBe(hex(unchanged.generationLeaf));
+  });
+});
+
+describe("what the ledger makes agree within an event, broken: read, both sides carried, the apply not failed", () => {
+  for (const broken of brokenDustEvents()) {
+    it(`${broken.name}: the adapter reads it and carries what core-dust-generations compares`, () => {
+      const event = brokenLedgerEvent(broken);
+      expect(event.dust, broken.name).toMatchObject(broken.carried);
+      // One disagreement, and the one the module names; the event's other values are the unbroken event's.
+      const dust = event.dust as DustFirstCoin | DustGenerationUpdate;
+      const found = generationDisagreements(dust);
+      expect(found, broken.name).toHaveLength(1);
+      expect(`(${broken.source.kind}): ${found[0]}`).toMatch(broken.message);
+      const unbroken = dustOf("v9", broken.source) as DustFirstCoin | DustGenerationUpdate;
+      const others = (values: object) =>
+        Object.fromEntries(Object.entries(values).filter(([name]) => !(name in broken.carried) && name !== "commitment" && name !== "generationLeaf" && name !== "computedLeaf"));
+      expect(others(dust), broken.name).toEqual(others(unbroken));
+      // What core-ledger-state extracts is the unbroken event's.
+      const extracted = adapterEventOf("v9", fromHex(broken.source.bytes), broken.source.kind, broken.source.txIndex);
+      expect([event.nullifier, event.commitment, event.treeIndex]).toEqual([extracted.nullifier, extracted.commitment, extracted.treeIndex]);
+    });
+  }
+
+  it("an update whose path is longer than the tree's depth, or empty: its index read from every entry, its length carried", () => {
+    const source = brokenDustEvents().find((b) => b.source.kind === "dust-generation-dtime-update")?.source as FixtureEvent;
+    const content = contentOfEvent(source);
+    const update = content.update as Record<string, unknown>;
+    const path = update.path as Record<string, unknown>[];
+    const read = (change: Record<string, unknown>) =>
+      dustFieldsOf({ ...content, update: { ...update, ...change } }, "dust-generation-dtime-update", RAW.v9 as never) as DustGenerationUpdate;
+    const unbroken = read({});
+    const longer = read({ path: [...path, { ...path[0], goesLeft: false }] });
+    expect([longer.pathLength, longer.generationIndex]).toEqual([33, unbroken.generationIndex | 2n ** 32n]);
+    expect(generationDisagreements(longer)).toEqual(["update.path does not have the generation tree's 32 entries: 33"]);
+    const empty = read({ path: [] });
+    expect([empty.pathLength, empty.generationIndex]).toEqual([0, 0n]);
+    expect(generationDisagreements(empty)).toEqual(["update.path does not have the generation tree's 32 entries: 0"]);
   });
 });
 

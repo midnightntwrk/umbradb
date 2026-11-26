@@ -47,6 +47,28 @@ export function ledgerEventsAt(fixture: DustFixture, height: number): LedgerEven
   return events;
 }
 
+/**
+ * `events`, a block's `ledger-events` item, with `replacement` in place of the event at `place` (its transaction, and
+ * its number among that transaction's events); throws when the block has none there.
+ */
+export function withEventAt(
+  events: readonly LedgerEvent[],
+  place: { readonly txIndex: number; readonly eventIndex: number },
+  replacement: LedgerEvent,
+): LedgerEvent[] {
+  const numbers = new Map<number, number>();
+  let found = false;
+  const replaced = events.map((event) => {
+    const index = numbers.get(event.transaction) ?? 0;
+    numbers.set(event.transaction, index + 1);
+    if (event.transaction !== place.txIndex || index !== place.eventIndex) return event;
+    found = true;
+    return replacement;
+  });
+  if (!found) throw new Error(`no event ${place.txIndex}/${place.eventIndex} in the block`);
+  return replaced;
+}
+
 /** A fixture event as the adapter of its ledger gives it. */
 export function readEvent(event: FixtureEvent): LedgerEvent {
   return adapterEventOf(event.ledger === "v8" ? "v8" : "v9", fromHex(event.bytes), event.kind, event.txIndex);

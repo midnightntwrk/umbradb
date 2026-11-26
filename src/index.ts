@@ -38,7 +38,9 @@ export { CORE_CONTRACT_LOGS_FULL } from "./backbone/core-contract-logs-full/core
 export { CORE_CONTRACT_STATES } from "./backbone/core-contract-states/core-contract-states.js";
 export {
   CORE_DUST_GENERATIONS,
+  type DustFirstCoinRow,
   type DustGenerations,
+  type DustGenerationUpdateRow,
   dustGenerationsItemOf,
 } from "./backbone/core-dust-generations/core-dust-generations.js";
 export {

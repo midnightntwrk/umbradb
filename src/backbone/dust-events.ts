@@ -13,6 +13,8 @@
  * - **Checked against what `core-ledger-state` extracted** from the same event: a spend's nullifier, new commitment
  *   and its position equal the event's `nullifier`, `commitment` and `treeIndex`; a first coin's generation index equals
  *   its `treeIndex`. A difference fails the block, naming the event and the field.
+ * - What the ledger makes agree within one event (a first coin's owner and its record's, say) is checked by the module
+ *   that stores that kind (`./core-dust-generations/`), not here, so it stops only a server that runs that module.
  */
 
 import type { DustEventFields, LedgerEvent, LedgerEventKind } from "../ledger/types.js";
@@ -28,8 +30,11 @@ export interface DustEventPlace {
   readonly eventIndex: number;
 }
 
-/** A Dust event's values with where it is: one row of a Dust module's table, without the height. */
-export type DustRow<F extends DustEventFields> = F & DustEventPlace;
+/**
+ * A Dust event's values (or the part of them a module stores) with where it is: one row of a Dust module's table,
+ * without the height.
+ */
+export type DustRow<F extends { readonly kind: DustEventFields["kind"] }> = F & DustEventPlace;
 
 /** The ledger event kind of each Dust value kind. */
 export const DUST_EVENT_KINDS: Readonly<Record<DustEventFields["kind"], LedgerEventKind>> = Object.freeze({
@@ -43,6 +48,11 @@ const VALUE_KIND_OF: ReadonlyMap<LedgerEventKind, DustEventFields["kind"]> = new
 );
 
 const hex = (bytes: Uint8Array | null): string => (bytes === null ? "none" : `0x${Buffer.from(bytes).toString("hex")}`);
+
+/** Where an event is, as a module names it in what it throws: `block <height>, transaction <t>, event <e> (<kind>)`. */
+export function dustEventAt(height: bigint, place: DustEventPlace, kind: LedgerEventKind): string {
+  return `block ${height}, transaction ${place.transaction}, event ${place.eventIndex} (${kind})`;
+}
 const sameBytes = (a: Uint8Array | null, b: Uint8Array): boolean => a !== null && Buffer.compare(a, b) === 0;
 
 /** The fields `core-ledger-state` extracted from `event` that differ from its Dust values, by name. */
@@ -80,7 +90,7 @@ export function dustRowsOf<K extends DustEventFields["kind"]>(
   for (const event of events as readonly LedgerEvent[]) {
     const eventIndex = numbers.get(event.transaction) ?? 0;
     numbers.set(event.transaction, eventIndex + 1);
-    const at = `block ${b.height}, transaction ${event.transaction}, event ${eventIndex} (${event.kind})`;
+    const at = dustEventAt(b.height, { transaction: event.transaction, eventIndex }, event.kind);
     const valueKind = VALUE_KIND_OF.get(event.kind);
     const dust = event.dust ?? null;
     if (ledger === "v8" || valueKind === undefined) {

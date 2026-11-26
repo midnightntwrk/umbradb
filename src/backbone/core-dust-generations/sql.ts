@@ -19,9 +19,8 @@
  */
 
 import type { BlockWriteHandle } from "../../db/api.js";
-import type { DustFirstCoin, DustGenerationUpdate } from "../../ledger/types.js";
-import type { DustRow } from "../dust-events.js";
 import { heightPartitionsSql } from "../height-partitions.js";
+import type { DustFirstCoinRow, DustGenerationUpdateRow } from "./core-dust-generations.js";
 
 /** Its tables: one row per first coin, and one per generation update. */
 export const FIRST_COINS_TABLE = "core_dust_generations.first_coins";
@@ -91,7 +90,7 @@ const UPDATES_SQL = `INSERT INTO ${UPDATES_TABLE} (height, tx_index, event_index
 export async function insertFirstCoinRows(
   w: Pick<BlockWriteHandle, "execute">,
   height: bigint,
-  rows: readonly DustRow<DustFirstCoin>[],
+  rows: readonly DustFirstCoinRow[],
 ): Promise<void> {
   await w.execute(FIRST_COINS_SQL, [
     height,
@@ -115,7 +114,7 @@ export async function insertFirstCoinRows(
 export async function insertUpdateRows(
   w: Pick<BlockWriteHandle, "execute">,
   height: bigint,
-  rows: readonly DustRow<DustGenerationUpdate>[],
+  rows: readonly DustGenerationUpdateRow[],
 ): Promise<void> {
   await w.execute(UPDATES_SQL, [
     height,

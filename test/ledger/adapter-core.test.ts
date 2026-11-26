@@ -19,7 +19,8 @@ import {
 import type { ApplyInput, LedgerPackage } from "../../src/ledger/types.js";
 import { loadLedgerPackage } from "../../src/ledger/load.js";
 import { LEDGER_RELEASES } from "../../src/ledger/releases.js";
-import { block, contractFixture, hex, NETWORK_ID, RAW } from "./adapter-fixtures.js";
+import { block, contractFixture, fromHex, hex, NETWORK_ID, RAW } from "./adapter-fixtures.js";
+import { brokenDustEvents, rawEventOf } from "./dust-event-checks.js";
 
 // The shared implementation of the adapters (`src/ledger/adapter.ts`) on inputs the fixture blocks cannot give it:
 // - events shaped as the packages' declarations give them (`vendor/ledger/<version>/pkg/ledger-v*.d.ts`,
@@ -27,7 +28,8 @@ import { block, contractFixture, hex, NETWORK_ID, RAW } from "./adapter-fixtures
 //   changes);
 // - a package that records what `apply` hands it, which a real package does not show: the block context, the
 //   strictness, the times, the fullness the post-block update gets, the parameters a system transaction's cost is taken
-//   with, and what a transaction the chain reports failed is spared;
+//   with, and what a transaction the chain reports failed is spared; and one whose transaction emits Dust events whose
+//   values disagree as the ledger never makes them, which the apply reads without failing;
 // - a cost the package cannot compute.
 
 const SOURCE = { logicalSegment: 1, physicalSegment: 2 };
@@ -272,10 +274,14 @@ const result = (
   successfulSegments?: Map<number, boolean>,
 ): RawTransactionResult => Object.assign({ type, successfulSegments, events: [] }, { free() {} });
 
-/** A package whose transactions are `transactions` and whose system transactions cost `systemCost`. */
+/**
+ * A package whose transactions are `transactions` and whose system transactions cost `systemCost`; `dust`, the
+ * functions a ledger 9 package reads a Dust event's values with, when a transaction emits Dust events.
+ */
 function fakePackage(
   transactions: FakeTransaction[],
   systemCost: SyntheticCost = ZERO,
+  dust: Partial<RawLedgerPackage> = {},
 ): { adapter: LedgerPackage; recorded: Recorded } {
   const recorded: Recorded = {
     wellFormed: [],
@@ -360,6 +366,7 @@ function fakePackage(
       recorded.post = { state: state.name, time: tblock.getTime(), fullness };
       return new State("after the block");
     },
+    ...dust,
   } as unknown as RawLedgerPackage;
   const adapter = createLedgerAdapter({
     ledger: "v9",
@@ -549,6 +556,30 @@ describe("apply, on a package that records what it is handed", () => {
     const { output } = adapter.apply(adapter.emptyState(), skewed);
     expect(recorded.wellFormed.map((check) => check.time - T)).toEqual([0, 6_000, 0]);
     expect(output.results.map((r) => r.outcome)).toEqual(["success", "failure"]);
+  });
+});
+
+describe("apply of ledger 9: Dust events whose values disagree as the ledger never makes them", () => {
+  it("applies the block, each event carrying both sides of what core-dust-generations compares", () => {
+    const broken = brokenDustEvents();
+    const emitted = broken.map((b) => rawEventOf(b.content, fromHex(b.source.bytes)));
+    const outcome = Object.assign({ type: "success" as const, successfulSegments: undefined, events: emitted }, { free() {} });
+    const { adapter } = fakePackage([{ result: outcome }], ZERO, { dustCommitment: RAW.v9.dustCommitment, transientHash: RAW.v9.transientHash } as never);
+    const { output } = adapter.apply(adapter.emptyState(), input([regular(0)]));
+    expect(output.results).toEqual([{ outcome: "success", segments: [0, 1].map((segment) => ({ segment, success: true })) }]);
+    expect(output.events.map((event) => [event.transaction, event.kind])).toEqual(broken.map((b) => [0, b.source.kind]));
+    output.events.forEach((event, i) => expect(event.dust, broken[i]?.name).toMatchObject(broken[i]?.carried as object));
+  });
+
+  it("negative control: a field in another form still fails the apply, naming it", () => {
+    const [first] = brokenDustEvents();
+    const content = first?.content as Record<string, unknown>;
+    const outcome = Object.assign(
+      { type: "success" as const, successfulSegments: undefined, events: [rawEventOf({ ...content, generationIndex: -1n }, Uint8Array.of(1))] },
+      { free() {} },
+    );
+    const { adapter } = fakePackage([{ result: outcome }], ZERO, { dustCommitment: RAW.v9.dustCommitment, transientHash: RAW.v9.transientHash } as never);
+    expect(() => adapter.apply(adapter.emptyState(), input([regular(0)]))).toThrow(/dust-initial-utxo event whose generationIndex is not an integer/);
   });
 });
 

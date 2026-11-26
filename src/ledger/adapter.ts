@@ -53,7 +53,8 @@
  *   `true` when it **failed** (`ledger-wasm/src/tx.rs`: `v.is_err()`), which this adapter inverts.
  * - A system transaction has no segments.
  * - Each ledger event other than a contract log becomes a {@link LedgerEvent}. A Dust event of ledger 9 or later also
- *   carries its values ({@link dustFieldsOf}), two of them computed with the package; ledger 8's carry none.
+ *   carries its values ({@link dustFieldsOf}), the ones it does not hold computed with the package; ledger 8's carry
+ *   none. Only a value's form can fail the apply, never whether two of an event's values agree.
  * - Contract logs become {@link VmLog}s, numbered in emission order, where the version decodes them (v9); they are
  *   dropped where it does not (v8).
  */
@@ -79,7 +80,7 @@ import type {
   VmLog,
   ZswapEvidence,
 } from "./types.js";
-import { DUST_GENERATION_TREE_DEPTH, type DustEventFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
+import { type DustEventFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
 
 /** A resource cost in the ledger's dimensions (`SyntheticCost`). */
 export interface SyntheticCost {
@@ -406,6 +407,14 @@ class DustFieldReader {
     return value;
   }
 
+  /** A `u32`, which the package gives as a number. */
+  u32(value: unknown, field: string): number {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value >= 2 ** 32) {
+      this.fail(field, `is not an integer from 0 below 2^32: ${String(value)}`);
+    }
+    return value;
+  }
+
   /** A field element, as 32 bytes little-endian. */
   element(value: unknown, field: string): Uint8Array {
     return fieldBytes(this.elementValue(value, field));
@@ -477,9 +486,12 @@ function generationRecordOf(
 
 /**
  * The values of a Dust event of ledger 9 or later ({@link DustEventFields}), read from the package's event `content`;
- * `functions` compute what the event does not carry (a first coin's commitment, its record's leaf). Each field the
- * package gives in another form fails, naming it; so do a first coin whose record has another owner or nonce, or
- * whose `seq` is not 0, an update whose path is not the tree's depth, and an update whose leaf is not its record's hash.
+ * `functions` compute what the event does not carry (a first coin's commitment, a record's leaf). Each field the
+ * package gives in another form fails, naming it: an integer out of its range, a field element, 32 bytes of
+ * hexadecimal, a time in whole seconds, an object or list that is missing, a path entry's direction. Where the ledger
+ * makes two of the event's values agree (a first coin's owner and nonce and its record's, its `seq` 0; an update's
+ * `dtime` set, its path of the tree's depth, its leaf its record's hash), both are carried as the event has them and
+ * nothing is checked here: `core-dust-generations` checks them, so the apply of a block does not fail on them.
  */
 export function dustFieldsOf(content: Record<string, unknown>, kind: LedgerEventKind, functions: DustFunctions): DustEventFields | null {
   const read: DustFieldReader = new DustFieldReader(kind);
@@ -497,24 +509,22 @@ export function dustFieldsOf(content: Record<string, unknown>, kind: LedgerEvent
       if (typeof content.output !== "object" || content.output === null) read.fail("output", "is missing");
       const output = content.output as Record<string, unknown>;
       const record = generationRecordOf(read, content.generation, "generation");
-      const owner = read.elementValue(output.owner, "output.owner");
-      const initialNonce = read.bytes32(output.backingNight, "output.backingNight");
-      if (record.owner !== owner) read.fail("generation.owner", "is not its output's owner");
-      if (Buffer.compare(record.nonce, initialNonce) !== 0) read.fail("generation.nonce", "is not its output's backingNight");
-      // A first coin is its Night's first Dust coin: the ledger makes it with seq 0, which the stored fields leave out.
-      if (output.seq !== 0) read.fail("output.seq", `is not 0: ${String(output.seq)}`);
       return {
         kind: "first-coin",
         initialValue: read.integer(output.initialValue, "output.initialValue", U128_LIMIT),
-        owner: fieldBytes(owner),
+        owner: read.element(output.owner, "output.owner"),
         nonce: read.element(output.nonce, "output.nonce"),
-        initialNonce,
+        initialNonce: read.bytes32(output.backingNight, "output.backingNight"),
+        seq: read.u32(output.seq, "output.seq"),
         creationTime: read.seconds(output.ctime, "output.ctime"),
         commitmentIndex: read.integer(output.mtIndex, "output.mtIndex", U64_LIMIT),
         commitment: read.element(functions.dustCommitment(output), "commitment (dustCommitment of its output)"),
         generationIndex: read.integer(content.generationIndex, "generationIndex", U64_LIMIT),
+        recordOwner: fieldBytes(record.owner),
+        recordInitialNonce: record.nonce,
         nightValue: record.value,
         dtime: record.dtime,
+        // The record's own leaf, as the generation tree holds it, whichever owner and nonce its coin has.
         generationLeaf: generationLeafOf(functions.transientHash, record),
       };
     }
@@ -522,32 +532,26 @@ export function dustFieldsOf(content: Record<string, unknown>, kind: LedgerEvent
       if (typeof content.update !== "object" || content.update === null) read.fail("update", "is missing");
       const update = content.update as Record<string, unknown>;
       const record = generationRecordOf(read, update.annotation, "update.annotation");
-      const dtime = record.dtime;
-      if (dtime === null) read.fail("update.annotation.dtime", "is the unspent Night's");
       const path = update.path;
-      if (!Array.isArray(path) || path.length !== DUST_GENERATION_TREE_DEPTH) {
-        read.fail("update.path", `does not have the generation tree's ${DUST_GENERATION_TREE_DEPTH} entries`);
-      }
+      if (!Array.isArray(path)) read.fail("update.path", "is not a list");
       // The record's index: entry k, from the leaf up, goes right where bit k of the index is set
-      // (`transient-crypto/src/merkle_tree.rs` `insertion_evidence`).
+      // (`transient-crypto/src/merkle_tree.rs` `insertion_evidence`), read from every entry the path has.
       let generationIndex = 0n;
       (path as unknown[]).forEach((entry, k) => {
         const goesLeft = (entry as { goesLeft?: unknown } | null)?.goesLeft;
         if (typeof goesLeft !== "boolean") read.fail(`update.path[${k}].goesLeft`, "is not a boolean");
         if (!goesLeft) generationIndex |= 1n << BigInt(k);
       });
-      const leaf = read.bytes32(update.leafHash, "update.leafHash");
-      if (Buffer.compare(leaf, generationLeafOf(functions.transientHash, record)) !== 0) {
-        read.fail("update.leafHash", "is not its record's hash");
-      }
       return {
         kind: "generation-update",
         generationIndex,
-        dtime,
+        pathLength: (path as unknown[]).length,
+        dtime: record.dtime,
         nightValue: record.value,
         owner: fieldBytes(record.owner),
         initialNonce: record.nonce,
-        generationLeaf: leaf,
+        generationLeaf: read.bytes32(update.leafHash, "update.leafHash"),
+        computedLeaf: generationLeafOf(functions.transientHash, record),
       };
     }
     default:
