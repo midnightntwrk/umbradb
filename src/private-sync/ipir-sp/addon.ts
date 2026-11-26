@@ -181,7 +181,31 @@ const notBuilt = (path: string, why: string, cause?: unknown): IpirSpError =>
     cause === undefined ? undefined : { cause },
   );
 
-/** Checks that a loaded module is an add-on of this layer's interface and profile. */
+/** Every export of the add-on this layer calls. */
+const EXPORTS: readonly (keyof AddonModule)[] = [
+  "about",
+  "setup",
+  "sizes",
+  "build",
+  "beginBuild",
+  "addBuildCells",
+  "endBuild",
+  "discardBuild",
+  "configureAnswers",
+  "tableCount",
+  "write",
+  "compileBlock",
+  "respond",
+  "masks",
+  "publishedMasks",
+  "prepareBlock",
+  "serveBlocks",
+  "discardPrepared",
+  "release",
+  "info",
+];
+
+/** Checks that a loaded module is an add-on of this layer's interface and profile, with every export it calls. */
 function checked(module: AddonModule, path: string): AddonModule {
   if (typeof module.about !== "function" || typeof module.setup !== "function") {
     throw notBuilt(path, `${path} is not this layer's add-on (it exports no about() and setup())`);
@@ -208,6 +232,10 @@ function checked(module: AddonModule, path: string): AddonModule {
       throw notBuilt(path, `the add-on found has the profile's ${key} ${String(got)}, this layer ${String(value)}`);
     }
   }
+  const missing = EXPORTS.filter((name) => typeof module[name] !== "function");
+  if (missing.length > 0) {
+    throw notBuilt(path, `the add-on found lacks ${missing.join(", ")}: it is from another version`);
+  }
   return module;
 }
 
@@ -218,8 +246,14 @@ function checked(module: AddonModule, path: string): AddonModule {
  */
 export function load(options: LoadOptions = {}): IpirSpAddon {
   const maxInFlight = options.maxAnswersInFlight;
-  if (maxInFlight !== undefined && (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1 || maxInFlight > 0xffff_ffff)) {
-    throw new IpirSpError("invalid", `maxAnswersInFlight must be a whole number of 1 or more, got ${String(maxInFlight)}`);
+  if (
+    maxInFlight !== undefined &&
+    (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1 || maxInFlight > 0xffff_ffff)
+  ) {
+    throw new IpirSpError(
+      "invalid",
+      `maxAnswersInFlight must be a whole number of 1 or more, got ${String(maxInFlight)}`,
+    );
   }
   const path = options.path ?? ADDON_PATH;
   let module = modules.get(path);
@@ -245,6 +279,17 @@ function ignoreWarning(): void {
   // Warnings stay in `IpirSpTable.answer`'s result.
 }
 
+/** The host's warning handler, kept from failing a call that succeeded: one that throws loses that warning only. */
+function guarded(onWarning: (warning: string) => void): (warning: string) => void {
+  return (warning) => {
+    try {
+      onWarning(warning);
+    } catch {
+      // The call's result still carries the warning.
+    }
+  };
+}
+
 /** The add-on, loaded. */
 export class IpirSpAddon {
   /** The file it was loaded from. */
@@ -257,7 +302,7 @@ export class IpirSpAddon {
   constructor(path: string, module: AddonModule, onWarning: (warning: string) => void) {
     this.path = path;
     this.#module = module;
-    this.#onWarning = onWarning;
+    this.#onWarning = guarded(onWarning);
     this.about = call(() => module.about());
   }
 
@@ -280,6 +325,9 @@ export class IpirSpAddon {
   async build(input: IpirSpBuildInput): Promise<IpirSpBuilt> {
     const rows = whole(input.rows, "rows");
     const capacity = whole(input.capacity, "capacity");
+    if (input.backend !== undefined && typeof input.backend !== "string") {
+      throw new IpirSpError("invalid", `a table's backend is named by a string, got ${String(input.backend)}`);
+    }
     const options = input.backend === undefined ? undefined : { backend: input.backend };
     let built: AddonBuilt;
     if (input.blocks === undefined) {
@@ -287,7 +335,8 @@ export class IpirSpAddon {
       if (input.cells.length > MAX_CELLS_AT_ONCE) {
         throw new IpirSpError(
           "invalid",
-          `a table's cells in one array are at most ${MAX_CELLS_AT_ONCE}, got ${input.cells.length}: give them as blocks`,
+          `a table's cells in one array are at most ${MAX_CELLS_AT_ONCE}, got ${input.cells.length}: ` +
+            "give them as blocks",
         );
       }
       try {
@@ -296,7 +345,9 @@ export class IpirSpAddon {
         throw addonError(error);
       }
     } else {
-      if (input.cells !== undefined) throw new IpirSpError("invalid", "a table is built from cells or blocks, not both");
+      if (input.cells !== undefined) {
+        throw new IpirSpError("invalid", "a table is built from cells or blocks, not both");
+      }
       built = await this.#buildByBlocks(rows, capacity, input.blocks, options);
     }
     return {
@@ -316,9 +367,14 @@ export class IpirSpAddon {
     const builder = call(() => this.#module.beginBuild(rows, capacity, options));
     try {
       for await (const part of blocks) {
-        if (!(part instanceof Uint16Array)) throw new IpirSpError("invalid", "a part of a table's cells is a Uint16Array");
+        if (!(part instanceof Uint16Array)) {
+          throw new IpirSpError("invalid", "a part of a table's cells is a Uint16Array");
+        }
         if (part.length > MAX_CELLS_AT_ONCE) {
-          throw new IpirSpError("invalid", `a part of a table's cells is at most ${MAX_CELLS_AT_ONCE}, got ${part.length}`);
+          throw new IpirSpError(
+            "invalid",
+            `a part of a table's cells is at most ${MAX_CELLS_AT_ONCE}, got ${part.length}`,
+          );
         }
         call(() => this.#module.addBuildCells(builder, part));
       }

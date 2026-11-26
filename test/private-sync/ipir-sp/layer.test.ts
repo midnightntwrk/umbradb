@@ -224,6 +224,17 @@ describe("load()", () => {
     expect(() => load({ path: standIn([], "exports.other = 1;") })).toThrow(/is not this layer's add-on/);
   });
 
+  it("refuses an add-on of this interface that lacks an export the layer calls", () => {
+    fake.current = working();
+    const lacking = standIn(NAMES.filter((name) => name !== "prepareBlock" && name !== "configureAnswers"));
+    expect(() => load({ path: lacking })).toThrow(
+      expect.objectContaining({
+        kind: "not-built",
+        message: expect.stringContaining("lacks configureAnswers, prepareBlock: it is from another version"),
+      }),
+    );
+  });
+
   it("refuses an add-on of another interface or another profile", () => {
     fake.current = working({ about: () => ({ ...ABOUT, abi: ADDON_ABI + 1 }) });
     expect(() => load({ path: standIn() })).toThrow(
@@ -342,16 +353,18 @@ describe("the layer's objects over the add-on", () => {
     expect(() => table.discard(foreign)).toThrow(expect.objectContaining({ kind: "invalid" }));
     expect(table.discard(8)).toBe(false);
     expect(table.info().prepared).toEqual([]);
-    expect(() => table.prepareBlock(0, { cells: [1] as unknown as Uint16Array })).toThrow(
+    // A bad argument rejects the promise: `prepareBlock(…).catch(…)` catches it.
+    await expect(table.prepareBlock(0, { cells: [1] as unknown as Uint16Array })).rejects.toThrow(
       "a block's cells are a Uint16Array",
     );
-    expect(() => table.prepareBlock(0, { runs: [{ row: 0, col: 0, cells: [1] as unknown as Uint16Array }] })).toThrow(
-      "a run's cells are a Uint16Array",
-    );
-    expect(() => table.prepareBlock(0, { runs: [{ row: -1, col: 0, cells: Uint16Array.of(1) }] })).toThrow(
+    await expect(
+      table.prepareBlock(0, { runs: [{ row: 0, col: 0, cells: [1] as unknown as Uint16Array }] }),
+    ).rejects.toThrow("a run's cells are a Uint16Array");
+    await expect(table.prepareBlock(0, { runs: [{ row: -1, col: 0, cells: Uint16Array.of(1) }] })).rejects.toThrow(
       /a run's row must be/,
     );
-    expect(() => table.prepareBlock(1.5)).toThrow(/block must be/);
+    const caught = await table.prepareBlock(1.5).catch((e: unknown) => e);
+    expect(caught).toMatchObject({ kind: "invalid", message: expect.stringMatching(/block must be/) });
     expect(() => table.serve([-2])).toThrow(/a prepared block's number must be/);
     expect(() => table.discard(Number.NaN)).toThrow(/a prepared block's number must be/);
     fake.current.serveBlocks = () => {
@@ -449,6 +462,24 @@ describe("the layer's objects over the add-on", () => {
     expect((await table.compileBlock(0)).warnings).toEqual([said]);
     expect(table.serve([9]).warnings).toEqual([said]);
     expect(seen).toEqual([said, said]);
+    // A host's handler that throws loses its warning, not the call's result.
+    fake.current.respond = async (_h: number, call: Uint8Array) => ({
+      answers: call,
+      count: 1,
+      generation: 3,
+      backend: "cpu",
+      warnings: [said],
+    });
+    const throwing = load({
+      path: standIn(),
+      onWarning: () => {
+        throw new Error("the host's logger is down");
+      },
+    });
+    const { table: other } = await throwing.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    expect(await other.answer(new Uint8Array([1]))).toMatchObject({ warnings: [said] });
+    expect((await other.compileBlock(0)).warnings).toEqual([said]);
+    expect(other.serve([9]).warnings).toEqual([said]);
   });
 
   it("passes the bound of answers in flight to the add-on, and gives a call above it the kind busy", async () => {
@@ -495,7 +526,10 @@ describe("the layer's objects over the add-on", () => {
     expect(() => table.write(0, 0.5, new Uint16Array(1))).toThrow(/col must be/);
     expect(() => table.write(0, 0, [1] as unknown as Uint16Array)).toThrow(/a Uint16Array/);
     expect(() => table.masks(-1)).toThrow(/block must be/);
-    expect(() => table.compileBlock(Number.NaN)).toThrow(/block must be/);
+    const caught = await table.compileBlock(Number.NaN).catch((e: unknown) => e);
+    expect(caught).toMatchObject({ kind: "invalid", message: expect.stringMatching(/block must be/) });
+    const numbered = addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1), backend: 5 as unknown as string });
+    expect((await rejection(numbered)).message).toBe("a table's backend is named by a string, got 5");
     expect((await rejection(table.respond([1] as unknown as Uint8Array))).message).toBe("a call is a Uint8Array");
     table.release();
   });
@@ -542,5 +576,16 @@ describe("the layer's objects over the add-on", () => {
       "invalid",
     );
     expect(addonError(new IpirSpError("refused", "x")).kind).toBe("refused");
+    // An argument N-API cannot convert is the caller's mistake; any other error without a kind is the add-on's.
+    const converting = "Failed to convert JavaScript value `Number 5 ` into rust type `String`";
+    const conversion = Object.assign(new Error(converting), { code: "StringExpected" });
+    expect([addonError(conversion).kind, addonError(conversion).message]).toEqual([
+      "invalid",
+      `an argument the add-on cannot take: ${converting}`,
+    ]);
+    const wrongArray = Object.assign(new Error("Expected Uint16Array, got Uint8Array"), { code: "InvalidArg" });
+    expect(addonError(wrongArray).kind).toBe("invalid");
+    expect(addonError(Object.assign(new Error("odd"), { code: "GenericFailure" })).kind).toBe("failed");
+    expect(addonError(null).kind).toBe("failed");
   });
 });

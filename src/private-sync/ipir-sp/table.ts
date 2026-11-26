@@ -242,7 +242,7 @@ export class IpirSpTable {
    * reach it. The block is put in place in the step that settles the promise: until then answers, `masks()` and
    * `publishedMasks()` give the block's old state, and the table's generation is raised with it.
    */
-  compileBlock(block: number): Promise<IpirSpCompiled> {
+  async compileBlock(block: number): Promise<IpirSpCompiled> {
     whole(block, "block");
     return this.#await(async (handle) => {
       const compiled = await this.#module.compileBlock(handle, block);
@@ -282,7 +282,7 @@ export class IpirSpTable {
    * changed, reused or detached once it has. A write to the block after the call does not reach it (and makes
    * {@link IpirSpTable.serve} refuse it).
    */
-  prepareBlock(block: number, edits: IpirSpBlockEdits = {}): Promise<IpirSpPrepared> {
+  async prepareBlock(block: number, edits: IpirSpBlockEdits = {}): Promise<IpirSpPrepared> {
     whole(block, "block");
     if (edits.cells !== undefined && !(edits.cells instanceof Uint16Array)) {
       throw new IpirSpError("invalid", "a block's cells are a Uint16Array");
@@ -337,7 +337,8 @@ export class IpirSpTable {
     if (prepared.table !== this.#number) {
       throw new IpirSpError(
         "invalid",
-        `prepared block ${id} is table ${prepared.table}'s, not this table's (${this.#number}): serve it on its own table`,
+        `prepared block ${id} is table ${prepared.table}'s, not this table's (${this.#number}): ` +
+          "serve it on its own table",
       );
     }
     return id;

@@ -10,7 +10,7 @@
  * - `busy`: the process has as many answers in flight as it takes (`load({ maxAnswersInFlight })`); nothing was
  *   answered, and the same call may be made again later (a route answers it with 503 and `Retry-After`);
  * - `invalid`: a use the table does not allow (a shape the profile refuses, cells of the wrong length, a write outside
- *   the table, a block that cannot be compiled yet, an unknown backend);
+ *   the table, a block that cannot be compiled yet, an unknown backend), or an argument the add-on cannot take;
  * - `released`: a table used after `release()`;
  * - `failed`: the add-on's code failed; the table is as it was.
  */
@@ -27,14 +27,37 @@ export class IpirSpError extends Error {
   }
 }
 
-/** The add-on writes its error's kind first, in brackets: `[refused] …`, `[busy] …`, `[invalid] …`, `[failed] …`. */
+/** The add-on writes its error's kind first, in brackets: `[refused] …`, `[busy] …`, `[invalid] …` or `[failed] …`. */
 const KIND = /^\[(refused|busy|invalid|failed)\] ([\s\S]*)$/;
+
+/**
+ * The codes N-API gives an argument it cannot convert (a number where a string is expected, a `Uint8Array` where a
+ * `Uint16Array` is): the caller's mistake, not the add-on's.
+ */
+const ARGUMENT_CODES = new Set([
+  "InvalidArg",
+  "ObjectExpected",
+  "StringExpected",
+  "NameExpected",
+  "FunctionExpected",
+  "NumberExpected",
+  "BooleanExpected",
+  "ArrayExpected",
+  "BigintExpected",
+  "DateExpected",
+  "ArrayBufferExpected",
+  "DetachableArraybufferExpected",
+]);
 
 /** The layer's error for an error the add-on threw or rejected with. */
 export function addonError(error: unknown): IpirSpError {
   if (error instanceof IpirSpError) return error;
   const message = error instanceof Error ? error.message : String(error);
   const match = KIND.exec(message);
-  if (match === null) return new IpirSpError("failed", `the IPIR+SP add-on failed: ${message}`, { cause: error });
-  return new IpirSpError(match[1] as IpirSpErrorKind, match[2]!, { cause: error });
+  if (match !== null) return new IpirSpError(match[1] as IpirSpErrorKind, match[2]!, { cause: error });
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && ARGUMENT_CODES.has(code)) {
+    return new IpirSpError("invalid", `an argument the add-on cannot take: ${message}`, { cause: error });
+  }
+  return new IpirSpError("failed", `the IPIR+SP add-on failed: ${message}`, { cause: error });
 }
