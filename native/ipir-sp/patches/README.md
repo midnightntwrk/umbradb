@@ -7,7 +7,7 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 
 | File | What it is |
 |---|---|
-| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch` | The patches, numbered in the order they apply |
+| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch`, `0004-take-records-back.patch` | The patches, numbered in the order they apply |
 | `apply.sh` | Builds the tree: a fresh `git archive` of the pinned commit, less the paths left out, with the patches applied |
 | `../vendor/check-copy.sh` | Builds the tree with `apply.sh` in a scratch folder and compares it with `../vendor/ipir-sp/`, file by file |
 
@@ -18,11 +18,12 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 | 0001 | `ipir-native-client`, `NativePublicSetup` | Adds `new_without_columns`: the setup identifier hashes the rows but not the column count, under its own domain tag (`/umbradb-without-columns-v1/`). `new` is unchanged. | The query polynomials and the packing setup are expanded from the identifier. Without the column count in it, a table can gain column blocks and the masks and packing matrices of the blocks it has stay the same. | Applied. Its test and upstream's tests of the crate pass, upstream's recorded setup identifiers among them; checks 1 to 4 below pass (`../checks/`); check 5 is open. |
 | 0002 | `reinspiring`: `LiftContext::prepare_public_dot`, `public_dot` and the two-prime reconstruction, `LiftContext::prepare_decode_masks` (the client's: it takes its transforms from the prepared public dot; public data, the same words), `decompose`, `tau_coeffs`, `aggregate_masks`, `compile_fast`, the ring FFT of compilation, two statements of `NativePreprocessed::build_internal_screened` (a chain step's auxiliary primes dotted in parallel; each limb's digit polynomials moved to its compile), `NativeMatrix::from_blocks`; the new module `lazy_ntt`. `ipir-sp`: its manifest | A faster CPU compile of a column block (hints and packing state) with every output word the same, behind the Cargo feature `fast-block-compile`, off by default. With the feature, the benchmark's code; without it, upstream's, kept in the tree. Adds one hidden read-only accessor, `NativePreprocessed::matrix()`, in both builds (the server's add-on reads a block's compiled matrix through it). | The compile of a changed column block runs at every chain block; the NVIDIA benchmark measured it about 3 times faster with this change (1.16 s to 0.41 s for a 2,048-row block on a Ryzen 7 2700X); on an Apple M4 Max, 329 to 93 ms at 2,048 rows and 608 to 188 ms at 32,768 (2026-11-26, `../checks/time-block-compile.sh`). | Applied. Upstream's tests pass in both builds, the benchmark's new tests with the feature; the output digests of both builds equal the committed ones (`../checks/`). |
 | 0003 | `ipir-sp`, `NativeServer` | Compiles one column block alone and puts separately compiled blocks into a table: `NativeServerBlock`, `NativeServer::block_hints`, `compile_block`, `from_blocks`, `replace_block`, `push_block`. Upstream's whole build is unchanged. | A chain block recompiles only the column blocks it touched, and a table gains a column block without compiling the others again. | Applied. Its test passes in both builds of 0002; tables put together from blocks compiled alone equal whole builds (`../checks/`). |
+| 0004 | `ipir-sp`, `NativeServer` | Cuts `respond` into its stages, `read_request`, `first_pass` and `pack_response`, which give the same bytes, and adds `take_back`: cells named with their earlier values are taken back from a first pass, which is then the first pass of the table as it was. `NativeServerRequest`, `NativeCellChange`. | To answer at an earlier height from the current cells: the first pass runs over the table as it is, and the part of it that cells written since contribute is taken back, one multiply-add a cell, never a pass over the table. | Applied. Its test passes in both builds of 0002, in both scan layouts and both storages; from tables with records appended and changed in place, the cells taken back give the earlier table's first pass word for word; `respond` gives the answers it gave before (`../checks/`). |
 
-The later planned changes, "take records back" and "answer with a chosen matrix", will be 0004 and 0005 (the design's
-first list, written before 0002 was taken from the benchmark, numbered them 0003 and 0004).
+The later planned change, "answer with a chosen matrix", will be 0005 (the design's first list, written before 0002
+was taken from the benchmark, numbered it 0004, and "take records back" 0003).
 
-Every place a patch changes carries a comment naming it (`UmbraDB patch 0001`, `0002`, `0003`), so a reader of a
+Every place a patch changes carries a comment naming it (`UmbraDB patch 0001` to `0004`), so a reader of a
 vendored file sees what is not upstream's.
 
 ## Privacy of the setup without the column count (0001)
@@ -152,6 +153,58 @@ switch in `NativeServer::interleaves` compiled for tests only): blocks put toget
 are laid out as a whole build laid out in that layout, and answer as it does. Read against
 `PreparedU16Query::interleave_columns`, a block is a whole number of 16-column bands, so re-tiling its region equals
 re-tiling the table.
+
+## Take records back (0004)
+
+Upstream answers a request in three stages, all inside `NativeServer::respond`: it reads the request (its length,
+magic and setup identifier, the packing keys, the query lifted to q), runs the first pass over every cell, then packs
+each column block's part of the first pass with that block's compiled state and encodes the answer. The patch cuts
+`respond` into those stages, with upstream's lines, and adds a step between the last two:
+
+- `NativeServer::read_request(bytes)` gives a `NativeServerRequest`; `first_pass(&request)` one `u64` word a column;
+  `pack_response(&request, &first_pass)` the answer and the packing and serialization timings. `respond` is the three
+  in turn and gives the bytes it gave before the patch (`../checks/expected/respond-digests.json`, written by the
+  code before it).
+- `take_back(&request, &mut first_pass, &changes)`, each change a `NativeCellChange { row, col, before }`: the
+  cell's position in the table and its value at the earlier state.
+
+**The arithmetic.** The query words are the request's 49-bit coefficients shifted up to canonical words of `[0, q)`,
+q = 2^54. For each column c the first pass gives `first_pass[c] = Σ_r query[r] · cell[r][c] mod q`: the sum is taken
+in `u64` words, wrapping (modulo 2^64), and reduced by `& (q − 1)`; q divides 2^64, so that is the sum modulo q. (The
+AVX-512 VNNI kernels sum byte products of the query's signed radix-256 digits and give the same words, as upstream's
+kernel tests show.) A cell at (r, c) whose value was `before` and is `now` adds `query[r] · (now − before)` to column
+c's word, so for each changed cell
+
+```text
+first_pass_then[c] = (first_pass_now[c] − query[r] · (now − before)) mod q
+```
+
+computed as `query[r].wrapping_mul(now.wrapping_sub(before))`, a `wrapping_sub` and `& (q − 1)`: exact, word for
+word, and canonical, as the packing requires.
+
+- **The value now is read from the table**, wherever its layout keeps it: column-major, or the 16-column tiles of the
+  VNNI scan (x86-64 only), and one byte a cell for 8-bit storage. The caller names each changed cell once, with its
+  value at the earlier state: zero for a cell written since (an empty cell is zero), its earlier value for a cell
+  changed in place (a first coin's spent time, a generation group's leaf). A cell written since and then changed in
+  place is named once, with zero. A cell named twice is taken back twice: the step does not look for repeats.
+- **Checks.** Every change's row, column and value range is checked before any word is written, so a refused call
+  leaves the first pass as it was. A first pass of another width, and a request read for another setup identifier or
+  row count, are refused. An empty list returns at once.
+- **Cost.** One table read and one multiply-add a change; from 2^17 (131,072) changes on, the table reads run in
+  parallel and the words are then corrected in one pass. The table is not copied. On an Apple M4 Max (16 cores,
+  2026-11-26, `../checks/examples/take_back_time.rs`), at 8,192 × 20,480 cells: 1,000 changed cells in 4 µs; 100,000
+  in 0.38 ms as appended records and 0.70 ms scattered; 1,000,000 in 2.1 and 3.6 ms; against 2.5 to 2.7 ms for the
+  first pass of the whole table. Below 2^17 changes the serial path was the faster (at 4,096 changes 0.014 ms against
+  0.15 ms in parallel, at 65,536 0.24 against 0.59 ms); at 2^18 the two were even for records and the parallel path
+  nearly twice as fast for scattered cells.
+- **Not in it.** Heights, files and the window of heights belong to the table layer; packing a block with its
+  compiled state of an earlier height is the next patch. For a column block whose cells did not change, an answer
+  packed from the taken-back first pass with the current compiled state is the earlier table's answer, byte for byte;
+  a block that changed needs its compiled state of then.
+
+The patch's own test (`take_back_tests` in `ipir-sp/src/native.rs`) forces both scan layouts and both storages on any
+host, by laying a built table's cells out again; `../checks/tests/take_back.rs` checks the production profile on the
+layout the host picks.
 
 ## Taking the copy again from a newer upstream
 

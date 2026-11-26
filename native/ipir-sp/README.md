@@ -33,6 +33,8 @@ cargo test --locked --release -p inspiring -p reinspiring -p ipir-native-client 
   --all-features
 cargo test --locked --release -p reinspiring --test native_flow native_paper_degree_roundtrip -- --ignored
 cargo test --locked --release -p reinspiring -p ipir-native-client -p ipir-sp --features reinspiring/fast-block-compile
+cargo test --locked --release -p ipir-sp --features native-reinspiring
+cargo test --locked --release -p ipir-sp --features native-reinspiring,fast-block-compile
 cargo test --locked --release -p ipir-sp-checks
 cargo test --locked --release -p ipir-sp-checks --no-default-features
 vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
@@ -46,13 +48,15 @@ first keeps the one test that exists only without `cuda`. The third is the degre
 runs by name. The CUDA tests need an NVIDIA GPU and stay `#[ignore]`d. Upstream's Python suites are kept and not run
 (`vendor/ORIGIN.md`). The build output goes to `target/`, which git ignores. Patch 0002's feature `fast-block-compile`
 (the faster block compile, `patches/README.md`) is off in the vendored crates, so the first command tests upstream's
-code and the fourth the same crates with the feature (the second, with every feature, has it on too). The checks run as
-commands of their own: they turn on `ipir-sp`'s feature `native-reinspiring`, which would otherwise change which of
-upstream's tests run, and `fast-block-compile` by default; `--no-default-features` runs them on upstream's compile.
-Cargo turns a feature on for every crate of one command, so the commands stay apart. The full-size tables are left out
-by default; `checks/run-all.sh` runs everything. The workflow `.github/workflows/ipir-sp.yml` runs the copy check, the
-sources check, upstream's tests in both builds and the default checks in both builds on every change under this folder,
-and reports published advisories against `Cargo.lock` (weekly too, without blocking).
+code and the fourth the same crates with the feature (the second, with every feature, has it on too). `ipir-sp`'s native
+server (its module `native`, where patches 0003 and 0004 change it, with their own tests) compiles only with its feature
+`native-reinspiring`, so the fifth and sixth commands test it, without and with the faster block compile. The checks run
+as commands of their own: they turn on `native-reinspiring`, which would otherwise change which of upstream's tests run,
+and `fast-block-compile` by default; `--no-default-features` runs them on upstream's compile. Cargo turns a feature on
+for every crate of one command, so the commands stay apart. The full-size tables are left out by default;
+`checks/run-all.sh` runs everything. The workflow `.github/workflows/ipir-sp.yml` runs the copy check, the sources
+check, upstream's tests in both builds, the native server's tests in both builds and the default checks in both builds
+on every change under this folder, and reports published advisories against `Cargo.lock` (weekly too, without blocking).
 
 ## Changing the vendored crates
 
