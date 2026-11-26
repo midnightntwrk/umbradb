@@ -11,9 +11,9 @@ import {
   type Manifest,
   notFound,
   notReady,
-  type Refusal,
-  REFUSALS,
-  Refused,
+  type RouteRefusal,
+  ROUTE_REFUSALS,
+  RouteRefused,
   resolveHeight,
   servedState,
   type ServedState,
@@ -33,19 +33,19 @@ const dustState = (eraFirstHeight?: number): ServedState =>
 const startingState = (): ServedState => servedState({ module: "mod-shielded", genesis: GENESIS, prefix: "/mod-shielded", manifests: [] });
 
 /** The refusal `resolveHeight` throws, or the manifest's height when it answers. */
-function resolved(state: ServedState, height: number, genesis?: string): Refusal | number {
+function resolved(state: ServedState, height: number, genesis?: string): RouteRefusal | number {
   try {
     return resolveHeight(state, { height, ...(genesis === undefined ? {} : { genesis }) }).height;
   } catch (error) {
-    if (error instanceof Refused) return error.refusal;
+    if (error instanceof RouteRefused) return error.refusal;
     throw error;
   }
 }
-const code = (r: Refusal | number) => (typeof r === "number" ? r : r.code);
+const code = (r: RouteRefusal | number) => (typeof r === "number" ? r : r.code);
 
 describe("the refusals as data", () => {
   it("give each code its status, the core's kind and its header, in the order a request is checked", () => {
-    expect(REFUSALS.map((r) => [r.code, r.status, r.kind, r.header ?? null, r.body])).toEqual([
+    expect(ROUTE_REFUSALS.map((r) => [r.code, r.status, r.kind, r.header ?? null, r.body])).toEqual([
       ["not-ready", 503, "unavailable", "retry-after", true],
       ["chain-changed", 410, "failed-precondition", null, true],
       ["era-changed", 410, "failed-precondition", null, true],
@@ -54,7 +54,7 @@ describe("the refusals as data", () => {
       ["not-found", 404, "not-found", null, false],
       ["bad-call", 400, "invalid-argument", null, true],
     ]);
-    expect(Object.isFrozen(REFUSALS)).toBe(true);
+    expect(Object.isFrozen(ROUTE_REFUSALS)).toBe(true);
     expect(DEFAULT_RETRY_AFTER).toEqual({ heightAhead: 2, notReady: 5 });
   });
 });
@@ -153,11 +153,11 @@ describe("resolveHeight", () => {
   it("with no height published refuses every request as not-ready, whatever its height or genesis", () => {
     const state = startingState();
     for (const [height, genesis] of [[0, undefined], [LATEST, undefined], [LATEST, OTHER_GENESIS], [Number.MAX_SAFE_INTEGER, GENESIS]] as const) {
-      const r = resolved(state, height, genesis) as Refusal;
+      const r = resolved(state, height, genesis) as RouteRefusal;
       expect([r.code, r.status, r.body?.latest, r.body?.manifest, r.headers]).toEqual(["not-ready", 503, null, "/mod-shielded/manifest", { "retry-after": "5" }]);
     }
-    expect((resolved(state, 1) as Refusal).headers).toEqual({ "retry-after": "5" });
-    expect(() => resolveHeight(state, { height: 1 }, { notReady: 9 })).toThrow(Refused);
+    expect((resolved(state, 1) as RouteRefusal).headers).toEqual({ "retry-after": "5" });
+    expect(() => resolveHeight(state, { height: 1 }, { notReady: 9 })).toThrow(RouteRefused);
   });
 
   it("refuses another genesis as chain-changed before the height, and takes the server's own or none", () => {
@@ -190,7 +190,7 @@ describe("resolveHeight", () => {
   it("says nothing in a message of what the request sent", () => {
     const state = shieldedState();
     for (const height of [1_234_567, 9_876_543]) {
-      const r = resolved(state, height, height === 1_234_567 ? OTHER_GENESIS : undefined) as Refusal;
+      const r = resolved(state, height, height === 1_234_567 ? OTHER_GENESIS : undefined) as RouteRefusal;
       expect(r.message).not.toContain(String(height));
       expect(r.message).not.toContain(OTHER_GENESIS);
       expect(JSON.stringify(r.body)).not.toContain(String(height));
@@ -208,7 +208,7 @@ describe("resolveHeight", () => {
     expect([code(resolved(latestOnly, LATEST)), code(resolved(latestOnly, LATEST - 1))]).toEqual([LATEST, "height-gone"]);
   });
 
-  it("throws a Refused, an Error whose message is the refusal's", () => {
+  it("throws a RouteRefused, an Error whose message is the refusal's", () => {
     let thrown: unknown;
     try {
       resolveHeight(shieldedState(), { height: 0 });
@@ -216,9 +216,9 @@ describe("resolveHeight", () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(Error);
-    expect(thrown).toBeInstanceOf(Refused);
-    expect((thrown as Refused).name).toBe("Refused");
-    expect((thrown as Refused).message).toBe((thrown as Refused).refusal.message);
+    expect(thrown).toBeInstanceOf(RouteRefused);
+    expect((thrown as RouteRefused).name).toBe("RouteRefused");
+    expect((thrown as RouteRefused).message).toBe((thrown as RouteRefused).refusal.message);
   });
 });
 

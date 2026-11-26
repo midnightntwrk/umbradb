@@ -20,7 +20,7 @@ import {
   type PlannedCall,
   queryNames,
   queryRoute,
-  type Refusal,
+  type RouteRefusal,
   requestRange,
   type RowRead,
   type Served,
@@ -202,7 +202,7 @@ class Module implements Served {
   }
 }
 
-const toError = (r: Refusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
+const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
 
 /** A module API serving `mod-shielded` and `mod-dust` at committed height `height`, their seams the stand-in. */
 function serving(height: bigint, profile = shieldedMainnet().profile) {

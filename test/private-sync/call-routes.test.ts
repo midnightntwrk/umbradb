@@ -19,8 +19,8 @@ import {
   planCalls,
   QUERY_INPUT,
   queryRoute,
-  type Refusal,
-  REFUSALS,
+  type RouteRefusal,
+  ROUTE_REFUSALS,
   type RowRead,
   type Served,
   type ServedState,
@@ -80,7 +80,7 @@ class Seams implements TableAnswerer, MasksSource {
 }
 
 /** The one line a sync module writes: a refusal as the core's `RouteError`, with its HTTP hint. */
-const toError = (r: Refusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
+const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
 
 const shieldedWindow = (): ServedState => stateOf("mod-shielded", GENESIS, windowOf(shieldedMainnet(), LATEST - 19, LATEST));
 const dustWindow = (era?: number): ServedState => stateOf("mod-dust", GENESIS, windowOf(dustMainnet(), LATEST - 19, LATEST), era);
@@ -146,7 +146,7 @@ async function callBody(manifest: Manifest, name: string, reads: RowRead[] = [])
 
 /** Asserts `answer` is the refusal `code` with `body`'s `latest` and `manifest`, its header, and the core's headers. */
 function expectRefusal(answer: Answer, code: string, latest: number | null, manifest: string, retryAfter?: string): void {
-  const rule = REFUSALS.find((r) => r.code === code)!;
+  const rule = ROUTE_REFUSALS.find((r) => r.code === code)!;
   expect(answer.status).toBe(rule.status);
   expect(answer.headers["content-type"]).toBe(JSON_TYPE);
   expect(answer.headers).toMatchObject(CHAIN);
@@ -461,15 +461,15 @@ describe("the seams' contract", () => {
 });
 
 describe("the route objects fit the core's types", () => {
-  it("are accepted where BinaryQueryRoute and BinaryRoute are, and a Refusal's fields where RouteError's arguments are", () => {
+  it("are accepted where BinaryQueryRoute and BinaryRoute are, and a RouteRefusal's fields where RouteError's arguments are", () => {
     const module = new Module(shieldedWindow());
     const q: BinaryQueryRoute<typeof QUERY_INPUT> = queryRoute(module, seams["mod-shielded"], toError);
     const m: BinaryRoute<typeof MASKS_INPUT> = masksRoute(module, seams["mod-shielded"], toError);
     const anyQ: AnyBinaryQueryRoute = q;
     const anyM: AnyBinaryRoute = m;
     expect([anyQ.name, anyM.name]).toEqual(["query", "masks"]);
-    for (const rule of REFUSALS) {
-      const refusal: Refusal = { status: rule.status, code: rule.code, kind: rule.kind, message: "m", headers: rule.header ? { [rule.header]: "1" } : {}, ...(rule.body ? { body: { code: rule.code, message: "m", latest: 1, manifest: "/x" } } : {}) };
+    for (const rule of ROUTE_REFUSALS) {
+      const refusal: RouteRefusal = { status: rule.status, code: rule.code, kind: rule.kind, message: "m", headers: rule.header ? { [rule.header]: "1" } : {}, ...(rule.body ? { body: { code: rule.code, message: "m", latest: 1, manifest: "/x" } } : {}) };
       const args: ConstructorParameters<typeof RouteError> = [refusal.kind, refusal.code, refusal.message, { http: { status: refusal.status, headers: refusal.headers, body: refusal.body } }];
       const error = new RouteError(...args);
       expect([error.kind, error.code, error.http?.status, error.http?.body]).toEqual([rule.kind, rule.code, rule.status, refusal.body]);

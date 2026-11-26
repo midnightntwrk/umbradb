@@ -24,7 +24,7 @@ import {
   nullifierReadMasks,
   parseManifest,
   queryNames,
-  REFUSALS,
+  ROUTE_REFUSALS,
   requestBytes,
   requestsPerTable,
   type SyncModule,
@@ -237,9 +237,9 @@ const WHAT_A_CLIENT_DOES: Readonly<Record<string, readonly [string, string]>> = 
 
 function refusalsDocument(): string {
   const messages = refusalMessages();
-  const order = REFUSALS.filter((r) => r.code !== "bad-call" && r.code !== "not-found").map((r) => code(r.code));
-  if (REFUSALS.at(-2)?.code !== "not-found" || REFUSALS.at(-1)?.code !== "bad-call") throw new Error("the refusals' order is not the one this document states");
-  const rows = REFUSALS.map((r, i) => [
+  const order = ROUTE_REFUSALS.filter((r) => r.code !== "bad-call" && r.code !== "not-found").map((r) => code(r.code));
+  if (ROUTE_REFUSALS.at(-2)?.code !== "not-found" || ROUTE_REFUSALS.at(-1)?.code !== "bad-call") throw new Error("the refusals' order is not the one this document states");
+  const rows = ROUTE_REFUSALS.map((r, i) => [
     `${i + 1}`,
     `${r.status}`,
     code(r.code),
@@ -247,7 +247,7 @@ function refusalsDocument(): string {
     r.body ? "The refusals' body" : "UmbraDB's envelope",
     WHAT_A_CLIENT_DOES[r.code]![0],
   ]);
-  const doRows = REFUSALS.map((r) => [code(r.code), WHAT_A_CLIENT_DOES[r.code]![1], `"${messages.get(r.code)}"`]);
+  const doRows = ROUTE_REFUSALS.map((r) => [code(r.code), WHAT_A_CLIENT_DOES[r.code]![1], `"${messages.get(r.code)}"`]);
   const gone = vector("refusals.json").cases.find((c: any) => c.body.code === "height-gone");
   return `${[
     "# Refusals of the query and masks routes",

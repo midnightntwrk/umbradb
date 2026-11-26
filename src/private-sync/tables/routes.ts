@@ -1,10 +1,10 @@
 /**
  * A sync module's query and masks routes, declared once for both sync modules. The table layer imports nothing of
  * UmbraDB's core, so it returns route objects that fit the core's types structurally (`BinaryQueryRoute`,
- * `BinaryRoute`), and takes from the caller the one function that turns a {@link Refusal} into the error the core
+ * `BinaryRoute`), and takes from the caller the one function that turns a {@link RouteRefusal} into the error the core
  * answers with. In a sync module:
  *
- *     const toError = (r: Refusal) => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
+ *     const toError = (r: RouteRefusal) => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
  *     api.binaryQueryRoute(queryRoute(served, answerer, toError));
  *     api.binaryRoute(masksRoute(served, masks, toError));
  *
@@ -31,7 +31,7 @@ import { CallLengthError, callLayout, callLimits, joinAnswers, type SplitCall, s
 import { queryNames, tablesOf } from "./derive.js";
 import { type Manifest } from "./manifest.js";
 import { blockMasksBytes, IPIR_SP_1, type Profile } from "./profile.js";
-import { badCall, heightGone, notFound, notReady, type Refusal, Refused, resolveHeight, type RetryAfter, type ServedState } from "./refusals.js";
+import { badCall, heightGone, notFound, notReady, type RouteRefusal, RouteRefused, resolveHeight, type RetryAfter, type ServedState } from "./refusals.js";
 
 /** What a sync module serves: its state at the moment asked, frozen, so a handler works on one publication. */
 export interface Served {
@@ -79,7 +79,7 @@ export class HeightLeft extends Error {
 }
 
 /** Turns a refusal into the error the core answers with (a `RouteError` in a sync module). */
-export type ToError = (refusal: Refusal) => Error;
+export type ToError = (refusal: RouteRefusal) => Error;
 
 /** A route's answer, as the core's `BinaryFile`: bytes held in memory, with no `ETag`. */
 export interface ServedBytes {
@@ -155,7 +155,7 @@ function resolveOrRefuse(state: ServedState, input: { height: number; genesis?: 
   try {
     return resolveHeight(state, { height: input.height, ...(input.genesis === undefined ? {} : { genesis: input.genesis }) }, options.retryAfter);
   } catch (error) {
-    if (error instanceof Refused) throw toError(error.refusal);
+    if (error instanceof RouteRefused) throw toError(error.refusal);
     throw error;
   }
 }
@@ -171,7 +171,7 @@ function checkProfile(manifest: Manifest, profile: Profile): void {
  * The error for a seam's rejection: `height-gone` with the state read again for `HeightLeft`, `onBadRequest`'s refusal
  * for `BadRequest` when given, the rejection itself (a failure of the server) otherwise.
  */
-function seamError(reason: unknown, served: Served, toError: ToError, options: RouteOptions, onBadRequest?: () => Refusal): unknown {
+function seamError(reason: unknown, served: Served, toError: ToError, options: RouteOptions, onBadRequest?: () => RouteRefusal): unknown {
   if (reason instanceof BadRequest && onBadRequest !== undefined) return toError(onBadRequest());
   if (reason instanceof HeightLeft) {
     const now = served.current();
