@@ -376,32 +376,36 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
     uses it) and runs at the process's priority: answers, a block's compile at a new chain block, and a build sent
     there.
   - **The build pool** runs full builds of a table (a start without stored files, a rebuild at the next capacity
-    step, a split): a quarter of the cores, at least one, its threads named `ipir-sp-build-0`, `-1`, … and run at a
-    lower priority, so that a rebuild gives way to the answers on the same cores. The private sync's design gives
-    builds half the cores; the default is a quarter because, measured (below), half let builds raise the answers'
-    p99 to 1.78 times its value alone, over the bound of 1.5 set for it, and a quarter kept it at 1.43. On Linux
-    each build thread's nice value is 10 (left alone if the process runs at a higher one); on macOS its QoS class is
-    utility; elsewhere its priority is not changed. Lowering a priority needs no privilege. A build that nothing runs
-    beside, such as a start before any table answers, may be sent to the main pool instead (`build({ …, pool: "main"
-    })`).
+    step, a split): a quarter of the cores, at least one and no more than the main pool's threads, its threads named
+    `ipir-sp-build-0`, `-1`, … and run at a lower priority, so that a rebuild gives way to the answers on the same
+    cores. The private sync's design gives builds half the cores; the default is a quarter because, in a first
+    measurement on an Apple M4 Max, half let builds raise the answers' p99 to 1.78 times its value alone, over the
+    bound of 1.5 set for it, and a quarter kept it at 1.43. On Linux each build thread's nice value is 10 (left alone
+    if the process runs at a higher one); on macOS its QoS class is utility; elsewhere its priority is not changed.
+    Lowering a priority needs no privilege. A build that nothing runs beside, such as a start before any table
+    answers, may be sent to the main pool instead (`build({ …, pool: "main" })`).
+  - **A pool's builds run one after another**, in the order they were asked for: each build has the whole pool, and a
+    thread waiting inside one build never takes up the next. Six tables built at a start are built in turn.
   - **The build pool's size** is the layer's option `load({ buildThreads })`: a whole number of 1 or more (anything
     else is refused: "buildThreads must be a whole number of 1 or more, got …"). Raise it for faster builds where the
     answers can spare the cores. The pool is made once a process, at its first use (a build or `pools()`), and keeps
     its size: a later `load` with another size is refused ("the build pool has 4 threads already: its size is set
     once, before the pool's first use"). The private sync modules will pass it from their options.
   - **What they are now**: `pools()` gives each pool's threads, their priority as the system reports it (`nice 10`,
-    `qos utility`, …), whether the add-on lowered it, and the builds running and waiting; a table's `info().pool`
-    says which pool built it. If a build thread could not lower its priority, `pools()` says why (`warning`) and the
+    `qos utility`, …), whether the add-on lowered it, and the builds running (at most one) and waiting; a table's
+    `info().pool` says which pool built it. It waits for no thread: the main pool's priority is read when the add-on
+    is loaded. If a build thread could not lower its priority, `pools()` says why (`warning`) and the
     first build's result carries it once, also to `load({ onWarning })`; the pool then runs at normal priority.
-  - **What the build pool changes**, measured on 2026-11-26 on an Apple M4 Max (16 cores, 48 GB; load 5 to 10 from other
-    work) with `npx tsx bench/private-sync/build-pools.ts --out results.json`: a table of 4,096 × 12,288 answering calls
-    of 32 requests at 2 a second, while full builds of a 12,288 × 26,624 table ran back to back. The calls' p99 was 100
-    ms alone and 3,411 ms with the builds on the main pool; with them on the build pool it was 143 ms with 4 threads (a
-    quarter of the cores, the default; its two rounds 169 and 118 ms) and 178 ms with 8 (half). The p50 stayed at 75 to
-    89 ms throughout. A build took 1.6 s on the main pool and 5.0 s on the build pool with 4 threads or 4.8 s with 8:
-    there a utility-class thread runs mostly on the 4 efficiency cores, so the quarter cost builds little; on Linux,
-    where nice 10 runs on every core, a quarter makes a build about twice as long as half. Run the script on the server
-    itself (`--build-threads N` for another size) to see what its cores do.
+  - **What the build pool changes**, measured on 2026-11-26 on an Apple M4 Max (16 cores, 48 GB; load 4 to 11 from
+    other work) with `npx tsx bench/private-sync/build-pools.ts --out results.json`; the results are
+    `bench/private-sync/build-pools-2026-11-26-apple-m4-max.json`. A table of 4,096 × 12,288 answered calls of 32
+    requests at 2 a second, alone and while full builds of a 12,288 × 26,624 table ran back to back, two rounds of 120
+    s each. The calls' p99 was 152.1 ms alone (its rounds 103.3 and 200.8 ms, as the load of other work changed),
+    1,691.4 ms with the builds on the main pool, and 111.0 ms with them on the build pool of 4 threads (a quarter of
+    the cores, the default). A build took 1.6 s on the main pool and 2.8 s on the build pool. On that machine a
+    utility-class thread runs mostly on the 4 efficiency cores. On Linux, where nice 10 runs on every core, a quarter
+    of the cores would make a build about twice as long as half: an estimate, not a measurement. Run the script on the
+    server itself (`--build-threads N` for another size) to see what its cores do.
 - **Answers in flight** are bounded per process: 64 by default (the layer's `load({ maxAnswersInFlight })`). Above the
   bound a call is refused at once, nothing answered, and the route answers 503 with `Retry-After`; the wallet calls
   again. A call of more than 32 requests is refused as malformed.

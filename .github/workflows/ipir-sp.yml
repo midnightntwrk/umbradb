@@ -275,7 +275,8 @@ jobs:
       - name: Tests of the server's tables
         # Every step of a table compared with upstream's server, and the committed vectors
         # (test/private-sync/vectors/ipir-sp/), with the faster block compile (the default). With them, the two pools
-        # (core/tests/pools.rs, pool_size.rs): here on Linux a build thread's nice value is read back from the system.
+        # (core/tests/pools.rs, pool_size.rs, pools_once.rs): here on Linux a build thread's nice value is read back from
+        # the system.
         working-directory: native/ipir-sp
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-core
 

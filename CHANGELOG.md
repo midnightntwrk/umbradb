@@ -77,15 +77,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   caller of the add-on may rely on is in `docs/private-sync/ipir-sp/server-addon.md`. Nothing in UmbraDB uses it
   yet.
 - The IPIR+SP add-on works on two pools of threads. Answers and a block's compile run on the main pool, sized to the
-  cores; full builds of a table run on a build pool of a quarter of the cores whose threads run at a lower priority
-  (nice 10 on Linux, the utility QoS class on macOS), so that a rebuild gives way to the answers, and a build holds
-  none of Node's own threads. The design gives builds half the cores; measured on an Apple M4 Max, half let builds
-  raise the answers' p99 to 1.78 times its value alone, over its bound of 1.5, and a quarter kept it at 1.43, so a
-  quarter is the default (`docs/operator-guide.md`). A build may be sent to the main pool instead (`build({ …, pool: "main" })`); the build pool's
-  size is `load({ buildThreads })`; `pools()` reports each pool's threads, their priority as the system reports it and
-  the builds running and waiting. A table is the same on either pool. The add-on's interface version is now 4: build
-  it again (`npm run build:native`). `bench/private-sync/build-pools.ts` measures what full builds cost the answers on
-  each pool (`docs/operator-guide.md`).
+  cores; full builds of a table run on a build pool of a quarter of the cores (no more than the main pool's threads)
+  whose threads run at a lower priority (nice 10 on Linux, the utility QoS class on macOS), so that a rebuild gives
+  way to the answers, and a build holds none of Node's own threads. A pool's builds run one after another. The design
+  gives builds half the cores; in a first measurement on an Apple M4 Max, half let builds raise the answers' p99 to
+  1.78 times its value alone, over its bound of 1.5, and a quarter kept it at 1.43, so a quarter is the default. On the
+  final code the answers' p99 was 152.1 ms alone, 1,691.4 ms beside builds on the main pool and 111.0 ms beside builds
+  on the build pool (`docs/operator-guide.md`; the results in `bench/private-sync/`). A build may be sent to the main
+  pool instead (`build({ …, pool: "main" })`); the build pool's size is `load({ buildThreads })`; `pools()` reports
+  each pool's threads, their priority as the system reports it and the builds running and waiting, without waiting for
+  either pool. A table is the same on either pool. The add-on's interface version is now 4: build it again (`npm run
+  build:native`). `bench/private-sync/build-pools.ts` measures what full builds cost the answers on each pool.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
