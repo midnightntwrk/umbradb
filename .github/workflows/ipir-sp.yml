@@ -8,8 +8,9 @@ name: IPIR+SP crates
 # workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
 # upstream's degree-2,048 round trip, and the checks of the patches (native/ipir-sp/checks/); `advisories` reports
 # published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package, so the
-# workflow runs when the workspace or this file changes, and weekly, so that a new advisory against the unchanged lock,
-# or an upstream that no longer serves the pinned commit, shows without a change.
+# workflow runs when the workspace, the test vectors its checks read back, or this file changes, and weekly, so that a
+# new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a
+# change.
 
 permissions:
   contents: read
@@ -18,12 +19,14 @@ on:
   pull_request:
     paths:
       - "native/ipir-sp/**"
+      - "test/private-sync/vectors/setup-identifier/**"
       - ".github/workflows/ipir-sp.yml"
   push:
     branches:
       - main
     paths:
       - "native/ipir-sp/**"
+      - "test/private-sync/vectors/setup-identifier/**"
       - ".github/workflows/ipir-sp.yml"
   schedule:
     # Weekly, Mondays.

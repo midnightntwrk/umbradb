@@ -10,6 +10,7 @@ inside `../vendor/ipir-sp/`, so the vendored tree stays upstream plus the patche
 | `tests/` | The checks below |
 | `expected/setup-without-columns.json` | The values recorded on 2026-11-24 that the tests compare with |
 | `examples/noise_report.rs` | Prints one table's noise report, for upstream's certificate script |
+| `examples/setup_identifier_vectors.rs` | Writes the client's test vectors, `test/private-sync/vectors/setup-identifier/identifiers.json` |
 | `run-all.sh` | Runs every check, the full-size ones included |
 
 ## The checks of 0001, the setup without the column count
@@ -20,6 +21,17 @@ inside `../vendor/ipir-sp/`, so the vendored tree stays upstream plus the patche
 | 2 | `tests/one_request_two_widths.rs` | One request (40,228 bytes) built against a 2,048 × 2,048 table is accepted unchanged by it and by a 2,048 × 4,096 table whose first 2,048 columns hold the same cells. Both answers (5,700 and 11,332 bytes) decode to the true cells at rows 0, 1, 1,234 and 2,047, with phase error below 2^37. The wide table's first block has the narrow table's masks and answer bytes |
 | 3 | `tests/request_bytes.rs` | A request's bytes are identical at 2,048, 4,096, 8,192 and 16,384 columns, at 2,048 and 8,192 rows |
 | 4 | `tests/noise_certificate.rs` | Upstream's noise report and `reinspiring/tools/security/certify_native.py --screens`, unchanged, certify decoding failure below 2^-128 at the 11 recorded shapes, with the recorded setup identifiers, bounds and deterministic errors; a wide table's first block has the same noise as the one-block table |
+
+`tests/setup_identifier_vectors.rs` reads the client's test vectors back: the committed file must be what the example
+writes, each hash input must be the parts that `docs/private-sync/ipir-sp/setup-identifier.md` lists and hash to
+upstream's identifier at every width, and the packing setup's identifier and the query coefficients must follow from
+it, drawn again with a ChaCha20 of the test's own (checked against RFC 8439's vector). After a change that moves an
+identifier, the example writes the file again (from `native/ipir-sp/`):
+
+```sh
+cargo run --locked --release -p ipir-sp-checks --example setup_identifier_vectors -- \
+  ../../test/private-sync/vectors/setup-identifier/identifiers.json
+```
 
 Check 2 shows a limit of upstream's API, not of the scheme: a request keeps the column count it was built with, and
 upstream's decode refuses a wider answer by its length. The test decodes the wide answer with a request built for the

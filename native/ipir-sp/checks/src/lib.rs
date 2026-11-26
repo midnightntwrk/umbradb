@@ -220,3 +220,87 @@ pub fn certify(report: &Value, dir: &Path, name: &str) -> Value {
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// The packing parameters' encoding (`NativeParams::encoding` in `reinspiring`) for the production profile: ASCII
+/// `reinspiring-native-experimental-v1`, then d, q, p, the gadget bits, the digits, the dropped bits and the sampler
+/// (0, Gaussian) as little-endian `u64`. Written from the client document, not taken from upstream's code.
+pub fn packing_encoding() -> Vec<u8> {
+    let mut v = b"reinspiring-native-experimental-v1".to_vec();
+    let dropped = Q_BITS - GADGET_BITS * GADGET_DIGITS as u32;
+    for x in [
+        RING as u64,
+        1u64 << Q_BITS,
+        1u64 << P_BITS,
+        u64::from(GADGET_BITS),
+        GADGET_DIGITS as u64,
+        u64::from(dropped),
+        0,
+    ] {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v
+}
+
+/// The 283 bytes the setup identifier without the column count hashes for a table of `rows` rows, part by part as
+/// `docs/private-sync/ipir-sp/setup-identifier.md` lists them. Written from that document, not taken from upstream's
+/// code, so a test can compare the two.
+pub fn setup_hash_input(rows: usize) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"ipir-sp/native/v1/setup");
+    v.extend_from_slice(b"/umbradb-without-columns-v1/");
+    v.extend_from_slice(&packing_encoding());
+    v.extend_from_slice(b"/two-mask-one-key-v1/");
+    v.extend_from_slice(b"/rounded-public-masks-v1/");
+    v.extend_from_slice(&(PUBLISHED_MASK_BITS as u64).to_le_bytes());
+    for n in [rows, QUERY_BITS, RESPONSE_BITS] {
+        v.extend_from_slice(&(n as u64).to_le_bytes());
+    }
+    v.extend_from_slice(&ZERO);
+    v.extend_from_slice(&ZERO);
+    v
+}
+
+/// The test vectors of the setup identifier, `test/private-sync/vectors/setup-identifier/identifiers.json`: one entry
+/// per row count, the identifiers and coefficients from upstream's code (with the patch), the hash input from
+/// [`setup_hash_input`]. The example `setup_identifier_vectors` writes it; a test reads it back.
+pub fn setup_identifier_vectors() -> String {
+    let description = "The public setup of an IPIR+SP table of the profile ipir-sp-1, without the column count, \
+        seed and snapshot 32 zero bytes (docs/private-sync/ipir-sp/setup-identifier.md). For each row count: \
+        hashInput, the bytes the identifier hashes; setupId, their SHA-256; packingSetupId, the SHA-256 of the \
+        packing parameters' encoding, /packing-masks/ and setupId; queryPolynomials, rows / 2048; the first four \
+        coefficients of the first query polynomial and the last coefficient of the last one, drawn from ChaCha20 \
+        keyed by setupId, as decimal strings.";
+    let entries: Vec<String> = row_counts()
+        .into_iter()
+        .map(|rows| {
+            let setup = setup(rows, RING);
+            let polys = setup.query_masks();
+            let first: Vec<String> = polys[0][..4].iter().map(|c| format!("\"{c}\"")).collect();
+            format!(
+                "    {{\n      \"rows\": {rows},\n      \"hashInput\": \"{}\",\n      \"setupId\": \"{}\",\n      \
+                 \"packingSetupId\": \"{}\",\n      \"queryPolynomials\": {},\n      \
+                 \"firstQueryCoefficients\": [{}],\n      \"lastQueryCoefficient\": \"{}\"\n    }}",
+                hex(&setup_hash_input(rows)),
+                hex(&setup.id()),
+                hex(&setup.packing_setup().id()),
+                polys.len(),
+                first.join(", "),
+                polys[polys.len() - 1][RING - 1]
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"description\": \"{description}\",\n  \"profile\": \"ipir-sp-1\",\n  \
+         \"seedAndSnapshot\": \"{SEED_AND_SNAPSHOT}\",\n  \"domainTag\": \"/umbradb-without-columns-v1/\",\n  \
+         \"setups\": [\n{}\n  ]\n}}\n",
+        entries.join(",\n")
+    )
+}
+
+/// What the vectors say of the seed and the snapshot. They are not written out in hex: the repository's secret scan
+/// refuses 64 hex digits under a seed-named key, and the bytes are in each `hashInput` already.
+pub const SEED_AND_SNAPSHOT: &str = "32 zero bytes each, the last 64 bytes of hashInput";
+
+/// Where the setup identifier's test vectors are, from this crate's folder.
+pub const SETUP_IDENTIFIER_VECTORS: &str =
+    "../../../test/private-sync/vectors/setup-identifier/identifiers.json";
