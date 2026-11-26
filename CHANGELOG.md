@@ -122,6 +122,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   client document `docs/private-sync/common/table-layout.md`, written from the code by
   `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
+- The private sync manifest in the table layer: each sync module's names and fields described once, as data; a
+  strict parser and a canonical writer, so two servers at one height write the same bytes; every rule a wallet
+  derives from a manifest (a record's place, the masks it downloads, the call, the setup inputs, file entries and
+  byte ranges, the Dust spend file's chunks, where a wallet of a known date starts); and what a returning wallet
+  reads again since its copy. The client document `docs/private-sync/common/manifest.md` is written from the code
+  and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
+  `test/private-sync/vectors/manifest/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

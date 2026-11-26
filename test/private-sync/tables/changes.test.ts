@@ -150,6 +150,23 @@ describe("what changed since the wallet's copy", () => {
     ]);
   });
 
+  it("a record appended to one of two tables: only that table's block", () => {
+    const copy = at(shieldedMainnet(), H, { commitments: { tables: 2 } });
+    // Key 38,053 is in table 38,053 mod 2 = 1; table 0 gained nothing.
+    const now = at(copy, H + 1, { commitments: { entries: 38054 } });
+    expect(changesSince(copy, now).names[0]!.masks).toEqual(masks(H + 1, "commitments/1/0"));
+  });
+
+  it("a changed generation unit while a group became full: the roots read once, the ranges joined", () => {
+    const copy = at(dustMainnet(), H, { "generation-paths": { changed: [[H - 10, H - 10]] } });
+    // 10,410 → 10,500 first coins: group 40 becomes full (root 40 joins the file) and unit 0 changed.
+    const now = at(copy, H + 2, {
+      "first-coins": { entries: 10500, changed: [[H + 2]] },
+      "generation-paths": { changed: [[H + 2, H + 2]], etag: h("g3") },
+    });
+    expect(changesSince(copy, now).names.find((n) => n.name === "generation-paths")!.file).toEqual({ ...entries(32, [0, 41]), ifMatch: h("g3") });
+  });
+
   it("new nullifiers: every served block of every nullifier table", () => {
     const copy = shielded50Million();
     const now = at(copy, copy.height + 1, { nullifiers: { entries: 50_000_003, etag: h("n2") } });
