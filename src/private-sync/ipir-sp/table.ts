@@ -8,6 +8,7 @@
  * generation they were made or read at: the masks of a generation decode the answers of that generation.
  */
 
+import type { IpirSpPoolName } from "./addon.js";
 import { addonError, IpirSpError } from "./errors.js";
 
 /** What a table is. */
@@ -35,6 +36,8 @@ export interface IpirSpTableInfo {
   readonly pending: readonly number[];
   /** The numbers of the blocks prepared and not served yet. */
   readonly prepared: readonly number[];
+  /** The pool that built it. */
+  readonly pool: IpirSpPoolName;
 }
 
 /** A run of cells along one row, from column `col` of the table (cell i at column `col + i`). */

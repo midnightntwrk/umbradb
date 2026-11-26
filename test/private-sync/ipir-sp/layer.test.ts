@@ -47,6 +47,8 @@ const NAMES = [
   "release",
   "info",
   "tableCount",
+  "pools",
+  "configurePools",
 ];
 
 let files = 0;
@@ -83,6 +85,8 @@ const PROFILE = {
   keyBytes: 27_648,
 };
 
+const POOL = { threads: 16, priority: "qos default", lowered: false, running: 0, waiting: 0 };
+
 const ABOUT = { abi: ADDON_ABI, version: "0.0.0", features: ["fast-block-compile"], backends: ["cpu"] };
 
 /** What the stand-in's `prepareBlock` was given, in order. */
@@ -101,7 +105,14 @@ function working(extra: Fake = {}): Fake {
     about: () => ABOUT,
     setup: (rows: number) => ({ profile: PROFILE, rows, setupId: new Uint8Array(32) }),
     sizes: () => ({ requestBytes: 1, responseBytes: 2, masksBytes: 3, blockMasksBytes: 4 }),
-    build: async () => ({ handle: 7, blockMasks: [new Uint8Array([1])], generation: 1, buildMs: 5 }),
+    build: async (_r: number, _c: number, _cells: Uint16Array, options?: { pool?: string }) => ({
+      handle: 7,
+      blockMasks: [new Uint8Array([1])],
+      generation: 1,
+      buildMs: 5,
+      pool: options?.pool ?? "build",
+      warnings: [],
+    }),
     beginBuild: (rows: number, capacity: number) => {
       seenBuilds.push(`begin ${rows} ${capacity}`);
       return 3;
@@ -112,7 +123,7 @@ function working(extra: Fake = {}): Fake {
     },
     endBuild: async (builder: number) => {
       seenBuilds.push(`end ${builder}`);
-      return { handle: 7, blockMasks: [new Uint8Array([6])], generation: 1, buildMs: 8 };
+      return { handle: 7, blockMasks: [new Uint8Array([6])], generation: 1, buildMs: 8, pool: "build", warnings: [] };
     },
     discardBuild: (builder: number) => {
       seenBuilds.push(`discard ${builder}`);
@@ -164,6 +175,7 @@ function working(extra: Fake = {}): Fake {
             packingBytes: 2,
             pending: [],
             prepared: [],
+            pool: "build",
           },
     prepareBlock: async (_h: number, block: number, edits: unknown) => {
       seenEdits.push(edits);
@@ -178,6 +190,8 @@ function working(extra: Fake = {}): Fake {
     }),
     discardPrepared: (_h: number, prepared: number) => prepared === 9,
     tableCount: () => (released ? 0 : 1),
+    pools: () => ({ main: POOL, build: { ...POOL, threads: 8, priority: "qos utility", lowered: true } }),
+    configurePools: () => undefined,
     ...extra,
   };
 }
@@ -587,5 +601,85 @@ describe("the layer's objects over the add-on", () => {
     expect(addonError(wrongArray).kind).toBe("invalid");
     expect(addonError(Object.assign(new Error("odd"), { code: "GenericFailure" })).kind).toBe("failed");
     expect(addonError(null).kind).toBe("failed");
+  });
+});
+
+describe("the pools, over the add-on", () => {
+  it("builds on the build pool by default, on the main pool when asked, and gives the pools", async () => {
+    const given: unknown[] = [];
+    const base = working();
+    fake.current = working({
+      build: (rows: number, capacity: number, cells: Uint16Array, options?: { pool?: string }) => {
+        given.push(options);
+        return (base.build as (...a: unknown[]) => Promise<unknown>)(rows, capacity, cells, options);
+      },
+    });
+    const addon = load({ path: standIn() });
+    const cells = new Uint16Array(1);
+    const byDefault = await addon.build({ rows: 2048, capacity: 1, cells });
+    expect([byDefault.pool, byDefault.warnings]).toEqual(["build", []]);
+    expect(byDefault.table.info().pool).toBe("build");
+    expect((await addon.build({ rows: 2048, capacity: 1, cells, pool: "main" })).pool).toBe("main");
+    await addon.build({ rows: 2048, capacity: 1, cells, backend: "cpu", pool: "build" });
+    expect(given).toEqual([undefined, { pool: "main" }, { backend: "cpu", pool: "build" }]);
+    const refused = await rejection(addon.build({ rows: 2048, capacity: 1, cells, pool: "gpu" as "main" }));
+    expect([refused.kind, refused.message]).toEqual(["invalid", 'a build runs on the pool "build" or "main", not "gpu"']);
+    expect(given).toHaveLength(3);
+    expect(addon.pools()).toEqual({
+      main: { threads: 16, priority: "qos default", lowered: false, running: 0, waiting: 0 },
+      build: { threads: 8, priority: "qos utility", lowered: true, running: 0, waiting: 0 },
+    });
+    fake.current.pools = () => {
+      throw new Error("[failed] the IPIR+SP pools panicked");
+    };
+    expect(() => addon.pools()).toThrow(expect.objectContaining({ kind: "failed" }));
+  });
+
+  it("reports a build's warnings to onWarning and in its result", async () => {
+    const warning = "the build pool's threads run at the priority they had: lowering it failed (EPERM)";
+    fake.current = working({
+      build: async () => ({ handle: 7, blockMasks: [], buildMs: 1, pool: "build", warnings: [warning] }),
+    });
+    const seen: string[] = [];
+    const addon = load({ path: standIn(), onWarning: (w) => seen.push(w) });
+    const built = await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    expect(built.warnings).toEqual([warning]);
+    expect(seen).toEqual([warning]);
+  });
+
+  it("passes the build pool's size to the add-on, and refuses one that is not a whole number of 1 or more", () => {
+    const sizes: unknown[] = [];
+    fake.current = working({ configurePools: (options: unknown) => void sizes.push(options) });
+    const file = standIn();
+    load({ path: file });
+    expect(sizes).toEqual([]);
+    load({ path: file, buildThreads: 3 });
+    expect(sizes).toEqual([{ buildThreads: 3 }]);
+    for (const [bad, shown] of [
+      [0, "0"],
+      [-2, "-2"],
+      [1.5, "1.5"],
+      [Number.NaN, "NaN"],
+      [2 ** 53, "9007199254740992"],
+      ["4", '"4"'],
+    ] as const) {
+      expect(() => load({ path: file, buildThreads: bad as number })).toThrow(
+        expect.objectContaining({ kind: "invalid", message: `buildThreads must be a whole number of 1 or more, got ${shown}` }),
+      );
+    }
+    // Checked before the file is looked for.
+    expect(() => load({ path: path.join(DIR, "absent.node"), buildThreads: 0 })).toThrow(
+      expect.objectContaining({ kind: "invalid" }),
+    );
+    expect(sizes).toHaveLength(1);
+    fake.current.configurePools = () => {
+      throw new Error("[invalid] the build pool has 8 threads already: its size is set once, before the pool's first use");
+    };
+    expect(() => load({ path: file, buildThreads: 4 })).toThrow(
+      expect.objectContaining({
+        kind: "invalid",
+        message: "the build pool has 8 threads already: its size is set once, before the pool's first use",
+      }),
+    );
   });
 });
