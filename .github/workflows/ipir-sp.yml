@@ -274,7 +274,8 @@ jobs:
 
       - name: Tests of the server's tables
         # Every step of a table compared with upstream's server, and the committed vectors
-        # (test/private-sync/vectors/ipir-sp/), with the faster block compile (the default).
+        # (test/private-sync/vectors/ipir-sp/), with the faster block compile (the default). With them, the two pools
+        # (core/tests/pools.rs, pool_size.rs): here on Linux a build thread's nice value is read back from the system.
         working-directory: native/ipir-sp
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-core
 
@@ -290,6 +291,7 @@ jobs:
 
       - name: The TypeScript tests with the add-on
         # The layer, the acceptance tests at the default shapes, the server's vectors through the add-on, the order of
-        # a table's compiles and the answers in flight (with the add-on's test-only hold), and the WebAssembly client
-        # decoding the add-on's answers.
+        # a table's compiles and the answers in flight (with the add-on's test-only hold), the WebAssembly client
+        # decoding the add-on's answers, and the pools through the add-on (pools.test.ts: the build pool's threads at
+        # nice 10, a build holding no libuv thread).
         run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts
