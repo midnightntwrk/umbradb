@@ -1,8 +1,15 @@
 //! The seam between a table and what answers its requests: "answer these requests against this state of this
 //! table". The CPU's implementation is [`CpuBackend`], upstream's answer assembled from its public functions; a device
 //! backend answers all of a call's requests in one scan behind the same trait, without touching the callers.
+//!
+//! A backend is one per process and kind (`cpu`, `wgpu`, `cuda`), shared by the tables placed on it, which it tells
+//! apart by their numbers. A table's part on a backend lives from [`AnswerBackend::open`] (allocated once, for the
+//! table's capacity, or refused) to [`TableChange::Released`]; between the two the backend is told of every block set
+//! and of the count of blocks served, one call a step ([`AnswerBackend::changes`]), and answers whole calls
+//! ([`AnswerBackend::answer_encoded`]).
 
 use crate::{CheckedRequest, ServedBlock, TableView};
+use ipir_native_client::wire::{down, encode, packed_len};
 use rayon::prelude::*;
 use reinspiring::{native_kernel::PreparedU16Query, ReinspiringError};
 use std::fmt;
@@ -11,7 +18,8 @@ use std::sync::Arc;
 /// The name of the CPU backend.
 pub const CPU: &str = "cpu";
 
-/// Why a backend could not answer a call. It is not a refusal: every request was checked before the backend saw it.
+/// Why a backend could not answer a call, or could not take a table. It is not a refusal: every request was checked
+/// before the backend saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnswerFailure(pub String);
 
@@ -29,17 +37,34 @@ impl From<ReinspiringError> for AnswerFailure {
 
 /// A change of a table, as it passes through [`AnswerBackend::changes`] (and, by default, [`AnswerBackend::changed`]).
 /// Changes of one table arrive in the order they happen, under the table's lock, before any answer can see them; a
-/// backend keeps what it needs (a device's copy of a block) and returns quickly.
+/// backend keeps what it needs (a device's copy of a block, to upload later) and returns quickly: a change can be made
+/// on the JavaScript thread.
 #[derive(Clone, Copy)]
 pub enum TableChange<'a> {
     /// The table was allocated: its rows and its capacity in column blocks. Its blocks follow, one by one.
     Built { rows: usize, capacity: usize },
-    /// A column block was compiled, for the first time or again; it replaces the block of that index.
-    BlockCompiled { block: &'a ServedBlock },
+    /// A column block was compiled, for the first time or again; it replaces the block of that index. A backend may
+    /// keep the block (it is shared with the answers in flight) until its device copy is made.
+    BlockCompiled { block: &'a Arc<ServedBlock> },
     /// The count of served blocks (the first ones) is now `blocks`: answers cover `blocks × RING` columns.
     Served { blocks: usize },
-    /// The table is gone; nothing of it will be asked again.
+    /// The table is gone, or answered by another backend from now on; nothing of it will be asked here again.
     Released,
+}
+
+/// A call's answers as a backend gives them: each request's coefficients rounded to the profile's answer width and
+/// packed, laid end to end in the requests' order (the answers' 68-byte heads are the table's).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Encoded {
+    /// The answers' packed coefficients, one body a request, end to end.
+    pub bodies: Vec<u8>,
+    /// The backend that answered, when this one handed the call to another (the CPU) without failing: a call whose
+    /// view of the table the device no longer holds, or whose scratch memory does not fit the budget.
+    pub by: Option<String>,
+    /// What the caller should know.
+    pub warnings: Vec<String>,
+    /// The device's own time for the call, in milliseconds, when the backend times its calls.
+    pub device_ms: Option<f64>,
 }
 
 /// What answers a table's requests.
@@ -75,6 +100,57 @@ pub trait AnswerBackend: Send + Sync {
             self.changed(table, change);
         }
     }
+
+    /// Takes table `table`, of `rows` rows allocated for `capacity` column blocks, before its blocks are set: a device
+    /// backend allocates the table's memory here, once, for the whole capacity, or refuses it (the table then goes to
+    /// the next backend of its placement). The CPU takes every table.
+    fn open(&self, _table: u64, _rows: usize, _capacity: usize) -> Result<(), AnswerFailure> {
+        Ok(())
+    }
+
+    /// Answers a call as [`AnswerBackend::answer`] does, rounded and packed: what the table puts after each answer's
+    /// head. By default [`AnswerBackend::answer`], then the rounding and the packing on the host; a device backend
+    /// rounds and packs on the device. A failure moves the table to the CPU for good.
+    fn answer_encoded(
+        &self,
+        table: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Encoded, AnswerFailure> {
+        let coefficients = self.answer(table, requests)?;
+        Ok(Encoded {
+            bodies: encode_answers(table, requests.len(), &coefficients)?,
+            ..Encoded::default()
+        })
+    }
+
+    /// Bytes this backend holds on its device for table `table` (0 for the CPU, and for a table it does not hold).
+    fn device_bytes(&self, _table: u64) -> u64 {
+        0
+    }
+}
+
+/// Rounds and packs `count` answers' coefficients as upstream's server does (`wire::down`, then `wire::encode` at the
+/// profile's answer width), end to end. Fails when the coefficients are not `count` answers of the view's columns.
+pub fn encode_answers(
+    table: &TableView<'_>,
+    count: usize,
+    coefficients: &[Vec<u64>],
+) -> Result<Vec<u8>, AnswerFailure> {
+    let cols = table.cols();
+    if coefficients.len() != count || coefficients.iter().any(|body| body.len() != cols) {
+        return Err(AnswerFailure(format!(
+            "answers of the wrong shape: {} answers of {:?} coefficients for {count} requests of {cols} columns",
+            coefficients.len(),
+            coefficients.first().map(Vec::len)
+        )));
+    }
+    let p = table.setup().profile();
+    let (q, bits) = (p.packing().q(), p.response_bits());
+    let mut bodies = Vec::with_capacity(count * packed_len(cols, bits));
+    for body in coefficients {
+        bodies.extend(encode(&down(body, q, bits), bits));
+    }
+    Ok(bodies)
 }
 
 /// Upstream's answer on the CPU: per request, the first pass over every served column (`PreparedU16Query::dot`, as
@@ -130,12 +206,19 @@ fn answer_one(table: &TableView<'_>, request: &CheckedRequest) -> Result<Vec<u64
     Ok(bodies.into_iter().flatten().collect())
 }
 
-/// The backends this build has, by name, in the order a server would try them.
+/// The backends this build has, by name, in the order a server tries them: `wgpu` when built with the feature of
+/// that name, then the CPU. (`cuda` is a known name this build does not have: [`crate::probe`].)
 pub fn backends() -> Vec<&'static str> {
-    vec![CPU]
+    let mut built = Vec::new();
+    if cfg!(feature = "wgpu") {
+        built.push(crate::probe::WGPU);
+    }
+    built.push(CPU);
+    built
 }
 
-/// The backend of that name, if this build has it.
+/// The CPU backend by its name. A device backend is opened by the probe ([`crate::Backends::probe`]), which proves
+/// its device first; this gives none.
 pub fn backend(name: &str) -> Option<Arc<dyn AnswerBackend>> {
     match name {
         CPU => Some(Arc::new(CpuBackend)),

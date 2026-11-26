@@ -46,21 +46,32 @@
 //!
 //! `unsafe` code is denied but in one private module: the two system calls a thread's priority takes on Linux and on
 //! macOS.
+//! The answer backends ([`probe`]): `cpu`, always; `wgpu` with the feature of that name ([`gpu`]: Metal on macOS,
+//! Vulkan on Linux); `cuda`, a known name this build does not have. A process probes the backends its setting lists,
+//! in order, at its first use ([`Backends::probe`]); a table is placed on the first that passed and takes it
+//! ([`Table::build_placed`], [`Backends::placement`]). Every backend gives the same bytes.
 
 #![deny(unsafe_code)]
 
 mod backend;
 mod error;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
 mod lane;
 pub mod pools;
 mod priority;
+pub mod probe;
 mod request;
 mod table;
 
-pub use backend::{backend, backends, AnswerBackend, AnswerFailure, CpuBackend, TableChange, CPU};
+pub use backend::{
+    backend, backends, encode_answers, AnswerBackend, AnswerFailure, CpuBackend, Encoded,
+    TableChange, CPU,
+};
 pub use error::{Error, ErrorKind};
 pub use pools::{Pool, PoolStatus};
 pub use priority::Priority;
+pub use probe::{Backends, ProbeReport, Settings};
 pub use request::CheckedRequest;
 pub use table::{
     Answers, BlockTiming, CompileJob, CompiledAside, CompiledBlock, MatrixWords, PrepareJob,

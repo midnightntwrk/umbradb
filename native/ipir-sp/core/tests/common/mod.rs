@@ -360,3 +360,102 @@ pub fn vectors() -> Vec<(String, Vec<u8>)> {
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
 }
+
+/// The answer backends of the tests' process, probed once with the default setting (`cuda,wgpu,cpu`).
+pub fn probed() -> &'static ipir_sp_core::Backends {
+    static PROBED: std::sync::OnceLock<ipir_sp_core::Backends> = std::sync::OnceLock::new();
+    PROBED.get_or_init(|| {
+        ipir_sp_core::Backends::probe(ipir_sp_core::Settings::default())
+            .expect("the default setting is valid")
+    })
+}
+
+/// The backends to test, in the order a server tries them: every one that passed its probe. Each one absent is
+/// printed with its probe's reason.
+pub fn present() -> Vec<String> {
+    use ipir_sp_core::probe::BackendState;
+    let mut names = Vec::new();
+    for backend in &probed().report().backends {
+        match backend.state {
+            BackendState::Picked | BackendState::Usable => names.push(backend.name.clone()),
+            state => eprintln!(
+                "the {} backend is not tested here: {} ({})",
+                backend.name,
+                state.name(),
+                backend.reason.as_deref().unwrap_or("no reason given")
+            ),
+        }
+    }
+    names
+}
+
+/// A table of `rows` rows for `capacity` blocks on backend `name` (which must take it), serving `cells`.
+pub fn table_on(name: &str, rows: usize, capacity: usize, cells: &[u16]) -> Table {
+    let placement = probed().placement(Some(name)).unwrap();
+    let (table, _) = Table::build_placed(rows, capacity, blocks(rows, cells), &placement).unwrap();
+    assert_eq!(
+        table.backend(),
+        name,
+        "the table went elsewhere: {:?}",
+        table.info().backend_reason
+    );
+    table
+}
+
+/// The CPU's answers to `call` against the blocks `table` serves now: the bytes every backend must give.
+pub fn cpu_answers(table: &Table, call: &[u8]) -> Vec<u8> {
+    let view = table.view();
+    let requests = table.check_call(call).unwrap();
+    let bodies = CpuBackend.answer_encoded(&view, &requests).unwrap().bodies;
+    let each = bodies.len() / requests.len();
+    let mut out = Vec::new();
+    for (request, body) in requests.iter().zip(bodies.chunks_exact(each)) {
+        out.extend(ipir_sp_core::ANSWER_MAGIC);
+        out.extend(table.setup_id());
+        out.extend(request.digest());
+        out.extend(body);
+    }
+    out
+}
+
+/// A call of `count` requests to a `rows`-row table: the first, the second, one past the middle and the last row,
+/// then rows of a fixed stream; each request built by the wallet's client from `randomness(rows, row, n + i)`. Gives
+/// the call and each request's (row, n).
+pub fn call_of(rows: usize, count: usize, n: u64) -> (Vec<u8>, Vec<(usize, u64)>) {
+    let picked: Vec<(usize, u64)> = rows_read(rows)
+        .into_iter()
+        .chain((0..).map(|i: usize| (i * 7919 + 17) % rows))
+        .take(count)
+        .enumerate()
+        .map(|(i, row)| (row, n + i as u64))
+        .collect();
+    let call = picked
+        .iter()
+        .flat_map(|&(row, n)| request(rows, row, n))
+        .collect();
+    (call, picked)
+}
+
+/// Decodes each answer of a call made by `call_of` and checks it against its row of `cells`.
+pub fn assert_decodes_picked(
+    rows: usize,
+    cells: &[u16],
+    masks: &[u8],
+    answers: &[u8],
+    picked: &[(usize, u64)],
+) {
+    let cols = cells.len() / rows;
+    let client = Client::new(TableSetup::new(rows, cols).unwrap(), masks).unwrap();
+    let each = ipir_sp_client::profile::response_bytes(cols);
+    assert_eq!(answers.len(), picked.len() * each);
+    for (answer, &(row, n)) in answers.chunks_exact(each).zip(picked) {
+        let state = client
+            .request_from_randomness(row, randomness(rows, row, n))
+            .unwrap();
+        assert_eq!(
+            client.decode(&state, answer).unwrap(),
+            row_of(rows, cells, row),
+            "row {row} of a {rows} × {cols} table"
+        );
+    }
+}

@@ -18,8 +18,11 @@ publish = false
 description = "The server's half of IPIR+SP: tables by capacity, compiled block by block, answering calls of requests"
 
 [features]
-default = ["fast-block-compile"]
+default = ["fast-block-compile", "wgpu"]
 fast-block-compile = ["ipir-sp/fast-block-compile"]
+# The answer on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux): the WGSL kernels of `src/gpu/`. Without it
+# the probe reports the backend `wgpu` as not built and tables are answered by the CPU.
+wgpu = ["dep:wgpu", "dep:bytemuck"]
 
 [dependencies]
 ipir-native-client = { path = "../vendor/ipir-sp/ipir-native-client" }
@@ -28,6 +31,9 @@ ipir-sp-client = { path = "../client" }
 reinspiring = { path = "../vendor/ipir-sp/reinspiring" }
 rayon = "1"
 sha2 = "0.10"
+bytemuck = { version = "1", optional = true }
+# Only the Metal and Vulkan backends and the WGSL front end: no DirectX 12, no OpenGL, no WebGPU-in-a-browser.
+wgpu = { version = "=30.0.2", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 
 # The build pool's threads lower their priority, and read it back, through the C library (`src/priority.rs`).
 [target.'cfg(unix)'.dependencies]
@@ -36,5 +42,7 @@ libc = "0.2"
 [dev-dependencies]
 # The client with `seeded-requests`: the tests' requests come from fixed randomness.
 ipir-sp-client = { path = "../client", features = ["seeded-requests"] }
+# Parses and validates the WGSL kernels without a device (`tests/kernels.rs`): the version `wgpu` builds on.
+naga = { version = "=30.0.0", features = ["wgsl-in"] }
 rand_chacha = "0.3.1"
 serde_json = "1.0"

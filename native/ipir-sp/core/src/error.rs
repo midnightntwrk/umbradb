@@ -14,15 +14,19 @@ pub enum ErrorKind {
     Invalid,
     /// The answering or compiling code failed. The table's state is unchanged.
     Failed,
+    /// No answer backend of the setting can serve: none passed its probe, or none listed takes a table (the CPU not
+    /// being listed). The probe's report says why.
+    Unavailable,
 }
 
 impl ErrorKind {
-    /// The kind's name, as the add-on reports it: `refused`, `invalid` or `failed`.
+    /// The kind's name, as the add-on reports it: `refused`, `invalid`, `failed` or `unavailable`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Refused => "refused",
             Self::Invalid => "invalid",
             Self::Failed => "failed",
+            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -52,6 +56,10 @@ impl Error {
 
     pub(crate) fn failed(message: impl fmt::Display) -> Self {
         Self::new(ErrorKind::Failed, message.to_string())
+    }
+
+    pub(crate) fn unavailable(message: impl fmt::Display) -> Self {
+        Self::new(ErrorKind::Unavailable, message.to_string())
     }
 
     pub fn kind(&self) -> ErrorKind {
