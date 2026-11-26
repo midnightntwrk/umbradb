@@ -5,6 +5,7 @@
 #   client/          the wallet's half: requests and the decoding of answers (`ipir-sp-client`)
 #   wasm/            the wallet's WebAssembly over `client` (`ipir-sp-wasm`), built by `build.sh wasm`
 #   core/            the server's half: tables by capacity, compiled block by block, answering calls (`ipir-sp-core`)
+#   node/            the server's N-API add-on over `core` (`ipir-sp-node`), built by `build.sh native`
 #
 # The vendored crates keep their folders and their tests, run with `-p <crate>`.
 [workspace]
@@ -19,6 +20,7 @@ members = [
   "client",
   "wasm",
   "core",
+  "node",
 ]
 
 # The vendored crates take spiral-rs from their workspace, as upstream's root manifest declares it: Valar's fork, at

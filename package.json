@@ -44,6 +44,7 @@
     "typecheck": "tsc --noEmit && tsc -p examples/stats-module && tsc -p examples/try-module",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
     "build:browser": "node browser/build.ts",
+    "build:native": "bash native/ipir-sp/build.sh native",
     "web": "node browser/build.ts && node browser/serve.ts",
     "docs:storage": "typedoc",
     "docs:storage:check": "typedoc --emit none --treatWarningsAsErrors",
