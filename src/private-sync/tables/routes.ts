@@ -27,7 +27,7 @@
 
 import { z } from "zod";
 
-import { CallLengthError, callLayout, callLimits, joinAnswers, type SplitCall, splitCall } from "./call.js";
+import { CallLengthError, callLayout, callLimits, joinAnswers, MAX_CALL_TABLES, type SplitCall, splitCall } from "./call.js";
 import { queryNames, tablesOf } from "./derive.js";
 import { type Manifest } from "./manifest.js";
 import { blockMasksBytes, IPIR_SP_1, type Profile } from "./profile.js";
@@ -103,7 +103,10 @@ export interface RouteOptions {
   readonly profile?: Profile;
   /** The `Retry-After` of `height-ahead` and `not-ready`. */
   readonly retryAfter?: RetryAfter;
-  /** The most tables a name is split into; `MAX_CALL_TABLES` by default. */
+  /**
+   * The most tables a name is split into, `MAX_CALL_TABLES` by default: the query route's limits are declared for it,
+   * and a request to a name of more tables is a failure of the server. Give `servedState` the same count.
+   */
   readonly maxTables?: number;
 }
 
@@ -186,7 +189,8 @@ function seamError(reason: unknown, served: Served, toError: ToError, options: R
  */
 export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToError, options: RouteOptions = {}): QueryRoute {
   const profile = options.profile ?? IPIR_SP_1;
-  const limits = callLimits(profile, options.maxTables);
+  const maxTables = options.maxTables ?? MAX_CALL_TABLES;
+  const limits = callLimits(profile, maxTables);
   return Object.freeze({
     name: "query",
     description: "One padded call to the tables of a name at a height of the window: N × R requests in, their N × R answers out.",
@@ -199,6 +203,11 @@ export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToE
       const manifest = resolveOrRefuse(state, input, toError, options);
       checkProfile(manifest, profile);
       if (!queryNames(manifest).includes(input.name)) throw toError(notFound(state, "name"));
+      const { tables } = tablesOf(manifest, input.name);
+      if (tables > maxTables) {
+        // A module publishes no such name (`servedState` refuses it); its full call could pass the body limit.
+        throw new Error(`${input.name} is split into ${tables} tables at height ${manifest.height}, more than the ${maxTables} this query route is declared for`);
+      }
       let split: SplitCall;
       try {
         split = splitCall(manifest, input.name, body);

@@ -9,6 +9,7 @@ import {
   heightAhead,
   heightGone,
   type Manifest,
+  MAX_CALL_TABLES,
   notFound,
   notReady,
   type RouteRefusal,
@@ -18,7 +19,7 @@ import {
   servedState,
   type ServedState,
 } from "../../../src/private-sync/tables/index.js";
-import { dustMainnet, shieldedMainnet } from "./manifests.js";
+import { dustMainnet, patched, shieldedMainnet } from "./manifests.js";
 import { windowOf } from "./windows.js";
 
 const LATEST = 3_605_000;
@@ -241,5 +242,21 @@ describe("servedState", () => {
     expect(build([m], "mod-dust")).toThrow("a manifest of mod-shielded is not one of mod-dust");
     expect(build([m], "mod-shielded", OTHER_GENESIS)).toThrow("the manifest of height 3605000 is of another genesis");
     expect(build([m, m])).toThrow("two manifests of height 3605000");
+  });
+
+  it("refuses a name split into more tables than the query route is declared for: 8 by default, or the count given", () => {
+    const m = shieldedMainnet();
+    const split = (tables: number, height = m.height) => patched(m, { top: { height }, names: { commitments: { tables, rows: 2048, cols: 2048 } } });
+    const build = (manifests: Manifest[], maxTables?: number) => () =>
+      servedState({ module: "mod-shielded", genesis: GENESIS, prefix: "/x", manifests, ...(maxTables === undefined ? {} : { maxTables }) });
+    expect(MAX_CALL_TABLES).toBe(8);
+    expect(build([split(8)])().latest).toBe(m.height);
+    expect(build([split(9, m.height - 1), split(1)])).toThrow(
+      "the manifest of height 3604999 splits commitments into 9 tables, more than the 8 its query route is declared for",
+    );
+    expect(build([split(9)], 9)().latest).toBe(m.height);
+    expect(build([split(9)], 32)().latest).toBe(m.height);
+    expect(build([split(2)], 1)).toThrow(/splits commitments into 2 tables, more than the 1/);
+    for (const bad of [0, 1.5, -1]) expect(build([m], bad)).toThrow(RangeError);
   });
 });

@@ -32,7 +32,7 @@ R and the requests of a call for each N:
 | 7 | 5 | 35 |
 | 8 | 4 | 32 |
 
-A sync module splits a name into at most 8 tables, which the route's limit is declared for (below).
+A sync module splits a name into at most 8 tables, which the route's limit is declared for (below): it publishes no manifest with more (`servedState` refuses one, and the route answers `500` if it meets one). The manifest's parser takes up to 32 tables, one for each request of a call, so a client meets more than 8 only from a server whose route is declared for more.
 
 ## Lengths at the vector manifests
 

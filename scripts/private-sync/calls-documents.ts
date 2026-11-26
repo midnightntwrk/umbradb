@@ -124,7 +124,7 @@ function callsDocument(): string {
     "",
     table(["N", "R", "Requests"], perN),
     "",
-    `A sync module splits a name into at most ${MAX_CALL_TABLES} tables, which the route's limit is declared for (below).`,
+    `A sync module splits a name into at most ${MAX_CALL_TABLES} tables, which the route's limit is declared for (below): it publishes no manifest with more (\`servedState\` refuses one, and the route answers \`500\` if it meets one). The manifest's parser takes up to ${p.callRequests} tables, one for each request of a call, so a client meets more than ${MAX_CALL_TABLES} only from a server whose route is declared for more.`,
     "",
     "## Lengths at the vector manifests",
     "",

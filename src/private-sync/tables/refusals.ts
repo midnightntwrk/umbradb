@@ -23,7 +23,8 @@
 
 import { checkCount } from "./profile.js";
 import { type Manifest, type SyncModule } from "./manifest.js";
-import { type CallLayout } from "./call.js";
+import { type CallLayout, MAX_CALL_TABLES } from "./call.js";
+import { queryNames, tablesOf } from "./derive.js";
 
 /** The refusals' codes. */
 export type RouteRefusalCode = "not-ready" | "chain-changed" | "era-changed" | "height-gone" | "height-ahead" | "bad-call" | "not-found";
@@ -248,18 +249,32 @@ export interface ServedWindow {
   readonly manifests: readonly Manifest[];
   /** `mod-dust`: the era's first height; the latest manifest's `eraFirstHeight` when not given. */
   readonly eraFirstHeight?: number;
+  /**
+   * The most tables a name may be split into: the count the module's query route is declared for (its `maxTables`),
+   * `MAX_CALL_TABLES` by default. A call to a name of more tables could be longer than the route's body limit.
+   */
+  readonly maxTables?: number;
 }
 
 /**
  * A frozen {@link ServedState} of the manifests of a window: `latest` and `oldest` their highest and lowest heights.
- * Throws a `RangeError` for a manifest of another module or genesis, or two of one height.
+ * Throws a `RangeError` for a manifest of another module or genesis, two of one height, or one that splits a name
+ * into more tables than `maxTables`: a module publishes only what its query route can take.
  */
 export function servedState(window: ServedWindow): ServedState {
+  const maxTables = window.maxTables ?? MAX_CALL_TABLES;
+  checkCount(maxTables, "the most tables", 1);
   const byHeight = new Map<number, Manifest>();
   for (const m of window.manifests) {
     if (m.module !== window.module) throw new RangeError(`a manifest of ${m.module} is not one of ${window.module}`);
     if (m.genesis !== window.genesis) throw new RangeError(`the manifest of height ${m.height} is of another genesis`);
     if (byHeight.has(m.height)) throw new RangeError(`two manifests of height ${m.height}`);
+    for (const name of queryNames(m)) {
+      const { tables } = tablesOf(m, name);
+      if (tables > maxTables) {
+        throw new RangeError(`the manifest of height ${m.height} splits ${name} into ${tables} tables, more than the ${maxTables} its query route is declared for`);
+      }
+    }
     byHeight.set(m.height, m);
   }
   const heights = [...byHeight.keys()];

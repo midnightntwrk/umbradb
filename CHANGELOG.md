@@ -162,7 +162,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   `bad-call`, and 404 for a name, table or block not served), checked in that order against a sync module's state.
   The two routes, `POST /:height/query/:name` and `GET /:height/masks/:name/:table/:block`, are returned as objects
   that fit the core's binary query route and binary route, for both sync modules, with the seams to the IPIR+SP
-  scheme as interfaces its layer fills. The client documents `calls.md`, `masks.md` and `refusals.md` in
+  scheme as interfaces its layer fills. The query route's limits hold every call of a name of up to 8 tables, and a
+  module's window (`servedState`) refuses a manifest that splits a name into more. The client documents `calls.md`, `masks.md` and `refusals.md` in
   `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their vectors in
   `test/private-sync/vectors/calls/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has

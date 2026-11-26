@@ -187,6 +187,26 @@ describe("the query route", () => {
     );
   });
 
+  it("is a failure of the server for a name split into more tables than its limits were declared for, before the answerer runs", async () => {
+    const m = patched(shieldedMainnet(), { names: { commitments: { tables: 9, rows: 2048, cols: 2048 } } });
+    const module = new Module(servedState({ module: "mod-shielded", genesis: m.genesis, prefix: "/mod-shielded", manifests: [m], maxTables: 9 }));
+    const answerer = standInAnswerer(module, refuse);
+    const route = queryRoute(module, answerer, toError);
+    for (const length of [0, callLayout(m, "commitments").bodyBytes]) {
+      await expect(route.handle({ height: m.height, name: "commitments" }, new Uint8Array(length))).rejects.toThrow(
+        "commitments is split into 9 tables at height 3605000, more than the 8 this query route is declared for",
+      );
+    }
+    expect(answerer.calls).toEqual([]);
+    // The other names of the height are answered, and a route declared for 9 tables answers this one.
+    const paths = (await assembleCall(planCalls(m, "paths", [])[0]!, standInScheme)).body;
+    expect((await route.handle({ height: m.height, name: "paths" }, paths)).size).toBe(callLayout(m, "paths").answerBodyBytes);
+    const wide = queryRoute(module, answerer, toError, { maxTables: 9 });
+    expect(wide.maxRequestBytes).toBe(callLimits(IPIR_SP_1, 9).maxRequestBytes);
+    const body = (await assembleCall(planCalls(m, "commitments", [])[0]!, standInScheme)).body;
+    expect((await wide.handle({ height: m.height, name: "commitments" }, body)).size).toBe(callLayout(m, "commitments").answerBodyBytes);
+  });
+
   it("refuses to answer from a manifest of another profile than the route's", async () => {
     const m = tinyShielded();
     const module = new Module(servedState({ module: "mod-shielded", genesis: m.genesis, prefix: "/mod-shielded", manifests: [m] }));
