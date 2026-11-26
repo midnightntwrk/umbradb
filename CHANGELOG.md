@@ -103,6 +103,15 @@ adheres to [Semantic Versioning](https://semver.org/).
   bytes on the device. The add-on's crate builds `wgpu` by default (Cargo feature `wgpu`);
   `npm run build:native -- --no-default-features --features fast-block-compile` builds it without. The operator
   guide's "Answer backends" section has the settings and the log lines.
+- The GPU backend after review. A call made before a step is answered by the GPU, the step's copy waiting for it; a call
+  the CPU answers holds no thread for device calls. A table whose GPU fails is answered by the CPU until its next step
+  and placed on the GPU again then, at most three times in a row; a lost device is reported by `backends()` (`lost`)
+  and needs a restart of the process. A change of a table's placement is said once (`IpirSpAnswers.placement`, and
+  `onWarning`), not at every answer. A buffer the GPU refuses is an error, never a panic; a build reaches the GPU a
+  block at a time; the GPU's copy threads run at the process's priority; the probe holds no lock for its length. The
+  GPU's tests fail with `UMBRADB_IPIR_SP_GPU_REQUIRED=1` where no adapter passes the probe, and the workflow runs them on
+  a software Vulkan adapter (Mesa's lavapipe). The add-on's interface version is now 5: build it again (`npm run
+  build:native`).
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

@@ -72,15 +72,22 @@ the published masks (`request-and-answer.md`).
   warning. The step's result carries a warning too (`warnings`, and the layer's `onWarning`). A build whose backend
   fails when told of the new table fails (`failed`), and leaves nothing behind.
 - **A backend that fails when it answers** (a GPU lost, a buffer it refuses, also while it was copying blocks a step
-  served) is not a refusal: the CPU answers that call, with a warning, and the table is answered by the CPU from then
-  on, as when its backend fails when told. `info()` says which backend answers a table and why (`backendReason`). An
-  answer is never lost to a device, and its bytes do not depend on the backend.
+  served) is not a refusal: the CPU answers that call, with a warning, and the table is answered by the CPU until its
+  next step, as when its backend fails when told; the call after that step places it on the backend again, at most
+  three times in a row (a call the backend answers starts the count over), and after the third failure in a row the CPU
+  keeps it until it is rebuilt. A lost device gets no table again until the process restarts (`backends()` says
+  `lost`). `info()` says which backend answers a table and why (`backendReason`). An answer is never lost to a device,
+  and its bytes do not depend on the backend.
+- **A change of placement is said once**: the answer that made or met it carries it (`placement`), and it is passed to
+  `load({ onWarning })`; the answers in between carry their warning in their result only.
 - **A step reaches a GPU whole.** The GPU backend records a step's blocks at once when it is told, returns, and copies
-  them to the GPU together, in one submission, on a thread of its own or at the table's next call. The GPU answers a
-  call only when it holds exactly the blocks the call was asked against; otherwise the CPU answers it. So an answer
-  says the generation of the blocks it was made with, whichever backend made it.
-- **A table on a GPU is answered on the add-on's threads for device calls**, four of them, which wait while the
-  device works; a table on the CPU is answered on the add-on's pool. No worker of that pool waits for a device.
+  them to the GPU together, in one submission, on a thread of its own or at the table's next call, once every call made
+  against the blocks the GPU holds has been answered: a call made before a step is answered by the GPU, from the blocks
+  it was asked against. The GPU answers a call only when it holds exactly those blocks; otherwise the CPU answers it.
+  So an answer says the generation of the blocks it was made with, whichever backend made it.
+- **A call the GPU answers is answered on the add-on's threads for device calls**, four of them, which wait while the
+  device works; a call the CPU answers (a table on the CPU, or one whose GPU failed) is answered on the add-on's main
+  pool and holds no thread for device calls. No worker of that pool waits for a device.
 
 ## Pairing an answer with the masks that decode it
 
