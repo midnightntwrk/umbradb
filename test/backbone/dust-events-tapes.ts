@@ -26,6 +26,17 @@ import { tapeSettings } from "./refcount-tapes.js";
  * - a watcher module holding the ledger-era helper as a module holds it (read at a run's first height, told each
  *   block's version) sees the tape's eras;
  * and the two backends' table digests (`core_digest.tables`) and rows are equal.
+ *
+ * **What this checks, and what it does not.** The rows expected are the ledger adapter's own reading of the stored
+ * bytes (`adapterEventOf(...).dust`, the function the worker ran), so the row-for-row comparison checks the path from
+ * the worker to the tables (every event reaches its row, in its place, nothing added, nothing lost), not the values
+ * themselves: a field the adapter reads from the wrong place, or in a wrong unit, would be wrong on both sides. On the
+ * tape only the commitments, the generation leaves and their positions are checked independently, by the tree roots
+ * the ledger stored. The values (fee, times, Night value, owner, nonces, initial value, `dtime`) are checked against
+ * the proof of concept's decoder on real Preprod and Mainnet events, by `./dust-events-fixtures.test.ts` and
+ * `../ledger/dust-event-fields.test.ts` (`../ledger/fixtures/dust-events/`); there, the fields that decoder leaves out
+ * (a first coin's initial value, nonce, creation time, `seq` and backing Night) come from the package's own event
+ * content, as the adapter reads them.
  */
 
 /** A replay of a few hundred heights, on a loaded machine. */
@@ -98,7 +109,7 @@ export interface DustReplay {
 
 const text = (value: bigint | null): string | null => (value === null ? null : String(value));
 
-/** The module rows the stored Dust events' bytes give (see the module comment). */
+/** The module rows the adapter's reading of the stored Dust events' bytes gives (see the module comment). */
 function expectedRows(events: readonly Row[]): DustReplay["expected"] {
   const expected: DustReplay["expected"] = { spends: [], firstCoins: [], updates: [] };
   for (const event of events) {
@@ -201,7 +212,7 @@ export async function replayDust(
 export function dustTapeTest(name: string, check: (replay: DustReplay) => void): void {
   tapeTest(
     name,
-    `on ${name}, PostgreSQL and PGlite: the Dust modules' rows are the stored events' values, row for row, none of ledger 8; positions restart at the era, the trees have the stored roots; the eras are the tape's; the two backends agree`,
+    `on ${name}, PostgreSQL and PGlite: the Dust modules' rows are the adapter's reading of the stored events, row for row, none of ledger 8; positions restart at the era, the trees have the stored roots; the eras are the tape's; the two backends agree`,
     async (found) => {
       const last = BigInt(found.tape.to);
       const replays: DustReplay[] = [];
