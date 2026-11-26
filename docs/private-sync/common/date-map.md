@@ -14,7 +14,7 @@ read whole. The server's code is `src/private-sync/tables/files/date-map.ts`.
 
 | Module | First counter | Second counter |
 |---|---|---|
-| `mod-shielded` | Commitments: the tree position of the output (the entry of `commitments`) | Nullifiers: the entry of `nullifiers` |
+| `mod-shielded` | Commitments: the tree position of the output (the entry of `commitments`) | Nullifiers: the entry of `nullifiers` and of `nullifiers-next` |
 | `mod-dust` | Spends: the entry of `spends` | First coins: the entry of `first-coins` (the generation index) |
 
 - **Unsigned LEB128**: 7 bits a byte, low bits first; the high bit is set on every byte but the last. 0 is `00`, 127
@@ -35,8 +35,8 @@ A wallet with date D (seconds since 1970-01-01 UTC):
 2. takes day j = ⌊(D − T0) / 86,400⌋, kept within 0 and `entries` − 1 (a date before T0 is day 0, a date after the
    last day is the last day);
 3. downloads each file from pointer j to the end: for `mod-shielded`, `commitments` from entry p₀ (byte 36 × p₀) and
-   `nullifiers` from entry p₁ (byte 4 × p₁); for `mod-dust`, `spends` from the chunk holding entry p₀ and
-   `first-coins` from entry p₁.
+   `nullifiers` from entry p₁ (byte 4 × p₁) with `nullifiers-next` from the same entry (byte 3 × p₁); for
+   `mod-dust`, `spends` from the chunk holding entry p₀ and `first-coins` from entry p₁.
 
 It misses nothing: no output is addressed to a wallet before the wallet exists, and no coin of it is spent before the
 coin exists. It downloads at most one day more than it needs. A wallet with no date starts at 0. For `mod-dust` the
@@ -49,7 +49,7 @@ tell the server its date to within a day. So a wallet **starts a random number o
 whole number r drawn uniformly from 1 to 30, freshly at each first sync and never stored, and the start day
 max(0, j − r). Most wallets start at 0 (no date) or within the last few days (a returning wallet), so a start in
 between tells the server little, and a fresh r at each first sync keeps two of them from matching. It costs little:
-on Mainnet the 30 days up to height 3,610,536 added 5,714 commitments (206 KB) and 2,865 nullifiers (11 KB).
+on Mainnet the 30 days up to height 3,610,536 added 5,714 commitments (206 KB) and 2,865 nullifiers (20 KB in the two parts of their file).
 
 ## A worked example
 
