@@ -83,8 +83,8 @@ describe("the manifest vectors", () => {
     const dust = vectorManifest("mod-dust", v.spendEntries.manifest);
     for (const e of v.spendEntries.entries) expect(spendEntry(dust, e.entry)).toEqual(e);
     const { t0, pairs, cases, empty } = v.datePointers;
-    for (const c of cases) expect({ date: c.date, ...dateStart(t0, pairs, c.date) }).toEqual(c);
-    expect({ date: empty.date, ...dateStart(t0, [], empty.date) }).toEqual(empty);
+    for (const c of cases) expect({ date: c.date, stepBackDays: c.stepBackDays, ...dateStart(t0, pairs, c.date, c.stepBackDays) }).toEqual(c);
+    expect({ date: empty.date, stepBackDays: empty.stepBackDays, ...dateStart(t0, [], empty.date, empty.stepBackDays) }).toEqual(empty);
   });
 
   it("derived.json: a group's halves, the block of a leaf and the blocks new leaves change", () => {

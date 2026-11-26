@@ -1,5 +1,5 @@
 {
-  "description": "What follows from each manifest of this folder, name by name: its file's entries and bytes, its tables (records, records per table, blocks holding records, the call, the setup inputs), its tree's groups, the masks a wallet downloads at a sync, the masks of a nullifier read, the spend file's chunks; then byte ranges of single entries, both parts of the nullifier file from an entry, where the spend file is read from an entry, the date map's pointers for given dates, and nullifier records found in a bucket. `records` and `recordsPerTable` are null for the nullifier buckets. Ranges are [first, end).",
+  "description": "What follows from each manifest of this folder, name by name: its file's entries and bytes, its tables (records, records per table, blocks holding records, the call, the setup inputs), its tree's groups, the masks a wallet downloads at a sync, the masks of a nullifier read, the spend file's chunks; then byte ranges of single entries, both parts of the nullifier file from an entry, where the spend file is read from an entry, the date map\\'s pointers for given dates and steps back, and nullifier records found in a bucket. `records` and `recordsPerTable` are null for the nullifier buckets. Ranges are [first, end).",
   "manifests": [
     {
       "module": "mod-shielded",
@@ -501,7 +501,7 @@
     ]
   },
   "datePointers": {
-    "description": "T0 and the pairs of a date map, already decoded (the date map's bytes are another vector's), and where a wallet of each date starts.",
+    "description": "T0 and the pairs of a date map, already decoded (the date map's bytes are another vector's), and where a wallet of each date starts, given the step back in days it drew (the caller's: the library draws nothing). The day is the date's day kept within the map, less the step, never below 0.",
     "t0": 1762462260,
     "pairs": [
       [0, 0],
@@ -513,42 +513,74 @@
     "cases": [
       {
         "date": 1762375860,
+        "stepBackDays": 0,
         "day": 0,
         "positions": [0, 0]
       },
       {
         "date": 1762462260,
+        "stepBackDays": 0,
         "day": 0,
         "positions": [0, 0]
       },
       {
         "date": 1762548659,
+        "stepBackDays": 0,
         "day": 0,
         "positions": [0, 0]
       },
       {
         "date": 1762548660,
+        "stepBackDays": 0,
         "day": 1,
         "positions": [52000, 610]
       },
       {
         "date": 1762721467,
+        "stepBackDays": 0,
         "day": 3,
         "positions": [152000, 1790]
       },
       {
         "date": 1762807860,
+        "stepBackDays": 0,
         "day": 4,
         "positions": [202500, 2380]
       },
       {
         "date": 1771102260,
+        "stepBackDays": 0,
         "day": 4,
         "positions": [202500, 2380]
+      },
+      {
+        "date": 1762721467,
+        "stepBackDays": 2,
+        "day": 1,
+        "positions": [52000, 610]
+      },
+      {
+        "date": 1762721467,
+        "stepBackDays": 3,
+        "day": 0,
+        "positions": [0, 0]
+      },
+      {
+        "date": 1762807860,
+        "stepBackDays": 30,
+        "day": 0,
+        "positions": [0, 0]
+      },
+      {
+        "date": 1771102260,
+        "stepBackDays": 1,
+        "day": 3,
+        "positions": [152000, 1790]
       }
     ],
     "empty": {
       "date": 1762462260,
+      "stepBackDays": 3,
       "day": 0,
       "positions": [0, 0]
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   blocksHolding,
@@ -381,19 +381,43 @@ describe("where a wallet of a known date starts", () => {
     [200, 7],
   ] as const;
 
-  it("sums the pairs up to day ⌊(date − T0) / 86,400⌋, kept within the map", () => {
-    expect(dateStart(t0, pairs, t0)).toEqual({ day: 0, positions: [0, 0] });
-    expect(dateStart(t0, pairs, t0 + 86_399)).toEqual({ day: 0, positions: [0, 0] });
-    expect(dateStart(t0, pairs, t0 + 86_400)).toEqual({ day: 1, positions: [100, 5] });
-    expect(dateStart(t0, pairs, t0 + 2 * 86_400 + 5)).toEqual({ day: 2, positions: [300, 12] });
-    expect(dateStart(t0, pairs, t0 + 400 * 86_400)).toEqual({ day: 2, positions: [300, 12] });
-    expect(dateStart(t0, pairs, t0 - 10 * 86_400)).toEqual({ day: 0, positions: [0, 0] });
+  it("sums the pairs up to day ⌊(date − T0) / 86,400⌋, kept within the map, with no step back", () => {
+    expect(dateStart(t0, pairs, t0, 0)).toEqual({ day: 0, positions: [0, 0] });
+    expect(dateStart(t0, pairs, t0 + 86_399, 0)).toEqual({ day: 0, positions: [0, 0] });
+    expect(dateStart(t0, pairs, t0 + 86_400, 0)).toEqual({ day: 1, positions: [100, 5] });
+    expect(dateStart(t0, pairs, t0 + 2 * 86_400 + 5, 0)).toEqual({ day: 2, positions: [300, 12] });
+    expect(dateStart(t0, pairs, t0 + 400 * 86_400, 0)).toEqual({ day: 2, positions: [300, 12] });
+    expect(dateStart(t0, pairs, t0 - 10 * 86_400, 0)).toEqual({ day: 0, positions: [0, 0] });
+  });
+
+  it("starts the given number of days before the date's day, never before day 0", () => {
+    expect(dateStart(t0, pairs, t0 + 2 * 86_400 + 5, 1)).toEqual({ day: 1, positions: [100, 5] });
+    expect(dateStart(t0, pairs, t0 + 2 * 86_400 + 5, 2)).toEqual({ day: 0, positions: [0, 0] });
+    expect(dateStart(t0, pairs, t0 + 2 * 86_400 + 5, 30)).toEqual({ day: 0, positions: [0, 0] });
+    // A date past the map's last day starts from that day, then steps back.
+    expect(dateStart(t0, pairs, t0 + 400 * 86_400, 1)).toEqual({ day: 1, positions: [100, 5] });
+  });
+
+  it("draws nothing itself: the step back is the caller's, so the same inputs give the same start", () => {
+    const random = vi.spyOn(Math, "random");
+    const values = vi.spyOn(globalThis.crypto, "getRandomValues");
+    try {
+      const first = dateStart(t0, pairs, t0 + 2 * 86_400, 1);
+      for (let i = 0; i < 20; i++) expect(dateStart(t0, pairs, t0 + 2 * 86_400, 1)).toEqual(first);
+      expect(random).not.toHaveBeenCalled();
+      expect(values).not.toHaveBeenCalled();
+    } finally {
+      random.mockRestore();
+      values.mockRestore();
+    }
   });
 
   it("gives the start for a map with no pair, and refuses values that are not counts", () => {
-    expect(dateStart(t0, [], t0 + 86_400)).toEqual({ day: 0, positions: [0, 0] });
-    expect(() => dateStart(-1, pairs, t0)).toThrow(/T0/);
-    expect(() => dateStart(t0, [[0.5, 0]], t0)).toThrow(/a pair's value/);
+    expect(dateStart(t0, [], t0 + 86_400, 3)).toEqual({ day: 0, positions: [0, 0] });
+    expect(() => dateStart(-1, pairs, t0, 0)).toThrow(/T0/);
+    expect(() => dateStart(t0, [[0.5, 0]], t0, 0)).toThrow(/a pair's value/);
+    expect(() => dateStart(t0, pairs, t0, -1)).toThrow(/a step back in days/);
+    expect(() => dateStart(t0, pairs, t0, 1.5)).toThrow(/a step back in days/);
   });
 });
 

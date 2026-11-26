@@ -48,6 +48,7 @@ import {
   tablesOf,
   treeSize,
   dateStart,
+  SUGGESTED_STEP_BACK_DAYS,
 } from "../../src/private-sync/tables/index.js";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -192,13 +193,15 @@ function rulesSection(s: Manifest, d: Manifest, f: Manifest): string {
     ["Entry i of a file", "Bytes [i × `fileBytes`, (i + 1) × `fileBytes`)", "`entryRange`, `fileEntries`, `fileLength`", `\`commitments\` 30,000: ${range(entryRange(s, "commitments", 30000))}; the file: ${n(fileLength(s, "commitments"))} bytes`],
     ["The nullifier file from entry e", "Both parts over entries [e, `nullifiers.entries`): bytes [4e, 4 × entries) of `nullifiers` and [3e, 3 × entries) of `nullifiers-next`", "`nullifierFileFrom`", nullifierFromExample(s)],
     ["Entry e of the Dust spend file", "Chunk k = ⌊e / `chunkEntries`⌋; its start is index entry k, bytes [8k, 8k + 8) of `spends-chunks`; skip e − k × `chunkEntries` entries of it", "`spendEntry`, `spendChunks`", `${n(chunks.entries)} spends: ${n(chunks.chunks)} chunks, ${n(chunks.openEntries)} in the open one, an index of ${n(chunks.indexBytes)} bytes; the last entry is chunk ${n(spend.chunk)}, index bytes ${range(spend.indexBytes)}`],
-    ["Where a wallet starts", "Download the whole date map; T0 is its first 8 bytes; j = ⌊(date − T0) / 86,400⌋ kept within 0 and `entries` − 1; pointer j is the sum of the pairs 0 to j; a map with no pair gives positions 0 and 0", "`dateStart`", `${pointerExample()}`],
+    ["Where a wallet starts", `Download the whole date map; T0 is its first 8 bytes; its date's day d = ⌊(date − T0) / 86,400⌋ kept within 0 and \`entries\` − 1; j = d − s, at least 0, s being a step back in days the wallet draws (below); pointer j is the sum of the pairs 0 to j; a map with no pair gives positions 0 and 0`, "`dateStart`", `${pointerExample()}`],
     ["What changed since the wallet's copy", "Below", "`changesSince`", ""],
   ];
   return [
     "`ring`, `cellBytes` and the other limits are the profile's; 256 is the group size `format` fixes. The table layout's own rules (the shape rule, balanced tables, capacity) are in `table-layout.md`; this table is what a wallet computes from a manifest. Each function is exported by `src/private-sync/tables/`; the last column is its value on the Mainnet manifests (the 50-million one where it says so).",
     "",
     table(["What", "Rule", "Function", "On Mainnet"], rows),
+    "",
+    `**The step back at a first sync.** The first byte a wallet asks of each file tells the server the day it starts from. Started at its date's exact pointer, a wallet would tell the server its date to within a day, and the same date at every first sync. So at every first sync a wallet draws a step back s from a cryptographic source, afresh, and starts s days before its date's day (never before day 0). It draws one s for that sync and uses it for every file of both modules: two independent draws would narrow the date to where both ranges meet. Suggested: a whole number of days from 0 to ${SUGGESTED_STEP_BACK_DAYS}, uniformly; the server then learns the date only to within ${SUGGESTED_STEP_BACK_DAYS + 1} days, for at most ${SUGGESTED_STEP_BACK_DAYS} days more of each file to download and scan. \`dateStart\` takes s and draws nothing itself.`,
   ].join("\n");
 }
 
@@ -215,9 +218,10 @@ function nullifierFromExample(s: Manifest): string {
 
 function pointerExample(): string {
   const v = vector("derived.json").datePointers;
-  const c = v.cases[4];
-  const start = dateStart(v.t0, v.pairs, c.date);
-  return `T0 + ${n(c.date - v.t0)} s: day ${start.day}, positions ${start.positions.map(n).join(" and ")}`;
+  const c = v.cases.find((x: any) => x.stepBackDays === 2);
+  const dated = dateStart(v.t0, v.pairs, c.date, 0);
+  const start = dateStart(v.t0, v.pairs, c.date, c.stepBackDays);
+  return `T0 + ${n(c.date - v.t0)} s is day ${dated.day}; ${c.stepBackDays} days back: day ${start.day}, positions ${start.positions.map(n).join(" and ")}`;
 }
 
 function examplesSection(): string {

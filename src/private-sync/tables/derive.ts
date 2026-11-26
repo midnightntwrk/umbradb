@@ -23,7 +23,8 @@
  *   transaction's index in that block, both u32 little-endian. The answer is its whole bucket; the wallet finds its
  *   record there by those 28 bytes.
  * - **Date map.** Pointer j is the sum of the pairs 0 to j, j = ⌊(date − T0) / 86,400⌋ kept within 0 and
- *   `entries` − 1; a map with no pair gives the start, positions 0 and 0.
+ *   `entries` − 1, less a step back in days the wallet draws at each first sync (never below 0); a map with no pair
+ *   gives the start, positions 0 and 0.
  */
 
 import { describeName, type Manifest, type NameDescription, type NameEntry, tableOfName } from "./manifest.js";
@@ -503,21 +504,35 @@ export function spendEntry(manifest: Manifest, e: number): SpendEntry {
 
 /** Where a wallet of a known date starts: the day's index in the date map, and the position in each of the two files. */
 export interface DateStart {
+  /** The day it starts from: its date's day, less the step back, never below 0. */
   readonly day: number;
   /** The sum of the pairs 0 to `day`: shielded, the commitments file and the nullifier prefixes; Dust, the spend file and the first-coins map. */
   readonly positions: readonly [number, number];
 }
 
 /**
- * Where a wallet of date `date` (seconds since 1970-01-01 UTC) starts, from the date map's T0 and its pairs, already
- * decoded: j = ⌊(date − T0) / 86,400⌋ kept within 0 and the pairs' count − 1, and the sum of the pairs 0 to j. A map
- * with no pair gives the start, positions 0 and 0.
+ * A step back of up to this many days is what the client document suggests a wallet draw at each first sync: a whole
+ * number of days from 0 to it, uniformly, from a cryptographic source.
  */
-export function dateStart(t0: number, pairs: readonly (readonly [number, number])[], date: number): DateStart {
+export const SUGGESTED_STEP_BACK_DAYS = 30;
+
+/**
+ * Where a wallet of date `date` (seconds since 1970-01-01 UTC) starts, from the date map's T0 and its pairs, already
+ * decoded: its date's day d = ⌊(date − T0) / 86,400⌋ kept within 0 and the pairs' count − 1, then j = d − `stepBackDays`,
+ * at least 0, and the sum of the pairs 0 to j. A map with no pair gives the start, positions 0 and 0.
+ *
+ * `stepBackDays` is the caller's, drawn afresh at every first sync from a cryptographic source (`SUGGESTED_STEP_BACK_DAYS`):
+ * the first byte a wallet reads of each file tells the server the day it starts from, and the exact pointer of its date
+ * would give the server that date, the same at every first sync. This function draws nothing, so the same inputs give
+ * the same start.
+ */
+export function dateStart(t0: number, pairs: readonly (readonly [number, number])[], date: number, stepBackDays: number): DateStart {
   checkCount(t0, "T0");
   checkCount(date, "a date");
+  checkCount(stepBackDays, "a step back in days");
   if (pairs.length === 0) return { day: 0, positions: [0, 0] };
-  const day = Math.min(pairs.length - 1, Math.max(0, Math.floor((date - t0) / DAY_SECONDS)));
+  const dated = Math.min(pairs.length - 1, Math.max(0, Math.floor((date - t0) / DAY_SECONDS)));
+  const day = Math.max(0, dated - stepBackDays);
   let a = 0;
   let b = 0;
   for (let j = 0; j <= day; j++) {
