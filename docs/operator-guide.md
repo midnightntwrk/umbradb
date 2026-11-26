@@ -500,22 +500,30 @@ name (`commitments`, `nullifiers`, `paths`; for Dust `paths`, `first-coins`, `ge
 tables of the add-on, built at a start and changed at each chain block.
 
 - **A start** builds every name from the records the database holds at the start's height, with room for one chunk
-  (below), on the main pool, before any route answers: the start uses every core. It is a full build every time; a
-  restart builds again (column blocks stored on disk and loaded at a restart come later).
+  (below), on the main pool, before any route answers: the start uses every core. That holds for the first sync module
+  of a process; a module started beside other answers (the second sync module, or a follower started again after it
+  stopped) passes `pool: "build"`, so that its full builds do not slow them. It is a full build every time; a restart
+  builds again (column blocks stored on disk and loaded at a restart come later).
 - **A chain block** compiles again only the column blocks its records change, on the main pool: one table's blocks
   one after another, the tables beside each other. Usually that is one block per table, the open one where records are
   appended; the nullifier table changes one block per new nullifier (the block at its bucket's fill level); a first
   coin whose Night is spent changes the block of its record in `first-coins` and the half of its group in
   `generation-paths`, wherever they are. Nothing a wallet is answered with changes until the whole height is compiled;
   then every table of the module is served at once, so a call is answered with the tables of the height it read. A
-  height whose work takes longer than its budget is published late, never skipped.
+  height whose work takes longer than its budget is published late, never skipped. A module prepares one height at a
+  time, and publishes or discards it before it prepares the next.
 - **Calls during a chain block.** One gate per process, shared by both sync modules, keeps at most 2 calls inside the
-  add-on at once for tables the CPU answers (`new AnswerGate({ limit })`), and lets no new call in while a chain block
-  is being compiled: calls already running finish, the waiting ones go in, in order, when the block's compiles end,
-  and every call still waiting for a module goes in at that module's next publication, answered with the tables of
-  the height it read. Tables a device answers do not go through it. Because of the gate, the add-on's bound of answers
-  in flight (64) is not reached by a sync module's own calls; a `busy` that reached the query route would be answered
-  as a failure of the server (500), the route having no refusal for it.
+  add-on at once for tables the CPU answers (`new AnswerGate({ limit })`), and lets no new call in while a chain
+  block's blocks compile: calls already running finish, and the waiting ones go in, in order, when the compiles end.
+  When a module publishes its next height, its calls still waiting go in while fewer than the limit are inside, and
+  are answered with the tables of the height they read; the others are answered `410 height-gone` with the new height,
+  and the wallet asks again. Tables a device answers do not go through the gate.
+- **What bounds the calls.** For tables the CPU answers, the gate. Otherwise the core's read pool (10 sessions by
+  default): every route handler runs inside a read and makes one add-on call per table of the name, so a name of N
+  tables a device answers can have 10 × N calls in flight, past the add-on's bound of 64 answers in flight when N is 7
+  or more. A call refused by that bound (`busy`) reaches the query route as a failure of the server (500) until the
+  route has a refusal for it (503 with `Retry-After`). Each call waiting at the gate holds one of those read sessions,
+  which every other route of the indexer shares.
 - **When a table is rebuilt or split.** When a name's room left falls under its margin, its next layout is built in
   the background on the build pool from the database at the height just published: a new chunk at a larger shape, a
   wider nullifier table when its fullest bucket nears full, or one more table when no shape within 2^30 cells holds
@@ -524,7 +532,14 @@ tables of the add-on, built at a start and changed at each chain block.
   wallet then downloads that name's masks again. Until the switch the process holds both layouts (that name's memory
   twice); the old tables are released at the switch, once their last answer ends. A chain block that does not fit
   before the build ends waits for it; with none under way, a build sized for the block runs on the main pool and the
-  height waits for it.
+  height waits for it. A background build that fails is reported to the module (with no handler, the first failure of
+  a run is written to the console) and tried again 2, 4, 8, … heights later, at most 128 apart.
+- **A name no allowed layout holds.** A name has at most 8 tables, the most a call takes. When its next layout would
+  need more, or no shape holds its fullest bucket (nullifiers whose first bits were chosen to fill one bucket), that is
+  reported and the name goes on while its tables hold its records. At the chain block they no longer hold, the name
+  stops following: that is reported once, its tables are released, its calls are refused, and the module's other names
+  go on. A start in that state starts the other names. What the nullifier table does under such nullifiers is not
+  decided yet.
 - **The options of a followed name**: `chunk`, the room a build adds, in records (groups of 256 leaves for a group
   table, nullifiers for the nullifier table); the defaults are about 6 months of Mainnet's growth (`NAMED_TABLES`):
   28,000 outputs, 110 groups of shielded leaves, 38,000 groups of Dust commitments, 110,000 first coins, 420 groups of
@@ -533,11 +548,18 @@ tables of the add-on, built at a start and changed at each chain block.
   nullifier table. Both are first values, to be set again from measured fills.
 - **Memory.** Every table is resident: its cells for its whole capacity and 33.6 MB a served column block (the add-on's
   memory, above). The follower reports the bytes of each table, and of a layout being built (`memory()`). A full build
-  reads the database one unit of column blocks at a time; the JavaScript side holds one unit (64 MiB at 16,384 rows)
-  and yields between the pieces it reads, so routes keep answering while a rebuild is filled. The nullifier table is
-  the exception: placing every nullifier in its bucket is one pass over all of them on the JavaScript thread (about
-  1.4 s at 10 million, below), during which no route answers; at a start no route answers yet, and a rebuild of that
-  table comes every few months.
+  reads the database one unit of column blocks at a time; the JavaScript side holds one unit (a block of records:
+  64 MiB at 16,384 rows; a group table's two blocks: 80 MiB at 10,240 rows, 160 MiB for the Dust `paths` at 20,480
+  rows) and yields between the pieces it reads and every 65,536 items inside one, so routes keep answering while a
+  rebuild is filled.
+- **The nullifier table's passes on the JavaScript thread.** Planning the nullifier table's next layout, when its room
+  falls under its margin or a block does not fit, runs three passes over every nullifier's prefix with no yield, during
+  which no route answers: the histogram of the buckets for each table count tried, the bucket of every nullifier in
+  the new layout to check its room, and the same again where the build starts. At 10 million nullifiers they took
+  530, 430 and 425 ms, about 1.4 s (pure JavaScript, measured apart from the add-on). In a publication they run after
+  the height is served, inside `publish`, and are not in its reported serve time (`serveMs`). At a start, where no
+  route answers yet, the histogram took 98 ms and the buckets 426 ms, timed apart. A rebuild of that table comes every
+  few months.
 - **What a chain block costs, measured** on 2026-11-26 on an Apple M4 Max (16 cores, 48 GB; load 17, 14 and 10 from
   other work when it started) with `npx tsx bench/private-sync/table-follow.ts --out results.json`: each sync module
   alone, its tables at the shapes of 10 million records plus the default chunk (`commitments` 16,384 × 30,720,

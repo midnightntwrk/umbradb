@@ -174,10 +174,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   index does not export). A sync module's names are built at a start from a source of their records, with room for
   one chunk; at each chain block every changed column block of every table is compiled aside, and publishing serves
   every table of every name in one synchronous call, so a call is answered with the tables of the height it read. A
-  failure while a height is prepared serves nothing. When a name nears full, its next layout (a new chunk, a wider
-  nullifier table, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one
-  height. The follower fills the query and masks routes' seams for the height it serves, through one gate per process
-  that keeps the calls the CPU answers few and holds new ones while a chain block is prepared. A record's bytes as a
+  failure while a height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its
+  next layout (a new chunk, a wider nullifier table, or more tables) is built on the add-on's build pool while the
+  chain goes on, and switched at one height; a build that fails is reported and tried again after a backoff by height.
+  A name no layout of 8 tables or fewer holds stops following, reported, and the others go on. The follower fills the
+  query and masks routes' seams for the height it serves, through one gate per process that keeps the calls the CPU
+  answers to its limit, a publication included, and holds new ones while a chain block's blocks compile; its errors
+  have a kind (`FollowError`), the add-on's `busy` among them. A record's bytes as a
   table's cells, and the runs of cells a change writes, are pure functions of the table layer (`cells.ts`), described
   in `docs/private-sync/common/table-layout.md`. `bench/private-sync/table-follow.ts` times a chain block's work at the
   10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
