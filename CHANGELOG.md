@@ -40,7 +40,23 @@ adheres to [Semantic Versioning](https://semver.org/).
   event's row of `core_ledger_state.events`; a block of ledger 8 has none. `core-dust-generations` fails a block whose
   first coin or update disagrees with itself as the ledger never makes it, naming the event and the field, so such a
   block stops only a server that runs it. The formats are in `docs/private-sync/dust/events.md`, with a vector under
-  `test/private-sync/vectors/dust-events/`. The exported surface is 108 names, 47 values and 61 types.
+  `test/private-sync/vectors/dust-events/`.
+- The ledger parameters' values: the ledger adapter reads the parameters after each block with the block's package
+  (`ApplyOutput.parameterValues`): `global_ttl`, which no package exposes, and the fee prices from the parameters'
+  serialization, checked against the package, and the Dust parameters from its accessors. `core-ledger-state`'s
+  `ledger-state` item carries them beside the bytes (`LedgerStateItem.parameterValues`). Parameters the adapter cannot
+  read never fail the apply; the reason is carried instead.
+- A core module, off by default, `core-ledger-parameters` (needs `core-ledger-state`; starts only at 0 or from a
+  backup): the parameters in force after the block at each height. `global_ttl` (3,600 at a ledger 8 height, the zswap
+  root window ledger 8 fixed in its code), the Dust parameters and the rest but the fee prices are kept in in-memory maps
+  from the height each takes effect at, with a backup table of one row a change (`core_ledger_parameters.changes`);
+  the fee prices are stored per height (`core_ledger_parameters.fee_prices`); the latest parameters are cached. Its
+  route `GET /core-ledger-parameters/v1/parameters` (`?height=`) answers `globalTtl`, the Dust parameters, the fee
+  prices and the whole parameters a wallet prices a transaction with; its `block` item `ledger-parameters`
+  (`ledgerParametersItemOf`, `LedgerParametersAt`) and `process` item (`ledgerParameterReaderOf`,
+  `LedgerParameterReader`) give them to other modules, with the types `DustParameterValues` and `FeePriceValues`. The
+  route is in `docs/private-sync/common/parameters.md`, with a vector under `test/private-sync/vectors/parameters/`.
+  The exported surface is 115 names, 50 values and 65 types.
 
 - API documentation: the core setting `apiDocs` serves an OpenAPI 3.1 document of every route at `/openapi.json` and an
   AsyncAPI 3.0 document of the WebSocket topics at `/asyncapi.json` (`"spec"`), or those and vendored Swagger UI and
