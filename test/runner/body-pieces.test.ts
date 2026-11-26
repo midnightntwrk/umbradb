@@ -156,4 +156,14 @@ describe("joinBody", () => {
     expect(joinBody(text, 2, false)).toEqual({ body: "{}" });
     expect(text).toEqual([]);
   });
+
+  it("answers 500 when the memory for the body cannot be had, never throwing out of a carrier's listener", () => {
+    // No system gives 2^53 − 1 bytes: the allocation fails at once with a RangeError.
+    const pieces = [Uint8Array.of(1)];
+    const joined = joinBody(pieces, Number.MAX_SAFE_INTEGER, true);
+    expect(joined).toEqual({ refused: expect.objectContaining({ status: 500 }) });
+    const refused = (joined as { refused: { body: string } }).refused;
+    expect(JSON.parse(refused.body)).toEqual({ error: { code: "internal-error", message: "the server could not hold the request body" } });
+    expect(pieces).toEqual([]);
+  });
 });

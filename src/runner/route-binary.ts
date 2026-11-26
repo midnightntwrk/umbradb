@@ -17,7 +17,8 @@
  * whole (200, its `Content-Type` and `Content-Length`; its `ETag` when it has one). The input is the path's and the
  * query's parameters, read as a `GET`'s. The module API gives the handler the body as a `Uint8Array`, the route's
  * `maxRequestBytes` being the limit the transports read it to (`./module-api.ts`). `Range` and `If-Match` are not read:
- * a `POST` has no range, and its answer is made for its body. An answer over `maxAnswerBytes` is refused as above.
+ * a `POST` has no range, and its answer is made for its body. An answer over `maxAnswerBytes` is refused as above. A
+ * route may declare at most {@link REQUEST_BYTES_CEILING} and {@link ANSWER_BYTES_CEILING}.
  */
 
 import { type AnyBinaryQueryRoute, type AnyBinaryRoute, type BinaryFile, invalidRequest, RouteError } from "../modules/route.js";
@@ -40,6 +41,16 @@ export const IF_MATCH_PARAMETER = "ifMatch";
 
 /** A binary route's `maxAnswerBytes` when it gives none: the module API's request body limit. */
 export const DEFAULT_MAX_ANSWER_BYTES = 1_048_576;
+
+/**
+ * The most a binary query route may declare as `maxRequestBytes`: 16 MiB. A ceiling, not a default: a route declares
+ * the size of its largest query, and one above this is refused at registration, so no route has a transport hold a body
+ * of any size.
+ */
+export const REQUEST_BYTES_CEILING = 16_777_216;
+
+/** The most a binary query route may declare as `maxAnswerBytes`: 64 MiB, refused above it as {@link REQUEST_BYTES_CEILING}. */
+export const ANSWER_BYTES_CEILING = 67_108_864;
 
 /** The catalog's description of the core's parameters and of a binary answer. */
 const RANGE_SCHEMA: JsonSchema = Object.freeze({
@@ -75,10 +86,14 @@ function checkFile(id: string, file: unknown): BinaryFile {
   return file as BinaryFile;
 }
 
-/** `given` (a route's `maxAnswerBytes` or `maxRequestBytes`) checked: a positive safe integer; `fallback` when undefined. */
-function positiveLimit<T>(bound: BoundInput, name: string, given: unknown, fallback: T): number | T {
+/**
+ * `given` (a route's `maxAnswerBytes` or `maxRequestBytes`) checked: a positive safe integer, and at most `ceiling` when
+ * one is given (a binary query route's); `fallback` when undefined.
+ */
+function positiveLimit<T>(bound: BoundInput, name: string, given: unknown, fallback: T, ceiling?: number): number | T {
   if (given === undefined) return fallback;
   if (typeof given !== "number" || !Number.isSafeInteger(given) || given < 1) throw bound.refuse(`whose ${name} is not a positive safe integer`);
+  if (ceiling !== undefined && given > ceiling) throw bound.refuse(`whose ${name} is above ${ceiling}, the most a binary query route may declare`);
   return given;
 }
 
@@ -183,8 +198,8 @@ export function bindBinaryQueryRoute(module: string, route: AnyBinaryQueryRoute)
   const { id, inputOf } = bound;
   const { handle } = route;
   if (bound.http.method !== "POST") throw bound.refuse("whose http method is GET: a binary query route is a POST, whose body is its query");
-  const maxRequestBytes = positiveLimit(bound, "maxRequestBytes", route.maxRequestBytes, undefined);
-  const max = positiveLimit(bound, "maxAnswerBytes", route.maxAnswerBytes, DEFAULT_MAX_ANSWER_BYTES);
+  const maxRequestBytes = positiveLimit(bound, "maxRequestBytes", route.maxRequestBytes, undefined, REQUEST_BYTES_CEILING);
+  const max = positiveLimit(bound, "maxAnswerBytes", route.maxAnswerBytes, DEFAULT_MAX_ANSWER_BYTES, ANSWER_BYTES_CEILING);
   const entry: RouteEntry = Object.freeze({
     module,
     name: bound.name,

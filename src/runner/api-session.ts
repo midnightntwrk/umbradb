@@ -10,8 +10,9 @@
  * up to the route's own limit, else {@link ModuleApiLimits.maxBodyBytes} (413 `request-too-large` past it): it is
  * counted as it arrives and refused the moment it passes the limit. It is read as bytes for a binary query route, else
  * as UTF-8 (400 `invalid-request` otherwise), and passed with the URL's path and query to `ModuleApi.answer`. Its
- * pieces are released once joined, so a request holds its body once while its handler runs. A body read before the
- * module API got the request is refused 400 `invalid-request`.
+ * pieces are released once joined, so a request holds its body once while its handler runs; a body whose memory cannot
+ * be had is answered 500 `internal-error`. A body read before the module API got the request is refused 400
+ * `invalid-request`.
  *
  * **Subscriptions.** Each message is a JSON text of at most {@link ModuleApiLimits.maxMessageBytes}:
  * - `{ "type": "subscribe", "topics": [...] }` adds topics (`<module-id>.<name>`), all or none, and is answered
@@ -105,19 +106,29 @@ export const BODY_UNREADABLE: ApiResponse = apiErrorResponse(INVALID, "the reque
 /** A request's body as read: text (a route's that takes JSON), bytes (a binary query route's), or the answer refusing it. */
 export type ReadBody = { readonly body: string | Uint8Array } | { readonly refused: ApiResponse };
 
+/** The answer to a body whose memory could not be had: the server's failure, not the request's. */
+export const BODY_NOT_HELD: ApiResponse = apiErrorResponse("internal-error", "the server could not hold the request body");
+
 /**
  * `size` bytes of `chunks` joined: a buffer of their own, at offset 0, as bytes; as UTF-8 text otherwise (see the module
  * comment). `chunks` is emptied, so its pieces are released once joined: a carrier whose listeners keep the array for as
- * long as the request lives holds the body once, not twice, while its handler runs.
+ * long as the request lives holds the body once, not twice, while its handler runs. Never throws: a join whose memory
+ * cannot be had (a `RangeError`) is answered {@link BODY_NOT_HELD}, so it never escapes a carrier's stream listener.
  */
 export function joinBody(chunks: Uint8Array[], size: number, bytes: boolean): ReadBody {
-  const joined = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, at);
-    at += chunk.byteLength;
+  let joined: Uint8Array;
+  try {
+    joined = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, at);
+      at += chunk.byteLength;
+    }
+  } catch {
+    return { refused: BODY_NOT_HELD };
+  } finally {
+    chunks.length = 0;
   }
-  chunks.length = 0;
   if (bytes) return { body: joined };
   const text = utf8Text(joined);
   return text === null ? { refused: BODY_NOT_UTF8 } : { body: text };

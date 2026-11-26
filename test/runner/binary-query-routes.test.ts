@@ -13,6 +13,7 @@ import {
   RouteError,
 } from "../../src/modules/route.js";
 import { type ApiRequest, type ApiResponse, ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
+import { ANSWER_BYTES_CEILING, REQUEST_BYTES_CEILING } from "../../src/runner/route-binary.js";
 import { JSON_HEADERS } from "../../src/runner/route-http.js";
 
 /**
@@ -129,6 +130,44 @@ describe("api.binaryQueryRoute: registration", () => {
     // The route's name and the registry's duplicate check are a route's.
     expect(refused({ ...ok, name: "Echo" })).toMatch(/whose name is not lowerCamelCase/);
     expect(refusal((registry) => (registry.binaryQueryRoute(ok), registry.binaryQueryRoute(ok)))).toMatch(/registered the route echo twice/);
+  });
+
+  it("refuses a maxRequestBytes above 16 MiB and a maxAnswerBytes above 64 MiB, naming the route, and takes each at its ceiling", async () => {
+    expect([REQUEST_BYTES_CEILING, ANSWER_BYTES_CEILING]).toEqual([16_777_216, 67_108_864]);
+    const ok = { name: "echo", input: z.object({}), handle: async () => binaryData(new Uint8Array(0), "a/b") };
+    const refused = (route: unknown) => refusal((registry) => registry.binaryQueryRoute(route as BinaryQueryRoute));
+    for (const maxRequestBytes of [REQUEST_BYTES_CEILING + 1, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
+      expect(refused({ ...ok, maxRequestBytes })).toBe("m registered the route echo, whose maxRequestBytes is above 16777216, the most a binary query route may declare");
+    }
+    for (const maxAnswerBytes of [ANSWER_BYTES_CEILING + 1, Number.MAX_SAFE_INTEGER]) {
+      expect(refused({ ...ok, maxAnswerBytes })).toBe("m registered the route echo, whose maxAnswerBytes is above 67108864, the most a binary query route may declare");
+    }
+    // A private sync table's padded call (8,221,968 bytes) and its answer (51,906,960 bytes) are below them.
+    expect(() => apiOf((registry) => registry.binaryQueryRoute(defineBinaryQueryRoute({ ...ok, maxRequestBytes: 8_221_968, maxAnswerBytes: 51_906_960 })))).not.toThrow();
+    // At the ceilings: a body and an answer of exactly their size pass, one byte more is refused.
+    const seen: number[] = [];
+    const answers = [ANSWER_BYTES_CEILING, ANSWER_BYTES_CEILING + 1];
+    const { routes, api } = apiOf((registry) =>
+      registry.binaryQueryRoute(
+        defineBinaryQueryRoute({
+          name: "top",
+          input: z.object({}),
+          maxRequestBytes: REQUEST_BYTES_CEILING,
+          maxAnswerBytes: ANSWER_BYTES_CEILING,
+          handle: async (_input, body) => {
+            seen.push(body.byteLength);
+            const size = answers.shift() as number;
+            return { contentType: "a/b", size, read: async (start: number, end: number) => new Uint8Array(end - start) };
+          },
+        }),
+      ),
+    );
+    expect(routes.routes[0]).toMatchObject({ maxRequestBytes: REQUEST_BYTES_CEILING });
+    const top = await api.answer(post("/m/top", new Uint8Array(REQUEST_BYTES_CEILING)));
+    expect([top.status, top.headers["content-length"]]).toEqual([200, String(ANSWER_BYTES_CEILING)]);
+    expect(errorOf(await api.answer(post("/m/top", new Uint8Array(REQUEST_BYTES_CEILING))))).toEqual([429, "answer-too-large"]);
+    expect(errorOf(await api.answer(post("/m/top", new Uint8Array(REQUEST_BYTES_CEILING + 1))))).toEqual([413, "request-too-large"]);
+    expect(seen).toEqual([REQUEST_BYTES_CEILING, REQUEST_BYTES_CEILING]);
   });
 });
 

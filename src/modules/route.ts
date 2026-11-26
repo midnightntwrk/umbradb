@@ -231,9 +231,10 @@ export const defineBinaryRoute = <I extends z.ZodType>(route: BinaryRoute<I>): B
  *   an object of text, numbers and booleans. The body is not in it.
  * - **The body** reaches the handler as a `Uint8Array` of its own, exactly the bytes sent: never decoded, never parsed,
  *   empty when there are none. Its `Content-Type` is not read.
- * - **Its limit**, `maxRequestBytes`, replaces the listener's (1 MiB) for this route. A body above it is refused 413
- *   `request-too-large` without calling the handler, the moment the bytes that arrive pass it. A body of that size is
- *   held in memory while its request runs.
+ * - **Its limit**, `maxRequestBytes`, replaces the listener's (1 MiB) for this route. A route declares at most 16 MiB
+ *   of body and 64 MiB of answer (`maxAnswerBytes`); more is refused at registration. A body above the limit is
+ *   refused 413 `request-too-large` without calling the handler, the moment the bytes that arrive pass it. A body of
+ *   that size is held in memory, once, while its request runs.
  * - **The answer** is sent whole, with its `Content-Type` and `Content-Length`; a `Range` or `If-Match` is not read on a
  *   `POST`. One over `maxAnswerBytes` is refused as a binary route's (429 `answer-too-large`).
  */
@@ -242,9 +243,12 @@ export interface BinaryQueryRoute<I extends z.ZodType = z.ZodType> {
   readonly description?: string;
   readonly input: I;
   readonly http?: RouteHttp & { readonly method: "POST" };
-  /** The largest body the route takes, in bytes: a positive safe integer. The listener's limit, 1 MiB, without it. */
+  /**
+   * The largest body the route takes, in bytes: a positive integer, at most 16 MiB (refused above it at registration).
+   * The listener's limit, 1 MiB, without it.
+   */
   readonly maxRequestBytes?: number;
-  /** The most bytes one answer carries. 1 MiB by default. */
+  /** The most bytes one answer carries: at most 64 MiB (refused above it at registration). 1 MiB by default. */
   readonly maxAnswerBytes?: number;
   readonly handle: (input: z.output<I>, body: Uint8Array, context: RouteContext) => Promise<BinaryFile>;
 }
