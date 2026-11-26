@@ -43,3 +43,16 @@ the published masks (`request-and-answer.md`).
 - **The masks of generation g decode the answers of generation g.** A caller that labels an answer (with a chain
   height, say) labels it with the generation the answer reports, not with the one it saw before or after the call.
   A block whose cells did not change keeps its masks from one generation to the next (`server-notes.md`).
+
+## Answers in flight
+
+- **An answer holds no thread of Node's own.** `respond` and `answer` check the call, copy it and take the table's
+  served blocks when they are called, then answer on the add-on's pool, which settles the promise. Node's file, DNS,
+  `crypto` and `zlib` work goes on beside any number of answers.
+- **A call holds 1 to 32 requests** (the profile's `callRequests`), each of the table's request length. A call that
+  is not whole requests, or holds more, is refused with kind `refused` before it is copied or queued.
+- **Answers in flight are bounded per process**: 64 by default, `load({ maxAnswersInFlight })` to change it (the
+  bound is the process's, for the calls made after). Above it a call is refused at once with an `IpirSpError` of
+  kind `busy`, nothing copied, queued or answered; the same call may be made again later. A route answers it with 503
+  and `Retry-After`. `busy` is neither `refused` (the scheme refused the request: the client's mistake, 400) nor
+  `failed` (the code failed).

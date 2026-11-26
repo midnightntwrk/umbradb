@@ -79,24 +79,39 @@ pub(crate) fn check(setup: &NativePublicSetup, bytes: &[u8]) -> Result<CheckedRe
     })
 }
 
-/// Checks every request of a call (requests laid end to end); the first that fails refuses the whole call.
-pub(crate) fn check_call(
-    setup: &NativePublicSetup,
-    call: &[u8],
-) -> Result<Vec<CheckedRequest>, Error> {
+/// The count of requests in a call of `len` bytes to a table of `setup`: whole requests, at least one and at most
+/// [`crate::CALL_REQUESTS`]. Reads no byte of the call.
+pub(crate) fn call_count(setup: &NativePublicSetup, len: usize) -> Result<usize, Error> {
     let each = request_len(setup);
-    if call.is_empty() {
+    if len == 0 {
         return Err(Error::refused(
             "a call holds at least one request, got 0 bytes",
         ));
     }
-    if !call.len().is_multiple_of(each) {
+    if !len.is_multiple_of(each) {
         return Err(Error::refused(format!(
-            "a call to a table of {} rows is whole requests of {each} bytes, got {} bytes",
-            setup.profile().rows(),
-            call.len()
+            "a call to a table of {} rows is whole requests of {each} bytes, got {len} bytes",
+            setup.profile().rows()
         )));
     }
+    let count = len / each;
+    if count > crate::CALL_REQUESTS {
+        return Err(Error::refused(format!(
+            "a call holds at most {} requests, got {count}",
+            crate::CALL_REQUESTS
+        )));
+    }
+    Ok(count)
+}
+
+/// Checks every request of a call (requests laid end to end): its length and count first ([`call_count`]), then each
+/// request; the first that fails refuses the whole call.
+pub(crate) fn check_call(
+    setup: &NativePublicSetup,
+    call: &[u8],
+) -> Result<Vec<CheckedRequest>, Error> {
+    call_count(setup, call.len())?;
+    let each = request_len(setup);
     call.chunks_exact(each)
         .enumerate()
         .map(|(i, bytes)| {

@@ -6,13 +6,15 @@
 /**
  * - `not-built`: the add-on is not built, does not load, or was built from another version of this layer;
  * - `refused`: a request the scheme refuses (its length, magic or setup identifier is not the table's, or its payload
- *   is not canonical), or a call that is not whole requests; nothing was answered;
+ *   is not canonical), or a call that is not whole requests or holds more than 32; nothing was answered;
+ * - `busy`: the process has as many answers in flight as it takes (`load({ maxAnswersInFlight })`); nothing was
+ *   answered, and the same call may be made again later (a route answers it with 503 and `Retry-After`);
  * - `invalid`: a use the table does not allow (a shape the profile refuses, cells of the wrong length, a write outside
  *   the table, a block that cannot be compiled yet, an unknown backend);
  * - `released`: a table used after `release()`;
  * - `failed`: the add-on's code failed; the table is as it was.
  */
-export type IpirSpErrorKind = "not-built" | "refused" | "invalid" | "released" | "failed";
+export type IpirSpErrorKind = "not-built" | "refused" | "busy" | "invalid" | "released" | "failed";
 
 /** An error of the server's IPIR+SP layer. */
 export class IpirSpError extends Error {
@@ -25,8 +27,8 @@ export class IpirSpError extends Error {
   }
 }
 
-/** The add-on writes its error's kind first, in brackets: `[refused] …`, `[invalid] …`, `[failed] …`. */
-const KIND = /^\[(refused|invalid|failed)\] ([\s\S]*)$/;
+/** The add-on writes its error's kind first, in brackets: `[refused] …`, `[busy] …`, `[invalid] …`, `[failed] …`. */
+const KIND = /^\[(refused|busy|invalid|failed)\] ([\s\S]*)$/;
 
 /** The layer's error for an error the add-on threw or rejected with. */
 export function addonError(error: unknown): IpirSpError {

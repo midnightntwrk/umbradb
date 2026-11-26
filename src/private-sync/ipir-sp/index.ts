@@ -3,7 +3,7 @@
  * only. The add-on is optional: importing this file loads nothing; `load()` returns the add-on, or throws an
  * `IpirSpError` of kind `not-built` that names the command building it.
  *
- * - `load({ path?, onWarning? })` → `IpirSpAddon`: `about`, `setup(rows)`, `sizes(rows, cols)`,
+ * - `load({ path?, onWarning?, maxAnswersInFlight? })` → `IpirSpAddon`: `about`, `setup(rows)`, `sizes(rows, cols)`,
  *   `build({ rows, capacity, cells | blocks, backend? })` → `{ table, blockMasks, buildMs }`, `tableCount()`.
  * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
  *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
@@ -20,6 +20,7 @@ export {
   ADDON_ABI,
   ADDON_PATH,
   BUILD_COMMAND,
+  DEFAULT_ANSWERS_IN_FLIGHT,
   IpirSpAddon,
   type IpirSpAbout,
   type IpirSpBuildInput,

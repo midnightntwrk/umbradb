@@ -974,8 +974,9 @@ impl Table {
         self.snapshot().published_masks()
     }
 
-    /// Answers a call: requests laid end to end, each one of this table's length. Every request is checked first, so
-    /// a request the scheme refuses refuses the whole call and nothing is answered ([`crate::ErrorKind::Refused`]).
+    /// Answers a call: 1 to [`crate::CALL_REQUESTS`] requests laid end to end, each one of this table's length. Every
+    /// request is checked first, so a request the scheme refuses refuses the whole call and nothing is answered
+    /// ([`crate::ErrorKind::Refused`]).
     /// The answers are laid end to end in the requests' order, each the bytes upstream's `NativeServer::respond`
     /// gives for the served blocks. When a backend other than the CPU fails, the CPU answers the call and a warning
     /// says so.
@@ -1045,6 +1046,12 @@ impl Table {
     /// Checks a call as [`Table::respond`] does, without answering it.
     pub fn check_call(&self, call: &[u8]) -> Result<Vec<CheckedRequest>, Error> {
         request::check_call(&self.setup, call)
+    }
+
+    /// The count of requests in a call of `len` bytes, without reading it: whole requests of this table's length, at
+    /// least one and at most [`crate::CALL_REQUESTS`]; refused otherwise, as [`Table::respond`] refuses it.
+    pub fn call_requests(&self, len: usize) -> Result<usize, Error> {
+        request::call_count(&self.setup, len)
     }
 
     pub fn info(&self) -> TableInfo {

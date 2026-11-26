@@ -31,6 +31,9 @@ export const BUILD_COMMAND = "npm run build:native";
 /** The add-on's interface version this layer speaks. */
 export const ADDON_ABI = 3;
 
+/** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
+export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
+
 /**
  * The most cells one call hands to the add-on, which copies them before it returns: 2^27 (256 MiB, two column blocks
  * at 32,768 rows). A table of more cells is built from {@link IpirSpBuildInput.blocks}.
@@ -52,6 +55,8 @@ export interface IpirSpProfile {
   readonly maxCells: number;
   readonly headerBytes: number;
   readonly keyBytes: number;
+  /** The most requests one call holds (32). */
+  readonly callRequests: number;
 }
 
 /** What the add-on is. */
@@ -126,6 +131,13 @@ export interface LoadOptions {
    * leaves its host's process, and so its warnings, alone.
    */
   readonly onWarning?: (warning: string) => void;
+  /**
+   * The most answers in flight in the process (called, not yet answered): a whole number of 1 or more,
+   * {@link DEFAULT_ANSWERS_IN_FLIGHT} by default. A call above it is refused at once with an {@link IpirSpError} of
+   * kind `busy`, nothing answered. The bound is the process's: a `load` that gives it sets it for every table, for the
+   * calls made after.
+   */
+  readonly maxAnswersInFlight?: number;
 }
 
 /** What the add-on's `build` and `endBuild` resolve to. */
@@ -146,6 +158,7 @@ export interface AddonModule extends TableModule {
   addBuildCells(builder: number, cells: Uint16Array): number;
   endBuild(builder: number): Promise<AddonBuilt>;
   discardBuild(builder: number): boolean;
+  configureAnswers(options: { maxInFlight?: number }): void;
   tableCount(): number;
 }
 
@@ -200,9 +213,14 @@ function checked(module: AddonModule, path: string): AddonModule {
 
 /**
  * Loads the add-on (its file once per path) and returns it. Throws an {@link IpirSpError} of kind `not-built` when the
- * file is absent, does not load, or is not an add-on of this layer's interface and profile.
+ * file is absent, does not load, or is not an add-on of this layer's interface and profile, and one of kind `invalid`
+ * when {@link LoadOptions.maxAnswersInFlight} is not a whole number of 1 or more.
  */
 export function load(options: LoadOptions = {}): IpirSpAddon {
+  const maxInFlight = options.maxAnswersInFlight;
+  if (maxInFlight !== undefined && (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1 || maxInFlight > 0xffff_ffff)) {
+    throw new IpirSpError("invalid", `maxAnswersInFlight must be a whole number of 1 or more, got ${String(maxInFlight)}`);
+  }
   const path = options.path ?? ADDON_PATH;
   let module = modules.get(path);
   if (module === undefined) {
@@ -215,6 +233,10 @@ export function load(options: LoadOptions = {}): IpirSpAddon {
     }
     module = checked(loaded, path);
     modules.set(path, module);
+  }
+  if (maxInFlight !== undefined) {
+    const configured = module;
+    call(() => configured.configureAnswers({ maxInFlight }));
   }
   return new IpirSpAddon(path, module, options.onWarning ?? ignoreWarning);
 }

@@ -15,8 +15,9 @@
 //! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on rayon's pool, and
 //!   settle their promise from there. `compileBlock` puts its block in place in the step that settles its promise, on
 //!   the JavaScript thread: code that runs before that step sees the old block, code after it the new one;
-//! - `respond` takes the table's served blocks when it is called, then answers on a libuv thread, which waits while
-//!   rayon's pool works, so no worker of the pool waits for anything but the work;
+//! - `respond` checks the call's length and count and takes the table's served blocks when it is called, then answers
+//!   on rayon's pool and settles its promise from there, so no libuv thread waits on an answer. Answers in flight are
+//!   bounded per process (`configureAnswers`, 64 by default): above the bound a call is refused at once with `[busy]`;
 //! - `serveBlocks` serves prepared blocks together, at once, on the calling thread (it only swaps them in under the
 //!   table's lock).
 //!
@@ -25,17 +26,18 @@
 //! pairs an answer with the masks that decode it.
 //!
 //! An error's message starts with its kind in brackets: `[refused]` (a request the scheme refuses: nothing was
-//! answered), `[invalid]` (a use the table does not allow, a released handle) or `[failed]` (the code failed). Every
-//! call catches a panic and reports it as `[failed]` instead of ending the process.
+//! answered), `[busy]` (too many answers in flight: nothing was answered, call again later), `[invalid]` (a use the
+//! table does not allow, a released handle) or `[failed]` (the code failed). Every call catches a panic and reports
+//! it as `[failed]` instead of ending the process.
 
 use ipir_sp_client::profile;
-use ipir_sp_core::{Error as CoreError, Run, Snapshot, Table, BLOCK_MASKS_BYTES};
+use ipir_sp_core::{Error as CoreError, Run, Table, BLOCK_MASKS_BYTES};
 use napi::bindgen_prelude::*;
 use napi::JsDeferred;
 use napi_derive::napi;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -145,6 +147,8 @@ pub struct Profile {
     pub max_cells: f64,
     pub header_bytes: u32,
     pub key_bytes: u32,
+    /// The most requests one call holds.
+    pub call_requests: u32,
 }
 
 /// The public setup of every table of a row count.
@@ -175,6 +179,7 @@ pub fn setup(rows: u32) -> Result<Setup> {
             max_cells: profile::MAX_CELLS as f64,
             header_bytes: profile::HEADER_BYTES as u32,
             key_bytes: profile::KEY_BYTES as u32,
+            call_requests: ipir_sp_core::CALL_REQUESTS as u32,
         },
         rows,
         setup_id: id.to_vec().into(),
@@ -530,46 +535,103 @@ pub struct Answers {
     pub warnings: Vec<String>,
 }
 
-pub struct RespondTask {
-    table: Arc<Table>,
-    snapshot: Snapshot,
-    call: Vec<u8>,
+/// The answers in flight in this process: called and not yet ended on the pool.
+static ANSWERS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// The most answers in flight in this process when `configureAnswers` set none.
+pub const DEFAULT_ANSWERS_IN_FLIGHT: usize = 64;
+
+static MAX_ANSWERS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(DEFAULT_ANSWERS_IN_FLIGHT);
+
+/// One answer in flight, counted until it is dropped.
+struct InFlight;
+
+impl InFlight {
+    /// Counts one more answer in flight, or refuses (`[busy]`) when the bound is reached.
+    fn take() -> Result<Self> {
+        let max = MAX_ANSWERS_IN_FLIGHT.load(Ordering::SeqCst);
+        ANSWERS_IN_FLIGHT
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .map(|_| Self)
+            .map_err(|n| {
+                kind_error(
+                    "busy",
+                    format!(
+                        "{n} answers are in flight, the most this process takes: call again shortly (nothing was \
+                         answered)"
+                    ),
+                )
+            })
+    }
 }
 
-impl Task for RespondTask {
-    type Output = ipir_sp_core::Answers;
-    type JsValue = Answers;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        guarded("answer", || {
-            self.table.respond_at(&self.snapshot, &self.call)
-        })
-    }
-
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Answers> {
-        Ok(Answers {
-            answers: output.bytes.into(),
-            count: output.count as u32,
-            generation: output.generation as f64,
-            backend: output.backend,
-            warnings: output.warnings,
-        })
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        ANSWERS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-/// Answers a call: requests laid end to end, each `requestBytes` of the table's rows. The answer works on the blocks
-/// the table serves now, when it is called, whatever is served before it runs. Every request is checked first; one
-/// the scheme refuses refuses the call (`[refused]`). Copies the call on the calling thread and answers on a libuv
-/// thread with rayon's pool.
+/// Answers a call: 1 to 32 requests (the profile's `callRequests`) laid end to end, each `requestBytes` of the table's
+/// rows. The answer works on the blocks the table serves now, when it is called, whatever is served before it runs.
+///
+/// On the calling thread, before anything is copied or queued: a call that is not whole requests, or holds more than
+/// 32, is refused (`[refused]`); above the bound of answers in flight in the process (`configureAnswers`), the call is
+/// refused (`[busy]`), nothing answered, to be made again later. Then the call is copied and answered on rayon's pool,
+/// which settles the promise: no libuv thread waits on an answer. Every request is checked first; one the scheme
+/// refuses refuses the call (`[refused]`).
 #[napi(ts_return_type = "Promise<Answers>")]
-pub fn respond(handle: u32, call: Uint8Array) -> Result<AsyncTask<RespondTask>> {
+pub fn respond<'env>(env: &'env Env, handle: u32, call: Uint8Array) -> Result<Object<'env>> {
     let table = table(handle)?;
+    guarded("answer", || table.call_requests(call.len()))?;
+    let ticket = InFlight::take()?;
+    let call = call.to_vec();
     let snapshot = table.snapshot();
-    Ok(AsyncTask::new(RespondTask {
-        table,
-        snapshot,
-        call: call.to_vec(),
-    }))
+    let (deferred, promise) = env.create_deferred::<Answers, Resolver<Answers>>()?;
+    rayon::spawn(move || {
+        let result = guarded("answer", || {
+            hold::point(hold::Work::Answers);
+            table.respond_at(&snapshot, &call)
+        });
+        // Counted out before the promise settles, so that a call made when it settles finds the room.
+        drop(ticket);
+        drop((table, snapshot, call));
+        match result {
+            Ok(output) => deferred.resolve(Box::new(move |_env| {
+                Ok(Answers {
+                    answers: output.bytes.into(),
+                    count: output.count as u32,
+                    generation: output.generation as f64,
+                    backend: output.backend,
+                    warnings: output.warnings,
+                })
+            })),
+            Err(error) => deferred.reject(error),
+        }
+    });
+    Ok(promise)
+}
+
+#[napi(object)]
+pub struct AnswerOptions {
+    /// The most answers in flight in the process (called, not yet ended): a whole number of 1 or more; 64 by default.
+    pub max_in_flight: Option<f64>,
+}
+
+/// Sets the bound of answers in flight in the process; a call above it is refused at once (`[busy]`). It applies to
+/// calls made after it; answers in flight are not touched.
+#[napi]
+pub fn configure_answers(options: AnswerOptions) -> Result<()> {
+    if let Some(max) = options.max_in_flight {
+        if !(max.is_finite() && max.fract() == 0.0 && max >= 1.0 && max <= u32::MAX as f64) {
+            return Err(invalid(format!(
+                "the most answers in flight is a whole number from 1 to 2^32 - 1, got {max}"
+            )));
+        }
+        MAX_ANSWERS_IN_FLIGHT.store(max as usize, Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 /// A run of cells along one row from column `col` of the table, inside the block prepared.
@@ -808,6 +870,8 @@ pub fn test_hold(options: TestHold) -> Result<()> {
 #[doc(hidden)]
 #[napi(object)]
 pub struct TestHolds {
+    /// Answers in flight in the process.
+    pub answers_in_flight: u32,
     /// `respond`'s work waiting at its hold point.
     pub answers_waiting: u32,
     /// `compileBlock`'s and `prepareBlock`'s work waiting at its hold point.
@@ -823,6 +887,7 @@ pub fn test_holds() -> TestHolds {
     let (answers_waiting, _) = hold::counts(hold::Work::Answers);
     let (block_jobs_waiting, block_jobs_done) = hold::counts(hold::Work::BlockJobs);
     TestHolds {
+        answers_in_flight: ANSWERS_IN_FLIGHT.load(Ordering::SeqCst) as u32,
         answers_waiting: answers_waiting as u32,
         block_jobs_waiting: block_jobs_waiting as u32,
         block_jobs_done: block_jobs_done as f64,

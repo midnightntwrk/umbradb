@@ -233,11 +233,13 @@ export class IpirSpTable {
   }
 
   /**
-   * Answers a call: requests laid end to end, each of this table's request length. Resolves to the answers laid end
-   * to end, in the same order, made with the blocks the table serves when this is called (a block served after does
-   * not reach it). Rejects with an {@link IpirSpError} of kind `refused`, answering nothing, when the
-   * scheme refuses a request of the call. Runs off the JavaScript thread. {@link IpirSpTable.answer} says the
-   * generation the answers were made at.
+   * Answers a call: 1 to 32 requests laid end to end, each of this table's request length. Resolves to the answers
+   * laid end to end, in the same order, made with the blocks the table serves when this is called (a block served
+   * after does not reach it). Rejects with an {@link IpirSpError}, answering nothing, of kind `refused` when the call
+   * is not whole requests, holds more than 32, or the scheme refuses a request of it, and of kind `busy` when the
+   * process has as many answers in flight as it takes (`load({ maxAnswersInFlight })`): both are told before
+   * anything is copied or queued. Runs on the add-on's pool; no thread of Node's own waits for it.
+   * {@link IpirSpTable.answer} says the generation the answers were made at.
    */
   async respond(call: Uint8Array): Promise<Uint8Array> {
     return (await this.answer(call)).answers;

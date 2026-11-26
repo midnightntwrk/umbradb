@@ -64,6 +64,10 @@ pub const BLOCK_MASKS_BYTES: usize = 2 * MASK_PART_BYTES;
 /// Bytes of one of a block's two masks: `RING` coefficients of `MASK_BITS` bits (7,424).
 pub const MASK_PART_BYTES: usize = profile::RING * profile::MASK_BITS / 8;
 
+/// The most requests one call holds: the profile's `callRequests`. A wallet's full call has this many; a short call
+/// 1 or more. A call of more is refused before any request of it is read.
+pub const CALL_REQUESTS: usize = 32;
+
 /// The magic of a table's published masks file (rounded masks), as upstream writes it.
 pub const MASKS_MAGIC: &[u8; 4] = b"RNP3";
 

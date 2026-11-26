@@ -81,3 +81,31 @@ fn a_request_the_scheme_refuses_refuses_the_call() {
         2
     );
 }
+
+#[test]
+fn a_call_holds_at_most_32_requests_and_its_length_and_count_are_checked_before_any_request() {
+    let rows = 2048;
+    let (table, _) = table(rows, 1, &cells(rows, RING, 42));
+    let good = request(rows, 6, 0);
+    let each = good.len();
+    assert_eq!(ipir_sp_core::CALL_REQUESTS, 32);
+    for count in [1, 2, 31, 32] {
+        assert_eq!(table.call_requests(count * each).unwrap(), count);
+    }
+    for (len, says) in [
+        (0, "at least one request"),
+        (each + 1, "whole requests"),
+        (33 * each, "at most 32 requests, got 33"),
+        (1_000 * each, "at most 32 requests, got 1000"),
+    ] {
+        let error = table.call_requests(len).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::Refused);
+        assert!(error.message().contains(says), "{error}");
+    }
+    // 33 requests, each one the table would answer: the count refuses the call before any request is read.
+    let call = good.repeat(33);
+    assert!(refused(&table, &call).contains("at most 32 requests, got 33"));
+    // 33 requests of zeros: refused for their count, not their magic.
+    assert!(refused(&table, &vec![0; 33 * each]).contains("at most 32 requests"));
+    assert_eq!(table.respond(&good.repeat(32)).unwrap().count, 32);
+}

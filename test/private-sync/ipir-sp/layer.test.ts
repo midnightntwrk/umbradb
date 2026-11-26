@@ -35,6 +35,7 @@ const NAMES = [
   "addBuildCells",
   "endBuild",
   "discardBuild",
+  "configureAnswers",
   "write",
   "compileBlock",
   "respond",
@@ -90,6 +91,9 @@ const seenEdits: unknown[] = [];
 /** What the stand-in's builds given block by block did, in order. */
 const seenBuilds: string[] = [];
 
+/** What the stand-in's `configureAnswers` was given, in order. */
+const seenAnswerOptions: unknown[] = [];
+
 /** A stand-in that answers like the add-on for one table under handle 7. */
 function working(extra: Fake = {}): Fake {
   let released = false;
@@ -113,6 +117,9 @@ function working(extra: Fake = {}): Fake {
     discardBuild: (builder: number) => {
       seenBuilds.push(`discard ${builder}`);
       return true;
+    },
+    configureAnswers: (options: unknown) => {
+      seenAnswerOptions.push(options);
     },
     write: () => [0],
     compileBlock: async (_h: number, block: number) => ({
@@ -397,6 +404,31 @@ describe("the layer's objects over the add-on", () => {
     expect((await rejection(addon.build({ rows: 2048, capacity: 1, cells: tooMany }))).message).toContain(
       "give them as blocks",
     );
+  });
+
+  it("passes the bound of answers in flight to the add-on, and gives a call above it the kind busy", async () => {
+    fake.current = working({
+      respond: async () => {
+        throw new Error("[busy] 64 answers are in flight, the most this process takes: call again shortly");
+      },
+    });
+    seenAnswerOptions.length = 0;
+    const file = standIn();
+    load({ path: file });
+    const addon = load({ path: file, maxAnswersInFlight: 5 });
+    expect(seenAnswerOptions).toEqual([{ maxInFlight: 5 }]);
+    for (const bad of [0, -1, 1.5, Number.NaN, 2 ** 32]) {
+      expect(() => load({ path: file, maxAnswersInFlight: bad })).toThrow(
+        expect.objectContaining({ kind: "invalid", message: expect.stringContaining("maxAnswersInFlight") }),
+      );
+    }
+    expect(seenAnswerOptions).toHaveLength(1);
+    const { table } = await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    const busy = await rejection(table.respond(new Uint8Array(1)));
+    expect([busy.kind, busy.message]).toEqual([
+      "busy",
+      "64 answers are in flight, the most this process takes: call again shortly",
+    ]);
   });
 
   it("refuses arguments the add-on cannot take, before calling it", async () => {
