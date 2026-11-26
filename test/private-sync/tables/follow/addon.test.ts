@@ -8,7 +8,7 @@ import { IPIR_SP_1, placeNullifier, placeRecord, recordOfRow, requestBytes } fro
 import { scriptedRandom, wasmBytes } from "../../ipir-sp/client/vectors.js";
 import { addonOrSkip } from "../../ipir-sp/helpers.js";
 import { type NameSpec, TestChain } from "./chain.js";
-import { follow, startFollower, wholeTables } from "./harness.js";
+import { deferred, follow, startFollower, wholeTables } from "./harness.js";
 
 /**
  * The follower over the server's add-on, on the design's profile `ipir-sp-1`: a table followed block by block over a
@@ -142,6 +142,59 @@ describe.skipIf(addon === undefined)(`the follower over the server's add-on${ski
       expect(addon!.tableCount()).toBe(tables - follower.names.length);
     }, 300_000);
   }
+
+  it("switches to a layout built in the background, the first coins appended and rewritten meanwhile caught up", async () => {
+    // 900 records short of a block at 2,048 rows, a chunk of 600 and a margin of 500: the next layout starts building
+    // a few heights in, and is held while three more heights, with first coins rewritten in place, are published.
+    const spec: NameSpec = {
+      name: "first-coins",
+      layout: "records",
+      recordBytes: 64,
+      initial: 131_072 - 900,
+      appended: [80, 120],
+      rewrites: { count: [1, 4], offset: 60, length: 4 },
+    };
+    const chain = new TestChain("addon/switch", [spec], 1000).grow(12);
+    const hold = deferred();
+    let holding = true;
+    const engine: TableEngine = {
+      build: async (input) => {
+        const built = await addon!.build(input);
+        if (input.pool === "build" && holding) await hold.promise;
+        return built;
+      },
+    };
+    const follower = await startFollower(chain, engine, p, { sizing: { "first-coins": { chunk: 600, margin: 500 } } });
+    const name = follower.name("first-coins");
+    const before = follower.view("first-coins");
+    let held = 0;
+    let rewritten = 0;
+    let switchedAt = 0;
+    await expectEqualsWhole(follower, chain, addon!);
+    for (let h = 1001; h <= chain.height; h++) {
+      if (held === 3 && holding) {
+        holding = false;
+        hold.resolve();
+        await follower.settled();
+        expect(name.building).toBe("ready");
+      }
+      // A height published while the build is held is kept for the switch to catch up with.
+      const kept = holding && name.building === "running";
+      const published = await follow(follower, chain, h);
+      if (kept) {
+        held++;
+        rewritten += (chain.changesAt(h)["first-coins"]!.rewritten ?? []).length;
+      }
+      if (published.names[0]!.switched) switchedAt = h;
+      await expectEqualsWhole(follower, chain, addon!);
+    }
+    expect(held).toBe(3);
+    expect(rewritten).toBeGreaterThanOrEqual(3);
+    expect(switchedAt).toBeGreaterThan(0);
+    const after = follower.view("first-coins");
+    expect(after.rows * after.capacity).toBeGreaterThan(before.rows * before.capacity);
+    follower.close();
+  }, 600_000);
 
   it("leaves a table that received nothing as it was, and the engine prepared nothing for it", async () => {
     const chain = new TestChain("addon/nothing", SHIELDED, 10);
