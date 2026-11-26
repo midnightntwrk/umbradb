@@ -1,10 +1,11 @@
 {
-  "description": "Read sets (each [table, row]) and the padded calls they give. Per call and per table: its R rows, in the call's order, and how many of them, the first, are the wallet's; the others are dummies. Each table and row is read once, the wallet's rows first in each table's share, and a table with more than R rows read gives another call. The dummies here come from a seeded source so the vector can be checked: mulberry32 seeded with `seed` (a = seed; next: a += 0x6d2b79f5, t = imul(a ^ a >>> 15, a | 1), t ^= t + imul(t ^ t >>> 7, t | 61), ((t ^ t >>> 14) >>> 0) / 2^32), a dummy's row being floor(next() × rows), drawn in the call's order. A wallet draws them from a cryptographic source instead.",
+  "description": "Read sets (each [table, row]) and the calls they give, full or short (`call`). Per call and per table: its rows, in the call's order, and how many of them, the first, are the wallet's; the others are dummies. Each table and row is read once, at most R rows of a table a call, so a table with more than R rows read gives another call. A full call has R rows in every table, the wallet's first, and is sent even for no read. A short call has the wallet's rows alone, names them in its `counts` parameter (none when it is R to every table), and is not sent for no read. The dummies here come from a seeded source so the vector can be checked: mulberry32 seeded with `seed` (a = seed; next: a += 0x6d2b79f5, t = imul(a ^ a >>> 15, a | 1), t ^= t + imul(t ^ t >>> 7, t | 61), ((t ^ t >>> 14) >>> 0) / 2^32), a dummy's row being floor(next() × rows), drawn in the call's order. A wallet draws them from a cryptographic source instead.",
   "cases": [
     {
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "commitments",
+      "call": "full",
       "seed": 1,
       "reads": [],
       "calls": [
@@ -20,6 +21,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "commitments",
+      "call": "full",
       "seed": 2,
       "reads": [
         [0, 2047]
@@ -37,6 +39,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "commitments",
+      "call": "full",
       "seed": 3,
       "reads": [
         [0, 0],
@@ -92,6 +95,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "commitments",
+      "call": "full",
       "seed": 4,
       "reads": [
         [0, 100],
@@ -110,6 +114,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 5,
       "reads": [],
       "calls": [
@@ -125,6 +130,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 6,
       "reads": [
         [0, 2047]
@@ -142,6 +148,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 7,
       "reads": [
         [0, 0],
@@ -197,6 +204,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 8,
       "reads": [
         [0, 100],
@@ -215,6 +223,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 9,
       "reads": [],
       "calls": [
@@ -230,6 +239,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 10,
       "reads": [
         [0, 2047]
@@ -247,6 +257,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 11,
       "reads": [
         [0, 0],
@@ -302,6 +313,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 12,
       "reads": [
         [0, 100],
@@ -320,6 +332,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 13,
       "reads": [],
       "calls": [
@@ -335,6 +348,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 14,
       "reads": [
         [0, 12287]
@@ -352,6 +366,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 15,
       "reads": [
         [0, 0],
@@ -407,6 +422,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "paths",
+      "call": "full",
       "seed": 16,
       "reads": [
         [0, 100],
@@ -425,6 +441,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "first-coins",
+      "call": "full",
       "seed": 17,
       "reads": [],
       "calls": [
@@ -440,6 +457,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "first-coins",
+      "call": "full",
       "seed": 18,
       "reads": [
         [0, 2047]
@@ -457,6 +475,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "first-coins",
+      "call": "full",
       "seed": 19,
       "reads": [
         [0, 0],
@@ -512,6 +531,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "first-coins",
+      "call": "full",
       "seed": 20,
       "reads": [
         [0, 100],
@@ -530,6 +550,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "generation-paths",
+      "call": "full",
       "seed": 21,
       "reads": [],
       "calls": [
@@ -545,6 +566,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "generation-paths",
+      "call": "full",
       "seed": 22,
       "reads": [
         [0, 2047]
@@ -562,6 +584,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "generation-paths",
+      "call": "full",
       "seed": 23,
       "reads": [
         [0, 0],
@@ -617,6 +640,7 @@
       "module": "mod-dust",
       "manifest": "dust-mainnet.json",
       "name": "generation-paths",
+      "call": "full",
       "seed": 24,
       "reads": [
         [0, 100],
@@ -635,6 +659,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "commitments",
+      "call": "full",
       "seed": 25,
       "reads": [],
       "calls": [
@@ -652,6 +677,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "commitments",
+      "call": "full",
       "seed": 26,
       "reads": [
         [2, 20479]
@@ -671,6 +697,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "commitments",
+      "call": "full",
       "seed": 27,
       "reads": [
         [0, 0],
@@ -709,6 +736,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "commitments",
+      "call": "full",
       "seed": 28,
       "reads": [
         [0, 100],
@@ -733,6 +761,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 29,
       "reads": [],
       "calls": [
@@ -749,6 +778,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 30,
       "reads": [
         [1, 16383]
@@ -767,6 +797,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 31,
       "reads": [
         [0, 0],
@@ -808,6 +839,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "nullifiers",
+      "call": "full",
       "seed": 32,
       "reads": [
         [0, 100],
@@ -829,6 +861,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "paths",
+      "call": "full",
       "seed": 33,
       "reads": [],
       "calls": [
@@ -845,6 +878,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "paths",
+      "call": "full",
       "seed": 34,
       "reads": [
         [1, 24575]
@@ -863,6 +897,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "paths",
+      "call": "full",
       "seed": 35,
       "reads": [
         [0, 0],
@@ -904,6 +939,7 @@
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "name": "paths",
+      "call": "full",
       "seed": 36,
       "reads": [
         [0, 100],
@@ -916,6 +952,889 @@
           "rows": [
             [100, 102, 23498, 23167, 6262, 4005, 20032, 20946, 14378, 23673, 18810, 4922, 12786, 8746, 2321, 23271],
             [101, 103, 1857, 21664, 23050, 21603, 7364, 23507, 24473, 3531, 7784, 3145, 6120, 21451, 5471, 391]
+          ],
+          "real": [2, 2]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [
+        [0, 2047]
+      ],
+      "calls": [
+        {
+          "counts": "1",
+          "rows": [
+            [2047]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32],
+        [0, 34],
+        [0, 36],
+        [0, 38],
+        [0, 40],
+        [0, 42],
+        [0, 44],
+        [0, 46],
+        [0, 48],
+        [0, 50],
+        [0, 52],
+        [0, 54],
+        [0, 56],
+        [0, 58],
+        [0, 60],
+        [0, 62],
+        [0, 64]
+      ],
+      "calls": [
+        {
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62]
+          ],
+          "real": [32]
+        },
+        {
+          "counts": "1",
+          "rows": [
+            [64]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [0, 101]
+      ],
+      "calls": [
+        {
+          "counts": "2",
+          "rows": [
+            [100, 101]
+          ],
+          "real": [2]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [
+        [0, 2047]
+      ],
+      "calls": [
+        {
+          "counts": "1",
+          "rows": [
+            [2047]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32],
+        [0, 34],
+        [0, 36],
+        [0, 38],
+        [0, 40],
+        [0, 42],
+        [0, 44],
+        [0, 46],
+        [0, 48],
+        [0, 50],
+        [0, 52],
+        [0, 54],
+        [0, 56],
+        [0, 58],
+        [0, 60],
+        [0, 62],
+        [0, 64]
+      ],
+      "calls": [
+        {
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62]
+          ],
+          "real": [32]
+        },
+        {
+          "counts": "1",
+          "rows": [
+            [64]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [0, 101]
+      ],
+      "calls": [
+        {
+          "counts": "2",
+          "rows": [
+            [100, 101]
+          ],
+          "real": [2]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 2047]
+      ],
+      "calls": [
+        {
+          "counts": "1",
+          "rows": [
+            [2047]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32],
+        [0, 34],
+        [0, 36],
+        [0, 38],
+        [0, 40],
+        [0, 42],
+        [0, 44],
+        [0, 46],
+        [0, 48],
+        [0, 50],
+        [0, 52],
+        [0, 54],
+        [0, 56],
+        [0, 58],
+        [0, 60],
+        [0, 62],
+        [0, 64]
+      ],
+      "calls": [
+        {
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62]
+          ],
+          "real": [32]
+        },
+        {
+          "counts": "1",
+          "rows": [
+            [64]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [0, 101]
+      ],
+      "calls": [
+        {
+          "counts": "2",
+          "rows": [
+            [100, 101]
+          ],
+          "real": [2]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 12287]
+      ],
+      "calls": [
+        {
+          "counts": "1",
+          "rows": [
+            [12287]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32],
+        [0, 34],
+        [0, 36],
+        [0, 38],
+        [0, 40],
+        [0, 42],
+        [0, 44],
+        [0, 46],
+        [0, 48],
+        [0, 50],
+        [0, 52],
+        [0, 54],
+        [0, 56],
+        [0, 58],
+        [0, 60],
+        [0, 62],
+        [0, 64]
+      ],
+      "calls": [
+        {
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62]
+          ],
+          "real": [32]
+        },
+        {
+          "counts": "1",
+          "rows": [
+            [64]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [0, 101]
+      ],
+      "calls": [
+        {
+          "counts": "2",
+          "rows": [
+            [100, 101]
+          ],
+          "real": [2]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "first-coins",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "first-coins",
+      "call": "short",
+      "reads": [
+        [0, 2047]
+      ],
+      "calls": [
+        {
+          "counts": "1",
+          "rows": [
+            [2047]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "first-coins",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32],
+        [0, 34],
+        [0, 36],
+        [0, 38],
+        [0, 40],
+        [0, 42],
+        [0, 44],
+        [0, 46],
+        [0, 48],
+        [0, 50],
+        [0, 52],
+        [0, 54],
+        [0, 56],
+        [0, 58],
+        [0, 60],
+        [0, 62],
+        [0, 64]
+      ],
+      "calls": [
+        {
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62]
+          ],
+          "real": [32]
+        },
+        {
+          "counts": "1",
+          "rows": [
+            [64]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "first-coins",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [0, 101]
+      ],
+      "calls": [
+        {
+          "counts": "2",
+          "rows": [
+            [100, 101]
+          ],
+          "real": [2]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "generation-paths",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "generation-paths",
+      "call": "short",
+      "reads": [
+        [0, 2047]
+      ],
+      "calls": [
+        {
+          "counts": "1",
+          "rows": [
+            [2047]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "generation-paths",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32],
+        [0, 34],
+        [0, 36],
+        [0, 38],
+        [0, 40],
+        [0, 42],
+        [0, 44],
+        [0, 46],
+        [0, 48],
+        [0, 50],
+        [0, 52],
+        [0, 54],
+        [0, 56],
+        [0, 58],
+        [0, 60],
+        [0, 62],
+        [0, 64]
+      ],
+      "calls": [
+        {
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62]
+          ],
+          "real": [32]
+        },
+        {
+          "counts": "1",
+          "rows": [
+            [64]
+          ],
+          "real": [1]
+        }
+      ]
+    },
+    {
+      "module": "mod-dust",
+      "manifest": "dust-mainnet.json",
+      "name": "generation-paths",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [0, 101]
+      ],
+      "calls": [
+        {
+          "counts": "2",
+          "rows": [
+            [100, 101]
+          ],
+          "real": [2]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [
+        [2, 20479]
+      ],
+      "calls": [
+        {
+          "counts": "0,0,1",
+          "rows": [
+            [],
+            [],
+            [20479]
+          ],
+          "real": [0, 0, 1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22]
+      ],
+      "calls": [
+        {
+          "counts": "11,0,0",
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20],
+            [],
+            []
+          ],
+          "real": [11, 0, 0]
+        },
+        {
+          "counts": "1,0,0",
+          "rows": [
+            [22],
+            [],
+            []
+          ],
+          "real": [1, 0, 0]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "commitments",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [1, 101],
+        [2, 102],
+        [0, 103],
+        [1, 104],
+        [2, 105]
+      ],
+      "calls": [
+        {
+          "counts": "2,2,2",
+          "rows": [
+            [100, 103],
+            [101, 104],
+            [102, 105]
+          ],
+          "real": [2, 2, 2]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [
+        [1, 16383]
+      ],
+      "calls": [
+        {
+          "counts": "0,1",
+          "rows": [
+            [],
+            [16383]
+          ],
+          "real": [0, 1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32]
+      ],
+      "calls": [
+        {
+          "counts": "16,0",
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30],
+            []
+          ],
+          "real": [16, 0]
+        },
+        {
+          "counts": "1,0",
+          "rows": [
+            [32],
+            []
+          ],
+          "real": [1, 0]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "nullifiers",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [1, 101],
+        [0, 102],
+        [1, 103]
+      ],
+      "calls": [
+        {
+          "counts": "2,2",
+          "rows": [
+            [100, 102],
+            [101, 103]
+          ],
+          "real": [2, 2]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [],
+      "calls": []
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [1, 24575]
+      ],
+      "calls": [
+        {
+          "counts": "0,1",
+          "rows": [
+            [],
+            [24575]
+          ],
+          "real": [0, 1]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 0],
+        [0, 2],
+        [0, 4],
+        [0, 6],
+        [0, 8],
+        [0, 10],
+        [0, 12],
+        [0, 14],
+        [0, 16],
+        [0, 18],
+        [0, 20],
+        [0, 22],
+        [0, 24],
+        [0, 26],
+        [0, 28],
+        [0, 30],
+        [0, 32]
+      ],
+      "calls": [
+        {
+          "counts": "16,0",
+          "rows": [
+            [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30],
+            []
+          ],
+          "real": [16, 0]
+        },
+        {
+          "counts": "1,0",
+          "rows": [
+            [32],
+            []
+          ],
+          "real": [1, 0]
+        }
+      ]
+    },
+    {
+      "module": "mod-shielded",
+      "manifest": "shielded-50-million.json",
+      "name": "paths",
+      "call": "short",
+      "reads": [
+        [0, 100],
+        [1, 101],
+        [0, 102],
+        [1, 103]
+      ],
+      "calls": [
+        {
+          "counts": "2,2",
+          "rows": [
+            [100, 102],
+            [101, 103]
           ],
           "real": [2, 2]
         }

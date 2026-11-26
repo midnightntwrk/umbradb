@@ -19,7 +19,7 @@ import {
   servedState,
   type ServedState,
 } from "../../../src/private-sync/tables/index.js";
-import { dustMainnet, patched, shieldedMainnet } from "./manifests.js";
+import { dustMainnet, patched, shielded50Million, shieldedMainnet } from "./manifests.js";
 import { windowOf } from "./windows.js";
 
 const LATEST = 3_605_000;
@@ -98,12 +98,16 @@ describe("one constructor per code", () => {
     expect(r.body).toEqual({ code: "era-changed", message: r.message, latest: LATEST, manifest: "/mod-dust/3605000/manifest" });
   });
 
-  it("bad-call: the call's length when the body is not one call, or the scheme's refusal", () => {
+  it("bad-call: the height's calls, full and short, when the body or its counts are not one, or the scheme's refusal", () => {
     const m = shieldedMainnet();
     const byLength = badCall(state, callLayout(m, "commitments"));
     expect([byLength.status, byLength.code, byLength.kind, byLength.headers]).toEqual([400, "bad-call", "invalid-argument", {}]);
     expect(byLength.message).toBe(
-      "the body is not one padded call of this name at this height: 32 requests of 40228 bytes, 1287296 in all; the latest height is 3605000",
+      "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
+    );
+    // The full call's figures, whatever layout is given: a short call's names nothing the request sent.
+    expect(badCall(state, callLayout(shielded50Million(), "commitments", [0, 0, 1])).message).toBe(
+      "the body is not a call of this name at this height: requests of 153124 bytes, 11 to each of its 3 tables in the full call (5053092 bytes), or in a short call as many as its counts name, from 0 to 11 a table and one at least; the latest height is 3605000",
     );
     expect(badCall(state).message).toBe("a request of the call is not one the scheme answers at this height; the latest height is 3605000");
     expect(byLength.body).toEqual(body("bad-call", byLength.message));

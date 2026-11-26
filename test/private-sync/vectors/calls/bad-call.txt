@@ -40,5 +40,5 @@ Connection: keep-alive
 Keep-Alive: timeout=5
 Transfer-Encoding: chunked
 
-BODY 206 text
-{"code":"bad-call","message":"the body is not one padded call of this name at this height: 8 requests of 86 bytes, 688 in all; the latest height is 100","latest":100,"manifest":"/mod-shielded/100/manifest"}
+BODY 323 text
+{"code":"bad-call","message":"the body is not a call of this name at this height: requests of 86 bytes, 8 to each of its 1 table in the full call (688 bytes), or in a short call as many as its counts name, from 0 to 8 a table and one at least; the latest height is 100","latest":100,"manifest":"/mod-shielded/100/manifest"}

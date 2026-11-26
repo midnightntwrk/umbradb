@@ -15,7 +15,7 @@
  * | 4 | 410 | `height-gone` | `out-of-range` | | The height is below the window's oldest |
  * | 5 | 409 | `height-ahead` | `unavailable` | `Retry-After` | The height is above the latest |
  * | 6 | 404 | `not-found` | `not-found` | | A name, table or block the module does not serve at that height |
- * | 7 | 400 | `bad-call` | `invalid-argument` | | A body that is not the call's length, or a request the scheme refuses |
+ * | 7 | 400 | `bad-call` | `invalid-argument` | | Counts or a body that are not a call at that height, or a request the scheme refuses |
  *
  * `not-found` is answered in the core's own envelope `{ "error": { "code", "message" } }`, as for a path no route has,
  * so its refusal has no body. A message never repeats what the request sent.
@@ -188,15 +188,16 @@ export function heightAhead(state: ServedState, retry: RetryAfter = {}): RouteRe
 }
 
 /**
- * `400 bad-call`: a body that is not one padded call of the name at the height (`layout` given: the message states
- * the call's length), or one holding a request the scheme refuses.
+ * `400 bad-call`: a call that is not one of the name at the height, full or short (`layout`, the full call's, given:
+ * the message states the height's calls, never what was sent), or one holding a request the scheme refuses.
  */
 export function badCall(state: ServedState, layout?: CallLayout): RouteRefusal {
   const latest = latestOf(state);
+  const tables = layout === undefined ? "" : `${layout.tables} table${layout.tables === 1 ? "" : "s"}`;
   const why =
     layout === undefined
       ? "a request of the call is not one the scheme answers at this height"
-      : `the body is not one padded call of this name at this height: ${layout.requests} requests of ${layout.requestBytes} bytes, ${layout.bodyBytes} in all`;
+      : `the body is not a call of this name at this height: requests of ${layout.requestBytes} bytes, ${layout.requestsPerTable} to each of its ${tables} in the full call (${layout.requestsPerTable * layout.tables * layout.requestBytes} bytes), or in a short call as many as its counts name, from 0 to ${layout.requestsPerTable} a table and one at least`;
   return refusal("bad-call", state, `${why}; the latest height is ${latest}`);
 }
 

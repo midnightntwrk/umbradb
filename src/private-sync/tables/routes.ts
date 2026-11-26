@@ -8,10 +8,12 @@
  *     api.binaryQueryRoute(queryRoute(served, answerer, toError));
  *     api.binaryRoute(masksRoute(served, masks, toError));
  *
- * - `POST /<module>/<height>/query/<name>`: the body is one padded call (`./call.ts`); the answer is the call's
- *   answers, `application/octet-stream`, with no `ETag`. The handler takes the module's state once, resolves the
- *   height (`resolveHeight`), answers 404 for a name with no table in that height's manifest, checks the body's length
- *   (`bad-call` otherwise), gives each table its R requests and joins the answers in table order.
+ * - `POST /<module>/<height>/query/<name>`: the body is one call (`./call.ts`), the full call, or a short call whose
+ *   `counts` parameter names its requests to each table (`2,0,1`); the answer is the call's answers,
+ *   `application/octet-stream`, with no `ETag`. The handler takes the module's state once, resolves the height
+ *   (`resolveHeight`), answers 404 for a name with no table in that height's manifest, checks the counts and the body's
+ *   length against that height's layout (`bad-call` otherwise), gives each table its requests, asks only the tables the
+ *   call names, and joins the answers in table order.
  * - `GET /<module>/<height>/masks/<name>/<table>/<block>`: one column block's masks at that height, 14,848 bytes under
  *   `ipir-sp-1`, served whole or by `Range` as any file of the core; 404 for a name with no table, a table at or
  *   above `tables`, or a block at or above `cols` / `ring`. The masks of `nullifiers` are served as any other name's:
@@ -28,7 +30,7 @@
 
 import { z } from "zod";
 
-import { CallLengthError, callLayout, callLimits, joinAnswers, MAX_CALL_TABLES, type SplitCall, splitCall } from "./call.js";
+import { CallCountsError, CallLengthError, callLayout, callLimits, joinAnswers, MAX_CALL_TABLES, type SplitCall, splitCall } from "./call.js";
 import { queryNames, tablesOf } from "./derive.js";
 import { type Manifest } from "./manifest.js";
 import { blockMasksBytes, IPIR_SP_1, type Profile } from "./profile.js";
@@ -119,8 +121,16 @@ const genesis = z
   .regex(/^[0-9a-f]{64}$/, "64 lower-case hex digits")
   .describe("The genesis hash the wallet's files are of, required; another than the server's is 410 chain-changed.");
 
-/** The query route's input: its path's parameters and `genesis`. */
-export const QUERY_INPUT = z.object({ height, name, genesis });
+/** A short call's requests to each table, in table order: whole numbers without leading zeros, between commas. */
+const counts = z
+  .string()
+  .max(512)
+  .regex(/^(0|[1-9][0-9]{0,8})(,(0|[1-9][0-9]{0,8})){0,63}$/, "whole numbers separated by commas, one a table")
+  .optional()
+  .describe("A short call: its requests to each table of the name, in table order, as 2,0,1; the full call sends none.");
+
+/** The query route's input: its path's parameters, `genesis`, and a short call's `counts`. */
+export const QUERY_INPUT = z.object({ height, name, genesis, counts });
 /** The masks route's input. */
 export const MASKS_INPUT = z.object({
   height,
@@ -193,7 +203,7 @@ export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToE
   const limits = callLimits(profile, maxTables);
   return Object.freeze({
     name: "query",
-    description: "One padded call to the tables of a name at a height of the window: N × R requests in, their N × R answers out.",
+    description: "One call to the tables of a name at a height of the window, full (N × R requests) or short (the counts it names): its requests in, their answers out.",
     input: QUERY_INPUT,
     http: Object.freeze({ method: "POST", path: "/:height/query/:name" }),
     maxRequestBytes: limits.maxRequestBytes,
@@ -210,14 +220,17 @@ export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToE
       }
       let split: SplitCall;
       try {
-        split = splitCall(manifest, input.name, body);
+        split = splitCall(manifest, input.name, body, input.counts?.split(",").map(Number));
       } catch (error) {
-        if (error instanceof CallLengthError) throw toError(badCall(state, callLayout(manifest, input.name)));
+        if (error instanceof CallLengthError || error instanceof CallCountsError) throw toError(badCall(state, callLayout(manifest, input.name)));
         throw error;
       }
-      // Each table's answer, a throw of the seam as a rejection; the first rejection in table order decides.
+      // Each asked table's answer, a throw of the seam as a rejection; the first rejection in table order decides. A
+      // table a short call does not ask is not called.
       const settled = await Promise.allSettled(
-        split.tables.map(async (requests, table) => answerer.answer({ name: input.name, table, height: manifest.height }, requests)),
+        split.tables.map(async (requests, table) =>
+          split.layout.counts[table] === 0 ? new Uint8Array(0) : answerer.answer({ name: input.name, table, height: manifest.height }, requests),
+        ),
       );
       const failed = settled.find((outcome) => outcome.status === "rejected");
       if (failed !== undefined) throw seamError(failed.reason, served, toError, options, () => badCall(state));

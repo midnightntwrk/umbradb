@@ -11,7 +11,10 @@ import {
   assembleCall,
   BadRequest,
   blockMasksBytes,
+  type CallChoice,
+  type CallLayout,
   callLayout,
+  countsParameter,
   type Manifest,
   masksRoute,
   masksToDownload,
@@ -35,7 +38,7 @@ import { tinyDust, tinyShielded } from "./tables/tiny.js";
 import { stateOf, windowOf } from "./tables/windows.js";
 
 /**
- * The vectors of the padded calls, the masks route and the refusals, `./vectors/calls/`: the JSON files a client runs
+ * The vectors of the calls (full and short), the masks route and the refusals, `./vectors/calls/`: the JSON files a client runs
  * its own code against, and HTTP/1.1 exchanges (`*.txt`, the format of `./http-vectors.ts`) sent byte for byte to
  * UmbraDB's listener. Each JSON vector is computed here from the table layer's code and compared with the committed
  * file; each exchange is sent and its answer compared. `UMBRADB_WRITE_VECTORS=1` writes them instead (for a change
@@ -71,21 +74,25 @@ const seededSource = (seed: number) => {
   return (bound: number) => random.int(0, bound - 1);
 };
 
-/** A planned call as the vector writes it: per table its R rows, and how many of them (the first) are the wallet's. */
+/**
+ * A planned call as the vector writes it: a short call's `counts` parameter (none for the full call), per table its
+ * rows, and how many of them (the first) are the wallet's.
+ */
 const planned = (plan: PlannedCall) => {
-  const { tables, requestsPerTable: r } = plan.layout;
-  const share = (k: number) => plan.requests.slice(k * r, (k + 1) * r);
+  const share = (k: number) => plan.requests.filter((q) => q.table === k);
+  const counts = countsParameter(plan.layout);
   return {
-    rows: Array.from({ length: tables }, (_, k) => share(k).map((q) => q.row)),
-    real: Array.from({ length: tables }, (_, k) => share(k).filter((q) => q.real).length),
+    ...(counts === undefined ? {} : { counts }),
+    rows: Array.from({ length: plan.layout.tables }, (_, k) => share(k).map((q) => q.row)),
+    real: Array.from({ length: plan.layout.tables }, (_, k) => share(k).filter((q) => q.real).length),
   };
 };
 
-describe("the JSON vectors of padded calls and masks", () => {
+describe("the JSON vectors of calls and masks", () => {
   it("layouts.json: per vector manifest and name with a table, N, R, both lengths, both totals and each request's and answer's bytes", () => {
     const computed = {
       description:
-        "A padded call's layout per manifest of test/private-sync/vectors/manifest/ and per name with a table: N tables, R requests to each, the length of one request and one answer, the call's body and the answer's body, and the bytes [start, end) of request and answer i of table k, in the call's order (table 0's R requests, then table 1's).",
+        "A call's layout per manifest of test/private-sync/vectors/manifest/ and per name with a table: N tables, R requests to each in the full call, the length of one request and one answer, the full call's body and its answer's body, and the bytes [start, end) of request and answer i of table k, in the call's order (table 0's R requests, then table 1's). `shortCalls`: two short calls of the name, one request to the last table, and half of R to table 0 with one to the last; each with its `counts` parameter, its requests, both lengths and the bytes of each request and answer in its order (table 0's, then table 1's, as many as the counts name).",
       layouts: MANIFESTS.map(([file, module, manifest]) => {
         const m = manifest();
         return {
@@ -94,8 +101,22 @@ describe("the JSON vectors of padded calls and masks", () => {
           height: m.height,
           names: queryNames(m).map((name) => {
             const l = callLayout(m, name);
-            const each = (range: typeof requestRange) =>
-              Array.from({ length: l.tables }, (_, k) => Array.from({ length: l.requestsPerTable }, (_, i) => range(l, k, i))).flat();
+            const rangesOf = (layout: CallLayout, range: typeof requestRange) =>
+              layout.counts.flatMap((count, k) => Array.from({ length: count }, (_, i) => range(layout, k, i)));
+            const each = (range: typeof requestRange) => rangesOf(l, range);
+            const last = Array.from({ length: l.tables }, (_, k) => (k === l.tables - 1 ? 1 : 0));
+            const firstAndLast = l.tables === 1 ? [Math.ceil(l.requestsPerTable / 2)] : last.map((c, k) => (k === 0 ? Math.ceil(l.requestsPerTable / 2) : c));
+            const shortCalls = [last, firstAndLast].map((counts) => {
+              const s = callLayout(m, name, counts);
+              return {
+                counts: countsParameter(s),
+                requests: s.requests,
+                bodyBytes: s.bodyBytes,
+                answerBodyBytes: s.answerBodyBytes,
+                requestRanges: rangesOf(s, requestRange),
+                answerRanges: rangesOf(s, answerRange),
+              };
+            });
             return {
               name,
               tables: l.tables,
@@ -109,6 +130,7 @@ describe("the JSON vectors of padded calls and masks", () => {
               answerBodyBytes: l.answerBodyBytes,
               requestRanges: each(requestRange),
               answerRanges: each(answerRange),
+              shortCalls,
             };
           }),
         };
@@ -124,34 +146,31 @@ describe("the JSON vectors of padded calls and masks", () => {
   });
 
   it("plans.json: read sets and the calls they give under a seeded random source", () => {
-    const cases: { module: SyncModule; manifest: string; name: string; seed: number; reads: [number, number][]; calls: ReturnType<typeof planned>[] }[] = [];
+    type PlanCase = { module: SyncModule; manifest: string; name: string; call: CallChoice; seed?: number; reads: [number, number][]; calls: ReturnType<typeof planned>[] };
+    const cases: PlanCase[] = [];
     let seed = 1;
-    for (const [file, module, manifest] of MANIFESTS) {
-      const m = manifest();
-      for (const name of queryNames(m)) {
-        const l = callLayout(m, name);
-        const readSets: RowRead[][] = [
-          [],
-          [{ table: l.tables - 1, row: l.rows - 1 }],
-          Array.from({ length: l.requestsPerTable + 1 }, (_, i) => ({ table: 0, row: 2 * i })),
-          Array.from({ length: 2 * l.tables }, (_, i) => ({ table: i % l.tables, row: 100 + i })),
-        ];
-        for (const reads of readSets) {
-          cases.push({
-            module,
-            manifest: file,
-            name,
-            seed,
-            reads: reads.map((q) => [q.table, q.row]),
-            calls: planCalls(m, name, reads, seededSource(seed)).map(planned),
-          });
-          seed++;
+    for (const call of ["full", "short"] as const) {
+      for (const [file, module, manifest] of MANIFESTS) {
+        const m = manifest();
+        for (const name of queryNames(m)) {
+          const l = callLayout(m, name);
+          const readSets: RowRead[][] = [
+            [],
+            [{ table: l.tables - 1, row: l.rows - 1 }],
+            Array.from({ length: l.requestsPerTable + 1 }, (_, i) => ({ table: 0, row: 2 * i })),
+            Array.from({ length: 2 * l.tables }, (_, i) => ({ table: i % l.tables, row: 100 + i })),
+          ];
+          for (const reads of readSets) {
+            const base = { module, manifest: file, name, call };
+            const plans = call === "full" ? planCalls(m, name, reads, call, seededSource(seed)) : planCalls(m, name, reads, call);
+            cases.push({ ...base, ...(call === "full" ? { seed: seed++ } : {}), reads: reads.map((q) => [q.table, q.row]), calls: plans.map(planned) });
+          }
         }
       }
     }
     const computed = {
       description:
-        "Read sets (each [table, row]) and the padded calls they give. Per call and per table: its R rows, in the call's order, and how many of them, the first, are the wallet's; the others are dummies. Each table and row is read once, the wallet's rows first in each table's share, and a table with more than R rows read gives another call. The dummies here come from a seeded source so the vector can be checked: mulberry32 seeded with `seed` (a = seed; next: a += 0x6d2b79f5, t = imul(a ^ a >>> 15, a | 1), t ^= t + imul(t ^ t >>> 7, t | 61), ((t ^ t >>> 14) >>> 0) / 2^32), a dummy's row being floor(next() × rows), drawn in the call's order. A wallet draws them from a cryptographic source instead.",
+        "Read sets (each [table, row]) and the calls they give, full or short (`call`). Per call and per table: its rows, in the call's order, and how many of them, the first, are the wallet's; the others are dummies. Each table and row is read once, at most R rows of a table a call, so a table with more than R rows read gives another call. A full call has R rows in every table, the wallet's first, and is sent even for no read. A short call has the wallet's rows alone, names them in its `counts` parameter (none when it is R to every table), and is not sent for no read. The dummies here come from a seeded source so the vector can be checked: mulberry32 seeded with `seed` (a = seed; next: a += 0x6d2b79f5, t = imul(a ^ a >>> 15, a | 1), t ^= t + imul(t ^ t >>> 7, t | 61), ((t ^ t >>> 14) >>> 0) / 2^32), a dummy's row being floor(next() × rows), drawn in the call's order. A wallet draws them from a cryptographic source instead.",
       cases,
     };
     const committed = vector("plans.json", computed) as typeof computed;
@@ -159,8 +178,15 @@ describe("the JSON vectors of padded calls and masks", () => {
     for (const c of committed.cases) {
       const m = vectorManifest(c.module, c.manifest);
       const l = callLayout(m, c.name);
+      if (c.call === "short" && c.reads.length === 0) expect(c.calls).toEqual([]);
       for (const call of c.calls) {
-        expect(call.rows.map((rows) => rows.length)).toEqual(Array(l.tables).fill(l.requestsPerTable));
+        const lengths = call.rows.map((rows) => rows.length);
+        if (c.call === "full") expect(lengths).toEqual(Array(l.tables).fill(l.requestsPerTable));
+        else {
+          expect(call.real).toEqual(lengths);
+          expect(lengths.every((n) => n <= l.requestsPerTable) && lengths.some((n) => n > 0)).toBe(true);
+          expect(call.counts).toBe(lengths.every((n) => n === l.requestsPerTable) ? undefined : lengths.join(","));
+        }
         expect(call.rows.flat().every((row) => row >= 0 && row < l.rows)).toBe(true);
       }
       const real = c.calls.flatMap((call) => call.rows.flatMap((rows, k) => rows.slice(0, call.real[k]).map((row) => `${k}/${row}`)));
@@ -247,6 +273,8 @@ describe("refusals.json", () => {
       { why: "A body one byte short of the call", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 1_287_295) },
       { why: "A body one byte longer than the call", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 1_287_297) },
       { why: "An empty body", module: "mod-shielded", window: open, request: q(3_605_000, "paths", 0) },
+      { why: "A short call whose counts name 2 tables of a name of 1", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 40_228, `${own}&counts=1,0`) },
+      { why: "A short call one request longer than its counts", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 80_456, `${own}&counts=1`) },
       { why: "A body of the call's length whose requests the scheme refuses (all zeros)", module: "mod-shielded", window: open, request: q(3_605_000, "commitments", 1_287_296) },
       { why: "A name with no table", module: "mod-shielded", window: open, request: q(3_605_000, "date-map", 0) },
       { why: "A table past the name's tables", module: "mod-shielded", window: open, request: k("mod-shielded", 3_605_000, "commitments", 1, 0) },
@@ -286,6 +314,8 @@ describe("refusals.json", () => {
       [400, "bad-call"],
       [400, "bad-call"],
       [400, "bad-call"],
+      [400, "bad-call"],
+      [400, "bad-call"],
       [404, "not-found"],
       [404, "not-found"],
       [404, "not-found"],
@@ -315,15 +345,41 @@ describe("the HTTP exchanges of the calls and refusals", () => {
   });
   const get = (target: string, ...more: string[]): Side => ({ head: head(`GET ${target} HTTP/1.1`, ...more), body: new Uint8Array(0) });
 
-  /** The whole call of the `call` exchange: row 3 of the one table, then 7 dummies drawn with mulberry32 seed 1. */
-  const wholeCall = async (): Promise<Uint8Array> => (await assembleCall(planCalls(tinyShielded(), "commitments", [{ table: 0, row: 3 }], seededSource(1))[0]!, standInScheme)).body;
+  /** A window of 20 heights whose `commitments` are split into 2 tables (4 requests to each in a full call). */
+  const splitWindow = (): ServedState =>
+    stateOf("mod-shielded", tinyShielded().genesis, Array.from({ length: 20 }, (_, i) => tinyShielded(81 + i, 81, 10, 2)));
+  /** A short call to commitments at height 100 of `manifest`, for `reads`, with its route's target. */
+  const shortCall = async (manifest: Manifest, reads: RowRead[]): Promise<Side> => {
+    const [plan] = planCalls(manifest, "commitments", reads, "short");
+    const { body } = await assembleCall(plan!, standInScheme);
+    return post(`/mod-shielded/100/query/commitments${own}&counts=${countsParameter(plan!.layout)}`, body);
+  };
+
+  /** The full call of the `call` exchange: row 3 of the one table, then 7 dummies drawn with mulberry32 seed 1. */
+  const fullCall = async (): Promise<Uint8Array> => (await assembleCall(planCalls(tinyShielded(), "commitments", [{ table: 0, row: 3 }], "full", seededSource(1))[0]!, standInScheme)).body;
 
   const EXCHANGES: Readonly<Record<string, { about: string; request: () => Promise<Side>; state: () => void }>> = {
     "call.txt": {
       about:
-        "TEST PROFILE tiny (ring 16, 8 requests a call), the stand-in scheme: a whole call to commitments at height 100 (8 requests of 86 bytes, row 3 then 7 dummies) answered with its 8 answers of 48 bytes (200).",
-      request: async () => post(`/mod-shielded/100/query/commitments${own}`, await wholeCall()),
+        "TEST PROFILE tiny (ring 16, 8 requests in a full call), the stand-in scheme: a full call to commitments at height 100 (8 requests of 86 bytes, row 3 then 7 dummies) answered with its 8 answers of 48 bytes (200).",
+      request: async () => post(`/mod-shielded/100/query/commitments${own}`, await fullCall()),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
+    },
+    "short-call.txt": {
+      about:
+        "TEST PROFILE tiny, the stand-in scheme: a short call of one request, row 3, to commitments at height 100 (counts=1, 86 bytes) answered with its one answer of 48 bytes (200).",
+      request: async () => shortCall(tinyShielded(), [{ table: 0, row: 3 }]),
+      state: () => void (modules["mod-shielded"].state = shieldedWindow()),
+    },
+    "short-call-tables.txt": {
+      about:
+        "TEST PROFILE tiny, commitments split into 2 tables (4 requests to each in a full call): a short call of rows 5 and 2 of table 1 at height 100 (counts=0,2, 172 bytes) answered with their 2 answers, 96 bytes (200).",
+      request: async () =>
+        shortCall(tinyShielded(100, 81, 10, 2), [
+          { table: 1, row: 5 },
+          { table: 1, row: 2 },
+        ]),
+      state: () => void (modules["mod-shielded"].state = splitWindow()),
     },
     "masks.txt": {
       about: "TEST PROFILE tiny: one column block's masks (20 bytes under tiny; 14,848 under ipir-sp-1), whole (200), with no ETag.",
@@ -362,7 +418,7 @@ describe("the HTTP exchanges of the calls and refusals", () => {
     },
     "bad-call.txt": {
       about: "TEST PROFILE tiny: a body one byte short of a call to commitments at height 100 (400).",
-      request: async () => post(`/mod-shielded/100/query/commitments${own}`, (await wholeCall()).subarray(1)),
+      request: async () => post(`/mod-shielded/100/query/commitments${own}`, (await fullCall()).subarray(1)),
       state: () => void (modules["mod-shielded"].state = shieldedWindow()),
     },
     "not-found.txt": {
@@ -400,6 +456,27 @@ describe("the HTTP exchanges of the calls and refusals", () => {
       // The stand-in's answer: its magic, the first 4 bytes of the request's SHA-256, then filler.
       expect(Buffer.from(answer.subarray(0, 4)).toString("latin1")).toBe("STNA");
       expect(Buffer.from(answer.subarray(4, 8)).toString("hex")).toBe((await import("node:crypto")).createHash("sha256").update(request).digest("hex").slice(0, 8));
+    }
+  });
+
+  it("states what the short calls' exchanges show: only their requests, in table order, each answered in turn", async () => {
+    const { createHash } = await import("node:crypto");
+    for (const [file, manifest, counts, rows] of [
+      ["short-call.txt", tinyShielded(), [1], [[0, 3]]],
+      ["short-call-tables.txt", tinyShielded(100, 81, 10, 2), [0, 2], [[1, 5], [1, 2]]],
+    ] as const) {
+      const vector = readVector(readFileSync(path.join(VECTORS, file), "utf8"));
+      const l = callLayout(manifest, "commitments", counts);
+      expect(vector.request.head[0]).toContain(`&counts=${counts.join(",")} HTTP/1.1`);
+      expect([vector.request.body.byteLength, vector.response.body.byteLength]).toEqual([l.requests * 86, l.requests * 48]);
+      rows.forEach(([table, row], i) => {
+        const request = vector.request.body.subarray(i * 86, (i + 1) * 86);
+        // The stand-in's request: its magic, then the row in the clear (a real request hides it).
+        expect([Buffer.from(request.subarray(0, 4)).toString("latin1"), request[4]]).toEqual(["STNQ", row]);
+        expect(requestRange(l, table, i - (table === 0 ? 0 : l.counts[0]!))).toEqual([i * 86, (i + 1) * 86]);
+        const answer = vector.response.body.subarray(i * 48, (i + 1) * 48);
+        expect(Buffer.from(answer.subarray(4, 8)).toString("hex")).toBe(createHash("sha256").update(request).digest("hex").slice(0, 8));
+      });
     }
   });
 });

@@ -201,7 +201,7 @@
       },
       "body": {
         "code": "bad-call",
-        "message": "the body is not one padded call of this name at this height: 32 requests of 40228 bytes, 1287296 in all; the latest height is 3605000",
+        "message": "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
         "latest": 3605000,
         "manifest": "/mod-shielded/3605000/manifest"
       }
@@ -224,7 +224,7 @@
       },
       "body": {
         "code": "bad-call",
-        "message": "the body is not one padded call of this name at this height: 32 requests of 40228 bytes, 1287296 in all; the latest height is 3605000",
+        "message": "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
         "latest": 3605000,
         "manifest": "/mod-shielded/3605000/manifest"
       }
@@ -247,7 +247,53 @@
       },
       "body": {
         "code": "bad-call",
-        "message": "the body is not one padded call of this name at this height: 32 requests of 40228 bytes, 1287296 in all; the latest height is 3605000",
+        "message": "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
+        "latest": 3605000,
+        "manifest": "/mod-shielded/3605000/manifest"
+      }
+    },
+    {
+      "why": "A short call whose counts name 2 tables of a name of 1",
+      "module": "mod-shielded",
+      "window": {
+        "oldest": 3604981,
+        "latest": 3605000
+      },
+      "request": {
+        "method": "POST",
+        "path": "/mod-shielded/3605000/query/commitments?genesis=99c8bab4cc7c1bff817350d6a9adf7215ccd1ab026f9f24493c8d412c7db416d&counts=1,0",
+        "bodyBytes": 40228
+      },
+      "status": 400,
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "body": {
+        "code": "bad-call",
+        "message": "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
+        "latest": 3605000,
+        "manifest": "/mod-shielded/3605000/manifest"
+      }
+    },
+    {
+      "why": "A short call one request longer than its counts",
+      "module": "mod-shielded",
+      "window": {
+        "oldest": 3604981,
+        "latest": 3605000
+      },
+      "request": {
+        "method": "POST",
+        "path": "/mod-shielded/3605000/query/commitments?genesis=99c8bab4cc7c1bff817350d6a9adf7215ccd1ab026f9f24493c8d412c7db416d&counts=1",
+        "bodyBytes": 80456
+      },
+      "status": 400,
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "body": {
+        "code": "bad-call",
+        "message": "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
         "latest": 3605000,
         "manifest": "/mod-shielded/3605000/manifest"
       }

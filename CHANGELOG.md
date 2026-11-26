@@ -154,19 +154,22 @@ adheres to [Semantic Versioning](https://semver.org/).
   `docs/private-sync/common/date-map.md`, and the date map's vectors in `test/private-sync/vectors/date-map/`, Mainnet's
   chain among them. The private sync libraries import nothing from the rest of UmbraDB
   (`test/private-sync/boundary.test.ts`).
-- The private sync padded calls, masks route and refusals in the table layer. A query's body is N × R requests and
-  nothing else, table 0's first, and its answer N × R answers in the same order, so every call of a name at a height
-  is the same size whatever the wallet reads (`callLayout`, `splitCall`, `joinAnswers`; for a wallet `planCalls`,
-  `assembleCall` and `splitAnswers`, the dummies drawn from a cryptographic source, one call even with nothing to
-  read). The refusals are data (`not-ready`, `chain-changed`, `era-changed`, `height-gone`, `height-ahead`,
-  `bad-call`, and 404 for a name, table or block not served), checked in that order against a sync module's state.
-  The two routes, `POST /:height/query/:name` and `GET /:height/masks/:name/:table/:block`, are returned as objects
-  that fit the core's binary query route and binary route, for both sync modules, with the seams to the IPIR+SP
-  scheme as interfaces its layer fills. Both routes require the `genesis` the wallet's files are of, so a wallet of a
-  restarted chain is told `chain-changed` at any height. The query route's limits hold every call of a name of up to
-  8 tables, and a module's window (`servedState`) refuses a manifest that splits a name into more. The client documents `calls.md`, `masks.md` and `refusals.md` in
-  `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their vectors in
-  `test/private-sync/vectors/calls/`.
+- The private sync calls, masks route and refusals in the table layer. A call is full or short, the wallet's choice
+  at each call: the full call is N × R requests padded with dummies drawn from a cryptographic source, so every full
+  call of a name at a height is the same size whatever the wallet reads, and is sent even with nothing to read; a
+  short call holds only the requests the wallet needs, as few as one, names them to each table in the route's
+  `counts` parameter, and is never longer than the full one. A body is the requests alone, table by table, and its
+  answer one answer a request in the same order (`callLayout`, `splitCall`, `joinAnswers`; for a wallet `planCalls`,
+  `assembleCall`, `splitAnswers` and `countsParameter`). The refusals are data (`not-ready`, `chain-changed`,
+  `era-changed`, `height-gone`, `height-ahead`, `bad-call`, and 404 for a name, table or block not served), checked
+  in that order against a sync module's state. The two routes, `POST /:height/query/:name` and `GET
+  /:height/masks/:name/:table/:block`, are returned as objects that fit the core's binary query route and binary
+  route, for both sync modules, with the seams to the IPIR+SP scheme as interfaces its layer fills. Both routes
+  require the `genesis` the wallet's files are of, so a wallet of a restarted chain is told `chain-changed` at any
+  height. The query route's limits hold every call of a name of up to 8 tables, and a module's window
+  (`servedState`) refuses a manifest that splits a name into more. The client documents `calls.md`, `masks.md` and
+  `refusals.md` in `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their
+  vectors in `test/private-sync/vectors/calls/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

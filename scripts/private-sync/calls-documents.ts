@@ -1,5 +1,5 @@
 /**
- * Writes the client documents of the padded calls, the masks route and the refusals, `docs/private-sync/common/`
+ * Writes the client documents of the calls (full and short), the masks route and the refusals, `docs/private-sync/common/`
  * `calls.md`, `masks.md` and `refusals.md`, from the table layer's code (`src/private-sync/tables/`) and the vectors
  * (`test/private-sync/vectors/calls/`, `test/private-sync/vectors/manifest/`): every number from the functions run on
  * the vector manifests or read from a vector. `test/private-sync/tables/calls-documents.test.ts` fails when a
@@ -72,6 +72,30 @@ function exchanges(files: readonly string[]): string {
   );
 }
 
+/** n! as a float, exact up to 18! and close enough beyond for the chances below. */
+const factorial = (k: number): number => (k <= 1 ? 1 : k * factorial(k - 1));
+
+/**
+ * The chance that `rows` rows, each in one of `tables` tables at random (a record's table is its key mod N, and a
+ * wallet's keys fall evenly), put more than `perTable` in one table: the chance a wallet sends a second full call to the
+ * name. The ways to place n rows with at most R in each of N tables are n! [x^n] (Σ_{j ≤ R} x^j / j!)^N, of N^n.
+ */
+export function secondCallChance(rows: number, tables: number, perTable: number): number {
+  const term = Array.from({ length: perTable + 1 }, (_, j) => 1 / factorial(j));
+  let poly = [1];
+  for (let t = 0; t < tables; t++) {
+    const next = new Array<number>(Math.min(rows, poly.length - 1 + perTable) + 1).fill(0);
+    poly.forEach((a, i) => term.forEach((b, j) => i + j <= rows && (next[i + j]! += a * b)));
+    poly = next;
+  }
+  const within = ((poly[rows] ?? 0) * factorial(rows)) / tables ** rows;
+  const chance = 1 - within;
+  return chance < 1e-12 ? 0 : chance;
+}
+
+/** A chance as the document prints it. */
+const percent = (chance: number): string => (chance === 0 ? "0" : chance < 0.001 ? "under 0.1 %" : chance > 0.999 ? "over 99.9 %" : `${(100 * chance).toFixed(1)} %`);
+
 function callsDocument(): string {
   const layouts: any[] = vector("layouts.json").layouts;
   const plans: any[] = vector("plans.json").cases;
@@ -94,13 +118,23 @@ function callsDocument(): string {
     const r = requestsPerTable(p, tables);
     return [`${tables}`, `${r}`, `${tables * r}`];
   });
-  const twoCalls = plans.find((c: any) => c.calls.length === 2)!;
+  const twoCalls = plans.find((c: any) => c.call === "full" && c.calls.length === 2)!;
+  const twoShort = plans.find((c: any) => c.call === "short" && c.name === twoCalls.name && c.manifest === twoCalls.manifest && c.reads.length === twoCalls.reads.length)!;
   const twoLayout = callLayout(manifest(twoCalls.module, twoCalls.manifest), twoCalls.name);
+  const shortSizes = twoShort.calls.map((call: any) => call.rows.flat().length);
+  const mainnetCommitments = layouts[0].names.find((l: any) => l.name === "commitments");
+  const fiftyCommitments = layouts[2].names.find((l: any) => l.name === "commitments");
+  const short = (l: any, i: number) => `\`counts=${l.shortCalls[i].counts}\` is ${n(l.shortCalls[i].bodyBytes)} bytes and ${n(l.shortCalls[i].answerBodyBytes)} back`;
   const newBlock = answerBytes(p, 2 * p.ring) - answerBytes(p, p.ring);
+  const chanceTables = [1, 2, 3, 5, 8];
+  const chanceRows = [8, 16, 20, 24, 32].map((rows) => [
+    `${rows}`,
+    ...chanceTables.map((tables) => percent(secondCallChance(rows, tables, requestsPerTable(p, tables)))),
+  ]);
   return `${[
-    "# Padded calls",
+    "# Calls",
     "",
-    "How a wallet reads a record by PIR: one padded call to a name's tables, `POST …/<height>/query/<name>`, and its answer. Every call of a name at a height is the same size, whatever the wallet reads, so the server learns nothing from it. What the requests and answers hold inside is the IPIR+SP scheme's, in its own documents; this document is their framing: how many requests, to which tables, in which order, each of which length.",
+    "How a wallet reads a record by PIR: a call to a name's tables, `POST …/<height>/query/<name>`, and its answer. A call is full or short, the wallet's choice at each call. A full call is padded with dummies to the size of every other full call of the name at the height; a short call holds only the requests the wallet needs, as few as one. What the requests and answers hold inside is the IPIR+SP scheme's, in its own documents; this document is their framing: how many requests, to which tables, in which order, each of which length, and what each kind of call shows the server.",
     "",
     "This document is written by `scripts/private-sync/calls-documents.ts` from the code (`src/private-sync/tables/call.ts`, `routes.ts`) and the vectors; a test fails when it differs. Sizes are in bytes. A range [a, b) holds a but not b. The manifest's fields and rules are in [manifest.md](manifest.md); the masks in [masks.md](masks.md); what a route refuses in [refusals.md](refusals.md); what every query route shares in [binary-routes.md](binary-routes.md).",
     "",
@@ -110,17 +144,20 @@ function callsDocument(): string {
       `${queryNames(shielded).map(code).join(", ")} for \`mod-shielded\`; ${queryNames(dust).map(code).join(", ")} for \`mod-dust\`.`,
     "- The body is the call's bytes, sent with `Content-Type: application/octet-stream` and its `Content-Length`.",
     "- A query parameter `genesis`, required: the 64 lower-case hex digits of the genesis the wallet's files are of, the manifest's `genesis` (`…/query/commitments?genesis=<64 hex digits>`). A server of another chain answers `410 chain-changed`; a request without it is `400 invalid-request` (see [refusals.md](refusals.md)).",
+    "- A query parameter `counts`, a short call's only: its requests to each table of the name, in table order, whole numbers between commas (`…&counts=2,0,1`). The full call sends none.",
     "- The answer is `200`, `Content-Type: application/octet-stream`, with its `Content-Length` and no `ETag`.",
     "",
     "## The body and the answer",
     "",
-    "Everything follows from the manifest of the height the route names. For the name, N is `<name>.tables` and R = ⌈`callRequests` / N⌉ requests go to each table (`callRequests` is 32 under `ipir-sp-1`).",
+    "Everything follows from the manifest of the height the route names and, for a short call, its counts. For the name, N is `<name>.tables` and R = ⌈`callRequests` / N⌉ (`callRequests` is 32 under `ipir-sp-1`).",
     "",
-    `- **The body** is N × R requests and nothing else: table 0's R requests, then table 1's, up to table N − 1's. Each request is \`requestBytes(rows)\` = 36 + 27,648 + ⌈49 × \`rows\` / 8⌉ bytes (${n(requestBytes(p, 2048))} at 2,048 rows): the scheme's 4-byte magic and the 32-byte setup identifier of its table, its key, and one 49-bit coefficient a row. There is no header and no count: the route names the height and the name, and that height's manifest fixes N, R and the request's length.`,
-    `- **The answer** is N × R answers in the order of the requests: answer i of table k answers request i of table k. Each is \`answerBytes(cols)\` = 36 + 32 + ⌈22 × \`cols\` / 8⌉ bytes (${n(answerBytes(p, 2048))} at 2,048 columns): the magic and the setup identifier, the SHA-256 of its request, and one 22-bit coefficient a column. \`cols\` is the columns served at the height the route names, so the answer's length follows that height.`,
-    "- Request i of table k is bytes [(k × R + i) × request, (k × R + i + 1) × request) of the body; its answer the same with the answer's length (`requestRange`, `answerRange`).",
+    "- **The full call** is R requests to each table, N × R in all, the wallet's and dummies (below).",
+    "- **A short call** is `counts[k]` requests to table k, each count from 0 to R and one at least in all, so it is never longer than the full call. Counts of R to every table are the full call itself, which a client sends without `counts`.",
+    `- **The body** is the requests and nothing else, table by table: table 0's, then table 1's, up to table N − 1's. Each request is \`requestBytes(rows)\` = 36 + 27,648 + ⌈49 × \`rows\` / 8⌉ bytes (${n(requestBytes(p, 2048))} at 2,048 rows): the scheme's 4-byte magic and the 32-byte setup identifier of its table, its key, and one 49-bit coefficient a row. There is no header: the route names the height, the name and a short call's counts, and that height's manifest fixes N, R and the request's length.`,
+    `- **The answer** is one answer for each request, in the order of the requests: answer i of table k answers request i of table k. Each is \`answerBytes(cols)\` = 36 + 32 + ⌈22 × \`cols\` / 8⌉ bytes (${n(answerBytes(p, 2048))} at 2,048 columns): the magic and the setup identifier, the SHA-256 of its request, and one 22-bit coefficient a column. \`cols\` is the columns served at the height the route names, so the answer's length follows that height.`,
+    "- Request i of table k is bytes [(b + i) × request, (b + i + 1) × request) of the body, b being the requests to tables 0 to k − 1 (k × R in the full call); its answer the same with the answer's length (`requestRange`, `answerRange`).",
     "",
-    "R and the requests of a call for each N:",
+    "R and the requests of the full call for each N:",
     "",
     table(["N", "R", "Requests"], perN),
     "",
@@ -128,30 +165,44 @@ function callsDocument(): string {
     "",
     "## Lengths at the vector manifests",
     "",
-    `From ${vectorLink("layouts.json")}, which also gives the byte range of every request and answer:`,
+    `The full calls, from ${vectorLink("layouts.json")}, which also gives the byte range of every request and answer:`,
     "",
     table(["Manifest", "Name", "N", "R", "Shape", "Request", "Answer", "Call", "Answers"], lengthRows),
     "",
+    `A short call of k requests is k requests and k answers of those lengths. At Mainnet's \`commitments\` (N = 1) ${short(mainnetCommitments, 0)}, against ${n(mainnetCommitments.bodyBytes)} and ${n(mainnetCommitments.answerBodyBytes)} for the full call. At 50 million outputs, \`commitments\` in 3 tables, ${short(fiftyCommitments, 0)} and ${short(fiftyCommitments, 1)}, against ${n(fiftyCommitments.bodyBytes)} and ${n(fiftyCommitments.answerBodyBytes)}. ${vectorLink("layouts.json")} gives two short calls of every name.`,
+    "",
+    "## Full or short: what the server learns",
+    "",
+    "- **Neither shows which rows.** A request names no key, position or row in the clear, and a dummy is built as a request for a row is.",
+    "- **A full call** is the same size as every other full call of the name at the height, whatever the wallet reads. What the server sees is the number of calls a wallet sends to a name: one, or more when one table holds more than R of the wallet's rows. At N = 1 a second call means more than 32 rows read. At N above 1 it also depends on how the wallet's rows fall into the tables (a record's table is its key mod N), so a wallet of fewer rows sends a second call too, as below. The count of calls is not fixed: a wallet sends as many as its reads need.",
+    "- **A short call** shows how many requests go to each table: how many records the wallet reads at that moment and, at N above 1, how many in each table, which is each record's key mod N (its table, not its row). It shows nothing of which row, and the server cannot tell a new record from an update or from a row that holds nothing of the wallet's. It is smaller and answered sooner; speed is preferred where the two pull apart.",
+    "- **With nothing to read** a wallet that uses full calls still sends one to each name it queries; one that uses short calls sends none, which the server sees.",
+    "",
+    "The chance that a wallet sends a second full call to a name, for rows read spread over N tables at random (`secondCallChance` in the script that writes this document):",
+    "",
+    table(["Rows read", ...chanceTables.map((tables) => `N = ${tables} (R = ${requestsPerTable(p, tables)})`)], chanceRows),
+    "",
     "## How many calls, and the dummies",
     "",
-    "A wallet lists the rows it reads: for each record, its table and row (`placeKey`; for a nullifier, `placeNullifierIn`). Then (`planCalls`):",
+    "A wallet lists the rows it reads: for each record, its table and row (`placeKey`; for a nullifier, `placeNullifierIn`). Then (`planCalls(manifest, name, reads, \"full\" | \"short\")`):",
     "",
     "- each table and row is read once, however many of the wallet's records lie in that row;",
-    "- in each table's share of R requests the wallet's rows come first, then dummies. A dummy asks a row drawn uniformly from [0, `rows`) by a cryptographic source, and is built by the same function as a real request, with a fresh secret of its own, so the two differ in nothing the server sees;",
-    `- a table with more than R of the wallet's rows needs more calls: as many calls as the largest ⌈rows of table k / R⌉, each of the same size. In ${vectorLink("plans.json")}, ${n(twoCalls.reads.length)} rows of one table of \`${twoCalls.name}\` (R = ${twoLayout.requestsPerTable}) give 2 calls;`,
-    `- **a wallet with nothing to read still sends one call** to each name it queries. At a sync a wallet queries ${syncNames(shielded).map(code).join(" and ")} (shielded) and ${syncNames(dust).map(code).join(", ")} (Dust). The nullifier table is read only to show where a coin was spent, at a time of the wallet's own (see [masks.md](masks.md)).`,
+    `- a call holds at most R rows of a table, so a table with more than R of the wallet's rows needs more calls, full or short: as many as the largest ⌈rows of table k / R⌉. In ${vectorLink("plans.json")}, ${n(twoCalls.reads.length)} rows of one table of \`${twoCalls.name}\` (R = ${twoLayout.requestsPerTable}) give 2 full calls, or 2 short calls of ${shortSizes.map(n).join(" and ")} requests;`,
+    "- in a full call each table's share of R requests holds the wallet's rows first, then dummies. A dummy asks a row drawn uniformly from [0, `rows`) by a cryptographic source, and is built by the same function as a request for a row, with a fresh secret of its own, so the two differ in nothing the server sees;",
+    "- a short call holds the wallet's rows alone, table by table, and its route carries `counts` (`countsParameter`);",
+    `- **a wallet with nothing to read** sends one full call to each name it queries, or no short call. At a sync a wallet queries ${syncNames(shielded).map(code).join(" and ")} (shielded) and ${syncNames(dust).map(code).join(", ")} (Dust). The nullifier table is read only to show where a coin was spent, at a time of the wallet's own (see [masks.md](masks.md)).`,
     "",
     "The wallet keeps the answers of its own rows (`splitAnswers`) and decodes each with its request's secret.",
     "",
     "## A call is built for the height its route names",
     "",
-    "- **A split.** When a name gains a table at height h, a call at h − 1 still sends 32 requests to the one table and a call at h 16 to each of two. Each height's call sent at the other is refused `400 bad-call` when its length differs, which it does whenever the rows changed with the split. A split that kept the rows gives two calls of one length, 32 = 2 × 16 requests, and one setup identifier: a call built for one height and sent at the other is then answered from the other layout's tables. The server cannot tell; a client always builds a call from the manifest of the height its route names.",
-    `- **A new column block** (the same rows, \`cols\` one block more): the request's length is unchanged and each answer is ${n(newBlock)} bytes longer, a call of 32 answers ${n(32 * newBlock)} bytes longer. The setup identifier does not depend on the columns, so a wallet's requests do not change with a new block; it decodes the answers with the \`cols\` of the height its route names.`,
+    "- **A split.** When a name gains a table at height h, a full call at h − 1 still sends 32 requests to the one table and one at h 16 to each of two. Each height's full call sent at the other is refused `400 bad-call` when its length differs, which it does whenever the rows changed with the split. A split that kept the rows gives two full calls of one length, 32 = 2 × 16 requests, and one setup identifier: a full call built for one height and sent at the other is then answered from the other layout's tables. The server cannot tell; a client always builds a call from the manifest of the height its route names. A short call's counts name one count a table, so counts built for one N are `400 bad-call` at another.",
+    `- **A new column block** (the same rows, \`cols\` one block more): the request's length is unchanged and each answer is ${n(newBlock)} bytes longer, a full call of 32 answers ${n(32 * newBlock)} bytes longer. The setup identifier does not depend on the columns, so a wallet's requests do not change with a new block; it decodes the answers with the \`cols\` of the height its route names.`,
     "- **An empty table** (0 entries, its smallest shape) is called as any other.",
     "",
     "## The route's limit",
     "",
-    `The route takes a body of at most ${n(limits.maxRequestBytes)} bytes: the longest call of up to ${MAX_CALL_TABLES} tables the profile admits (${limits.requests} requests, N = 6, of ${n(requestBytes(p, p.maxRows))} bytes at ${n(p.maxRows)} rows). A larger body is refused \`413\` with the code \`request-too-large\` in UmbraDB's own envelope, before it is read whole, and the connection is closed: check the length before sending. A body under the limit that is not the call's length at the height is \`400 bad-call\`. An answer is at most ${n(limits.maxAnswerBytes)} bytes (${limits.requests} answers at ${n(p.maxCells / p.ring)} columns).`,
+    `The route takes a body of at most ${n(limits.maxRequestBytes)} bytes: the longest full call of up to ${MAX_CALL_TABLES} tables the profile admits (${limits.requests} requests, N = 6, of ${n(requestBytes(p, p.maxRows))} bytes at ${n(p.maxRows)} rows); a short call is never longer than the full one. A larger body is refused \`413\` with the code \`request-too-large\` in UmbraDB's own envelope, before it is read whole, and the connection is closed: check the length before sending. A body under the limit that is not the call's length at the height is \`400 bad-call\`. An answer is at most ${n(limits.maxAnswerBytes)} bytes (${limits.requests} answers at ${n(p.maxCells / p.ring)} columns).`,
     "",
     "## Test vectors",
     "",
@@ -160,14 +211,14 @@ function callsDocument(): string {
     table(
       ["File", "Holds"],
       [
-        [vectorLink("layouts.json"), "Per vector manifest and name with a table: N, R, both lengths, both totals, the bytes of every request and answer"],
-        [vectorLink("plans.json"), "Read sets and the calls they give: per call and table its R rows and how many of them are the wallet's, the dummies drawn by a seeded source the vector names"],
+        [vectorLink("layouts.json"), "Per vector manifest and name with a table: N, R, both lengths, both totals, the bytes of every request and answer of the full call, and two short calls with theirs"],
+        [vectorLink("plans.json"), "Read sets and the calls they give, full and short: per call and table its rows and how many of them are the wallet's, a short call's counts, the dummies drawn by a seeded source the vector names"],
       ],
     ),
     "",
-    "The HTTP exchanges, in the format of [binary-routes.md](binary-routes.md#vectors), use the small test profile `tiny` (ring 16, 8 requests a call, so a whole call is 688 bytes) and a stand-in scheme that hides nothing (a request carries its row in the clear after its 4-byte magic; an answer is a 4-byte magic, the first 4 bytes of its request's SHA-256, then filler). They show the framing, never IPIR+SP's bytes, whose vectors are the scheme's:",
+    "The HTTP exchanges, in the format of [binary-routes.md](binary-routes.md#vectors), use the small test profile `tiny` (ring 16, 8 requests in a full call, so a full call is 688 bytes) and a stand-in scheme that hides nothing (a request carries its row in the clear after its 4-byte magic; an answer is a 4-byte magic, the first 4 bytes of its request's SHA-256, then filler). They show the framing, never IPIR+SP's bytes, whose vectors are the scheme's:",
     "",
-    exchanges(["call.txt", "bad-call.txt"]),
+    exchanges(["call.txt", "short-call.txt", "short-call-tables.txt", "bad-call.txt"]),
   ].join("\n")}\n`;
 }
 
@@ -231,7 +282,7 @@ const WHAT_A_CLIENT_DOES: Readonly<Record<string, readonly [string, string]>> = 
   "era-changed": ["`mod-dust` only: the height is below the first height of the ledger era the server serves", "Drops its Dust files and syncs Dust again from the new era's start, reading the manifest `manifest`"],
   "height-gone": ["The height is below the window's oldest: the window holds the heights published since the server started, up to the last 20", "Reads the manifest `manifest` (the height `latest`), downloads the masks of the blocks that changed, and sends the call again at `latest`"],
   "height-ahead": ["The height is above the latest the server serves", "Waits `Retry-After` seconds and asks again, or asks at `latest`"],
-  "bad-call": ["A body that is not one padded call of the name at the height, or one holding a request the scheme refuses (its magic or setup identifier is not the table's)", "A bug of the client: builds the call again from the manifest of the height the route names"],
+  "bad-call": ["A short call's counts that the name at the height does not have (one a table, from 0 to R, one at least), a body that is not the full call or the short call its counts name, or one holding a request the scheme refuses (its magic or setup identifier is not the table's)", "A bug of the client: builds the call again from the manifest of the height the route names"],
   "not-found": ["A name with no table at the height (a submodule that did not start), a table at or above `tables`, a block at or above `cols` / `ring`", "Reads the manifest: what it lists is what the server serves. Not retried"],
 };
 

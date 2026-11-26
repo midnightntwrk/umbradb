@@ -5,6 +5,7 @@ import {
   blockMasksBytes,
   callLayout,
   callLimits,
+  countsParameter,
   HeightLeft,
   IPIR_SP_1,
   type Manifest,
@@ -79,7 +80,7 @@ describe("the query route", () => {
     const answerer = standInAnswerer(module, refuse);
     const route = queryRoute(module, answerer, toError);
     for (const name of ["commitments", "paths"]) {
-      const [plan] = planCalls(m, name, [{ table: 1, row: 9 }]);
+      const [plan] = planCalls(m, name, [{ table: 1, row: 9 }], "full");
       const { body, requests } = await assembleCall(plan!, standInScheme);
       const file = await route.handle({ genesis: G, height: m.height, name }, body);
       const layout = callLayout(m, name);
@@ -98,12 +99,70 @@ describe("the query route", () => {
     ]);
   });
 
+  it("answers a short call with the answers of its requests alone, in order, asking only the tables its counts name", async () => {
+    const fifty = shielded50Million();
+    const module = new Module(stateOf([fifty]));
+    const answerer = standInAnswerer(module, refuse);
+    const route = queryRoute(module, answerer, toError);
+    const reads = [
+      { table: 2, row: 9 },
+      { table: 0, row: 4 },
+      { table: 2, row: 1 },
+    ];
+    const [plan, ...more] = planCalls(fifty, "commitments", reads, "short");
+    expect([more, countsParameter(plan!.layout)]).toEqual([[], "1,0,2"]);
+    const { body, requests } = await assembleCall(plan!, standInScheme);
+    const file = await route.handle({ genesis: G, height: fifty.height, name: "commitments", counts: "1,0,2" }, body);
+    expect([file.contentType, file.size]).toEqual([OCTET_STREAM, 3 * 112_708]);
+    const layout = callLayout(fifty, "commitments");
+    splitAnswers(plan!, await file.read(0, file.size)).forEach((got, i) => {
+      expect([got.table, got.row]).toEqual([plan!.requests[i]!.table, plan!.requests[i]!.row]);
+      expect(answers(fifty.profile, layout.rows, layout.cols, { name: "commitments", table: got.table, height: fifty.height }, requests[i]!.bytes, got.answer)).toBe(true);
+    });
+    expect(answerer.calls.map((c) => [c.table, c.requests])).toEqual([
+      [0, 1],
+      [2, 2],
+    ]);
+    // As few as one request, at N = 1.
+    const m = shieldedMainnet();
+    const one = new Module(stateOf([m]));
+    const single = await assembleCall(planCalls(m, "commitments", [{ table: 0, row: 77 }], "short")[0]!, standInScheme);
+    const answered = await queryRoute(one, standInAnswerer(one, refuse), toError).handle({ genesis: G, height: m.height, name: "commitments", counts: "1" }, single.body);
+    expect([single.body.byteLength, answered.size]).toEqual([40_228, 5_700]);
+  });
+
+  it("refuses as bad-call a short call whose counts the height does not have, or whose body is not as long as they say", async () => {
+    const m = shieldedMainnet();
+    const module = new Module(stateOf([m]));
+    const answerer = standInAnswerer(module, refuse);
+    const route = queryRoute(module, answerer, toError);
+    const one = (await assembleCall(planCalls(m, "commitments", [{ table: 0, row: 1 }], "short")[0]!, standInScheme)).body;
+    const full = (await assembleCall(planCalls(m, "commitments", [], "full")[0]!, standInScheme)).body;
+    for (const [counts, body] of [
+      ["1,0", one],
+      ["33", one],
+      ["0", new Uint8Array(0)],
+      ["2", one],
+      ["1", full],
+      ["32", one],
+    ] as const) {
+      const refused = (await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments", counts }, body))) as RouteRefusal;
+      expect([refused.code, refused.message]).toEqual([
+        "bad-call",
+        "the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table in the full call (1287296 bytes), or in a short call as many as its counts name, from 0 to 32 a table and one at least; the latest height is 3605000",
+      ]);
+    }
+    expect(answerer.calls).toEqual([]);
+    // Counts of R to every table are the full call itself.
+    expect((await route.handle({ genesis: G, height: m.height, name: "commitments", counts: "32" }, full)).size).toBe(182_400);
+  });
+
   it("refuses through toError: the height's refusal, 404 for a name with no table, then bad-call for the body", async () => {
     const m = shieldedMainnet();
     const module = new Module(stateOf([m]));
     const route = queryRoute(module, standInAnswerer(module, refuse), toError, { retryAfter: { heightAhead: 7 } });
     const call = (height: number, name: string, body: Uint8Array, genesis?: string) => outcome(() => route.handle({ height, name, genesis: genesis ?? G }, body));
-    const good = (await assembleCall(planCalls(m, "commitments", [])[0]!, standInScheme)).body;
+    const good = (await assembleCall(planCalls(m, "commitments", [], "full")[0]!, standInScheme)).body;
     const pick = (r: RouteRefusal | "answered") => (r === "answered" ? r : [r.code, r.message, r.headers]);
     expect(pick(await call(m.height + 1, "commitments", good))).toEqual(["height-ahead", expect.any(String), { "retry-after": "7" }]);
     expect(pick(await call(m.height - 1, "commitments", new Uint8Array(3)))).toEqual(["height-gone", expect.any(String), {}]);
@@ -113,7 +172,7 @@ describe("the query route", () => {
     }
     const byLength = await call(m.height, "commitments", good.subarray(1));
     expect((byLength as RouteRefusal).code).toBe("bad-call");
-    expect((byLength as RouteRefusal).message).toMatch(/^the body is not one padded call of this name at this height: 32 requests of 40228 bytes/);
+    expect((byLength as RouteRefusal).message).toMatch(/^the body is not a call of this name at this height: requests of 40228 bytes, 32 to each of its 1 table/);
     const refused = good.slice();
     refused[40_228 * 5] = 0;
     expect(((await call(m.height, "commitments", refused)) as RouteRefusal).message).toBe(
@@ -201,11 +260,11 @@ describe("the query route", () => {
     }
     expect(answerer.calls).toEqual([]);
     // The other names of the height are answered, and a route declared for 9 tables answers this one.
-    const paths = (await assembleCall(planCalls(m, "paths", [])[0]!, standInScheme)).body;
+    const paths = (await assembleCall(planCalls(m, "paths", [], "full")[0]!, standInScheme)).body;
     expect((await route.handle({ genesis: G, height: m.height, name: "paths" }, paths)).size).toBe(callLayout(m, "paths").answerBodyBytes);
     const wide = queryRoute(module, answerer, toError, { maxTables: 9 });
     expect(wide.maxRequestBytes).toBe(callLimits(IPIR_SP_1, 9).maxRequestBytes);
-    const body = (await assembleCall(planCalls(m, "commitments", [])[0]!, standInScheme)).body;
+    const body = (await assembleCall(planCalls(m, "commitments", [], "full")[0]!, standInScheme)).body;
     expect((await wide.handle({ genesis: G, height: m.height, name: "commitments" }, body)).size).toBe(callLayout(m, "commitments").answerBodyBytes);
   });
 
@@ -289,6 +348,10 @@ describe("the routes' input", () => {
       { height: 5, name: "paths", genesis: "ab" },
     ]) {
       expect(QUERY_INPUT.safeParse(bad).success).toBe(false);
+    }
+    expect(QUERY_INPUT.safeParse({ height: 5, name: "paths", genesis, counts: "2,0,11" }).success).toBe(true);
+    for (const counts of ["", "2,,1", "02", "1,", ",1", "-1", "a", "1 2", "1;2", "1".repeat(10), Array(70).fill("1").join(",")]) {
+      expect(QUERY_INPUT.safeParse({ height: 5, name: "paths", genesis, counts }).success).toBe(false);
     }
     expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 3, genesis }).success).toBe(true);
     expect(MASKS_INPUT.safeParse({ height: 5, name: "paths", table: 0, block: 3 }).success).toBe(false);

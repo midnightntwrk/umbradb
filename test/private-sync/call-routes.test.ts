@@ -8,6 +8,7 @@ import {
   BadRequest,
   callLayout,
   callLimits,
+  countsParameter,
   HeightLeft,
   IPIR_SP_1,
   type Manifest,
@@ -17,6 +18,7 @@ import {
   masksToDownload,
   nullifierReadMasks,
   planCalls,
+  type PlannedCall,
   QUERY_INPUT,
   queryRoute,
   type RouteRefusal,
@@ -46,6 +48,8 @@ const HASH = `0x${"ab".repeat(32)}`;
 /** The core's chain-data headers on every answer of a route, a refusal included. */
 const CHAIN = { "x-umbra-view": "finalized", "x-umbra-height": "7", "x-umbra-hash": HASH };
 const JSON_TYPE = "application/json; charset=utf-8";
+/** The manifest route of the latest height, which a refusal names. */
+const LATEST_MANIFEST = "/mod-shielded/3605000/manifest";
 
 /** What the sync module gives (`Served`), a state a test replaces. */
 class Module implements Served {
@@ -140,9 +144,9 @@ const masksOf = (module: string, height: number | string, name: string, table: n
   send("GET", `/${module}/${height}/masks/${name}/${table}/${block}${search}`, undefined, headers);
 const json = (answer: Answer): unknown => JSON.parse(Buffer.from(answer.body).toString("utf8"));
 
-/** A whole call to `name` at the manifest's height, the stand-in's requests for `reads`. */
+/** The first full call to `name` at the manifest's height, the stand-in's requests for `reads`. */
 async function callBody(manifest: Manifest, name: string, reads: RowRead[] = []) {
-  const [plan] = planCalls(manifest, name, reads);
+  const [plan] = planCalls(manifest, name, reads, "full");
   return assembleCall(plan!, standInScheme);
 }
 
@@ -167,12 +171,12 @@ const reset = () => {
   errors.length = 0;
 };
 
-describe("a padded call through the listener", () => {
-  it("is the same size on the wire for two wallets that read different rows, and its answer too", async () => {
+describe("a full call through the listener", () => {
+  it("is the same size on the wire whatever the rows read, one call or two, and its answer too", async () => {
     reset();
     const m = shieldedMainnet();
     const few = await callBody(m, "commitments", [{ table: 0, row: 3 }]);
-    const plans = planCalls(m, "commitments", Array.from({ length: 40 }, (_, row) => ({ table: 0, row })));
+    const plans = planCalls(m, "commitments", Array.from({ length: 40 }, (_, row) => ({ table: 0, row })), "full");
     expect(plans).toHaveLength(2);
     const bodies = [few.body, ...(await Promise.all(plans.map(async (plan) => (await assembleCall(plan, standInScheme)).body)))];
     const lengths = new Set<string>();
@@ -194,11 +198,11 @@ describe("a padded call through the listener", () => {
     });
   });
 
-  it("a wallet with nothing to read sends one call per name it queries, each answered", async () => {
+  it("a wallet with nothing to read sends one full call per name it queries, each answered, and no short call", async () => {
     reset();
     const m = shieldedMainnet();
     for (const name of syncNames(m)) {
-      const plans = planCalls(m, name, []);
+      const plans = planCalls(m, name, [], "full");
       expect(plans).toHaveLength(1);
       const { body } = await assembleCall(plans[0]!, standInScheme);
       const answer = await query("mod-shielded", LATEST, name, body);
@@ -208,6 +212,7 @@ describe("a padded call through the listener", () => {
       ["commitments", 32],
       ["paths", 32],
     ]);
+    for (const name of syncNames(m)) expect(planCalls(m, name, [], "short")).toEqual([]);
   });
 
   it("calls the answerer once per table, in table order, with R requests: 32 at N = 1, 16 at N = 2, 11 at N = 3, 7 at N = 5", async () => {
@@ -257,8 +262,67 @@ describe("a padded call through the listener", () => {
   });
 });
 
+describe("a short call through the listener", () => {
+  /** The route's parameters of a call: the server's genesis, and a short call's counts. */
+  const paramsOf = (plan: PlannedCall): string => {
+    const counts = countsParameter(plan.layout);
+    return counts === undefined ? OWN : `${OWN}&counts=${counts}`;
+  };
+
+  it("sends only its requests and gets only their answers: one at N = 1; at N = 3 the tables its counts name", async () => {
+    reset();
+    const m = shieldedMainnet();
+    const [one] = planCalls(m, "commitments", [{ table: 0, row: 3 }], "short");
+    const sent = await assembleCall(one!, standInScheme);
+    expect(paramsOf(one!)).toBe(`${OWN}&counts=1`);
+    const answer = await query("mod-shielded", LATEST, "commitments", sent.body, paramsOf(one!));
+    expect([answer.status, sent.body.byteLength, answer.headers["content-length"], answer.headers["content-type"]]).toEqual([200, 40_228, "5700", "application/octet-stream"]);
+    const layout = callLayout(m, "commitments");
+    const [got] = splitAnswers(one!, answer.body);
+    expect(answers(m.profile, layout.rows, layout.cols, { name: "commitments", table: 0, height: LATEST }, sent.requests[0]!.bytes, got!.answer)).toBe(true);
+
+    const fifty = shielded50Million();
+    shielded.state = stateOf("mod-shielded", GENESIS, [fifty]);
+    seams["mod-shielded"].reset();
+    const sizes: (readonly [string, number, string | undefined])[] = [];
+    for (const reads of [[{ table: 2, row: 40 }], [{ table: 0, row: 1 }, { table: 2, row: 40 }, { table: 0, row: 2 }]]) {
+      const [plan] = planCalls(fifty, "commitments", reads, "short");
+      const { body } = await assembleCall(plan!, standInScheme);
+      const answered = await query("mod-shielded", fifty.height, "commitments", body, paramsOf(plan!));
+      expect(answered.status).toBe(200);
+      sizes.push([countsParameter(plan!.layout)!, body.byteLength, answered.headers["content-length"]]);
+    }
+    expect(sizes).toEqual([
+      ["0,0,1", 153_124, "112708"],
+      ["2,0,1", 459_372, "338124"],
+    ]);
+    expect(seams["mod-shielded"].calls.map((c) => [c.table, c.requests])).toEqual([
+      [2, 1],
+      [0, 2],
+      [2, 1],
+    ]);
+  });
+
+  it("is refused bad-call when its counts or its length do not fit the height, and 400 when its counts are not counts", async () => {
+    reset();
+    const m = shieldedMainnet();
+    const { body } = await assembleCall(planCalls(m, "commitments", [{ table: 0, row: 3 }], "short")[0]!, standInScheme);
+    for (const counts of ["2", "1,0", "33", "0"]) {
+      expectRefusal(await query("mod-shielded", LATEST, "commitments", body, `${OWN}&counts=${counts}`), "bad-call", LATEST, LATEST_MANIFEST);
+    }
+    for (const counts of ["", "1,,0", "x", "01"]) {
+      const answer = await query("mod-shielded", LATEST, "commitments", body, `${OWN}&counts=${counts}`);
+      expect([answer.status, (json(answer) as { error: { code: string } }).error.code]).toEqual([400, "invalid-request"]);
+    }
+    // The masks route takes no counts.
+    expect((await masksOf("mod-shielded", LATEST, "commitments", 0, 0, `${OWN}&counts=1`)).status).toBe(400);
+    // A short call at a height outside the window is the height's refusal.
+    expectRefusal(await query("mod-shielded", LATEST - 20, "commitments", body, `${OWN}&counts=1`), "height-gone", LATEST, LATEST_MANIFEST);
+    expect(seams["mod-shielded"].calls).toEqual([]);
+  });
+});
+
 describe("each refusal through the listener, on the query route and on the masks route", () => {
-  const LATEST_MANIFEST = "/mod-shielded/3605000/manifest";
 
   it("not-ready: 503 with Retry-After, latest null, whatever the height or the body", async () => {
     reset();
