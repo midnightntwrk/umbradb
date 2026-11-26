@@ -14,7 +14,7 @@ use reinspiring::{
 };
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,8 @@ pub struct Table {
     preparing: Arc<AtomicUsize>,
     /// The table's block work, one piece after another ([`Table::queue_block_work`]).
     lane: Arc<Lane>,
+    /// Set when the backend panicked when told of a change: its state may lag the table's, so the CPU answers.
+    backend_failed: AtomicBool,
     state: RwLock<State>,
 }
 
@@ -262,6 +264,8 @@ pub struct ServedSet {
     /// The other prepared blocks of the blocks served, which could no longer be served (their cells changed): dropped,
     /// by number.
     pub dropped: Vec<u64>,
+    /// What the caller should know: the backend panicked when told of the set, and the CPU answers from now on.
+    pub warnings: Vec<String>,
 }
 
 /// One state of a table, as an answer sees it: the compiled blocks served when it was taken.
@@ -311,6 +315,8 @@ pub struct CompiledBlock {
     pub timing: BlockTiming,
     /// The compiled block this one replaced, handed back to the caller, who keeps it or drops it.
     pub previous: Option<Arc<ServedBlock>>,
+    /// What the caller should know: the backend panicked when told of the block, and the CPU answers from now on.
+    pub warnings: Vec<String>,
 }
 
 /// A block's compile, with the block's cells as written when it was asked for ([`Table::begin_compile`]). Compiled by
@@ -541,6 +547,7 @@ impl Table {
             backend,
             preparing: Arc::new(AtomicUsize::new(0)),
             lane: Lane::new(),
+            backend_failed: AtomicBool::new(false),
             state: RwLock::new(State {
                 slots: Vec::new(),
                 served: 0,
@@ -551,20 +558,23 @@ impl Table {
         {
             let mut state = table.write_state();
             state.slots = slots;
-            table
-                .backend
-                .changed(number, TableChange::Built { rows, capacity });
-            for block in compiled {
-                table
-                    .backend
-                    .changed(number, TableChange::BlockCompiled { block: &block });
-                let index = block.index;
-                state.slots[index].served = Some(block);
+            for block in &compiled {
+                state.slots[block.index].served = Some(block.clone());
             }
             state.served = served;
-            table
-                .backend
-                .changed(number, TableChange::Served { blocks: served });
+            let mut changes = vec![TableChange::Built { rows, capacity }];
+            changes.extend(
+                compiled
+                    .iter()
+                    .map(|block| TableChange::BlockCompiled { block }),
+            );
+            changes.push(TableChange::Served { blocks: served });
+            if table.notify(&changes).is_some() {
+                return Err(Error::failed(format!(
+                    "the {} backend panicked when told of the new table",
+                    table.backend.name()
+                )));
+            }
         }
         Ok((table, masks))
     }
@@ -766,22 +776,20 @@ impl Table {
                 dropped: true,
                 timing: block.timing,
                 previous: None,
+                warnings: Vec::new(),
             });
         }
         let previous = slot.served.replace(block.clone());
         slot.served_version = version;
         state.generation += 1;
-        self.backend
-            .changed(self.number, TableChange::BlockCompiled { block: &block });
+        let mut changes = vec![TableChange::BlockCompiled { block: &block }];
         if index == served {
             state.served += 1;
-            self.backend.changed(
-                self.number,
-                TableChange::Served {
-                    blocks: state.served,
-                },
-            );
+            changes.push(TableChange::Served {
+                blocks: state.served,
+            });
         }
+        let warnings = self.notify(&changes).into_iter().collect();
         Ok(CompiledBlock {
             index,
             masks: block.masks.clone(),
@@ -790,6 +798,7 @@ impl Table {
             dropped: false,
             timing: block.timing,
             previous,
+            warnings,
         })
     }
 
@@ -987,20 +996,17 @@ impl Table {
                 "a table on a setup that hashes its column count cannot gain a block",
             ));
         }
+        // The whole set is put in place, then the backend is told of it in one call.
         let mut previous = Vec::new();
+        let mut blocks = Vec::with_capacity(chosen.len());
         for &(index, id) in &chosen {
             let prepared = state.prepared.remove(&id).expect("checked above");
             let slot = &mut state.slots[index];
             slot.cells = prepared.block.cells.clone();
             slot.version += 1;
             slot.served_version = slot.version;
-            self.backend.changed(
-                self.number,
-                TableChange::BlockCompiled {
-                    block: &prepared.block,
-                },
-            );
-            previous.extend(slot.served.replace(prepared.block));
+            previous.extend(slot.served.replace(prepared.block.clone()));
+            blocks.push(prepared.block);
         }
         // The other prepared blocks of the blocks served were made from cells those blocks no longer have.
         let indexes: Vec<usize> = chosen.iter().map(|&(index, _)| index).collect();
@@ -1013,18 +1019,23 @@ impl Table {
         for id in &dropped {
             state.prepared.remove(id);
         }
+        let mut changes: Vec<TableChange<'_>> = blocks
+            .iter()
+            .map(|block| TableChange::BlockCompiled { block })
+            .collect();
         if served > state.served {
             state.served = served;
-            self.backend
-                .changed(self.number, TableChange::Served { blocks: served });
+            changes.push(TableChange::Served { blocks: served });
         }
         state.generation += 1;
+        let warnings = self.notify(&changes).into_iter().collect();
         Ok(ServedSet {
             served,
             generation: state.generation,
             indexes,
             previous,
             dropped,
+            warnings,
         })
     }
 
@@ -1068,6 +1079,22 @@ impl Table {
         };
         let mut warnings = Vec::new();
         let mut by = self.backend.name().to_string();
+        if by != CPU && self.backend_failed.load(Ordering::SeqCst) {
+            warnings.push(format!(
+                "the {by} backend failed when told of a change of the table; the CPU answered the call"
+            ));
+            let bodies = CpuBackend
+                .answer(&view, &requests)
+                .map_err(|failure| Error::failed(format!("the CPU's answer failed: {failure}")))?;
+            return self.encode_answers(
+                snapshot,
+                &view,
+                &requests,
+                bodies,
+                CPU.to_string(),
+                warnings,
+            );
+        }
         let attempt = catch_unwind(AssertUnwindSafe(|| self.backend.answer(&view, &requests)));
         let bodies = match attempt {
             Ok(Ok(bodies)) => bodies,
@@ -1089,6 +1116,19 @@ impl Table {
                 })?
             }
         };
+        self.encode_answers(snapshot, &view, &requests, bodies, by, warnings)
+    }
+
+    /// Rounds and encodes a call's answers as upstream's `NativeServer::respond` writes them.
+    fn encode_answers(
+        &self,
+        snapshot: &Snapshot,
+        view: &TableView<'_>,
+        requests: &[CheckedRequest],
+        bodies: Vec<Vec<u64>>,
+        by: String,
+        warnings: Vec<String>,
+    ) -> Result<Answers, Error> {
         let cols = view.cols();
         if bodies.len() != requests.len() || bodies.iter().any(|body| body.len() != cols) {
             return Err(Error::failed(format!(
@@ -1174,9 +1214,27 @@ impl Table {
     }
 }
 
+impl Table {
+    /// Tells the backend of one step's changes, in one call. A panic in it marks the backend failed, so that the CPU
+    /// answers from then on, and gives the warning to pass on.
+    fn notify(&self, changes: &[TableChange<'_>]) -> Option<String> {
+        let told = catch_unwind(AssertUnwindSafe(|| {
+            self.backend.changes(self.number, changes)
+        }));
+        if told.is_ok() {
+            return None;
+        }
+        self.backend_failed.store(true, Ordering::SeqCst);
+        Some(format!(
+            "the {} backend panicked when told of a change of the table; the CPU answers its calls from now on",
+            self.backend.name()
+        ))
+    }
+}
+
 impl Drop for Table {
     fn drop(&mut self) {
-        self.backend.changed(self.number, TableChange::Released);
+        self.notify(&[TableChange::Released]);
     }
 }
 

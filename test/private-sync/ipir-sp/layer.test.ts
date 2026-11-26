@@ -131,6 +131,7 @@ function working(extra: Fake = {}): Fake {
       hintsMs: 1,
       packingMs: 2,
       compileMs: 3,
+      warnings: [],
     }),
     respond: async (_h: number, call: Uint8Array) => ({
       answers: call.map((b) => b + 1),
@@ -168,7 +169,13 @@ function working(extra: Fake = {}): Fake {
       seenEdits.push(edits);
       return { prepared: 9, table: 1, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3 };
     },
-    serveBlocks: (_h: number, prepared: number[]) => ({ blocks: 2, generation: 4, served: prepared, dropped: [] }),
+    serveBlocks: (_h: number, prepared: number[]) => ({
+      blocks: 2,
+      generation: 4,
+      served: prepared,
+      dropped: [],
+      warnings: [],
+    }),
     discardPrepared: (_h: number, prepared: number) => prepared === 9,
     tableCount: () => (released ? 0 : 1),
     ...extra,
@@ -325,7 +332,7 @@ describe("the layer's objects over the add-on", () => {
     await table.prepareBlock(0);
     await table.prepareBlock(0, { runs: [] });
     expect(seenEdits).toEqual([{ cells, runs: [run] }, {}, {}]);
-    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4], dropped: [] });
+    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4], dropped: [], warnings: [] });
     expect(table.discard(prepared)).toBe(true);
     // A prepared block of another table is refused before the add-on is called.
     const foreign = { ...prepared, table: 2 };
@@ -418,6 +425,30 @@ describe("the layer's objects over the add-on", () => {
     expect((await rejection(addon.build({ rows: 2048, capacity: 1, cells: tooMany }))).message).toContain(
       "give them as blocks",
     );
+  });
+
+  it("reports a backend that failed when told of a compiled block or a served set", async () => {
+    const said = "the gpu backend panicked when told of a change of the table; the CPU answers its calls from now on";
+    fake.current = working({
+      compileBlock: async (_h: number, block: number) => ({
+        block,
+        masks: new Uint8Array([2]),
+        blocks: 1,
+        generation: 2,
+        dropped: false,
+        hintsMs: 1,
+        packingMs: 2,
+        compileMs: 3,
+        warnings: [said],
+      }),
+      serveBlocks: () => ({ blocks: 1, generation: 3, served: [0], dropped: [], warnings: [said] }),
+    });
+    const seen: string[] = [];
+    const addon = load({ path: standIn(), onWarning: (w) => seen.push(w) });
+    const { table } = await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    expect((await table.compileBlock(0)).warnings).toEqual([said]);
+    expect(table.serve([9]).warnings).toEqual([said]);
+    expect(seen).toEqual([said, said]);
   });
 
   it("passes the bound of answers in flight to the add-on, and gives a call above it the kind busy", async () => {

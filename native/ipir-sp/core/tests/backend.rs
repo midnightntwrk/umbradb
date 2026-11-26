@@ -182,3 +182,143 @@ fn two_tables_answer_at_once() {
         upstream_answers(&upstream(rows, &b_cells), &call)
     );
 }
+
+/// Records each call of `changes`, as the list of the changes it was told of together.
+#[derive(Default)]
+struct Steps(Mutex<Vec<Vec<String>>>);
+
+impl AnswerBackend for Steps {
+    fn name(&self) -> &str {
+        "steps"
+    }
+
+    fn answer(
+        &self,
+        table: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<Vec<u64>>, AnswerFailure> {
+        CpuBackend.answer(table, requests)
+    }
+
+    fn changes(&self, _table: u64, changes: &[TableChange<'_>]) {
+        self.0.lock().unwrap().push(
+            changes
+                .iter()
+                .map(|change| match change {
+                    TableChange::Built { .. } => "built".to_string(),
+                    TableChange::BlockCompiled { block } => format!("block {}", block.index()),
+                    TableChange::Served { blocks } => format!("served {blocks}"),
+                    TableChange::Released => "released".to_string(),
+                })
+                .collect(),
+        );
+    }
+}
+
+#[test]
+fn a_backend_is_told_of_each_step_once_with_the_steps_changes() {
+    let rows = 2048;
+    let steps = Arc::new(Steps::default());
+    let (table, _) = Table::build(
+        rows,
+        4,
+        blocks(rows, &cells(rows, 2 * RING, 91)),
+        steps.clone(),
+    )
+    .unwrap();
+    table.write(0, 2 * RING, &[1]).unwrap();
+    table.compile_block(2).unwrap();
+    let a = table.prepare_block(0, None, &[]).unwrap();
+    let b = table.prepare_block(1, None, &[]).unwrap();
+    let c = table.prepare_block(3, None, &[]).unwrap();
+    table.serve(&[c.id, a.id, b.id]).unwrap();
+    drop(table);
+    assert_eq!(
+        *steps.0.lock().unwrap(),
+        vec![
+            vec!["built", "block 0", "block 1", "served 2"],
+            vec!["block 2", "served 3"],
+            vec!["block 0", "block 1", "block 3", "served 4"],
+            vec!["released"],
+        ]
+    );
+}
+
+/// Answers as the CPU does; its `changed` panics at the second change of a step once armed.
+#[derive(Default)]
+struct PanicsWhenTold {
+    armed: std::sync::atomic::AtomicBool,
+    seen: std::sync::atomic::AtomicUsize,
+}
+
+impl AnswerBackend for PanicsWhenTold {
+    fn name(&self) -> &str {
+        "fragile"
+    }
+
+    fn answer(
+        &self,
+        table: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<Vec<u64>>, AnswerFailure> {
+        CpuBackend.answer(table, requests)
+    }
+
+    fn changed(&self, _table: u64, change: TableChange<'_>) {
+        use std::sync::atomic::Ordering;
+        if matches!(change, TableChange::Built { .. }) && self.armed.load(Ordering::SeqCst) {
+            panic!("a device lost while a table was built");
+        }
+        if self.armed.load(Ordering::SeqCst) && self.seen.fetch_add(1, Ordering::SeqCst) == 1 {
+            panic!("a device lost while it was told of a block");
+        }
+    }
+}
+
+#[test]
+fn a_backend_that_panics_when_told_leaves_the_set_served_whole_and_the_cpu_answering() {
+    use std::sync::atomic::Ordering;
+    let rows = 2048;
+    let mut all = cells(rows, 2 * RING, 101);
+    let fragile = Arc::new(PanicsWhenTold::default());
+    let (table, _) = Table::build(rows, 2, blocks(rows, &all), fragile.clone()).unwrap();
+    let first = cells(rows, RING, 102);
+    let a = table.prepare_block(0, Some(&first), &[]).unwrap();
+    let b = table.prepare_block(1, None, &[]).unwrap();
+    fragile.armed.store(true, Ordering::SeqCst);
+    // The backend panics at the second block of the set: the set is served whole all the same.
+    let served = table.serve(&[a.id, b.id]).unwrap();
+    assert_eq!((served.served, served.generation), (2, 2));
+    assert_eq!(served.indexes, vec![0, 1]);
+    assert_eq!(served.warnings.len(), 1);
+    assert!(served.warnings[0]
+        .contains("the fragile backend panicked when told of a change of the table"));
+    assert!(table.info().prepared.is_empty());
+    assert_eq!(table.block_masks(0).unwrap(), a.masks);
+    assert_eq!(table.block_masks(1).unwrap(), b.masks);
+    all[..rows * RING].copy_from_slice(&first);
+    // From then on the CPU answers, with a warning, and the answers are the table's.
+    let call = call(rows, 7);
+    let answers = table.respond(&call).unwrap();
+    assert_eq!(answers.backend, "cpu");
+    assert!(answers.warnings[0].contains("the fragile backend failed when told of a change"));
+    assert_eq!(
+        answers.bytes,
+        upstream_answers(&upstream(rows, &all), &call)
+    );
+    // A block put in place later is told of too; the backend is not asked to answer again.
+    let compiled = table.compile_block(1).unwrap();
+    assert!(compiled.warnings.len() <= 1);
+    assert_eq!(table.respond(&call).unwrap().backend, "cpu");
+    // A build whose backend panics when told of the new table fails, and nothing of it is left.
+    let error = Table::build(rows, 1, blocks(rows, &all[..rows * RING]), fragile.clone())
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ipir_sp_core::ErrorKind::Failed);
+    assert!(
+        error
+            .message()
+            .contains("panicked when told of the new table"),
+        "{error}"
+    );
+}

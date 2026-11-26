@@ -43,6 +43,16 @@ the published masks (`request-and-answer.md`).
 - **A table keeps at most its capacity of prepared blocks**, counting the preparations still compiling; one more is
   refused (`invalid`) until one is served or discarded.
 
+## The answer backend
+
+- **A step is put in place whole.** A build, a block put in place by `compileBlock` and a set served by `serve` change
+  the table under one lock, then tell the answer backend of the step in one call (`AnswerBackend::changes`, which by
+  default passes each change to `changed`). Neither may block: a device's upload is queued, not awaited.
+- **A backend that fails when told does not undo the step.** The set stays served whole; the backend is marked failed
+  for that table, and the CPU, which keeps every block, answers the table's calls from then on, each answer with a
+  warning. The step's result carries a warning too (`warnings`, and the layer's `onWarning`). A build whose backend
+  fails when told of the new table fails (`failed`), and leaves nothing behind.
+
 ## Pairing an answer with the masks that decode it
 
 - **Every table has a generation**: 1 when it is built, raised by one at each change of what its answers see (a block

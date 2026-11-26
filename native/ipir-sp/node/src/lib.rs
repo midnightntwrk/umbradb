@@ -489,6 +489,8 @@ pub struct Compiled {
     pub hints_ms: f64,
     pub packing_ms: f64,
     pub compile_ms: f64,
+    /// What the caller should know: the backend panicked when told of the block, and the CPU answers from now on.
+    pub warnings: Vec<String>,
 }
 
 type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
@@ -522,6 +524,7 @@ pub fn compile_block<'env>(env: &'env Env, handle: u32, block: u32) -> Result<Ob
                         hints_ms: ms(compiled.timing.hints),
                         packing_ms: ms(compiled.timing.packing),
                         compile_ms: ms(compiled.timing.total),
+                        warnings: compiled.warnings,
                     })
                 }))
             }
@@ -742,6 +745,8 @@ pub struct ServedBlocks {
     pub served: Vec<u32>,
     /// The other prepared blocks of the blocks served, which could no longer be served: dropped.
     pub dropped: Vec<u32>,
+    /// What the caller should know: the backend panicked when told of the set, and the CPU answers from now on.
+    pub warnings: Vec<String>,
 }
 
 /// Serves the prepared blocks `prepared` of the table together, at once: an answer called before sees none of them,
@@ -758,6 +763,7 @@ pub fn serve_blocks(handle: u32, prepared: Vec<u32>) -> Result<ServedBlocks> {
         generation: served.generation as f64,
         served: served.indexes.into_iter().map(|i| i as u32).collect(),
         dropped: served.dropped.into_iter().map(|id| id as u32).collect(),
+        warnings: served.warnings,
     })
 }
 

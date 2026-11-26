@@ -27,9 +27,10 @@ impl From<ReinspiringError> for AnswerFailure {
     }
 }
 
-/// A change of a table, as it passes through [`AnswerBackend::changed`]. Changes of one table arrive in the order they
-/// happen, under the table's lock, before any answer can see them; a backend keeps what it needs (a device's copy of a
-/// block) and returns quickly.
+/// A change of a table, as it passes through [`AnswerBackend::changes`] (and, by default, [`AnswerBackend::changed`]).
+/// Changes of one table arrive in the order they happen, under the table's lock, before any answer can see them; a
+/// backend keeps what it needs (a device's copy of a block) and returns quickly.
+#[derive(Clone, Copy)]
 pub enum TableChange<'a> {
     /// The table was allocated: its rows and its capacity in column blocks. Its blocks follow, one by one.
     Built { rows: usize, capacity: usize },
@@ -55,7 +56,25 @@ pub trait AnswerBackend: Send + Sync {
     ) -> Result<Vec<Vec<u64>>, AnswerFailure>;
 
     /// A change of the table `table` (a number unique in the process). The CPU keeps nothing apart from the table.
+    ///
+    /// It is called under the table's lock, with answers and the JavaScript thread's calls on the table waiting: it
+    /// must not block. A device's upload is queued and returns at once; the device catches up before it answers.
     fn changed(&self, _table: u64, _change: TableChange<'_>) {}
+
+    /// The changes of one step of the table `table`, in the order they happen, in one call: a build (`Built`, each
+    /// block, `Served`), a block put in place (`BlockCompiled`, then `Served` when it was the first past the served
+    /// ones), a set of prepared blocks served together (each block, then `Served` when the count rose), a release
+    /// (`Released`). The step is in place, whole, before the call, under the table's lock, so a backend sees a set of
+    /// blocks served together at once; like [`AnswerBackend::changed`], it must not block.
+    ///
+    /// A panic in it does not undo the step: the table marks its backend failed, and the CPU answers its calls from
+    /// then on, each with a warning; a build whose backend panics fails. By default it passes each change to
+    /// [`AnswerBackend::changed`], in order.
+    fn changes(&self, table: u64, changes: &[TableChange<'_>]) {
+        for &change in changes {
+            self.changed(table, change);
+        }
+    }
 }
 
 /// Upstream's answer on the CPU: per request, the first pass over every served column (`PreparedU16Query::dot`, as

@@ -76,6 +76,8 @@ export interface IpirSpServed {
   readonly served: readonly number[];
   /** The numbers of the other prepared blocks of the blocks served, which could no longer be served: dropped. */
   readonly dropped: readonly number[];
+  /** What the caller should know (also reported): the backend failed when told of the set; the CPU answers. */
+  readonly warnings: readonly string[];
 }
 
 /** What {@link IpirSpTable.compileBlock} did. */
@@ -96,6 +98,8 @@ export interface IpirSpCompiled {
   readonly hintsMs: number;
   readonly packingMs: number;
   readonly compileMs: number;
+  /** What the caller should know (also reported): the backend failed when told of the block; the CPU answers. */
+  readonly warnings: readonly string[];
 }
 
 /** A call's answers as the add-on gives them. */
@@ -242,6 +246,7 @@ export class IpirSpTable {
     whole(block, "block");
     return this.#await(async (handle) => {
       const compiled = await this.#module.compileBlock(handle, block);
+      for (const warning of compiled.warnings) this.#onWarning(warning);
       return { ...compiled, masks: plain(compiled.masks) };
     });
   }
@@ -310,7 +315,9 @@ export class IpirSpTable {
    */
   serve(prepared: readonly (number | IpirSpPrepared)[]): IpirSpServed {
     const ids = prepared.map((p) => this.#preparedId(p));
-    return this.#call((handle) => this.#module.serveBlocks(handle, ids));
+    const served = this.#call((handle) => this.#module.serveBlocks(handle, ids));
+    for (const warning of served.warnings) this.#onWarning(warning);
+    return served;
   }
 
   /**
