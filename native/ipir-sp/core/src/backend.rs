@@ -145,6 +145,12 @@ pub trait AnswerBackend: Send + Sync {
     fn ask(&self, _table: u64, _blocks: &[Arc<ServedBlock>], _requests: usize) -> Ask {
         Ask::default()
     }
+
+    /// Why this backend's device can no longer be used, once it was lost (a driver reset, a card removed): no table is
+    /// placed on it again until the process restarts. `None` for a backend without a device, or whose device works.
+    fn lost(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Rounds and packs `count` answers' coefficients as upstream's server does (`wire::down`, then `wire::encode` at the

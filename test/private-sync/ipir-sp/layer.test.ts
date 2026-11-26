@@ -320,20 +320,26 @@ describe("load()", () => {
     fake.current = working({ about: () => ({ ...ABOUT, abi: 99 }) });
     // Loaded already: not checked again.
     expect(() => load({ path: file })).not.toThrow();
+    const placement = "the gpu backend failed: the CPU answers this table until the table's next step";
+    let calls = 0;
     fake.current = working({
+      // The first answer meets the change of placement; every answer carries the standing warning.
       respond: async (_h: number, call: Uint8Array) => ({
         answers: call,
         count: 1,
         backend: "cpu",
         warnings: ["the gpu backend failed"],
+        placement: calls++ === 0 ? placement : null,
       }),
     });
     const seen: string[] = [];
     const second = load({ path: file, onWarning: (w) => seen.push(w) });
     expect(first.path).toBe(file);
     const { table } = await second.build({ rows: 2048, capacity: 1, cells: new Uint16Array(2048 * 2048) });
-    await table.respond(new Uint8Array([1]));
-    expect(seen).toEqual(["the gpu backend failed"]);
+    expect(await table.answer(new Uint8Array([1]))).toMatchObject({ warnings: ["the gpu backend failed"], placement });
+    expect(await table.answer(new Uint8Array([1]))).toMatchObject({ warnings: ["the gpu backend failed"], placement: null });
+    // onWarning hears the change of placement once, not each answer's warning.
+    expect(seen).toEqual([placement]);
     // Without onWarning, the warnings stay in answer()'s result: the host's process is left alone.
     const emitted = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
     const { table: other } = await first.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });

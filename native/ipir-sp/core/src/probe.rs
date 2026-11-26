@@ -103,6 +103,9 @@ pub enum BackendState {
     NotBuilt,
     /// Not in the setting: not probed, no device opened.
     NotListed,
+    /// Passed its probe, then its device was lost while the process ran: no table is placed on it until the process
+    /// restarts.
+    Lost,
 }
 
 impl BackendState {
@@ -114,6 +117,7 @@ impl BackendState {
             Self::Failed => "failed",
             Self::NotBuilt => "not-built",
             Self::NotListed => "not-listed",
+            Self::Lost => "lost",
         }
     }
 }
@@ -317,8 +321,52 @@ impl Backends {
         &self.settings
     }
 
+    /// What the probe found, as it found it.
     pub fn report(&self) -> &ProbeReport {
         &self.report
+    }
+
+    /// What the probe found, with what happened since: a backend whose device was lost is `lost`, with the reason, the
+    /// process's backend is then the next one that passed (`picked`), and the log and the warnings say it, with what
+    /// brings the device back (a restart).
+    pub fn report_now(&self) -> ProbeReport {
+        let mut report = self.report.clone();
+        let mut picked_lost = false;
+        for backend in &self.usable {
+            let Some(why) = backend.lost() else { continue };
+            let name = backend.name();
+            if let Some(entry) = report.backends.iter_mut().find(|b| b.name == name) {
+                entry.state = BackendState::Lost;
+                entry.reason = Some(why.clone());
+            }
+            picked_lost |= report.picked.as_deref() == Some(name);
+            let line = format!(
+                "the {name} answer backend's device was lost ({why}): its tables and every table built later are \
+                 answered by the next backend; a restart of the process brings the device back"
+            );
+            report.log.push(line.clone());
+            report.warnings.push(line);
+        }
+        if picked_lost {
+            // The next backend of the setting that passed, in the setting's order.
+            let next = report
+                .order
+                .iter()
+                .find(|name| {
+                    report
+                        .backends
+                        .iter()
+                        .any(|b| &b.name == *name && b.state == BackendState::Usable)
+                })
+                .cloned();
+            if let Some(name) = &next {
+                if let Some(entry) = report.backends.iter_mut().find(|b| &b.name == name) {
+                    entry.state = BackendState::Picked;
+                }
+            }
+            report.picked = next;
+        }
+        report
     }
 
     /// The process's backend, if one passed its probe.

@@ -306,10 +306,19 @@ fn a_backend_that_panics_when_told_leaves_the_set_served_whole_and_the_cpu_answe
         answers.bytes,
         upstream_answers(&upstream(rows, &all), &call)
     );
-    // A block put in place later is told of too; the backend is not asked to answer again.
+    // A block put in place later is a step: the next call places the table on the backend again, which panics again
+    // when told of the table, and the CPU answers.
     let compiled = table.compile_block(1).unwrap();
-    assert!(compiled.warnings.len() <= 1);
-    assert_eq!(table.respond(&call).unwrap().backend, "cpu");
+    assert!(compiled.warnings.is_empty());
+    let answers = table.respond(&call).unwrap();
+    assert_eq!(answers.backend, "cpu");
+    assert!(
+        answers.placement.as_deref().is_some_and(
+            |p| p.contains("did not take the table again (it panicked when told of the table)")
+        ),
+        "{:?}",
+        answers.placement
+    );
     // A build whose backend panics when told of the new table fails, and nothing of it is left.
     let error = Table::build(rows, 1, blocks(rows, &all[..rows * RING]), fragile.clone())
         .err()
@@ -361,7 +370,7 @@ impl AnswerBackend for Breaks {
 }
 
 #[test]
-fn a_failed_backend_leaves_the_table_on_the_cpu_for_good_and_every_answer_says_so() {
+fn a_failed_backend_leaves_the_table_to_the_cpu_until_its_next_step_and_every_answer_says_so() {
     use std::sync::atomic::Ordering;
     let rows = 2048;
     let all = cells(rows, 2 * RING, 111);
@@ -381,6 +390,13 @@ fn a_failed_backend_leaves_the_table_on_the_cpu_for_good_and_every_answer_says_s
             assert_eq!(answers.warnings.len(), 1, "{:?}", answers.warnings);
             assert!(answers.warnings[0]
                 .contains("failed to answer a call of 4 requests (the device was lost)"));
+            assert_eq!(
+                answers.placement.as_deref(),
+                Some(
+                    "the breakable backend failed: the CPU answers this table until the table's next step, when it \
+                     is placed on the breakable backend again (try 1 of 3)"
+                )
+            );
             answers
         } else {
             breaks.when_told.store(true, Ordering::SeqCst);
@@ -396,30 +412,189 @@ fn a_failed_backend_leaves_the_table_on_the_cpu_for_good_and_every_answer_says_s
         assert_eq!(first.bytes, expected);
         let info = table.info();
         assert_eq!(info.backend, "cpu");
-        assert!(info
-            .backend_reason
-            .unwrap_or_default()
-            .starts_with("the breakable backend"));
-        // It is told once that the table is gone from it, and of nothing after.
+        let reason = info.backend_reason.unwrap_or_default();
+        assert!(
+            reason.starts_with("the breakable backend")
+                && reason.contains("until the table's next step"),
+            "{reason}"
+        );
+        // It is told once that the table is gone from it.
         let told = breaks.told.lock().unwrap().clone();
         assert_eq!(told.last().map(String::as_str), Some("released"));
         assert_eq!(told.iter().filter(|t| *t == "released").count(), 1);
-        table.compile_block(0).unwrap();
-        assert_eq!(*breaks.told.lock().unwrap(), told);
-        // Every later answer is the CPU's, with a warning.
+        // Until the table's next step every answer is the CPU's, with a warning, and the placement is said no more.
         for _ in 0..2 {
             let answers = table.respond(&call).unwrap();
             assert_eq!(
                 (answers.backend.as_str(), answers.warnings.len()),
                 ("cpu", 1)
             );
+            assert_eq!(answers.placement, None);
             assert_eq!(answers.bytes, expected);
         }
-        drop(table);
+        assert!(
+            !table.ask(4).on_device(),
+            "a call before the step is the CPU's"
+        );
         assert_eq!(
             *breaks.told.lock().unwrap(),
             told,
-            "not told again at the drop"
+            "nothing told before a step"
         );
     }
+}
+
+#[test]
+fn a_failed_backend_gets_the_table_again_at_each_step_three_times_in_a_row_then_the_cpu_keeps_it() {
+    use std::sync::atomic::Ordering;
+    let rows = 2048;
+    let all = cells(rows, 2 * RING, 121);
+    let call = call(rows, 12);
+    let expected = upstream_answers(&upstream(rows, &all), &call);
+    let breaks = Arc::new(Breaks::default());
+    let (table, _) = Table::build(rows, 2, blocks(rows, &all), breaks.clone()).unwrap();
+    breaks.in_answer.store(true, Ordering::SeqCst);
+    assert_eq!(table.respond(&call).unwrap().backend, "cpu");
+    for tries in 1..=3 {
+        // A step: the next call is the device's to make, and places the table on it again.
+        table.compile_block(0).unwrap();
+        assert!(table.ask(4).on_device());
+        let told = breaks.told.lock().unwrap().len();
+        let answers = table.respond(&call).unwrap();
+        assert_eq!(answers.backend, "cpu");
+        assert_eq!(answers.bytes, expected);
+        assert_eq!(
+            breaks.told.lock().unwrap()[told..],
+            ["step", "released"],
+            "told of the whole table again, then released when it failed again"
+        );
+        let placement = answers.placement.unwrap_or_default();
+        assert!(
+            placement.starts_with(&format!(
+                "the breakable backend answers this table again (try {tries} of 3 since it failed); the breakable \
+                 backend failed: the CPU answers this table "
+            )),
+            "{placement}"
+        );
+        if tries < 3 {
+            assert!(
+                placement.ends_with(&format!("(try {} of 3)", tries + 1)),
+                "{placement}"
+            );
+        } else {
+            assert!(
+                placement.contains("for good, until it is rebuilt"),
+                "{placement}"
+            );
+        }
+    }
+    // The third try in a row failed: the CPU keeps the table, whatever the steps.
+    let told = breaks.told.lock().unwrap().clone();
+    table.compile_block(1).unwrap();
+    assert!(!table.ask(4).on_device());
+    let answers = table.respond(&call).unwrap();
+    assert_eq!((answers.backend.as_str(), answers.placement), ("cpu", None));
+    assert_eq!(*breaks.told.lock().unwrap(), told);
+    assert!(table
+        .info()
+        .backend_reason
+        .unwrap_or_default()
+        .contains("for good, until it is rebuilt"));
+}
+
+#[test]
+fn an_answer_of_the_backend_again_starts_the_count_of_tries_over() {
+    use std::sync::atomic::Ordering;
+    let rows = 2048;
+    let all = cells(rows, 2 * RING, 131);
+    let call = call(rows, 13);
+    let breaks = Arc::new(Breaks::default());
+    let (table, _) = Table::build(rows, 2, blocks(rows, &all), breaks.clone()).unwrap();
+    for _ in 0..4 {
+        breaks.in_answer.store(true, Ordering::SeqCst);
+        let failed = table.respond(&call).unwrap();
+        assert_eq!(failed.backend, "cpu");
+        assert!(
+            failed
+                .placement
+                .as_deref()
+                .unwrap_or_default()
+                .ends_with("(try 1 of 3)"),
+            "{:?}",
+            failed.placement
+        );
+        breaks.in_answer.store(false, Ordering::SeqCst);
+        table.compile_block(0).unwrap();
+        let again = table.respond(&call).unwrap();
+        assert_eq!(again.backend, "breakable");
+        assert_eq!(
+            again.placement.as_deref(),
+            Some("the breakable backend answers this table again (try 1 of 3 since it failed)")
+        );
+        assert!(again.warnings.is_empty());
+        assert_eq!(table.info().backend, "breakable");
+    }
+}
+
+/// A backend whose device is lost once its answer fails.
+#[derive(Default)]
+struct Loses {
+    lost: std::sync::atomic::AtomicBool,
+    told: Mutex<usize>,
+}
+
+impl AnswerBackend for Loses {
+    fn name(&self) -> &str {
+        "losable"
+    }
+
+    fn answer(
+        &self,
+        table: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<Vec<u64>>, AnswerFailure> {
+        if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AnswerFailure("the device was lost".to_string()));
+        }
+        CpuBackend.answer(table, requests)
+    }
+
+    fn changes(&self, _table: u64, _changes: &[TableChange<'_>]) {
+        *self.told.lock().unwrap() += 1;
+    }
+
+    fn lost(&self) -> Option<String> {
+        self.lost
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .then(|| "a driver reset".to_string())
+    }
+}
+
+#[test]
+fn a_table_on_a_lost_device_is_not_placed_on_it_again() {
+    let rows = 2048;
+    let all = cells(rows, 2 * RING, 141);
+    let call = call(rows, 14);
+    let loses = Arc::new(Loses::default());
+    let (table, _) = Table::build(rows, 2, blocks(rows, &all), loses.clone()).unwrap();
+    loses.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answers = table.respond(&call).unwrap();
+    assert_eq!(answers.backend, "cpu");
+    assert_eq!(
+        answers.placement.as_deref(),
+        Some(
+            "the losable backend failed: the CPU answers this table until the process restarts: its device was lost \
+             (a driver reset)"
+        )
+    );
+    let told = *loses.told.lock().unwrap();
+    table.compile_block(0).unwrap();
+    assert!(!table.ask(4).on_device());
+    let answers = table.respond(&call).unwrap();
+    assert_eq!((answers.backend.as_str(), answers.placement), ("cpu", None));
+    assert_eq!(
+        *loses.told.lock().unwrap(),
+        told,
+        "not told of the table again"
+    );
 }

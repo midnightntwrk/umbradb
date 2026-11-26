@@ -79,8 +79,11 @@ export interface IpirSpAbout {
   readonly known: readonly string[];
 }
 
-/** What a backend is after the probe: picked (the process's), usable (passed after it), failed, not built, not listed. */
-export type IpirSpBackendState = "picked" | "usable" | "failed" | "not-built" | "not-listed";
+/**
+ * What a backend is after the probe: picked (the process's), usable (passed after it), failed, not built, not listed;
+ * or lost (it passed, then its device was lost while the process ran: no table is placed on it until a restart).
+ */
+export type IpirSpBackendState = "picked" | "usable" | "failed" | "not-built" | "not-listed" | "lost";
 
 /** A device's limits that decide how tables are laid out on it. */
 export interface IpirSpDeviceLimits {
@@ -135,8 +138,11 @@ export interface IpirSpTestingSwitches {
   readonly deviceBufferBytes?: number;
 }
 
-/** A failure the tests make the `wgpu` backend meet next: at a table's allocation, a block's upload, or a call. */
-export type IpirSpFault = "open" | "set-block" | "call";
+/**
+ * A failure the tests make the `wgpu` backend meet next: at a table's allocation, a block's upload, or a call; or the
+ * device lost (`lose`, for the rest of the process).
+ */
+export type IpirSpFault = "open" | "set-block" | "call" | "lose";
 
 /** The copies of tables' steps to the GPU, for tests: each copies every block set since the last, in one submission. */
 export interface IpirSpUploads {

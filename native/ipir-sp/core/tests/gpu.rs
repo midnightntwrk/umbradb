@@ -726,6 +726,61 @@ fn calls_made_against_the_blocks_the_device_holds_are_answered_there_across_a_st
 }
 
 #[test]
+fn a_table_whose_device_failed_is_placed_on_it_again_at_its_next_step() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let first = cells(rows, 2 * RING, 481);
+    let table = on(&backends, "wgpu", rows, 2, &first);
+    let resident = table.info().device_bytes;
+    let (call, picked) = call_of(rows, 4, 480);
+    wgpu.inject(Fault::Call);
+    let failed = table.respond(&call).unwrap();
+    assert_eq!(failed.backend, "cpu");
+    assert!(
+        failed
+            .placement
+            .as_deref()
+            .is_some_and(|p| p.ends_with("placed on the wgpu backend again (try 1 of 3)")),
+        "{:?}",
+        failed.placement
+    );
+    assert_eq!(wgpu.total_device_bytes(), 0);
+    // Its next step: the table's next call places it on the device again, which answers it.
+    let fresh = cells(rows, 2 * RING, 482);
+    serve_step(&table, rows, &fresh);
+    let again = table.respond(&call).unwrap();
+    assert_eq!(
+        (again.backend.as_str(), again.placement.as_deref()),
+        (
+            "wgpu",
+            Some("the wgpu backend answers this table again (try 1 of 3 since it failed)")
+        )
+    );
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    assert!(again.bytes == upstream_answers(&upstream(rows, &fresh), &call));
+    assert_decodes_picked(
+        rows,
+        &fresh,
+        &table.published_masks(),
+        &again.bytes,
+        &picked,
+    );
+    let info = table.info();
+    assert_eq!(
+        (
+            info.backend.as_str(),
+            info.device_bytes,
+            info.backend_reason
+        ),
+        ("wgpu", resident, None)
+    );
+}
+
+#[test]
 fn a_call_the_cpu_will_answer_is_not_queued_for_the_device() {
     if wgpu().is_none() {
         return;

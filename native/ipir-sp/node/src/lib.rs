@@ -235,7 +235,7 @@ pub struct DeviceLimits {
 #[napi(object)]
 pub struct BackendReport {
     pub name: String,
-    /// `picked`, `usable`, `failed`, `not-built` or `not-listed`.
+    /// `picked`, `usable`, `failed`, `not-built`, `not-listed` or `lost`.
     pub state: String,
     pub reason: Option<String>,
     pub adapter: Option<String>,
@@ -259,7 +259,7 @@ pub struct BackendsReport {
 }
 
 fn report_of(backends: &Backends) -> BackendsReport {
-    let report = backends.report();
+    let report = &backends.report_now();
     BackendsReport {
         order: report.order.clone(),
         picked: report.picked.clone(),
@@ -334,19 +334,21 @@ pub fn backends() -> Option<BackendsReport> {
 }
 
 /// For tests only: the next failure of `kind` (`open`, `set-block`, `call`) on the process's `wgpu` backend happens
-/// as an allocation the device refused. False when the process has no `wgpu` backend.
+/// as an allocation the device refused; `lose` destroys the device, as a driver reset loses it (for the rest of the
+/// process). False when the process has no `wgpu` backend.
 #[napi]
 pub fn inject_fault(kind: String) -> Result<bool> {
     #[cfg(feature = "wgpu")]
     {
         use ipir_sp_core::gpu::Fault;
         let fault = match kind.as_str() {
-            "open" => Fault::Open,
-            "set-block" => Fault::SetBlock,
-            "call" => Fault::Call,
+            "open" => Some(Fault::Open),
+            "set-block" => Some(Fault::SetBlock),
+            "call" => Some(Fault::Call),
+            "lose" => None,
             _ => {
                 return Err(invalid(format!(
-                    "no fault {kind:?}: open, set-block or call"
+                    "no fault {kind:?}: open, set-block, call or lose"
                 )))
             }
         };
@@ -355,7 +357,10 @@ pub fn inject_fault(kind: String) -> Result<bool> {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Ok(match held.as_ref().and_then(|b| b.wgpu()) {
             Some(wgpu) => {
-                wgpu.inject(fault);
+                match fault {
+                    Some(fault) => wgpu.inject(fault),
+                    None => wgpu.destroy_device(),
+                }
                 true
             }
             None => false,
@@ -1000,6 +1005,9 @@ pub struct Answers {
     pub warnings: Vec<String>,
     /// The device's own time for the call, in milliseconds, when the process times its calls.
     pub device_ms: Option<f64>,
+    /// A change of the table's placement the call made or met, said once (the warnings of later answers repeat the
+    /// state): the table moved to the CPU after its GPU failed, or was placed on the GPU again.
+    pub placement: Option<String>,
 }
 
 /// The answers in flight in this process: called and not yet ended on the pool.
@@ -1131,6 +1139,7 @@ pub fn respond<'env>(env: &'env Env, handle: u32, call: Uint8Array) -> Result<Ob
                     backend: output.backend,
                     warnings: output.warnings,
                     device_ms: output.device_ms,
+                    placement: output.placement,
                 })
             })),
             Err(error) => deferred.reject(error),

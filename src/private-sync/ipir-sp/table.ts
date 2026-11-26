@@ -121,6 +121,10 @@ export interface IpirSpAnswers {
   readonly generation: number;
   /** The backend that answered. */
   readonly backend: string;
+  /**
+   * What the caller should know of this answer: the CPU answered it after the table's GPU failed (each answer of the
+   * table says so while the CPU answers it), its scratch did not fit the GPU's memory budget, …
+   */
   readonly warnings: readonly string[];
   /**
    * The device's own time for the call, in milliseconds, when the process times its calls (`load`'s `timing`) and
@@ -128,6 +132,12 @@ export interface IpirSpAnswers {
    * step, adding the partial sums, rounding and packing them, is not timed). Null otherwise.
    */
   readonly deviceMs: number | null;
+  /**
+   * A change of the table's placement this call made or met, said once and also passed to `load`'s `onWarning`: the
+   * table moved to the CPU after its GPU failed (until its next step, or for good, or until the process restarts when
+   * the device was lost), or was placed on the GPU again. Null when nothing changed.
+   */
+  readonly placement: string | null;
 }
 
 /** Masks with the generation they belong to, read in one step. */
@@ -146,6 +156,7 @@ interface AddonAnswers {
   readonly backend: string;
   readonly warnings: readonly string[];
   readonly deviceMs?: number | null;
+  readonly placement?: string | null;
 }
 
 /** What the add-on says a table is. Internal. */
@@ -294,14 +305,17 @@ export class IpirSpTable {
   }
 
   /**
-   * As {@link IpirSpTable.respond}, with the count, the generation the answers were made at, the backend that answered
-   * and the warnings (also reported).
+   * As {@link IpirSpTable.respond}, with the count, the generation the answers were made at, the backend that answered,
+   * the warnings, and a change of the table's placement. Only the change of placement is passed to `load`'s
+   * `onWarning`, once: an answer's own warnings stay in its result, so a table the CPU answers after its GPU failed
+   * does not call the handler at the rate of its answers.
    */
   async answer(call: Uint8Array): Promise<IpirSpAnswers> {
     if (!(call instanceof Uint8Array)) throw new IpirSpError("invalid", "a call is a Uint8Array");
     const answers = await this.#await((handle) => this.#module.respond(handle, call));
-    for (const warning of answers.warnings) this.#onWarning(warning);
-    return { ...answers, answers: plain(answers.answers), deviceMs: answers.deviceMs ?? null };
+    const placement = answers.placement ?? null;
+    if (placement !== null) this.#onWarning(placement);
+    return { ...answers, answers: plain(answers.answers), deviceMs: answers.deviceMs ?? null, placement };
   }
 
   /**

@@ -65,7 +65,17 @@ struct Placed {
     reason: Option<String>,
     /// Set when the table moved to the CPU because its backend failed: the warning every answer carries since.
     failed: Option<String>,
+    /// The backend the table failed on, while the table may be placed on it again ([`PLACE_AGAIN`]).
+    home: Option<Arc<dyn AnswerBackend>>,
+    /// Times the table was placed on `home` again since `home` last answered one of its calls.
+    tries: u32,
+    /// Set at a step after a failure: the table's next call places it on `home` again.
+    again: bool,
 }
+
+/// How many times in a row a table whose device failed is placed on it again, one try at each of its steps, before the
+/// CPU answers it for good (until it is rebuilt). A call the device answers resets the count.
+pub const PLACE_AGAIN: u32 = 3;
 
 /// The query polynomials prepared for the hints, as upstream's build prepares them once per table.
 struct HintContext {
@@ -426,6 +436,9 @@ pub struct Answers {
     /// The device's own time for the call, in milliseconds, when its backend times calls (the timing code only): from
     /// the start of the unpacking to the end of the packing.
     pub device_ms: Option<f64>,
+    /// A change of the table's placement this call made or met, said once: the table moved to the CPU after its device
+    /// failed, or was placed on the device again. The warnings of the answers after it repeat the state, not this.
+    pub placement: Option<String>,
 }
 
 /// What a table is.
@@ -709,32 +722,148 @@ impl Table {
         self.read_placed().backend.clone()
     }
 
-    /// Moves the table to the CPU for good after `failed` failed, if it is still on it ([`Table::fall_back_held`]),
-    /// under the table's lock, so that no change reaches the failed backend after its release.
-    fn fall_back(&self, failed: &Arc<dyn AnswerBackend>, reason: String, warning: String) {
+    /// Moves the table to the CPU after `failed` failed, if it is still on it ([`Table::fall_back_held`]), under the
+    /// table's lock, so that no change reaches the failed backend after its release. Gives the change of placement.
+    fn fall_back(
+        &self,
+        failed: &Arc<dyn AnswerBackend>,
+        reason: String,
+        warning: String,
+    ) -> Option<String> {
         let _state = self.write_state();
-        self.fall_back_held(failed, reason, warning);
+        self.fall_back_held(failed, reason, warning)
     }
 
-    /// As [`Table::fall_back`], for a caller that holds the table's write lock: the CPU answers the table from now
-    /// on, `reason` says why in [`TableInfo::backend_reason`], every answer carries `warning`, and `failed` is told
-    /// that the table is gone from it (it frees the table's device memory).
-    fn fall_back_held(&self, failed: &Arc<dyn AnswerBackend>, reason: String, warning: String) {
-        let mut placed = self
-            .placed
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    /// As [`Table::fall_back`], for a caller that holds the table's write lock: the CPU answers the table, `reason`
+    /// says why in [`TableInfo::backend_reason`], every answer carries `warning` meanwhile, and `failed` is told that
+    /// the table is gone from it (it frees the table's device memory). The table is placed on `failed` again at its
+    /// next step, unless that was its [`PLACE_AGAIN`]th try in a row or the backend's device was lost; otherwise the
+    /// CPU answers it for good. Gives the change of placement, said once (`Answers::placement`).
+    fn fall_back_held(
+        &self,
+        failed: &Arc<dyn AnswerBackend>,
+        reason: String,
+        warning: String,
+    ) -> Option<String> {
+        let mut placed = self.write_placed();
         if !std::ptr::addr_eq(Arc::as_ptr(&placed.backend), Arc::as_ptr(failed)) {
-            return;
+            return None;
         }
         let old = std::mem::replace(&mut placed.backend, Arc::new(CpuBackend));
-        placed.reason = Some(reason);
+        let name = old.name().to_string();
+        let lost = catch_unwind(AssertUnwindSafe(|| old.lost())).unwrap_or(None);
+        let (until, again) = match (&lost, placed.tries < PLACE_AGAIN) {
+            (Some(lost), _) => (
+                format!("until the process restarts: its device was lost ({lost})"),
+                false,
+            ),
+            (None, true) => (
+                format!(
+                    "until the table's next step, when it is placed on the {name} backend again (try {} of {PLACE_AGAIN})",
+                    placed.tries + 1
+                ),
+                true,
+            ),
+            (None, false) => (
+                format!("for good, until it is rebuilt: it failed {PLACE_AGAIN} times in a row after it was placed again"),
+                false,
+            ),
+        };
+        placed.reason = Some(format!("{reason} ({until})"));
         placed.failed = Some(warning);
+        placed.home = again.then(|| old.clone());
+        placed.again = false;
         drop(placed);
         // A backend that panics again when told of the release has nothing more of the table to lose.
         let _ = catch_unwind(AssertUnwindSafe(|| {
             old.changes(self.number, &[TableChange::Released])
         }));
+        Some(format!(
+            "the {name} backend failed: the CPU answers this table {until}"
+        ))
+    }
+
+    /// Places the table on the backend it failed on again, when a step since asked for it: the backend takes the table
+    /// ([`AnswerBackend::open`]) and is told of every served block, outside the table's lock but for that telling. A
+    /// refusal counts as a failed try. Gives the change of placement, if one was made or failed.
+    fn place_again(&self) -> Option<String> {
+        let home = {
+            let mut placed = self.write_placed();
+            if !std::mem::take(&mut placed.again) {
+                return None;
+            }
+            placed.home.clone()?
+        };
+        let name = home.name().to_string();
+        let tried = |placed: &mut Placed, why: String| -> Option<String> {
+            placed.tries += 1;
+            if placed.tries >= PLACE_AGAIN {
+                placed.home = None;
+                Some(format!(
+                    "the {name} backend did not take the table again ({why}): the CPU answers this table for good, until \
+                     it is rebuilt"
+                ))
+            } else {
+                Some(format!(
+                    "the {name} backend did not take the table again ({why}): the CPU answers this table until its next \
+                     step"
+                ))
+            }
+        };
+        let rows = self.rows();
+        let opened = catch_unwind(AssertUnwindSafe(|| {
+            home.open(self.number, rows, self.capacity)
+        }))
+        .unwrap_or_else(|_| Err(crate::AnswerFailure("it panicked".to_string())));
+        if let Err(failure) = opened {
+            return tried(&mut self.write_placed(), failure.0);
+        }
+        let state = self.write_state();
+        let mut placed = self.write_placed();
+        let still = placed
+            .home
+            .as_ref()
+            .is_some_and(|h| std::ptr::addr_eq(Arc::as_ptr(h), Arc::as_ptr(&home)));
+        if !still || placed.backend.name() != CPU {
+            drop((state, placed));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                home.changes(self.number, &[TableChange::Released])
+            }));
+            return None;
+        }
+        let blocks: Vec<&Arc<ServedBlock>> = state.slots[..state.served]
+            .iter()
+            .filter_map(|slot| slot.served.as_ref())
+            .collect();
+        let mut changes = vec![TableChange::Built {
+            rows,
+            capacity: self.capacity,
+        }];
+        changes.extend(
+            blocks
+                .iter()
+                .map(|&block| TableChange::BlockCompiled { block }),
+        );
+        changes.push(TableChange::Served {
+            blocks: state.served,
+        });
+        if catch_unwind(AssertUnwindSafe(|| home.changes(self.number, &changes))).is_err() {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                home.changes(self.number, &[TableChange::Released])
+            }));
+            return tried(
+                &mut placed,
+                "it panicked when told of the table".to_string(),
+            );
+        }
+        placed.tries += 1;
+        placed.backend = home;
+        placed.reason = None;
+        placed.failed = None;
+        Some(format!(
+            "the {name} backend answers this table again (try {} of {PLACE_AGAIN} since it failed)",
+            placed.tries
+        ))
     }
 
     /// The served blocks now: one state of the table, which a compile or a serve that follows does not change. An
@@ -763,7 +892,23 @@ impl Table {
     /// [`AskedCall`] dropped after. It does not block: it can be made on the JavaScript thread.
     pub fn ask(&self, requests: usize) -> AskedCall {
         let snapshot = self.snapshot();
-        let backend = self.current_backend();
+        let (backend, again) = {
+            let placed = self.read_placed();
+            (
+                placed.backend.clone(),
+                placed.again && placed.home.is_some(),
+            )
+        };
+        if again {
+            // The call places the table on its device again: a thread that waits on the device answers it.
+            return AskedCall {
+                snapshot,
+                ask: Ask {
+                    on_device: true,
+                    hold: None,
+                },
+            };
+        }
         // A backend that panics when asked has the call answered on the CPU's pool, which it then decides alone.
         let ask = catch_unwind(AssertUnwindSafe(|| {
             backend.ask(self.number, &snapshot.blocks, requests)
@@ -1264,6 +1409,8 @@ impl Table {
         };
         let cols = view.cols();
         let body_len = packed_len(cols, self.setup.profile().response_bits());
+        // A step since the table's device failed: the table is placed on the device again first.
+        let mut placement: Vec<String> = self.place_again().into_iter().collect();
         let (backend, failed) = {
             let placed = self.read_placed();
             (placed.backend.clone(), placed.failed.clone())
@@ -1290,6 +1437,10 @@ impl Table {
             Ok(mut encoded) => {
                 let by = encoded.by.take().unwrap_or(name);
                 warnings.append(&mut encoded.warnings);
+                if by != CPU && self.read_placed().tries > 0 {
+                    // The device answered: the count of tries in a row starts again.
+                    self.write_placed().tries = 0;
+                }
                 (encoded, by)
             }
             Err(failure) => {
@@ -1300,11 +1451,11 @@ impl Table {
                     "the {name} backend failed to answer a call of {} requests ({failure}); the CPU answered it",
                     requests.len()
                 ));
-                self.fall_back(
+                placement.extend(self.fall_back(
                     &backend,
                     format!("the {name} backend failed to answer a call ({failure}); the CPU answers this table since"),
                     format!("the {name} backend failed to answer a call ({failure}); the CPU answered the call"),
-                );
+                ));
                 let encoded = CpuBackend
                     .answer_encoded(&view, &requests)
                     .map_err(|failure| {
@@ -1333,6 +1484,7 @@ impl Table {
             backend: by,
             warnings,
             device_ms: encoded.device_ms,
+            placement: (!placement.is_empty()).then(|| placement.join("; ")),
         })
     }
 
@@ -1400,6 +1552,12 @@ impl Table {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn write_placed(&self) -> RwLockWriteGuard<'_, Placed> {
+        self.placed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn read_state(&self) -> RwLockReadGuard<'_, State> {
         self.state
             .read()
@@ -1418,7 +1576,14 @@ impl Table {
     /// in it moves the table to the CPU for good ([`Table::fall_back_held`]), whose answers each carry a warning from
     /// then on, and gives the warning to pass on with the step's result.
     fn notify(&self, changes: &[TableChange<'_>]) -> Option<String> {
-        let backend = self.current_backend();
+        let backend = {
+            let mut placed = self.write_placed();
+            // A step of a table whose device failed: its next call places it there again.
+            if placed.home.is_some() && placed.backend.name() == CPU {
+                placed.again = true;
+            }
+            placed.backend.clone()
+        };
         let told = catch_unwind(AssertUnwindSafe(|| backend.changes(self.number, changes)));
         if told.is_ok() {
             return None;
@@ -1471,6 +1636,9 @@ fn place(
                     backend: backend.clone(),
                     reason: (!refused.is_empty()).then(|| refused.join("; ")),
                     failed: None,
+                    home: None,
+                    tries: 0,
+                    again: false,
                 })
             }
             Err(failure) => refused.push(format!(

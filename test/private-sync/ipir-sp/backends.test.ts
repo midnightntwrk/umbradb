@@ -248,7 +248,9 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
           expect(answered.warnings).toHaveLength(1);
           expect(answered.warnings[0]).toMatch(/^the wgpu backend failed to answer a call of 4 requests/);
           expect(answered.warnings[0]).toContain(reason);
-          expect(warnings.slice(seen)).toEqual(answered.warnings);
+          // onWarning hears the change of placement, once; the answer's own warning stays in its result.
+          expect(answered.placement).toMatch(/^the wgpu backend failed: the CPU answers this table until the table's next step/);
+          expect(warnings.slice(seen)).toEqual([answered.placement]);
         }
         await endsOnTheCpu(table, reason, call, expected);
         table.release();
@@ -393,9 +395,35 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(answered.backend).toBe("cpu");
         expect(answered.warnings).toHaveLength(1);
         expect(answered.warnings[0]).toMatch(/^the wgpu backend failed to answer a call \(.*the CPU answered the call$/);
+        expect(answered.placement).toBeNull();
         expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
       }
-      expect(warnings.length - seen).toBe(3);
+      // onWarning heard the change of placement once, not once per answer.
+      expect(warnings.slice(seen)).toEqual([first.placement]);
+      free();
+    });
+
+    it("a table whose GPU failed is placed on it again at its next step, and onWarning hears each change once", async () => {
+      const rows = 2048;
+      const { call, expected, table, fresh, prepare, free } = await onTheGpu(rows, 29);
+      const seen = warnings.length;
+      expect(ipir.testing.injectFault("call")).toBe(true);
+      const failed = await table.answer(call.bytes);
+      expect(failed).toMatchObject({ backend: "cpu", placement: expect.stringMatching(/\(try 1 of 3\)$/) });
+      expect(Buffer.compare(failed.answers, expected)).toBe(0);
+      const meanwhile = await table.answer(call.bytes);
+      expect(meanwhile).toMatchObject({ backend: "cpu", placement: null });
+      expect(meanwhile.warnings).toHaveLength(1);
+      table.serve(await prepare());
+      const again = await table.answer(fresh.call.bytes);
+      expect(again).toMatchObject({
+        backend: "wgpu",
+        warnings: [],
+        placement: "the wgpu backend answers this table again (try 1 of 3 since it failed)",
+      });
+      expect(Buffer.compare(again.answers, fresh.expected)).toBe(0);
+      expect(table.info()).toMatchObject({ backend: "wgpu", backendReason: null });
+      expect(warnings.slice(seen)).toEqual([failed.placement, again.placement]);
       free();
     });
 

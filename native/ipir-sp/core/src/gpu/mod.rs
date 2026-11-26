@@ -695,6 +695,10 @@ impl AnswerBackend for WgpuBackend {
     fn device_bytes(&self, table: u64) -> u64 {
         self.layout(table).map_or(0, |layout| layout.resident)
     }
+
+    fn lost(&self) -> Option<String> {
+        self.inner.gpu.check_lost().err()
+    }
 }
 
 /// What the probe of `wgpu` found.
