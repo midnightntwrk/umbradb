@@ -206,8 +206,9 @@ export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToE
         if (error instanceof CallLengthError) throw toError(badCall(state, callLayout(manifest, input.name)));
         throw error;
       }
+      // Each table's answer, a throw of the seam as a rejection; the first rejection in table order decides.
       const settled = await Promise.allSettled(
-        split.tables.map((requests, table) => answerer.answer({ name: input.name, table, height: manifest.height }, requests)),
+        split.tables.map(async (requests, table) => answerer.answer({ name: input.name, table, height: manifest.height }, requests)),
       );
       const failed = settled.find((outcome) => outcome.status === "rejected");
       if (failed !== undefined) throw seamError(failed.reason, served, toError, options, () => badCall(state));

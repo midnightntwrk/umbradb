@@ -162,6 +162,17 @@ describe("the query route", () => {
     );
     const fiftyBody = new Uint8Array(callLayout(fifty, "commitments").bodyBytes);
     expect(((await outcome(() => mixed.handle({ height: fifty.height, name: "commitments" }, fiftyBody))) as Refusal).code).toBe("bad-call");
+    // A seam that throws rather than rejects is read the same way.
+    const throwing = queryRoute(
+      module,
+      {
+        answer: () => {
+          throw new BadRequest("refused at once");
+        },
+      },
+      toError,
+    );
+    expect(((await outcome(() => throwing.handle({ height: m.height, name: "commitments" }, body))) as Refusal).code).toBe("bad-call");
   });
 
   it("refuses to answer from a manifest of another profile than the route's", async () => {
