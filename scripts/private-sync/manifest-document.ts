@@ -145,7 +145,7 @@ function canonicalSection(): string {
     "- writes counts as JSON integers (each below 2^53), hashes, roots and etags as 64 lower-case hex digits without `0x`, `blockTime` as `YYYY-MM-DDTHH:MM:SSZ` in whole seconds, and the Dust parameters as decimal strings (they are 64-bit);",
     "- leaves out a field that does not apply to a name, and a name that is absent: never `null`.",
     "",
-    "A reader accepts any JSON whitespace and key order; only the values count. The vector manifests are written in the canonical form, so a server's writer can be checked byte for byte against them.",
+    "A reader accepts any JSON whitespace and key order; only the values count. It refuses a text with a key written twice in one object: JSON parsers differ on which of the two values it holds (the first, the last, or neither), so such a text would mean different things to different clients. The vector manifests are written in the canonical form, so a server's writer can be checked byte for byte against them.",
   ].join("\n");
 }
 

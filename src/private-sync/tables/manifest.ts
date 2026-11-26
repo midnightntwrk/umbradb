@@ -17,7 +17,8 @@
  *   length, a name without the name its count comes from). `cols` is the columns served; a larger `cols` than the
  *   records need is accepted, up to the width a table of the name may have. It also refuses what a wallet could not
  *   compute with exactly or at all: more tables than a call has requests (`profile.callRequests`: each table gets at
- *   least one), and a file longer than 2^53 − 1 bytes.
+ *   least one), and a file longer than 2^53 − 1 bytes. A text with a key written twice in one object is refused too:
+ *   JSON parsers differ on which value it holds. White space and key order are free.
  * - **The nullifier file in two parts.** `nullifiers` holds each nullifier's first 4 bytes and `nullifiers-next` its
  *   next 3, one entry per entry of `nullifiers`; the second part has no `entries` of its own. A wallet compares the 7
  *   bytes with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a
@@ -454,9 +455,41 @@ function fromJson(module: SyncModule, value: unknown, profiles: readonly Profile
   };
 }
 
+/** A string or a bracket of a JSON text; matched from the start, the strings are whole and nothing else holds a quote. */
+const JSON_TOKEN = /"(?:[^"\\]|\\.)*"|[{}[\]]/g;
+/** What follows a key: white space, then a colon. */
+const KEY_END = /\s*:/y;
+
+/**
+ * The keys written more than once in one object of the valid JSON text `text`, each as its path (`commitments.entries`).
+ * JSON.parse keeps the last value of such a key and other parsers may keep the first or refuse, so a manifest that
+ * has one means different things to different clients.
+ */
+function keysWrittenTwice(text: string): string[] {
+  const found: string[] = [];
+  const open: { readonly object: boolean; readonly path: string; readonly keys: Set<string>; last: string }[] = [];
+  for (const { 0: token, index } of text.matchAll(JSON_TOKEN)) {
+    const top = open.at(-1);
+    if (token === "{" || token === "[") {
+      open.push({ object: token === "{", path: top === undefined ? "" : top.object ? top.last : top.path, keys: new Set(), last: "" });
+    } else if (token === "}" || token === "]") {
+      open.pop();
+    } else if (top?.object) {
+      KEY_END.lastIndex = index + token.length;
+      if (!KEY_END.test(text)) continue;
+      const key = JSON.parse(token) as string;
+      top.last = top.path === "" ? key : `${top.path}.${key}`;
+      if (top.keys.has(key)) found.push(top.last);
+      top.keys.add(key);
+    }
+  }
+  return found;
+}
+
 /**
  * Reads the manifest of `module` from its JSON text (or an already-parsed JSON value). Refuses, with a
- * `ManifestError`, anything but a manifest of this format, of one of `profiles`, with exactly its names' fields.
+ * `ManifestError`, anything but a manifest of this format, of one of `profiles`, with exactly its names' fields, and a
+ * text with a key written twice in one object. White space and key order are free.
  */
 export function parseManifest(module: SyncModule, input: string | unknown, profiles: readonly Profile[] = [IPIR_SP_1]): Manifest {
   let value = input;
@@ -466,6 +499,8 @@ export function parseManifest(module: SyncModule, input: string | unknown, profi
     } catch (error) {
       throw new ManifestError([`(manifest): not JSON: ${(error as Error).message}`]);
     }
+    const twice = keysWrittenTwice(input);
+    if (twice.length > 0) throw new ManifestError(twice.map((path) => `${path}: written twice in one object`));
   }
   return fromJson(module, value, profiles);
 }

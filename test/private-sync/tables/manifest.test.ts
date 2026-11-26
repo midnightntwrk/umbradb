@@ -251,6 +251,28 @@ describe("the parser's refusals", () => {
     refused("mod-dust", top, /^eraFirstHeight: /m);
   });
 
+  it("refuses a key written twice in one object, naming it, whichever value JSON.parse would keep", () => {
+    const text = vector("shielded-mainnet.json");
+    refused("mod-shielded", text.replace('"height":3605000', '"height":1,"height":3605000'), /^height: written twice in one object$/m);
+    refused("mod-shielded", text.replace('"entries":38053,"tables":1', '"entries":38053,"entries":38053,"tables":1'), /^commitments\.entries: written twice/m);
+    // The same key spelled with an escape is the same key.
+    refused("mod-shielded", text.replace('"height":3605000', '"h\\u0065ight":1,"height":3605000'), /^height: written twice/m);
+    refused("mod-dust", vector("dust-mainnet.json").replace('"generationDecayRate":"8267"', '"generationDecayRate":"8267","generationDecayRate":"8267"'), /^parameters\.generationDecayRate: written twice/m);
+  });
+
+  it("takes a key once per object: the same key in two objects, white space and a key's text inside a string are not repeats", () => {
+    expect(() => parseManifest("mod-shielded", vector("shielded-mainnet.json"))).not.toThrow();
+    expect(() => parseManifest("mod-shielded", PRINTED_SHIELDED)).not.toThrow();
+    // A profile name holding a key's text: refused for the profile, never as a key written twice.
+    let error: ManifestError | undefined;
+    try {
+      parseManifest("mod-shielded", vector("shielded-mainnet.json").replace('"name":"ipir-sp-1"', '"name":"x\\",\\"height\\":1,\\"y\\":{\\""'));
+    } catch (e) {
+      error = e as ManifestError;
+    }
+    expect(error!.issues).toEqual(['profile.name: "x\\",\\"height\\":1,\\"y\\":{\\"" is not a profile this client implements']);
+  });
+
   it("refuses a non-integer count, a count past 2^53 and a number written as a string", () => {
     const value = json("shielded-mainnet.json");
     value.commitments.entries = 38053.5;

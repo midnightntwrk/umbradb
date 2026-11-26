@@ -117,7 +117,7 @@ Two servers at one height write the same bytes, so a wallet can change servers a
 - writes counts as JSON integers (each below 2^53), hashes, roots and etags as 64 lower-case hex digits without `0x`, `blockTime` as `YYYY-MM-DDTHH:MM:SSZ` in whole seconds, and the Dust parameters as decimal strings (they are 64-bit);
 - leaves out a field that does not apply to a name, and a name that is absent: never `null`.
 
-A reader accepts any JSON whitespace and key order; only the values count. The vector manifests are written in the canonical form, so a server's writer can be checked byte for byte against them.
+A reader accepts any JSON whitespace and key order; only the values count. It refuses a text with a key written twice in one object: JSON parsers differ on which of the two values it holds (the first, the last, or neither), so such a text would mean different things to different clients. The vector manifests are written in the canonical form, so a server's writer can be checked byte for byte against them.
 
 ## What a client refuses
 
@@ -154,7 +154,8 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 - `changed` above the height (`first-coins.changed`);
 - a group table whose tree size is absent (`paths`);
 - more tables than a call has requests (`commitments.tables`);
-- a file longer than 2^53 − 1 bytes (`first-coins-changes`).
+- a file longer than 2^53 − 1 bytes (`first-coins-changes`);
+- a key written twice (`height`).
 
 `test/private-sync/vectors/manifest/refusals.json` holds each as a manifest.
 
