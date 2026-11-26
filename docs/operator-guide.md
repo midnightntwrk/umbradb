@@ -511,7 +511,7 @@ tables of the add-on, built at a start and changed at each chain block.
   height whose work takes longer than its budget is published late, never skipped.
 - **Calls during a chain block.** One gate per process, shared by both sync modules, keeps at most 2 calls inside the
   add-on at once for tables the CPU answers (`new AnswerGate({ limit })`), and lets no new call in while a chain block
-  is being prepared: calls already running finish, the waiting ones go in, in order, when the block's compiles end,
+  is being compiled: calls already running finish, the waiting ones go in, in order, when the block's compiles end,
   and every call still waiting for a module goes in at that module's next publication, answered with the tables of
   the height it read. Tables a device answers do not go through it. Because of the gate, the add-on's bound of answers
   in flight (64) is not reached by a sync module's own calls; a `busy` that reached the query route would be answered

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Profile } from "../../../../src/private-sync/tables/index.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
-import { deferred, expectFollowedEqualsWhole, follow, startFollower } from "./harness.js";
+import { deferred, expectFollowedEqualsWhole, follow, requestsFor, startFollower } from "./harness.js";
 import { StandInEngine } from "./stand-in-engine.js";
 
 /**
@@ -79,6 +79,10 @@ describe("a capacity step in the background", () => {
       done = true;
     });
     await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done).toBe(false);
+    // Waiting for the build is not a block's compile: the gate lets calls through meanwhile.
+    expect(follower.gate.state().blocks).toBe(0);
+    await follower.answer({ name: "commitments", table: 0, height: 2 }, requestsFor(p, follower.view("commitments").rows));
     expect(done).toBe(false);
     release.resolve();
     const published = follower.publish(await preparing);

@@ -131,6 +131,25 @@ interface TableSet {
   readonly build: BuildTiming;
 }
 
+/** A chain block of a name placed on its tables and not compiled yet. */
+export interface PlacedName {
+  readonly name: string;
+  readonly height: number;
+  /** Internal: the tables, the plan and what the block waited for. */
+  readonly set: unknown;
+}
+
+interface Placed extends PlacedName {
+  readonly started: number;
+  readonly set: TableSet;
+  readonly plan: BlockPlan;
+  readonly changes: BlockChanges;
+  readonly replaces: TableSet | undefined;
+  readonly placeMs: number;
+  readonly waitMs: number;
+  readonly build: BuildTiming | undefined;
+}
+
 /** A chain block of a name prepared and not served yet. */
 export interface PreparedName {
   readonly name: string;
@@ -315,6 +334,15 @@ export class FollowedName {
    * behind, when a compile or a build fails; the name stays at its height.
    */
   async prepare(height: number, changes: BlockChanges): Promise<PreparedName> {
+    return this.compile(await this.place(height, changes));
+  }
+
+  /**
+   * The first half of {@link FollowedName.prepare}: the runs of chain block `height`'s changes on the tables that will
+   * serve it, after waiting for a layout the block needs (a build under way, or one sized for it on the main pool).
+   * Nothing is compiled yet.
+   */
+  async place(height: number, changes: BlockChanges): Promise<PlacedName> {
     if (this.#closed) throw new Error(`${this.name} is closed`);
     if (!(height > this.#current.height)) throw new RangeError(`${this.name}: height ${height} is not after ${this.#current.height}`);
     const started = now();
@@ -359,7 +387,13 @@ export class FollowedName {
       }
       waitMs = now() - waited;
     }
-    const fits = plan;
+    const placedName: Placed = { name: this.name, height, started, set, plan, changes, replaces, placeMs, waitMs, build };
+    return placedName;
+  }
+
+  /** The second half of {@link FollowedName.prepare}: every changed block compiled aside, all dispatched together. */
+  async compile(placedName: PlacedName): Promise<PreparedName> {
+    const { height, started, set, plan: fits, changes, replaces, placeMs, waitMs, build } = placedName as Placed;
     const settled = await Promise.allSettled(
       fits.tables.map((work) =>
         Promise.allSettled(work.blocks.map((b) => set.engineTables[work.table]!.prepareBlock(b.block, { runs: b.runs }))),

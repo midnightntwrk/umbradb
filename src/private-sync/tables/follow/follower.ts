@@ -4,7 +4,8 @@
  *
  * - **A start** builds every name's tables at one height (on the main pool before any route opens) and serves it.
  * - **`prepare(height, changes)`** compiles every changed block of every table of every name aside, all dispatched
- *   together; nothing served changes. It resolves when the last compile ends, with the height's timings. A failure
+ *   together, once every name has placed its changes (waiting, if a block does not fit, for the layout it needs);
+ *   nothing served changes. It resolves when the last compile ends, with the height's timings. A failure
  *   serves nothing: every block prepared is discarded and the follower stays at the height before, so the same chain
  *   block can be given again.
  * - **`publish(prepared)`** is one synchronous call that serves every table of every name. The sync module replaces
@@ -154,12 +155,18 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     for (const name of Object.keys(changes)) this.#name(name);
     this.#preparing = true;
     const startedAt = now();
-    this.gate.blockStarted();
+    const names = [...this.#names.values()];
     let settled: PromiseSettledResult<PreparedName>[];
     try {
-      settled = await Promise.allSettled([...this.#names.values()].map((n) => n.prepare(height, changes[n.name] ?? {})));
+      // Placing may wait for a build a block needs; the gate holds new calls only while the blocks compile.
+      const placed = await Promise.all(names.map((n) => n.place(height, changes[n.name] ?? {})));
+      this.gate.blockStarted();
+      try {
+        settled = await Promise.allSettled(placed.map((p, i) => names[i]!.compile(p)));
+      } finally {
+        this.gate.blockEnded();
+      }
     } finally {
-      this.gate.blockEnded();
       this.#preparing = false;
     }
     const failed = settled.find((s) => s.status === "rejected");
