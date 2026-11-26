@@ -36,6 +36,7 @@ const base = (transaction: number): Omit<LedgerEvent, "kind" | "evidence" | "cip
   commitment: null,
   treeIndex: null,
   contractAddress: null,
+  dust: null,
 });
 
 /** One event of each evidence kind and an event of another kind. */

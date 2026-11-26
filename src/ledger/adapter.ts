@@ -52,7 +52,8 @@
  * - A partial success gives the ledger's per-segment outcome. The package's `successfulSegments` maps a segment to
  *   `true` when it **failed** (`ledger-wasm/src/tx.rs`: `v.is_err()`), which this adapter inverts.
  * - A system transaction has no segments.
- * - Each ledger event other than a contract log becomes a {@link LedgerEvent}.
+ * - Each ledger event other than a contract log becomes a {@link LedgerEvent}. A Dust event of ledger 9 or later also
+ *   carries its values ({@link dustFieldsOf}), two of them computed with the package; ledger 8's carry none.
  * - Contract logs become {@link VmLog}s, numbered in emission order, where the version decodes them (v9); they are
  *   dropped where it does not (v8).
  */
@@ -78,7 +79,7 @@ import type {
   VmLog,
   ZswapEvidence,
 } from "./types.js";
-import { ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
+import { DUST_GENERATION_TREE_DEPTH, type DustEventFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
 
 /** A resource cost in the ledger's dimensions (`SyntheticCost`). */
 export interface SyntheticCost {
@@ -173,7 +174,14 @@ export interface RawLedgerPackage {
    * them.
    */
   stateTrees(state: RawState): StateSummary;
+  /** A Dust coin's commitment, of a first coin's output as the package's event gives it (`QualifiedDustOutput`). */
+  dustCommitment(output: object): bigint;
+  /** The ledger's `transient_hash` of a field-aligned value (`Alignment`, `Value`). */
+  transientHash(alignment: object[], value: Uint8Array[]): Uint8Array[];
 }
+
+/** What reading a Dust event's computed values takes from a package of ledger 9 or later. */
+export type DustFunctions = Pick<RawLedgerPackage, "dustCommitment" | "transientHash">;
 
 /** A contract log event's logged item as the package gives it (`loggedItem`), ledger v9. */
 export interface RawLoggedItem {
@@ -350,13 +358,219 @@ export function eventKindOf(event: RawEvent): EventKind {
   return byVariant;
 }
 
-/** A ledger event other than a contract log, with the fields `core-ledger-state` extracts from it. */
-export function ledgerEventOf(event: RawEvent, kind: LedgerEventKind, transaction: number): LedgerEvent {
+/** The order of BLS12-381's scalar field, whose elements the ledger's keys, nonces and hashes are. */
+const FIELD_MODULUS = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001n;
+const U64_LIMIT = 2n ** 64n;
+const U128_LIMIT = 2n ** 128n;
+/** The ledger's `Timestamp::MAX`, a record's `dtime` while its Night is unspent, in seconds. */
+const TIMESTAMP_MAX = U64_LIMIT - 1n;
+const FIELD_ATOM = Object.freeze({ tag: "atom", value: Object.freeze({ tag: "field" }) });
+/** A generation record's field representation: value, owner, the nonce's byte 31, its bytes 0 to 30, `dtime`. */
+const GENERATION_ALIGNMENT: readonly object[] = Object.freeze(Array.from({ length: 5 }, () => FIELD_ATOM));
+
+/** `bytes` without its trailing zero bytes: a field atom, which the package refuses untrimmed. */
+function fieldAtom(bytes: Uint8Array): Uint8Array {
+  let n = bytes.length;
+  while (n > 0 && bytes[n - 1] === 0) n--;
+  return bytes.subarray(0, n);
+}
+
+/** A non-negative integer as a field atom: its little-endian bytes without trailing zeros. */
+function integerAtom(value: bigint): Uint8Array {
+  const bytes: number[] = [];
+  for (let rest = value; rest > 0n; rest >>= 8n) bytes.push(Number(rest & 0xffn));
+  return Uint8Array.from(bytes);
+}
+
+/**
+ * The value a Dust event's field holds, checked: each reader names the field (as the package's event names it) when
+ * the package gives it in another form, so the apply fails rather than storing a wrong value.
+ */
+class DustFieldReader {
+  readonly kind: LedgerEventKind;
+
+  // No parameter property: the ledger worker runs this file with Node.js's type stripping, which refuses one.
+  constructor(kind: LedgerEventKind) {
+    this.kind = kind;
+  }
+
+  fail(field: string, what: string): never {
+    throw new Error(`a ${this.kind} event whose ${field} ${what}`);
+  }
+
+  /** An unsigned integer below `limit` (`u64`, `u128`). */
+  integer(value: unknown, field: string, limit: bigint): bigint {
+    if (typeof value !== "bigint" || value < 0n || value >= limit) {
+      this.fail(field, `is not an integer from 0 below 2^${limit.toString(2).length - 1}: ${String(value)}`);
+    }
+    return value;
+  }
+
+  /** A field element, as 32 bytes little-endian. */
+  element(value: unknown, field: string): Uint8Array {
+    return fieldBytes(this.elementValue(value, field));
+  }
+
+  elementValue(value: unknown, field: string): bigint {
+    if (typeof value !== "bigint" || value < 0n || value >= FIELD_MODULUS) this.fail(field, `is not a field element: ${String(value)}`);
+    return value;
+  }
+
+  /** 32 bytes the package gives as hexadecimal text (an initial nonce, a leaf hash). */
+  bytes32(value: unknown, field: string): Uint8Array {
+    if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) this.fail(field, `is not 32 bytes of hexadecimal: ${String(value)}`);
+    return bytesOf(value);
+  }
+
+  /** A time the package gives as a `Date`, in whole seconds since the Unix epoch (the ledger's `Timestamp`). */
+  seconds(value: unknown, field: string): bigint {
+    const ms = value instanceof Date ? value.getTime() : Number.NaN;
+    if (!Number.isSafeInteger(ms) || ms < 0 || ms % 1000 !== 0) this.fail(field, `is not a time in whole seconds: ${String(value)}`);
+    return BigInt(ms / 1000);
+  }
+}
+
+/**
+ * A generation record's leaf in the generation tree: the ledger's `merkle_hash`, `upgrade_from_transient` of
+ * `transient_hash` over the record's field representation (value, owner, the nonce's byte 31 then its bytes 0 to 30,
+ * `dtime` in seconds or `Timestamp::MAX` while unspent), so 32 bytes whose byte 31 is zero (`ledger/src/dust.rs`
+ * `DustGenerationInfo`, `transient-crypto/src/repr.rs`).
+ */
+function generationLeafOf(
+  hash: DustFunctions["transientHash"],
+  record: { readonly value: bigint; readonly owner: bigint; readonly nonce: Uint8Array; readonly dtime: bigint | null },
+): Uint8Array {
+  const fields = [
+    integerAtom(record.value),
+    integerAtom(record.owner),
+    fieldAtom(record.nonce.subarray(31)),
+    fieldAtom(record.nonce.subarray(0, 31)),
+    integerAtom(record.dtime ?? TIMESTAMP_MAX),
+  ];
+  const hashed = hash([...GENERATION_ALIGNMENT], fields);
+  const element = hashed[0];
+  if (hashed.length !== 1 || element === undefined || element.length > 32) {
+    throw new Error("the package's transientHash gave something other than one field element");
+  }
+  const leaf = new Uint8Array(32);
+  leaf.set(element);
+  leaf[31] = 0;
+  return leaf;
+}
+
+/** A Dust generation record as the package's event gives it (`DustGenerationInfo`), checked. */
+function generationRecordOf(
+  read: DustFieldReader,
+  value: unknown,
+  field: string,
+): { readonly value: bigint; readonly owner: bigint; readonly nonce: Uint8Array; readonly dtime: bigint | null } {
+  if (typeof value !== "object" || value === null) read.fail(field, "is missing");
+  const record = value as Record<string, unknown>;
+  return {
+    value: read.integer(record.value, `${field}.value`, U128_LIMIT),
+    owner: read.elementValue(record.owner, `${field}.owner`),
+    nonce: read.bytes32(record.nonce, `${field}.nonce`),
+    // The package gives the ledger's `Timestamp::MAX`, an unspent Night's, as undefined.
+    dtime: record.dtime === undefined ? null : read.seconds(record.dtime, `${field}.dtime`),
+  };
+}
+
+/**
+ * The values of a Dust event of ledger 9 or later ({@link DustEventFields}), read from the package's event `content`;
+ * `functions` compute what the event does not carry (a first coin's commitment, its record's leaf). Each field the
+ * package gives in another form fails, naming it; so do a first coin whose record has another owner or nonce, or
+ * whose `seq` is not 0, an update whose path is not the tree's depth, and an update whose leaf is not its record's hash.
+ */
+export function dustFieldsOf(content: Record<string, unknown>, kind: LedgerEventKind, functions: DustFunctions): DustEventFields | null {
+  const read: DustFieldReader = new DustFieldReader(kind);
+  switch (kind) {
+    case "dust-spend-processed":
+      return {
+        kind: "spend",
+        nullifier: read.element(content.nullifier, "nullifier"),
+        declaredTime: read.seconds(content.declaredTime, "declaredTime"),
+        fee: read.integer(content.vFee, "vFee", U128_LIMIT),
+        commitment: read.element(content.commitment, "commitment"),
+        commitmentIndex: read.integer(content.commitmentIndex, "commitmentIndex", U64_LIMIT),
+      };
+    case "dust-initial-utxo": {
+      if (typeof content.output !== "object" || content.output === null) read.fail("output", "is missing");
+      const output = content.output as Record<string, unknown>;
+      const record = generationRecordOf(read, content.generation, "generation");
+      const owner = read.elementValue(output.owner, "output.owner");
+      const initialNonce = read.bytes32(output.backingNight, "output.backingNight");
+      if (record.owner !== owner) read.fail("generation.owner", "is not its output's owner");
+      if (Buffer.compare(record.nonce, initialNonce) !== 0) read.fail("generation.nonce", "is not its output's backingNight");
+      // A first coin is its Night's first Dust coin: the ledger makes it with seq 0, which the stored fields leave out.
+      if (output.seq !== 0) read.fail("output.seq", `is not 0: ${String(output.seq)}`);
+      return {
+        kind: "first-coin",
+        initialValue: read.integer(output.initialValue, "output.initialValue", U128_LIMIT),
+        owner: fieldBytes(owner),
+        nonce: read.element(output.nonce, "output.nonce"),
+        initialNonce,
+        creationTime: read.seconds(output.ctime, "output.ctime"),
+        commitmentIndex: read.integer(output.mtIndex, "output.mtIndex", U64_LIMIT),
+        commitment: read.element(functions.dustCommitment(output), "commitment (dustCommitment of its output)"),
+        generationIndex: read.integer(content.generationIndex, "generationIndex", U64_LIMIT),
+        nightValue: record.value,
+        dtime: record.dtime,
+        generationLeaf: generationLeafOf(functions.transientHash, record),
+      };
+    }
+    case "dust-generation-dtime-update": {
+      if (typeof content.update !== "object" || content.update === null) read.fail("update", "is missing");
+      const update = content.update as Record<string, unknown>;
+      const record = generationRecordOf(read, update.annotation, "update.annotation");
+      const dtime = record.dtime;
+      if (dtime === null) read.fail("update.annotation.dtime", "is the unspent Night's");
+      const path = update.path;
+      if (!Array.isArray(path) || path.length !== DUST_GENERATION_TREE_DEPTH) {
+        read.fail("update.path", `does not have the generation tree's ${DUST_GENERATION_TREE_DEPTH} entries`);
+      }
+      // The record's index: entry k, from the leaf up, goes right where bit k of the index is set
+      // (`transient-crypto/src/merkle_tree.rs` `insertion_evidence`).
+      let generationIndex = 0n;
+      (path as unknown[]).forEach((entry, k) => {
+        const goesLeft = (entry as { goesLeft?: unknown } | null)?.goesLeft;
+        if (typeof goesLeft !== "boolean") read.fail(`update.path[${k}].goesLeft`, "is not a boolean");
+        if (!goesLeft) generationIndex |= 1n << BigInt(k);
+      });
+      const leaf = read.bytes32(update.leafHash, "update.leafHash");
+      if (Buffer.compare(leaf, generationLeafOf(functions.transientHash, record)) !== 0) {
+        read.fail("update.leafHash", "is not its record's hash");
+      }
+      return {
+        kind: "generation-update",
+        generationIndex,
+        dtime,
+        nightValue: record.value,
+        owner: fieldBytes(record.owner),
+        initialNonce: record.nonce,
+        generationLeaf: leaf,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * A ledger event other than a contract log, with the fields `core-ledger-state` extracts from it. `dust` are the
+ * functions of a package of ledger 9 or later, which reads a Dust event's values ({@link LedgerEvent.dust}); null
+ * (ledger 8) reads none.
+ */
+export function ledgerEventOf(
+  event: RawEvent,
+  kind: LedgerEventKind,
+  transaction: number,
+  dust: DustFunctions | null = null,
+): LedgerEvent {
   const content = event.content as Record<string, unknown>;
   const optionalAddress = (value: unknown): Uint8Array | null => (typeof value === "string" ? bytesOf(value) : null);
   const extracted: Pick<
     LedgerEvent,
-    "nullifier" | "commitment" | "treeIndex" | "contractAddress" | "evidence" | "ciphertext"
+    "nullifier" | "commitment" | "treeIndex" | "contractAddress" | "evidence" | "ciphertext" | "dust"
   > = {
     nullifier: null,
     commitment: null,
@@ -364,6 +578,7 @@ export function ledgerEventOf(event: RawEvent, kind: LedgerEventKind, transactio
     contractAddress: null,
     evidence: null,
     ciphertext: null,
+    dust: dust === null ? null : dustFieldsOf(content, kind, dust),
   };
   switch (kind) {
     case "zswap-input":
@@ -479,6 +694,8 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
   const { raw } = spec;
   const natives = new WeakMap<Uint8Array, Native>();
   const packages = Object.freeze({ [spec.release.packages[0]!.name]: raw as unknown });
+  // Ledger 9 and later read a Dust event's values; ledger 8's Dust state did not survive the fork to 9.
+  const dust: DustFunctions | null = spec.ledger === "v8" ? null : raw;
 
   function nativeOf(bytes: Uint8Array): Native {
     const known = natives.get(bytes);
@@ -553,7 +770,7 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
     const collect = (emitted: RawEvent[], transaction: number): void => {
       for (const event of emitted) {
         const kind = eventKindOf(event);
-        if (kind !== "contract-log") events.push(ledgerEventOf(event, kind, transaction));
+        if (kind !== "contract-log") events.push(ledgerEventOf(event, kind, transaction, dust));
         else if (spec.loggedValue !== null) logs.push(vmLogOf(event, transaction, logs.length, spec.loggedValue));
         free(event);
       }

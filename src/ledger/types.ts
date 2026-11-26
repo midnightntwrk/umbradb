@@ -128,6 +128,85 @@ export type ZswapEvidence = "ciphertext" | "public" | "none";
 /** The byte length of a zswap output's ciphertext ({@link LedgerEvent.ciphertext}): a point and six elements. */
 export const ZSWAP_CIPHERTEXT_BYTES = 224;
 
+/** The depth of the Dust generation tree (the ledger's `DUST_GENERATION_TREE_DEPTH`): a record's path has 32 entries. */
+export const DUST_GENERATION_TREE_DEPTH = 32;
+
+/**
+ * What a Dust event of ledger 9 or a later ledger holds, as values ({@link LedgerEvent.dust}), one shape per kind.
+ * Encodings, the same in every shape:
+ * - a field element (a key, a nonce, a commitment, a nullifier): 32 bytes, the element little-endian, as
+ *   {@link LedgerEvent.nullifier};
+ * - an initial nonce and a generation leaf: the ledger's 32 bytes as they are;
+ * - a time: whole seconds since the Unix epoch;
+ * - a Dust value or fee: specks; a Night value: stars; a position or an index: its number from 0.
+ */
+export type DustEventFields = DustSpend | DustFirstCoin | DustGenerationUpdate;
+
+/** A `dust-spend-processed` event: a Dust coin spent, and the coin it became. */
+export interface DustSpend {
+  readonly kind: "spend";
+  /** The spent coin's nullifier. */
+  readonly nullifier: Uint8Array;
+  /** The time the spend declared (the ledger's `declared_time`), from which the new coin is derived. */
+  readonly declaredTime: bigint;
+  /** The fee it paid (`v_fee`), in specks. */
+  readonly fee: bigint;
+  /** The new coin's commitment. */
+  readonly commitment: Uint8Array;
+  /** The new coin's position in the Dust commitment tree. */
+  readonly commitmentIndex: bigint;
+}
+
+/**
+ * A `dust-initial-utxo` event: a first coin, the first Dust coin of a Night output, with the generation record the same
+ * event appends for that Night. The coin's owner is the record's, and its initial nonce the record's nonce.
+ */
+export interface DustFirstCoin {
+  readonly kind: "first-coin";
+  /** The coin's initial value, in specks. */
+  readonly initialValue: bigint;
+  /** Its owner's Dust public key, which also owns the record. */
+  readonly owner: Uint8Array;
+  /** Its nonce, the ledger's `dust_first_nonce(initialNonce, owner)`. */
+  readonly nonce: Uint8Array;
+  /** The Night output's initial nonce: the coin's `backing_night`, and the record's nonce. */
+  readonly initialNonce: Uint8Array;
+  /** Its creation time (`ctime`): the block's time, or the observed time of a cNIGHT entry. */
+  readonly creationTime: bigint;
+  /** Its position in the Dust commitment tree. */
+  readonly commitmentIndex: bigint;
+  /** Its commitment, which the event does not carry: computed by the package's `dustCommitment`. */
+  readonly commitment: Uint8Array;
+  /** The record's index in the generation tree. */
+  readonly generationIndex: bigint;
+  /** The record's Night value, in stars. */
+  readonly nightValue: bigint;
+  /** The record's `dtime`, the time its Night was spent: null while unspent, as the ledger creates every record. */
+  readonly dtime: bigint | null;
+  /** The record's leaf in the generation tree, computed: the ledger's `merkle_hash` of the record, byte 31 zero. */
+  readonly generationLeaf: Uint8Array;
+}
+
+/**
+ * A `dust-generation-dtime-update` event: a generation record rewritten in place, its `dtime` set, when its Night is
+ * spent (or its cNIGHT entry destroyed).
+ */
+export interface DustGenerationUpdate {
+  readonly kind: "generation-update";
+  /** The record's index in the generation tree, which the event gives only as its insertion path. */
+  readonly generationIndex: bigint;
+  /** The record's new `dtime`: the time its Night was spent. */
+  readonly dtime: bigint;
+  /** The record's Night value, in stars. */
+  readonly nightValue: bigint;
+  /** The record's owner, a Dust public key. */
+  readonly owner: Uint8Array;
+  /** The record's nonce: its Night output's initial nonce. */
+  readonly initialNonce: Uint8Array;
+  /** The record's new leaf, as the event carries it; it equals the ledger's `merkle_hash` of the record. */
+  readonly generationLeaf: Uint8Array;
+}
+
 /** A ledger event other than a contract log, as `core-ledger-state` stores it. */
 export interface LedgerEvent {
   /** The index of its transaction in {@link ApplyInput.transactions}. */
@@ -154,6 +233,13 @@ export interface LedgerEvent {
    * and value). Null otherwise.
    */
   ciphertext: Uint8Array | null;
+  /**
+   * A Dust event's values, read by a package of ledger 9 or later: a `dust-spend-processed` event's
+   * {@link DustSpend}, a `dust-initial-utxo` event's {@link DustFirstCoin}, a `dust-generation-dtime-update` event's
+   * {@link DustGenerationUpdate}. Null for every other kind, and for every event of ledger 8, whose Dust state the fork
+   * to ledger 9 wiped.
+   */
+  dust: DustEventFields | null;
 }
 
 /** The event types of a MIP-0002 contract log, as the ledger names them. */

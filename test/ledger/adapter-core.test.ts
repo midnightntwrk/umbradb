@@ -41,7 +41,7 @@ function event(content: Record<string, unknown> & { tag: string }, debug = ""): 
 const A = "ab".repeat(32);
 const C = "cd".repeat(32);
 const bytesOf = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "hex"));
-const NONE = { nullifier: null, commitment: null, treeIndex: null, contractAddress: null, evidence: null, ciphertext: null };
+const NONE = { nullifier: null, commitment: null, treeIndex: null, contractAddress: null, evidence: null, ciphertext: null, dust: null };
 
 describe("fieldBytes: a field element as the ledger serializes it", () => {
   it("is 32 bytes, little-endian", () => {

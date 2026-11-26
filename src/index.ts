@@ -51,7 +51,17 @@ export { bigintText, uintText } from "./helpers/bigint-text.js";
 export { cursorTable } from "./helpers/cursor-table.js";
 export { heightVersionedTable } from "./helpers/height-versioned.js";
 export { type PageCursor, pageCursor } from "./helpers/page-cursor.js";
-export type { LedgerEvent, LedgerPackage, LedgerTask, ParsedTransaction, ZswapEvidence } from "./ledger/types.js";
+export type {
+  DustEventFields,
+  DustFirstCoin,
+  DustGenerationUpdate,
+  DustSpend,
+  LedgerEvent,
+  LedgerPackage,
+  LedgerTask,
+  ParsedTransaction,
+  ZswapEvidence,
+} from "./ledger/types.js";
 export { type MessagePortLike, messagePortChannel, type PrivateLinkChannel } from "./library/channels.js";
 export { finalizedHeight } from "./library/finalized-height.js";
 export {
