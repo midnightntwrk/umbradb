@@ -80,10 +80,11 @@ The governing rule differs by ecosystem, because the *security value* of each pi
   patches, `npm run vendor:ledger -- --record <version>`, and commit the result; `.github/workflows/vendored-ledger.yml`
   rebuilds every package on amd64 and arm64 and fails on any difference. Watch: midnight-ledger releases and the
   ledger versions midnight-node pins.
-- **Vendored IPIR+SP crates (`native/ipir-sp/`)** — five crates of `valargroup/ipir-sp` copied unchanged from one
-  commit, with upstream's `Cargo.lock` (crates.io checksums) less the packages of the crate not copied, and the
-  toolchain pinned. Bump = take the copy again from the new commit as `native/ipir-sp/vendor/ORIGIN.md` describes,
-  update the commit there and in `vendor/check-copy.sh`, and commit with the new lock; Renovate is kept off this
+- **Vendored IPIR+SP crates (`native/ipir-sp/`)** — five crates of `valargroup/ipir-sp` copied from one commit with
+  the numbered patches of `native/ipir-sp/patches/` applied, with upstream's `Cargo.lock` (crates.io checksums) less
+  the packages of the crate not copied, and the toolchain pinned. Bump = take the copy again from the new commit with
+  `native/ipir-sp/patches/apply.sh` as `native/ipir-sp/vendor/ORIGIN.md` describes, update the commit there and in
+  `apply.sh`, carry the patches over, and commit with the new lock; Renovate is kept off this
   workspace (`renovate.json`), so its pins move only with upstream's. Watch: `valargroup/ipir-sp` commits and the
   crates' crates.io releases; published advisories against the lock are reported by `ipir-sp.yml`'s weekly scan
   (below), which a person reads.

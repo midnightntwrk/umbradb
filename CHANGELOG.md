@@ -25,6 +25,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   from crates.io with a checksum. The workflow `ipir-sp.yml` runs both checks and the crates' tests, with their default
   features and with all of them as upstream does, and reports published advisories against the lock weekly. Not in
   the npm package; nothing uses it yet.
+- `native/ipir-sp/patches/`: the vendored IPIR+SP crates change only through numbered patches, which `apply.sh`
+  applies to a fresh archive of upstream; the copy is committed with them applied, and `vendor/check-copy.sh` now
+  compares it with upstream plus the patches. The first, `NativePublicSetup::new_without_columns` in
+  `ipir-native-client`, gives a table a public setup that depends on its rows but not its column count, so a table
+  can gain column blocks without changing the masks of the blocks it has. Its checks (`native/ipir-sp/checks/`, run
+  by `ipir-sp.yml`) compare with the values recorded when it was written, among them upstream's correctness
+  certificate below 2^-128 at every recorded shape.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
