@@ -97,6 +97,29 @@ are its entry of the file), the height it was spent at (u32) and the transaction
 little-endian. Its 17 cells hold 34 bytes: the last, byte 33, is zero, and a wallet drops it
 after decoding the cells.
 
+## A record's cells
+
+A record's bytes are its cells, little-endian, side by side in its row from its first column: cell j holds byte 2j (its
+low 8 bits) and byte 2j + 1 (its high 8 bits), and the last cell of a record of an odd length has a high byte of zero.
+So bytes 0x01, 0x02, 0x03 are the cells 0x0201, 0x0003. A wallet reads a record back from the cells of its row in the
+answer (`recordOfRow`); the server writes it the same way.
+
+What a change writes, as a run of cells along one row of one table, inside one column block (`cells.ts`):
+
+- **A record appended**: its E cells at its place. A record wider than a column block (a group's, S = 2) is one run
+  a block.
+- **A record changed in place**: the cells holding the bytes changed, which are whole cells (an even offset, and an even
+  length or one that reaches the record's end). A first coin's spent time, bytes 60 to 63 of its 64-byte record, is
+  cells 30 and 31: for first coin 70,000 at 2,048 rows, row 1,093 from column 1,566.
+- **A leaf of a group**, appended or changed in place: the leaf at tree position p is cells 16 × (p mod 256) to
+  16 × (p mod 256) + 15 of its group's record, in the record's first block when p mod 256 < 128 and in its second
+  otherwise. Position 901 is leaf 133 of group 3: block 1, row 3, from column 2,128.
+- **A nullifier**: its 36-byte record at its bucket's next slot (the bucket's records so far), in the block of that slot.
+
+A chain block compiles again only the column blocks its runs fall in, and the blocks it newly serves: every table of a
+name serves the same blocks, those holding records in its fullest table, so a table whose records have not reached a
+newly served block serves it as zeros.
+
 ## The shape rule
 
 The server chooses each table's shape; the manifest publishes it, so a wallet never needs the rule. The rule gives

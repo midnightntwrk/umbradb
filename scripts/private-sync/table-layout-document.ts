@@ -28,6 +28,7 @@ import {
   IPIR_SP_1,
   isOpenGroup,
   LEAF_BYTES,
+  leafRuns,
   mostRecordsPerTable,
   NAMED_TABLES,
   namedTable,
@@ -36,8 +37,10 @@ import {
   NULLIFIER_RECORD,
   placeRecord,
   planBuild,
+  recordCells,
   recordGeometry,
   recordsInTable,
+  rewriteRuns,
   recordsPerBlock,
   requestBytes,
   requestsPerTable,
@@ -201,6 +204,43 @@ its key is i and it lies as any record of key i. A record is ${nullifiers.record
 are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
 little-endian.${cellBytes === nullifiers.recordBytes ? "" : ` Its ${cells} cells hold ${cellBytes} bytes: ${cellBytes - nullifiers.recordBytes === 1 ? `the last, byte ${cellBytes - 1}, is zero, and a wallet drops it` : `bytes ${nullifiers.recordBytes} to ${cellBytes - 1} are zero, and a wallet drops them`}
 after decoding the cells.`}`;
+}
+
+function cellsSection(): string {
+  const example = Uint8Array.of(0x01, 0x02, 0x03);
+  const cells = [...recordCells(example)].map((c) => `0x${c.toString(16).padStart(4, "0")}`);
+  const hex = [...example].map((b) => `0x${b.toString(16).padStart(2, "0")}`);
+  const g = recordGeometry(p, GROUP_RECORD_BYTES);
+  const half = (p.ring * p.cellBytes) / LEAF_BYTES;
+  const leafCells = LEAF_BYTES / p.cellBytes;
+  const layout = { rows: p.ring, tables: 1 };
+  const position = 3 * GROUP_LEAVES + half + 5;
+  const [leaf] = leafRuns(p, layout, position, new Uint8Array(LEAF_BYTES));
+  const coins = namedTable("mod-dust", "first-coins");
+  const [spent] = rewriteRuns(p, coins.recordBytes, layout, 70_000, 60, new Uint8Array(4));
+  const coinPlace = placeRecord(p, coins.recordBytes, layout, 70_000);
+  return `## A record's cells
+
+A record's bytes are its cells, little-endian, side by side in its row from its first column: cell j holds byte 2j (its
+low 8 bits) and byte 2j + 1 (its high 8 bits), and the last cell of a record of an odd length has a high byte of zero.
+So bytes ${hex.join(", ")} are the cells ${cells.join(", ")}. A wallet reads a record back from the cells of its row in the
+answer (\`recordOfRow\`); the server writes it the same way.
+
+What a change writes, as a run of cells along one row of one table, inside one column block (\`cells.ts\`):
+
+- **A record appended**: its E cells at its place. A record wider than a column block (a group's, S = ${g.blocksPerRecord}) is one run
+  a block.
+- **A record changed in place**: the cells holding the bytes changed, which are whole cells (an even offset, and an even
+  length or one that reaches the record's end). A first coin's spent time, bytes 60 to 63 of its ${coins.recordBytes}-byte record, is
+  cells 30 and 31: for first coin 70,000 at ${n(p.ring)} rows, row ${n(coinPlace.row)} from column ${n(spent!.col)}.
+- **A leaf of a group**, appended or changed in place: the leaf at tree position p is cells ${leafCells} × (p mod ${GROUP_LEAVES}) to
+  ${leafCells} × (p mod ${GROUP_LEAVES}) + ${leafCells - 1} of its group's record, in the record's first block when p mod ${GROUP_LEAVES} < ${half} and in its second
+  otherwise. Position ${n(position)} is leaf ${half + 5} of group 3: block ${leaf!.block}, row ${leaf!.row}, from column ${n(leaf!.col)}.
+- **A nullifier**: its ${namedTable("mod-shielded", "nullifiers").recordBytes}-byte record at its bucket's next slot (the bucket's records so far), in the block of that slot.
+
+A chain block compiles again only the column blocks its runs fall in, and the blocks it newly serves: every table of a
+name serves the same blocks, those holding records in its fullest table, so a table whose records have not reached a
+newly served block serves it as zeros.`;
 }
 
 function shapeSection(): string {
@@ -395,6 +435,7 @@ Every value a rule needs is either in the manifest (\`profile\`, and for each na
     profileSection(),
     tablesSection(),
     placementSection(),
+    cellsSection(),
     shapeSection(),
     balancedSection(),
     capacitySection(),

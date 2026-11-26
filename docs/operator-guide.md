@@ -493,6 +493,49 @@ and its bytes on the device.
   with the reason, and the next backend as picked. **A restart of the process brings the GPU back.**
 - An error the GPU reports outside any table's work fails no table; the report's log shows the latest few.
 
+### The tables following the chain
+
+A sync module's tables follow the chain through the table layer's follower (`src/private-sync/tables/follow/`): each
+name (`commitments`, `nullifiers`, `paths`; for Dust `paths`, `first-coins`, `generation-paths`) is one or more
+tables of the add-on, built at a start and changed at each chain block.
+
+- **A start** builds every name from the records the database holds at the start's height, with room for one chunk
+  (below), on the main pool, before any route answers: the start uses every core. It is a full build every time; a
+  restart builds again (column blocks stored on disk and loaded at a restart come later).
+- **A chain block** compiles again only the column blocks its records change, on the main pool: one table's blocks
+  one after another, the tables beside each other. Usually that is one block per table, the open one where records are
+  appended; the nullifier table changes one block per new nullifier (the block at its bucket's fill level); a first
+  coin whose Night is spent changes the block of its record in `first-coins` and the half of its group in
+  `generation-paths`, wherever they are. Nothing a wallet is answered with changes until the whole height is compiled;
+  then every table of the module is served at once, so a call is answered with the tables of the height it read. A
+  height whose work takes longer than its budget is published late, never skipped.
+- **Calls during a chain block.** One gate per process, shared by both sync modules, keeps at most 2 calls inside the
+  add-on at once for tables the CPU answers (`new AnswerGate({ limit })`), and lets no new call in while a chain block
+  is being prepared: calls already running finish, the waiting ones go in, in order, when the block's compiles end,
+  and every call still waiting for a module goes in at that module's next publication, answered with the tables of
+  the height it read. Tables a device answers do not go through it. Because of the gate, the add-on's bound of answers
+  in flight (64) is not reached by a sync module's own calls; a `busy` that reached the query route would be answered
+  as a failure of the server (500), the route having no refusal for it.
+- **When a table is rebuilt or split.** When a name's room left falls under its margin, its next layout is built in
+  the background on the build pool from the database at the height just published: a new chunk at a larger shape, a
+  wider nullifier table when its fullest bucket nears full, or one more table when no shape within 2^30 cells holds
+  the records. The chain goes on meanwhile on the current tables; at the first height after the build ends, the chain
+  blocks since are written to the new tables and the name switches to them at once, every table together. Every
+  wallet then downloads that name's masks again. Until the switch the process holds both layouts (that name's memory
+  twice); the old tables are released at the switch, once their last answer ends. A chain block that does not fit
+  before the build ends waits for it; with none under way, a build sized for the block runs on the main pool and the
+  height waits for it.
+- **The options of a followed name**: `chunk`, the room a build adds, in records (groups of 256 leaves for a group
+  table, nullifiers for the nullifier table); the defaults are about 6 months of Mainnet's growth (`NAMED_TABLES`):
+  28,000 outputs, 110 groups of shielded leaves, 38,000 groups of Dust commitments, 110,000 first coins, 420 groups of
+  generation leaves. `margin`, the room left under which the next layout is built: by default a twentieth of the
+  chunk, at least 2,400 records or 10 groups and at most half the chunk; 16 free places in the fullest bucket of the
+  nullifier table. Both are first values, to be set again from measured fills.
+- **Memory.** Every table is resident: its cells for its whole capacity and 33.6 MB a served column block (the add-on's
+  memory, above). The follower reports the bytes of each table, and of a layout being built (`memory()`). A full build
+  reads the database one unit of column blocks at a time; the JavaScript side holds one unit (64 MiB at 16,384 rows)
+  and yields between the pieces it reads, so routes keep answering while a rebuild is filled.
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first

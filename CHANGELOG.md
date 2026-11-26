@@ -170,6 +170,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   (`servedState`) refuses a manifest that splits a name into more. The client documents `calls.md`, `masks.md` and
   `refusals.md` in `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their
   vectors in `test/private-sync/vectors/calls/`.
+- The private sync tables follow the chain (`src/private-sync/tables/follow/`, server code that the table layer's own
+  index does not export). A sync module's names are built at a start from a source of their records, with room for
+  one chunk; at each chain block every changed column block of every table is compiled aside, and publishing serves
+  every table of every name in one synchronous call, so a call is answered with the tables of the height it read. A
+  failure while a height is prepared serves nothing. When a name nears full, its next layout (a new chunk, a wider
+  nullifier table, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one
+  height. The follower fills the query and masks routes' seams for the height it serves, through one gate per process
+  that keeps the calls the CPU answers few and holds new ones while a chain block is prepared. A record's bytes as a
+  table's cells, and the runs of cells a change writes, are pure functions of the table layer (`cells.ts`), described
+  in `docs/private-sync/common/table-layout.md`. `bench/private-sync/table-follow.ts` times a chain block's work at the
+  10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
