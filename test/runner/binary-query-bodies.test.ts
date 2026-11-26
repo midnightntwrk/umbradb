@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ReadHandle } from "../../src/db/api.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
-import { binaryData, defineBinaryQueryRoute, defineBinaryRoute } from "../../src/modules/route.js";
+import { binaryData, defineBinaryQueryRoute, defineBinaryRoute, defineRoute } from "../../src/modules/route.js";
 import { DEFAULT_MAX_BODY_BYTES, moduleApiFetch } from "../../src/runner/api-session.js";
 import { listenModuleApi, type ModuleApiServer, moduleApiHandlers } from "../../src/runner/api-socket.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
@@ -25,7 +25,8 @@ import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
  *   SHA-256 of its body;
  * - `POST /m/small` (limit 2,000,000): the same;
  * - `POST /m/echo` (no limit: 1 MiB): answers its body;
- * - `GET /m/file`: a file route, for the wrong-method cases.
+ * - `GET /m/file`: a file route, for the wrong-method cases;
+ * - `POST /m/json`: a JSON route (`{ "pad": text }`, answered with the text's length), which keeps 1 MiB beside them.
  */
 
 const LIMIT = 4_300_000;
@@ -65,6 +66,17 @@ function moduleApi(): ModuleApi {
     }),
   );
   registry.binaryRoute(defineBinaryRoute({ name: "file", input: z.object({}), handle: async () => binaryData(Uint8Array.of(1, 2, 3), "a/b") }));
+  registry.route(
+    defineRoute({
+      name: "json",
+      input: z.object({ pad: z.string() }),
+      output: z.object({ length: z.int() }),
+      handle: async ({ pad }) => {
+        calls.push(["json", pad.length]);
+        return { length: pad.length };
+      },
+    }),
+  );
   registration.close();
   routes.check();
   const read: ReadHandle = Object.freeze({ height: 7n, query: async () => [{ hash: HASH }] });
@@ -185,6 +197,8 @@ const chunked = (pieces: readonly Uint8Array[]): Uint8Array[] => [
 const withLength = (path: string, length: number) => `POST ${path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/octet-stream\r\nContent-Length: ${length}\r\n\r\n`;
 const withChunks = (path: string) => `POST ${path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n`;
 const errorCode = (answer: Answer): unknown => (JSON.parse(answer.body.toString("utf8")) as { error: { code: unknown } }).error.code;
+/** The JSON route's body of exactly `size` bytes: `{"pad":"…"}`, its text of `size − 10` letters. */
+const jsonOf = (size: number): Uint8Array<ArrayBuffer> => new TextEncoder().encode(`{"pad":"${"a".repeat(size - 10)}"}`);
 
 /** The carriers whose connection the tests drive: the listener, and the handlers mounted in a host's own server. */
 const carriers: { name: string; port: () => number }[] = [];
@@ -297,6 +311,37 @@ describe.each(["the listener on listen.api", "the handlers mounted in a host's s
     const post = await exchange(carrier().port(), withLength("/m/file", 3), [Uint8Array.of(1, 2, 3)]);
     expect([get.answer.status, get.answer.headers.allow, post.answer.status, post.answer.headers.allow]).toEqual([405, "POST", 405, "GET"]);
   });
+
+  it("keeps 1 MiB for a JSON route beside a query route of 4.3 MB: 1,048,576 bytes pass, one more is 413", async () => {
+    calls.length = 0;
+    const fine = await exchange(carrier().port(), withLength("/m/json", DEFAULT_MAX_BODY_BYTES), piecesOf(jsonOf(DEFAULT_MAX_BODY_BYTES), 65_536));
+    expect([fine.answer.status, JSON.parse(fine.answer.body.toString("utf8"))]).toEqual([200, { length: DEFAULT_MAX_BODY_BYTES - 10 }]);
+    const over = await exchange(carrier().port(), withLength("/m/json", DEFAULT_MAX_BODY_BYTES + 1), piecesOf(jsonOf(DEFAULT_MAX_BODY_BYTES + 1), 65_536));
+    expect([over.answer.status, errorCode(over.answer), over.closed]).toEqual([413, "request-too-large", true]);
+    expect(calls).toEqual([["json", DEFAULT_MAX_BODY_BYTES - 10]]);
+  }, 60_000);
+
+  it("refuses a large body at 1 MiB to a path no route answers or with a method its path lacks, under a module with a large limit", async () => {
+    calls.length = 0;
+    // 2 MiB declared: 1 MiB, then the one byte that passes the limit, then the rest after pauses. The server has read
+    // all that was sent when it refuses, and the answer is read before the rest is sent, so no reset races the 413. A
+    // route's 4.3 MB limit applied here would read the 2 MiB and answer 404 or 405.
+    const body = [new Uint8Array(DEFAULT_MAX_BODY_BYTES), Uint8Array.of(0), ...piecesOf(new Uint8Array(DEFAULT_MAX_BODY_BYTES - 1), 262_144)];
+    const heads = [
+      withLength("/m/file", 2 * DEFAULT_MAX_BODY_BYTES),
+      withLength("/m/digest/", 2 * DEFAULT_MAX_BODY_BYTES),
+      withLength("/m/nothing", 2 * DEFAULT_MAX_BODY_BYTES),
+      withLength("/m/digest", 2 * DEFAULT_MAX_BODY_BYTES).replace("POST", "PUT"),
+    ];
+    for (const head of heads) {
+      const { answer, sentBeforeAnswer } = await exchange(carrier().port(), head, body, { pauseMs: 50 });
+      const request = head.split(" ", 2).join(" ");
+      expect([request, answer.status, errorCode(answer), answer.headers.connection]).toEqual([request, 413, "request-too-large", "close"]);
+      expect(sentBeforeAnswer).toBeGreaterThan(DEFAULT_MAX_BODY_BYTES);
+      expect(sentBeforeAnswer).toBeLessThan(2 * DEFAULT_MAX_BODY_BYTES);
+    }
+    expect(calls).toEqual([]);
+  }, 60_000);
 });
 
 describe("a binary query route's body through the fetch-style handler", () => {
@@ -326,18 +371,44 @@ describe("a binary query route's body through the fetch-style handler", () => {
     expect(calls).toEqual([["digest", LIMIT]]);
   }, 60_000);
 
-  it("refuses a stream the moment it passes the limit, with or without a Content-Length", async () => {
+  it("refuses a stream the moment it passes the limit, a Content-Length below the limit letting no more through", async () => {
     calls.length = 0;
     const counted = stream(100, 262_144);
     const over = await fetchOf()(request("/m/digest", counted.body));
     expect(over.status).toBe(413);
     expect(counted.pulled.pieces).toBeLessThan(25);
-    const declared = stream(100, 262_144);
-    const withLength = await fetchOf()(request("/m/digest", declared.body, { "content-length": String(LIMIT + 1) }));
-    expect(withLength.status).toBe(413);
-    expect(declared.pulled.pieces).toBeLessThan(25);
+    // A stream that declares 1,000 bytes and sends 26 MB: the declared length is not trusted, the bytes are counted.
+    const understated = stream(100, 262_144);
+    const declared = await fetchOf()(request("/m/digest", understated.body, { "content-length": "1000" }));
+    expect(declared.status).toBe(413);
+    expect(understated.pulled.pieces).toBeLessThan(25);
     expect(calls).toEqual([]);
   }, 60_000);
+
+  it("keeps 1 MiB for a JSON route beside a query route of 4.3 MB: 1,048,576 bytes pass, one more is 413", async () => {
+    calls.length = 0;
+    const fine = await fetchOf()(request("/m/json", jsonOf(DEFAULT_MAX_BODY_BYTES)));
+    expect([fine.status, await fine.json()]).toEqual([200, { length: DEFAULT_MAX_BODY_BYTES - 10 }]);
+    const over = await fetchOf()(request("/m/json", jsonOf(DEFAULT_MAX_BODY_BYTES + 1)));
+    expect([over.status, (await over.json()).error.code]).toEqual([413, "request-too-large"]);
+    expect(calls).toEqual([["json", DEFAULT_MAX_BODY_BYTES - 10]]);
+  });
+
+  it("refuses a large body at 1 MiB to a path no route answers or with a method its path lacks", async () => {
+    calls.length = 0;
+    for (const [method, path] of [
+      ["POST", "/m/file"],
+      ["POST", "/m/digest/"],
+      ["POST", "/m/nothing"],
+      ["PUT", "/m/digest"],
+    ] as const) {
+      const counted = stream(8, 262_144);
+      const answered = await fetchOf()(new Request(`http://module-api${path}`, { method, body: counted.body, duplex: "half" } as RequestInit));
+      expect([method, path, answered.status, (await answered.json()).error.code]).toEqual([method, path, 413, "request-too-large"]);
+      expect(counted.pulled.pieces).toBeLessThan(8);
+    }
+    expect(calls).toEqual([]);
+  });
 
   it("carries bytes that are no UTF-8 untouched, and an empty body as no bytes", async () => {
     const notUtf8 = Uint8Array.of(0xc3, 0x28, 0xff, 0xfe, 0x00);

@@ -1,16 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ReadHandle } from "../../src/db/api.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
-import { defineBinaryRoute, defineRoute, RouteError } from "../../src/modules/route.js";
+import { defineBinaryQueryRoute, defineBinaryRoute, defineRoute, RouteError } from "../../src/modules/route.js";
+import { listenModuleApi, type ModuleApiServer, moduleApiHandlers } from "../../src/runner/api-socket.js";
 import { type ApiResponse, ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
 import { JSON_HEADERS } from "../../src/runner/route-http.js";
 
 /**
  * `RouteError`'s HTTP hint (`src/modules/route.ts`, `routeErrorAnswer` in `src/runner/route-http.ts`): a refusal
  * answered with a status its kind does not give, headers beside the core's and a JSON body in place of the envelope,
- * on a JSON route and a binary route served by the module API without a listener. Binary query routes:
- * `./binary-query-routes.test.ts`.
+ * on a JSON route and a binary route served by the module API without a listener, and on those and a binary query
+ * route as a client reads them off a connection to the listener and to a host's server. Binary query routes in the
+ * process: `./binary-query-routes.test.ts`.
  */
 
 const HASH = new Uint8Array(32).fill(0xab);
@@ -133,5 +137,59 @@ describe("RouteError's HTTP hint", () => {
       expect([response.status, (json(response) as { error: { code: string } }).error.code]).toEqual([500, "internal-error"]);
     }
     expect(errors).toHaveLength(2);
+  });
+});
+
+describe("RouteError's HTTP hint read off a connection", () => {
+  /** The refusal every route of the module throws, set before each request. */
+  let current = (HINTED[0] as (typeof HINTED)[number]).error;
+  const routes = new ApiRoutes();
+  const registration = routes.open("m");
+  const throwing = async (): Promise<never> => Promise.reject(current);
+  registration.registry.route(defineRoute({ name: "json", input: z.object({}), output: z.object({}), handle: throwing }));
+  registration.registry.binaryRoute(defineBinaryRoute({ name: "file", input: z.object({}), handle: throwing }));
+  registration.registry.binaryQueryRoute(defineBinaryQueryRoute({ name: "query", input: z.object({}), maxRequestBytes: 4_300_000, handle: throwing }));
+  registration.close();
+  routes.check();
+  const read: ReadHandle = Object.freeze({ height: 7n, query: async () => [{ hash: HASH }] });
+  const api = new ModuleApi(routes, { db: { read: (body) => body(read) }, timeoutMs: 1_000 });
+  let listener: ModuleApiServer;
+  let host: Server;
+
+  beforeAll(async () => {
+    listener = await listenModuleApi(api, "127.0.0.1:0");
+    host = createServer(moduleApiHandlers(api).http);
+    await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
+  });
+
+  afterAll(async () => {
+    await listener?.close();
+    host?.closeAllConnections();
+    await new Promise((resolve) => host?.close(resolve));
+  });
+
+  it.each([
+    ["the listener on listen.api", () => listener.port],
+    ["the handlers mounted in a host's server", () => (host.address() as AddressInfo).port],
+  ] as const)("sends each refusal's status, Retry-After and body through %s, on every kind of route", async (_name, port) => {
+    const requests: [string, string, BodyInit | undefined][] = [
+      ["POST", "/m/json", "{}"],
+      ["GET", "/m/file", undefined],
+      ["POST", "/m/query", Uint8Array.of(1, 2, 3)],
+    ];
+    for (const { error, status, headers, body } of HINTED) {
+      current = error;
+      for (const [method, path, sent] of requests) {
+        const response = await fetch(`http://127.0.0.1:${port()}${path}`, { method, ...(sent === undefined ? {} : { body: sent }) });
+        expect([path, response.status, response.headers.get("retry-after"), response.headers.get("content-type"), await response.json()]).toEqual([
+          path,
+          status,
+          headers["retry-after"] ?? null,
+          JSON_HEADERS["content-type"],
+          body,
+        ]);
+        expect([response.headers.get("x-umbra-height"), response.headers.get("content-encoding")]).toEqual(["7", null]);
+      }
+    }
   });
 });
