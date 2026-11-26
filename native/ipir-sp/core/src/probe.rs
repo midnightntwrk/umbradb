@@ -333,6 +333,13 @@ impl Backends {
         let mut report = self.report.clone();
         let mut picked_lost = false;
         for backend in &self.usable {
+            for error in backend.device_errors() {
+                report.log.push(format!(
+                    "the {} answer backend's device reported an error outside any table's work, which failed no \
+                     table: {error}",
+                    backend.name()
+                ));
+            }
             let Some(why) = backend.lost() else { continue };
             let name = backend.name();
             if let Some(entry) = report.backends.iter_mut().find(|b| b.name == name) {

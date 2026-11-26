@@ -24,7 +24,7 @@ mod table;
 use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
 use crate::{CheckedRequest, Table, TableView};
-use device::{Gpu, Pipelines};
+use device::{working_for, Gpu, Pipelines};
 use ipir_sp_client::profile::RING;
 use std::any::Any;
 use std::collections::HashMap;
@@ -260,6 +260,14 @@ impl WgpuBackend {
         });
     }
 
+    /// For tests only: the device reports an error outside any error scope, raised while working for table `table`
+    /// (or for no table).
+    #[doc(hidden)]
+    pub fn provoke_uncaptured_error(&self, table: Option<u64>) {
+        let _working = table.map(working_for);
+        self.inner.gpu.provoke_uncaptured_error();
+    }
+
     /// The copies of tables' steps to the device since the backend was opened.
     pub fn upload_counts(&self) -> UploadCounts {
         lock(&self.inner.uploads).counts
@@ -339,6 +347,7 @@ impl Inner {
         if !table.begin_copy() {
             return Ok(());
         }
+        let _working = working_for(table.number);
         let mut physical = table.write();
         let result = (|| {
             let pending = table.pending(&physical)?;
@@ -495,6 +504,7 @@ impl Inner {
         if let Some(why) = over {
             return Ok(Called::OverBudget(why));
         }
+        let _working = working_for(table.number);
         // Each turn either answers, or copies the blocks set since the last turn; blocks set without end would keep it
         // turning, so after a few turns the CPU answers. A copy is made holding no room of the gate: it may wait for
         // calls that need room.
@@ -529,7 +539,9 @@ impl Inner {
                             (a, None) => a,
                         };
                     }
-                    let uncaptured = self.gpu.take_uncaptured();
+                    // An error the device reported outside a scope while working for this table is this table's; one
+                    // raised outside any table's work fails no table.
+                    let uncaptured = self.gpu.take_uncaptured_for(table.number);
                     if !uncaptured.is_empty() {
                         let why = format!("the device reported {}", uncaptured.join("; "));
                         table.fail(&why);
@@ -625,7 +637,10 @@ impl AnswerBackend for WgpuBackend {
                 )));
             }
         }
-        let allocated = DeviceTable::allocate(&inner.gpu, layout).map_err(AnswerFailure)?;
+        let allocated = {
+            let _working = working_for(table);
+            DeviceTable::allocate(&inner.gpu, table, layout).map_err(AnswerFailure)?
+        };
         lock(&inner.tables).insert(table, Arc::new(allocated));
         Ok(())
     }
@@ -698,6 +713,10 @@ impl AnswerBackend for WgpuBackend {
 
     fn lost(&self) -> Option<String> {
         self.inner.gpu.check_lost().err()
+    }
+
+    fn device_errors(&self) -> Vec<String> {
+        self.inner.gpu.unattributed()
     }
 }
 

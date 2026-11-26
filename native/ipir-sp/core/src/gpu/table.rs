@@ -259,6 +259,8 @@ impl Drop for PresentCall {
 
 /// A table on the device.
 pub struct DeviceTable {
+    /// The table's number in the process.
+    pub number: u64,
     pub layout: Layout,
     cells: Vec<CellChunk>,
     matrices: Vec<MatrixChunk>,
@@ -274,8 +276,8 @@ pub struct DeviceTable {
 }
 
 impl DeviceTable {
-    /// Allocates the table's buffers for its whole capacity (the device zero-fills them).
-    pub fn allocate(gpu: &Gpu, layout: Layout) -> Result<Self, String> {
+    /// Allocates the buffers of table `number` for its whole capacity (the device zero-fills them).
+    pub fn allocate(gpu: &Gpu, number: u64, layout: Layout) -> Result<Self, String> {
         let row_bytes = (layout.cols() * 2) as u64;
         let (cells, matrices) = scoped(gpu, || {
             let mut cells = Vec::new();
@@ -311,6 +313,7 @@ impl DeviceTable {
             (cells, matrices)
         })?;
         Ok(Self {
+            number,
             layout,
             cells,
             matrices,

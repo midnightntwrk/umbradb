@@ -2,6 +2,7 @@
 
 use super::kernels::{self, PARAMS_BYTES, WORKGROUP};
 use crate::probe::{DeviceLimits, Testing};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -56,7 +57,8 @@ pub struct Gpu {
     pub limits: wgpu::Limits,
     pub timestamps: bool,
     lost: Arc<Mutex<Option<String>>>,
-    uncaptured: Arc<Mutex<Vec<String>>>,
+    /// Errors the device reported outside an error scope, by the table whose work raised them, if known.
+    uncaptured: Arc<Mutex<Uncaptured>>,
     pipelines: Mutex<HashMap<bool, Arc<Pipelines>>>,
 }
 
@@ -64,6 +66,38 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+thread_local! {
+    /// The table whose work this thread is doing on the device, if any: an error the device reports outside an error
+    /// scope is that table's.
+    static WORKING_FOR: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// The calling thread works for table `table` on the device until this is dropped ([`working_for`]).
+pub struct WorkingFor(Option<u64>);
+
+/// Marks the calling thread as working for table `table` on the device, until the guard is dropped.
+pub fn working_for(table: u64) -> WorkingFor {
+    WorkingFor(WORKING_FOR.with(|current| current.replace(Some(table))))
+}
+
+impl Drop for WorkingFor {
+    fn drop(&mut self) {
+        WORKING_FOR.with(|current| current.set(self.0));
+    }
+}
+
+/// The most errors outside a scope kept: unread ones of tables, and the latest raised outside any table's work.
+const UNCAPTURED_KEPT: usize = 16;
+
+/// Errors the device reported outside an error scope.
+#[derive(Default)]
+struct Uncaptured {
+    /// Raised while working for a table, by table: taken by that table's next call.
+    tables: Vec<(u64, String)>,
+    /// Raised outside any table's work: they fail no table; the latest are kept for the operator's report.
+    none: std::collections::VecDeque<String>,
 }
 
 /// A device opened, or why none was.
@@ -160,17 +194,28 @@ impl Gpu {
         }))
         .map_err(|e| format!("the adapter {} gave no device ({e})", describe(&info)))?;
         let lost = Arc::new(Mutex::new(None));
-        let uncaptured = Arc::new(Mutex::new(Vec::new()));
+        let uncaptured = Arc::new(Mutex::new(Uncaptured::default()));
         {
             let lost = lost.clone();
             device.set_device_lost_callback(move |reason, message| {
                 *lock(&lost) = Some(format!("the device was lost ({reason:?}: {message})"));
             });
             let uncaptured = uncaptured.clone();
+            // Called on the thread whose work raised the error: the table it works for, if any, is the error's.
             device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                let table = WORKING_FOR.with(Cell::get);
                 let mut errors = lock(&uncaptured);
-                if errors.len() < 16 {
-                    errors.push(error.to_string());
+                match table {
+                    Some(table) if errors.tables.len() < UNCAPTURED_KEPT => {
+                        errors.tables.push((table, error.to_string()))
+                    }
+                    Some(_) => {}
+                    None => {
+                        if errors.none.len() == UNCAPTURED_KEPT {
+                            errors.none.pop_front();
+                        }
+                        errors.none.push_back(error.to_string());
+                    }
                 }
             }));
         }
@@ -349,9 +394,28 @@ impl Gpu {
         Ok(())
     }
 
-    /// Errors the device reported outside an error scope since the last call, if any.
-    pub fn take_uncaptured(&self) -> Vec<String> {
-        std::mem::take(&mut *lock(&self.uncaptured))
+    /// Errors the device reported outside an error scope while working for table `table`, taken.
+    pub fn take_uncaptured_for(&self, table: u64) -> Vec<String> {
+        let mut errors = lock(&self.uncaptured);
+        let (mine, others): (Vec<_>, Vec<_>) =
+            errors.tables.drain(..).partition(|(t, _)| *t == table);
+        errors.tables = others;
+        mine.into_iter().map(|(_, error)| error).collect()
+    }
+
+    /// The latest errors the device reported outside an error scope and outside any table's work: they fail no table.
+    pub fn unattributed(&self) -> Vec<String> {
+        lock(&self.uncaptured).none.iter().cloned().collect()
+    }
+
+    /// For tests only: a buffer larger than the device allows, made outside any error scope, so the device reports an
+    /// error through its handler for errors outside a scope.
+    pub fn provoke_uncaptured_error(&self) {
+        let _ = self.buffer(
+            "IPIR+SP refused on purpose",
+            self.limits.max_buffer_size.saturating_add(4),
+            wgpu::BufferUsages::STORAGE,
+        );
     }
 }
 

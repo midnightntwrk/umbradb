@@ -151,6 +151,12 @@ pub trait AnswerBackend: Send + Sync {
     fn lost(&self) -> Option<String> {
         None
     }
+
+    /// Errors this backend's device reported outside any table's work (they failed no table), the latest few: for the
+    /// operator's report.
+    fn device_errors(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Rounds and packs `count` answers' coefficients as upstream's server does (`wire::down`, then `wire::encode` at the

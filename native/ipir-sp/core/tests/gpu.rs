@@ -781,6 +781,50 @@ fn a_table_whose_device_failed_is_placed_on_it_again_at_its_next_step() {
 }
 
 #[test]
+fn an_error_the_device_reports_outside_a_scope_fails_only_the_table_whose_work_raised_it() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let cells = cells(rows, RING, 491);
+    let a = on(&backends, "wgpu", rows, 1, &cells);
+    let b = on(&backends, "wgpu", rows, 1, &cells);
+    let (call, _) = call_of(rows, 4, 490);
+    let expected = upstream_answers(&upstream(rows, &cells), &call);
+    // Raised while working for A, read first by B's call: it is A's.
+    wgpu.provoke_uncaptured_error(Some(a.number()));
+    let answers = b.respond(&call).unwrap();
+    assert_eq!(
+        (answers.backend.as_str(), answers.warnings.len()),
+        ("wgpu", 0)
+    );
+    let answers = a.respond(&call).unwrap();
+    assert_eq!(answers.backend, "cpu");
+    assert!(answers.bytes == expected);
+    assert!(
+        answers.warnings[0].contains("the device reported"),
+        "{:?}",
+        answers.warnings
+    );
+    assert_eq!(b.info().backend, "wgpu");
+    // Raised outside any table's work: it fails no table, and the backends' report says it.
+    wgpu.provoke_uncaptured_error(None);
+    let answers = b.respond(&call).unwrap();
+    assert_eq!(
+        (answers.backend.as_str(), answers.warnings.len()),
+        ("wgpu", 0)
+    );
+    assert!(answers.bytes == expected);
+    let log = backends.report_now().log.join("\n");
+    assert!(
+        log.contains("reported an error outside any table's work, which failed no table"),
+        "{log}"
+    );
+}
+
+#[test]
 fn a_call_the_cpu_will_answer_is_not_queued_for_the_device() {
     if wgpu().is_none() {
         return;
