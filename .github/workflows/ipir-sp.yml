@@ -6,12 +6,12 @@ name: IPIR+SP crates
 # `test` runs the vendored crates' own tests in release with the locked dependency graph, on the toolchain
 # native/ipir-sp/rust-toolchain.toml pins, with their default features and then with every feature as upstream's own
 # workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
-# upstream's degree-2,048 round trip, and the checks of the patches (native/ipir-sp/checks/), the tests and the checks
-# each in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories`
-# reports published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm
-# package, so the workflow runs when the workspace, the test vectors its checks read back, or this file changes, and
-# weekly, so that a new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit,
-# shows without a change.
+# upstream's degree-2,048 round trip, the tests of ipir-sp's native server (with the patches' own) and the checks of the
+# patches (native/ipir-sp/checks/), the tests and the checks each in both builds of patch 0002's feature
+# `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories` reports published advisories against the
+# workspace's lock files and fails nothing. Nothing here is in the npm package, so the workflow runs when the workspace,
+# the test vectors its checks read back, or this file changes, and weekly, so that a new advisory against the unchanged
+# lock, or an upstream that no longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -116,6 +116,16 @@ jobs:
         run: >-
           cargo test --locked --release --no-fail-fast
           -p reinspiring -p ipir-native-client -p ipir-sp --features reinspiring/fast-block-compile
+
+      - name: Tests of the native server
+        # ipir-sp's module `native`, which patches 0003 and 0004 change and test, compiles only with ipir-sp's feature
+        # `native-reinspiring`; upstream's tests of the native server run with it too. Upstream's compile here.
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp --features native-reinspiring
+
+      - name: Tests of the native server with the faster block compile
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p ipir-sp --features native-reinspiring,fast-block-compile
 
       - name: Checks of the local patches
         # A command of its own: the checks turn on ipir-sp's feature `native-reinspiring`, which would change which of
