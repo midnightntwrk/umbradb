@@ -1,6 +1,7 @@
 //! A table allocated for a capacity of column blocks, compiled and answered block by block.
 
 use crate::backend::{AnswerBackend, CpuBackend, TableChange, CPU};
+use crate::lane::Lane;
 use crate::request::{self, CheckedRequest};
 use crate::{Error, ANSWER_MAGIC, MASKS_MAGIC};
 use ipir_native_client::wire::{down, encode, packed_len};
@@ -45,6 +46,8 @@ pub struct Table {
     /// Preparations begun and not finished ([`Table::begin_prepare`]); they count against the cap with the prepared
     /// blocks kept.
     preparing: Arc<AtomicUsize>,
+    /// The table's block work, one piece after another ([`Table::queue_block_work`]).
+    lane: Arc<Lane>,
     state: RwLock<State>,
 }
 
@@ -537,6 +540,7 @@ impl Table {
             context,
             backend,
             preparing: Arc::new(AtomicUsize::new(0)),
+            lane: Lane::new(),
             state: RwLock::new(State {
                 slots: Vec::new(),
                 served: 0,
@@ -676,6 +680,19 @@ impl Table {
         let job = self.begin_compile(index)?;
         let aside = self.compile_aside(job)?;
         self.put_compiled(aside)
+    }
+
+    /// Queues work of this table's blocks (the compile of a [`CompileJob`], the finish of a [`PrepareJob`]) to run on
+    /// rayon's pool after the block work queued before it: a table's block work runs one piece after another, so a
+    /// worker of the pool waiting inside an answer finds at most one of the table's compiles to take up. Another
+    /// table's block work runs beside it.
+    pub fn queue_block_work(&self, work: impl FnOnce() + Send + 'static) {
+        self.lane.queue(work);
+    }
+
+    /// Block work of this table queued behind the piece running ([`Table::queue_block_work`]).
+    pub fn block_work_queued(&self) -> usize {
+        self.lane.queued()
     }
 
     /// Takes block `index`'s cells as written now, for a compile: again, when it is served, or for the first time

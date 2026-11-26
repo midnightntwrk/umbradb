@@ -246,3 +246,62 @@ fn a_compile_or_a_preparation_of_another_table_is_refused() {
         .contains("another table's"));
     assert_eq!(b.generation(), 1);
 }
+
+#[test]
+fn a_tables_block_work_runs_one_piece_after_another_in_order_and_another_tables_beside_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+
+    let (other, _) = table(ROWS, 1, &cells(ROWS, RING, 262));
+    let (table, _) = table(ROWS, 1, &cells(ROWS, RING, 261));
+    let running = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (done, finished) = mpsc::channel();
+    for piece in 0..8 {
+        let (running, most, order, done) =
+            (running.clone(), most.clone(), order.clone(), done.clone());
+        table.queue_block_work(move || {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            order.lock().unwrap().push(piece);
+            running.fetch_sub(1, Ordering::SeqCst);
+            if piece == 3 {
+                panic!("a piece of block work made to panic, for a test");
+            }
+            done.send(piece).unwrap();
+        });
+    }
+    assert!(
+        table.block_work_queued() > 0,
+        "the later pieces wait in the table's queue"
+    );
+    for _ in 0..7 {
+        finished.recv_timeout(Duration::from_secs(60)).unwrap();
+    }
+    assert_eq!(most.load(Ordering::SeqCst), 1, "never two pieces at once");
+    assert_eq!(*order.lock().unwrap(), (0..8).collect::<Vec<_>>());
+    assert_eq!(table.block_work_queued(), 0);
+
+    // Two tables' pieces run at once: each waits until it sees the other's.
+    let (a_tx, a_rx) = mpsc::channel();
+    let (b_tx, b_rx) = mpsc::channel();
+    let (met, meetings) = mpsc::channel();
+    let met_b = met.clone();
+    table.queue_block_work(move || {
+        a_tx.send(()).unwrap();
+        met.send(b_rx.recv_timeout(Duration::from_secs(60)).is_ok())
+            .unwrap();
+    });
+    other.queue_block_work(move || {
+        b_tx.send(()).unwrap();
+        met_b
+            .send(a_rx.recv_timeout(Duration::from_secs(60)).is_ok())
+            .unwrap();
+    });
+    for _ in 0..2 {
+        assert!(meetings.recv_timeout(Duration::from_secs(120)).unwrap());
+    }
+}

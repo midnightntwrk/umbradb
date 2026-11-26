@@ -44,6 +44,7 @@
 
 mod backend;
 mod error;
+mod lane;
 mod request;
 mod table;
 

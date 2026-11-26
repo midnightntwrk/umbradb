@@ -27,6 +27,8 @@ the published masks (`request-and-answer.md`).
   that runs before that step (answers called, `masks()`, `publishedMasks()`, `info()`) sees the block's old state;
   code after it sees the new one. When later cells of the block were served while it compiled (another compile, or a
   prepared block), it is dropped instead: its result says `dropped: true`, and its masks are the block's served now.
+- **A table's compiles and preparations run one after another**, in the order they were called, on the add-on's
+  pool; another table's run beside them. So answers wait behind at most one block's compile of each table.
 - **`prepareBlock` puts nothing in place.** `serve(prepared)` puts a set of prepared blocks in place together, at
   once and on the calling thread: an answer called before it sees none of them, one called after sees all.
 - **A build** puts its table in place when its promise resolves; before that there is no table.

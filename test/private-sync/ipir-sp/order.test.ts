@@ -153,6 +153,27 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
     table.release();
   });
 
+  it("a table's compiles and preparations run one after another, another table's beside them", async () => {
+    const [a, b] = await Promise.all([
+      ipir.build({ rows: ROWS, capacity: 3, cells: tableCells(ROWS, RING, 341) }),
+      ipir.build({ rows: ROWS, capacity: 3, cells: tableCells(ROWS, RING, 342) }),
+    ]);
+    hooks().testHold({ blockJobs: "hold" });
+    const work = [a.table.compileBlock(0), a.table.prepareBlock(1), a.table.compileBlock(0), a.table.prepareBlock(0)];
+    await until(() => hooks().testHolds().blockJobsWaiting > 0, "the table's first piece to reach the hold");
+    // Were the table's other pieces in the pool, they would reach the hold too.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(hooks().testHolds().blockJobsWaiting).toBe(1);
+    const other = b.table.compileBlock(0);
+    await until(() => hooks().testHolds().blockJobsWaiting === 2, "the other table's compile to reach the hold beside it");
+    hooks().testHold({ blockJobs: "run" });
+    const [first, , third] = (await Promise.all(work)) as { generation: number }[];
+    expect(await other).toMatchObject({ block: 0, dropped: false });
+    expect([first!.generation, third!.generation].sort()).toEqual([2, 3]);
+    a.table.release();
+    b.table.release();
+  });
+
   it("a release with a compile and a preparation in flight: both end with their table, which is then gone", async () => {
     const before = ipir.tableCount();
     const { table } = await ipir.build({ rows: ROWS, capacity: 2, cells: tableCells(ROWS, RING, 331) });

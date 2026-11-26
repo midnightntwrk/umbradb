@@ -12,9 +12,10 @@
 //!   `endBuild`).
 //! - `build` and `endBuild` run on rayon's pool (one per process, sized to the cores) and settle their promise from
 //!   there, so no libuv thread waits on them;
-//! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on rayon's pool, and
-//!   settle their promise from there. `compileBlock` puts its block in place in the step that settles its promise, on
-//!   the JavaScript thread: code that runs before that step sees the old block, code after it the new one;
+//! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on rayon's pool, one after
+//!   another for one table (another table's beside them), and settle their promise from there. `compileBlock` puts
+//!   its block in place in the step that settles its promise, on the JavaScript thread: code that runs before that
+//!   step sees the old block, code after it the new one;
 //! - `respond` checks the call's length and count and takes the table's served blocks when it is called, then answers
 //!   on rayon's pool and settles its promise from there, so no libuv thread waits on an answer. Answers in flight are
 //!   bounded per process (`configureAnswers`, 64 by default): above the bound a call is refused at once with `[busy]`;
@@ -501,7 +502,8 @@ pub fn compile_block<'env>(env: &'env Env, handle: u32, block: u32) -> Result<Ob
     let table = table(handle)?;
     let job = guarded("compile", || table.begin_compile(block as usize))?;
     let (deferred, promise) = env.create_deferred::<Compiled, Resolver<Compiled>>()?;
-    rayon::spawn(move || {
+    let lane = table.clone();
+    lane.queue_block_work(move || {
         match guarded("compile", || {
             hold::point(hold::Work::BlockJobs);
             table.compile_aside(job)
@@ -701,7 +703,8 @@ pub fn prepare_block<'env>(
     })?;
     drop((cells, runs));
     let (deferred, promise) = env.create_deferred::<Prepared, Resolver<Prepared>>()?;
-    rayon::spawn(move || {
+    let lane = table.clone();
+    lane.queue_block_work(move || {
         let result = guarded("compile", || {
             hold::point(hold::Work::BlockJobs);
             table.finish_prepare(job)
