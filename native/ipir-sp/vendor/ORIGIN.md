@@ -65,9 +65,10 @@ Differences in how the crates are built here, all outside the copied files:
 native/ipir-sp/vendor/check-copy.sh <clone of ipir-sp, or https://github.com/valargroup/ipir-sp.git>
 ```
 
-It prints the paths left out and exits 0 when the copy equals the commit's archive less those paths (contents, file
-types, executable bits), and 1 when anything else differs. The workflow `.github/workflows/ipir-sp.yml` runs it on
-every change under `native/ipir-sp/`.
+It prints the paths left out and exits 0 when the copy equals the commit's archive less those paths (every path, its
+contents, file type and executable bit), and 1 when anything else differs. No name is skipped: a Finder `.DS_Store` in
+a working tree fails it too, so delete one before running it there. The workflow `.github/workflows/ipir-sp.yml` runs
+it on every change under `native/ipir-sp/`.
 
 ## Taking a new copy
 

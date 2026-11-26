@@ -5,9 +5,9 @@
 #
 # <upstream> is a clone of https://github.com/valargroup/ipir-sp (a local path) or a git URL. The script takes a fresh
 # `git archive` of the pinned commit's five crate folders, removes the paths ORIGIN.md lists as left out (each must be
-# in the archive and absent from the copy), and compares the rest with vendor/ipir-sp/ file by file: contents, file
-# types and executable bits. It prints the paths left out and exits 0 when nothing else differs, 1 when anything does,
-# and 2 on a usage or git error.
+# in the archive and absent from the copy), and compares the rest with vendor/ipir-sp/ file by file: every path, its
+# contents, file type and executable bit. It prints the paths left out and exits 0 when nothing else differs, 1 when
+# anything does, and 2 on a usage or git error.
 set -euo pipefail
 
 commit=791b5287a26e4fe021f6f1a8fe70b7ab23849787
@@ -61,8 +61,9 @@ for path in $left_out; do
   echo "left out: $path"
 done
 
-# Contents. `.DS_Store` is never committed (the repository's .gitignore), so a Finder file in a working tree is skipped.
-if ! diff -r -x .DS_Store "$fresh" "$copy" > "$work/diff"; then
+# Contents. No name is skipped: a file the archive does not have fails the check whatever it is called, a Finder
+# `.DS_Store` in a working tree included (git ignores it, but a forced `git add` does not).
+if ! diff -r "$fresh" "$copy" > "$work/diff"; then
   sed "s|$fresh|upstream|g; s|$copy|copy|g" "$work/diff" >&2
   echo "check-copy: the copy differs from upstream's $commit" >&2
   status=1
@@ -70,7 +71,7 @@ fi
 
 # What `diff -r` does not compare: symbolic links and executable bits.
 listing() {
-  (cd "$1" && find . \( -type l -o \( -type f -perm -u+x \) \) ! -name .DS_Store | LC_ALL=C sort)
+  (cd "$1" && find . \( -type l -o \( -type f -perm -u+x \) \) | LC_ALL=C sort)
 }
 if ! diff <(listing "$fresh") <(listing "$copy") > "$work/modes"; then
   sed -n 's|^< |upstream only: |p; s|^> |copy only: |p' "$work/modes" >&2
