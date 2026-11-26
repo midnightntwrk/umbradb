@@ -52,6 +52,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   table followed block by block, the answers at earlier heights equal those of tables built whole at those heights.
   The client document `docs/private-sync/ipir-sp/answer-at-a-height.md` says what a wallet may assume of such an
   answer, with test vectors in `test/private-sync/vectors/answer-at-a-height/`.
+- The wallet's IPIR+SP client: a request for one row of a table with its keys, and the decoding of the answer, for the
+  profile `ipir-sp-1`. `native/ipir-sp/client/` is the Rust crate; `native/ipir-sp/wasm/` builds it into a
+  WebAssembly module with a C ABI and one host import for randomness, committed as `ipir-sp-client.wasm` with its
+  SHA-256. `native/ipir-sp/build.sh wasm` builds it, and `build.sh --check` rebuilds it byte for byte (run by
+  `ipir-sp.yml`). `src/private-sync/ipir-sp/client/` loads it in Node and in a browser
+  (`docs/private-sync/ipir-sp/wasm-client.md`); test vectors are in `test/private-sync/vectors/ipir-sp-client/`. The
+  WebAssembly is not in the npm package, and nothing in UmbraDB uses it yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
