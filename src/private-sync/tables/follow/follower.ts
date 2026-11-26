@@ -54,8 +54,9 @@ export interface FollowerOptions {
   /** The pool of the start's builds: `main` (the default) before any route opens. */
   readonly pool?: EnginePool;
   /**
-   * Hears of a background build that failed (a later publication tries again), of a next layout that cannot be
-   * planned, and of a name that stopped following.
+   * Hears of a background build that failed (a later publication tries again, after a backoff by height), of a next
+   * layout that cannot be planned, and of a name that stopped following. A handler that throws loses that report only.
+   * Without one, the first failure of a run and a stop are written with `console.warn`.
    */
   readonly onBuildError?: (name: string, error: unknown) => void;
   /** The most tables a name has: `MAX_CALL_TABLES` by default, the most its query route takes. */
@@ -132,7 +133,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     const names = new Map<string, FollowedName>();
     try {
       for (const n of options.names) {
-        const onBuildError = (error: unknown): void => options.onBuildError?.(n.name, error);
+        const handler = options.onBuildError;
+        const onBuildError = handler === undefined ? undefined : (error: unknown): void => handler(n.name, error);
         names.set(n.name, await FollowedName.start(profile, options.engine, n, height, options.pool ?? "main", onBuildError, maxTables));
       }
     } catch (error) {
@@ -265,10 +267,14 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       try {
         name.afterPublish();
       } catch (error) {
-        try {
-          this.#onBuildError?.(name.name, error);
-        } catch {
-          // A handler that throws loses that report only.
+        if (this.#onBuildError === undefined) {
+          console.warn(`private sync tables: ${name.name}: after height ${prepared.height} was published: ${error instanceof Error ? error.message : String(error)}`);
+        } else {
+          try {
+            this.#onBuildError(name.name, error);
+          } catch {
+            // A handler that throws loses that report only.
+          }
         }
       }
     }

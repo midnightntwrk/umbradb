@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { groupsOfLeaves, type ModuleFollower, type Nullifier, recordsPerTable } from "../../../../src/private-sync/tables/follow/index.js";
 import { bucketCapacity, placeNullifier, type Profile, recordGeometry, recordsInTable } from "../../../../src/private-sync/tables/index.js";
@@ -110,36 +110,84 @@ describe("a capacity step in the background", () => {
     expect(engine.tableCount()).toBe(0);
   });
 
-  it("tries again at the next publication after a background build fails, and reports the failure", async () => {
-    const chain = new TestChain("retry", [commitments(3000, [300, 300])], 1).grow(12);
-    let failing = true;
-    const errors: string[] = [];
+  /**
+   * A follower of `commitments` whose background builds fail while `failing()` says so: 3,000 records, 30 a block, a
+   * chunk of 2,000 and a margin of 2,000, so the next layout is first tried at height 6 and every block fits for 40
+   * heights. Returns the heights whose publication tried a build.
+   */
+  async function failingBuilds(stream: string, failing: () => boolean, onBuildError?: (name: string, error: unknown) => void) {
+    const chain = new TestChain(stream, [commitments(3000, [30, 30])], 1).grow(40);
     const engine = new StandInEngine({
       profile: p,
       buildHook: ({ pool }) => {
-        if (pool === "build" && failing) throw new Error("a background build made to fail");
+        if (pool === "build" && failing()) throw new Error("a background build made to fail");
       },
     });
-    const onBuildError = (name: string, e: unknown): void => void errors.push(`${name}: ${(e as Error).message}`);
-    // 3,000 records plus 2,000: 4 blocks, 5,120; 300 a block leave less than the margin at the fourth block.
-    const follower = await startFollower(chain, engine, p, { sizing: { commitments: { chunk: 2000, margin: 1000 } }, onBuildError });
-    let h = 2;
-    for (; errors.length === 0; h++) {
+    const follower = await startFollower(chain, engine, p, { sizing: { commitments: { chunk: 2000, margin: 2000 } }, ...(onBuildError === undefined ? {} : { onBuildError }) });
+    const tried: number[] = [];
+    const follow1 = async (h: number): Promise<void> => {
+      const builds = engine.builds.filter((b) => b.pool === "build").length;
       await follow(follower, chain, h);
       await follower.settled();
-    }
-    expect(errors).toEqual(["commitments: a background build made to fail"]);
+      if (engine.builds.filter((b) => b.pool === "build").length > builds) tried.push(h);
+    };
+    return { chain, engine, follower, tried, follow1 };
+  }
+
+  it("tries a failed background build again after 2, 4, 8, 16 heights, reports each failure, and switches once one is built", async () => {
+    const errors: string[] = [];
+    let failing = true;
+    const run = await failingBuilds("retry", () => failing, (name, e) => void errors.push(`${name}: ${(e as Error).message}`));
+    const { follower, tried, follow1 } = run;
+    let h = 2;
+    for (; tried.length < 4; h++) await follow1(h);
+    expect(tried).toEqual([6, 8, 12, 20]);
+    expect(errors).toEqual(new Array(4).fill("commitments: a background build made to fail"));
+    expect(follower.name("commitments").lastBuildError).toMatchObject({ height: 20, failures: 4, retryAt: 36 });
     expect(follower.name("commitments").building).toBe("no");
     failing = false;
-    await follow(follower, chain, h++);
-    await follower.settled();
+    for (; h <= 36; h++) await follow1(h);
+    expect(tried).toEqual([6, 8, 12, 20, 36]);
     expect(follower.name("commitments").building).toBe("ready");
-    await follow(follower, chain, h);
-    expect(follower.name("commitments").building).toBe("no");
+    expect(follower.name("commitments").lastBuildError).toBeUndefined();
+    expect((await follow(follower, run.chain, 37)).names[0]!.switched).toBe(true);
     const view = follower.view("commitments");
     expect(view.capacity * view.rows).toBeGreaterThan(4 * 256);
-    await expectFollowedEqualsWhole(follower, chain, p);
+    await expectFollowedEqualsWhole(follower, run.chain, p);
+    expect(errors).toHaveLength(4);
     follower.close();
+  });
+
+  it("writes the first failure of a run with console.warn when the module gives no handler", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { follower, tried, follow1 } = await failingBuilds("retry-unheard", () => true);
+      for (let h = 2; tried.length < 3; h++) await follow1(h);
+      expect(tried).toEqual([6, 8, 12]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toMatch(/commitments: a background build failed at height 6 \(tried again from 8; .*\): a background build made to fail/);
+      follower.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps a failure a report when the module's handler throws: no unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown): void => void unhandled.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const { follower, tried, follow1 } = await failingBuilds("retry-throws", () => true, () => {
+        throw new Error("the handler threw");
+      });
+      for (let h = 2; tried.length < 3; h++) await follow1(h);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(follower.name("commitments").lastBuildError).toMatchObject({ failures: 3 });
+      follower.close();
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
   });
 
   it("releases a layout being built when the follower closes", async () => {

@@ -22,6 +22,10 @@
  * - **A preparation is served only on the state it was planned on**: the height, records and served blocks of the
  *   tables it was placed on, and for a switch the layout built and the chain blocks kept for it. Otherwise it is
  *   `stale` and nothing of it is served.
+ * - **A background build that fails** is reported (to `onBuildError`, or with no handler written once with
+ *   `console.warn` for a run of failures), and tried again after a backoff by height: 2 heights after the first
+ *   failure, then 4, 8, … up to 128 (`lastBuildError`). A block that does not fit meanwhile builds its own layout on
+ *   the main pool, as above.
  * - **No allowed layout.** A layout has at most `maxTables` tables (the most a call takes), and the search for one
  *   tries no more table counts than that, keeping one histogram of the nullifiers' prefixes at a time. When the next
  *   layout cannot be planned, that is reported as a failed build and the name goes on while its tables hold its
@@ -217,7 +221,25 @@ interface Pending {
   readonly kept: BlockChanges[];
   readonly promise: Promise<void>;
   result?: TableSet;
-  error?: unknown;
+}
+
+/** The heights a background build waits before it is tried again after `failures` failures in a row: 2, 4, … 128. */
+export function retryHeights(failures: number): number {
+  return Math.min(2 ** Math.max(1, failures), MOST_HEIGHTS_BETWEEN_TRIES);
+}
+
+/** The most heights between two tries of a background build that keeps failing. */
+export const MOST_HEIGHTS_BETWEEN_TRIES = 128;
+
+/** The background builds of a name that failed in a row: the last one's height and error, and when to try again. */
+export interface BuildFailure {
+  /** The height the name served when the last failure was known. */
+  readonly height: number;
+  readonly error: unknown;
+  /** Failures in a row. */
+  readonly failures: number;
+  /** The first height whose publication tries again. */
+  readonly retryAt: number;
 }
 
 /** The allocation of a build: N, the rows, the blocks of each table and, for buckets, the bits. */
@@ -255,8 +277,10 @@ export class FollowedName {
   #stopped: { readonly height: number; readonly error: FollowError } | undefined;
   /** Failures told at the next publication's end, not inside it. */
   readonly #toReport: unknown[] = [];
-  /** Called with a background build's failure; the next publication tries again. */
-  readonly #onBuildError: (error: unknown) => void;
+  /** Hears of a background build that failed and of the name stopping; with none, `console.warn` is written to. */
+  readonly #onBuildError: ((error: unknown) => void) | undefined;
+  /** The background builds that failed in a row, until one is built. */
+  #buildFailure: BuildFailure | undefined;
 
   private constructor(
     profile: Profile,
@@ -264,7 +288,7 @@ export class FollowedName {
     options: NameOptions,
     current: TableSet,
     prefixes: Uint32Array,
-    onBuildError: (error: unknown) => void,
+    onBuildError: ((error: unknown) => void) | undefined,
     maxTables: number,
   ) {
     this.name = options.name;
@@ -292,8 +316,9 @@ export class FollowedName {
 
   /**
    * Builds the name's tables from its source at `height`, on `pool`: `main` for a start before any route opens.
-   * `onBuildError` hears of a background build that failed, and of the name stopping. When no layout of `maxTables`
-   * tables or fewer holds the records, the name starts stopped (and that is reported).
+   * `onBuildError` hears of a background build that failed, and of the name stopping; without it, those are written
+   * with `console.warn`. When no layout of `maxTables` tables or fewer holds the records, the name starts stopped (and
+   * that is reported).
    */
   static async start(
     profile: Profile,
@@ -301,7 +326,7 @@ export class FollowedName {
     options: NameOptions,
     height: number,
     pool: EnginePool,
-    onBuildError: (error: unknown) => void = () => {},
+    onBuildError?: (error: unknown) => void,
     maxTables: number = MAX_CALL_TABLES,
   ): Promise<FollowedName> {
     FollowedName.check(options);
@@ -317,7 +342,7 @@ export class FollowedName {
       if (!(error instanceof FollowError && error.kind === "no-layout")) throw error;
       const stopped = new FollowedName(profile, engine, options, emptySet(height, count), new Uint32Array(0), onBuildError, maxTables);
       stopped.#stopped = { height, error: stoppedError(options.name, height, error) };
-      stopped.#report(stopped.#stopped.error);
+      stopped.#tell(stopped.#stopped.error);
       return stopped;
     }
     const set = await buildSet(probe, allocation, height, count, prefixes, pool);
@@ -639,6 +664,7 @@ export class FollowedName {
       // A layout built for the block replaces a layout built in the background, which is released (or, still running,
       // released when it ends).
       this.#replacePending(undefined, set);
+      this.#buildFailure = undefined;
       releaseSet(p.replaces);
     } else if (this.#pending !== undefined) {
       this.#pending.kept.push(p.changes);
@@ -669,13 +695,43 @@ export class FollowedName {
     this.#toReport.push(error);
   }
 
-  /** Tells the module's handler of a failure; a handler that throws loses that report only. */
-  #report(error: unknown): void {
+  /**
+   * The background builds that failed in a row (a build, or the planning of its layout), until one is built: the
+   * last failure's height and error, and the height whose publication tries again.
+   */
+  get lastBuildError(): BuildFailure | undefined {
+    return this.#buildFailure;
+  }
+
+  /** Tells the module's handler, or `console.warn` without one; a handler that throws loses that report only. */
+  #tell(error: unknown): void {
     if (this.#closed) return;
+    if (this.#onBuildError === undefined) {
+      console.warn(`private sync tables: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     try {
       this.#onBuildError(error);
     } catch {
       // Nothing of the follower depends on the handler.
+    }
+  }
+
+  /**
+   * A background build failed, or its layout could not be planned: reported (without a handler, only the first of a
+   * run of failures is written), and not tried again before `retryAt`.
+   */
+  #buildFailed(error: unknown): void {
+    const height = this.#current.height;
+    const failures = (this.#buildFailure?.failures ?? 0) + 1;
+    this.#buildFailure = { height, error, failures, retryAt: height + retryHeights(failures) };
+    if (this.#onBuildError !== undefined || failures === 1) {
+      const why = error instanceof Error ? error.message : String(error);
+      this.#tell(
+        this.#onBuildError !== undefined
+          ? error
+          : new Error(`${this.name}: a background build failed at height ${height} (tried again from ${this.#buildFailure.retryAt}; later failures in a row are not written): ${why}`, { cause: error }),
+      );
     }
   }
 
@@ -693,9 +749,10 @@ export class FollowedName {
    * with a new chunk), that is reported, and the name goes on while its tables hold its records. Never throws.
    */
   afterPublish(): void {
-    for (const error of this.#toReport.splice(0)) this.#report(error);
+    for (const error of this.#toReport.splice(0)) this.#tell(error);
     if (this.#closed || this.#stopped !== undefined || this.#pending !== undefined) return;
     const set = this.#current;
+    if (this.#buildFailure !== undefined && set.height < this.#buildFailure.retryAt) return;
     const room = roomLeft(this.#profile, this.#state(set));
     if (room >= this.margin) return;
     const prefixes = this.#prefixes.subarray(0, set.count);
@@ -707,7 +764,7 @@ export class FollowedName {
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       const kind = error instanceof FollowError ? error.kind : "no-layout";
-      this.#report(new FollowError(kind, `${this.name}: its next layout cannot be planned at height ${set.height}: ${why}`, { cause: error }));
+      this.#buildFailed(new FollowError(kind, `${this.name}: its next layout cannot be planned at height ${set.height}: ${why}`, { cause: error }));
       return;
     }
     if (more <= room) return;
@@ -718,13 +775,18 @@ export class FollowedName {
       kept: [],
       promise: buildSet(this.#probe(), allocation, height, count, this.#prefixes, "build").then(
         (result) => {
-          if (this.#pending === pending && !this.#closed) pending.result = result;
-          else releaseSet(result);
+          if (this.#pending === pending && !this.#closed) {
+            pending.result = result;
+            this.#buildFailure = undefined;
+          } else {
+            releaseSet(result);
+          }
         },
         (error: unknown) => {
-          pending.error = error;
-          if (this.#pending === pending) this.#pending = undefined;
-          if (!this.#closed) this.#onBuildError(error);
+          // A build the name no longer waits for failed for nobody.
+          if (this.#pending !== pending) return;
+          this.#pending = undefined;
+          if (!this.#closed) this.#buildFailed(error);
         },
       ),
     };
