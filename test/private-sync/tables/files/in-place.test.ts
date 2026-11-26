@@ -70,7 +70,24 @@ describe("InPlaceFile", () => {
     await file.close();
   });
 
-  it("keeps the last 20 states, serves the current height only, and opens what it wrote", async () => {
+  it("serves every height of the window whose bytes are the current ones", async () => {
+    const file = await InPlaceFile.open(temp.dir, "generation-paths");
+    await file.write(9, [{ offset: 0, bytes: Uint8Array.of(1, 2) }]);
+    await file.write(10, [{ offset: 0, bytes: Uint8Array.of(3, 4) }]);
+    await file.write(11, []);
+    await file.write(12, [{ offset: 1, bytes: Uint8Array.of(4) }]);
+    const etag = sha256(Uint8Array.of(3, 4));
+    for (const height of [10, 11, 12]) {
+      const snapshot = file.snapshotAt(height);
+      expect(snapshot).toMatchObject({ height, size: 2, etag });
+      expect([...((await snapshot?.read(0, 2)) as Uint8Array)]).toEqual([3, 4]);
+    }
+    expect(file.snapshotAt(9)).toBeUndefined();
+    expect(file.snapshotAt(13)).toBeUndefined();
+    await file.close();
+  });
+
+  it("keeps the last 20 states, serves the current height only when every height changed it, and opens what it wrote", async () => {
     const file = await InPlaceFile.open(temp.dir, "generation-paths");
     for (let height = 1; height <= 21; height += 1) await file.write(height, [{ offset: 0, bytes: Uint8Array.of(height, height) }]);
     expect(file.states.map((state) => state.height)).toEqual(Array.from({ length: 20 }, (_, index) => index + 2));

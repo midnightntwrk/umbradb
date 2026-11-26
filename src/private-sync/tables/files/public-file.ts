@@ -75,7 +75,10 @@ export interface PublicFile {
   readonly read: (start: number, end: number) => Promise<Uint8Array>;
   /** The current state, served whatever is written after. */
   snapshot(): FileSnapshot;
-  /** The state of `height` if this file can still serve its bytes: the current one, or a prefix of an append-only file. */
+  /**
+   * The state of `height` if this file can still serve its bytes: any height of the window whose bytes are the current
+   * ones, and every height of the window of an append-only file (a prefix of it).
+   */
   snapshotAt(height: number): FileSnapshot | undefined;
   /** The size and `etag` published at `height`, if it is in the window. */
   stateAt(height: number): FileState | undefined;

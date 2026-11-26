@@ -84,7 +84,23 @@ describe("RewrittenTailFile", () => {
     await file.close();
   });
 
-  it("keeps the last 20 states, and serves the bytes of the current height only", async () => {
+  it("serves every height of the window whose bytes are the current ones", async () => {
+    const file = await RewrittenTailFile.open(temp.dir, "spends");
+    await file.rewriteTail(9, Uint8Array.of(1, 2, 3), 1);
+    await file.rewriteTail(10, Uint8Array.of(5, 6));
+    await file.rewriteTail(11, Uint8Array.of(5, 6));
+    await file.rewriteTail(12, Uint8Array.of(5, 6), 2);
+    const etag = sha256(Uint8Array.of(1, 5, 6));
+    for (const height of [10, 11, 12]) {
+      const snapshot = file.snapshotAt(height);
+      expect(snapshot).toMatchObject({ height, size: 3, etag });
+      expect([...((await snapshot?.read(0, 3)) as Uint8Array)]).toEqual([1, 5, 6]);
+    }
+    expect(file.snapshotAt(9)).toBeUndefined();
+    await file.close();
+  });
+
+  it("keeps the last 20 states, and serves the current height only when every height changed it", async () => {
     const file = await RewrittenTailFile.open(temp.dir, "spends");
     for (let height = 1; height <= 22; height += 1) await file.rewriteTail(height, Uint8Array.of(height));
     expect(file.states.map((state) => state.height)).toEqual(Array.from({ length: 20 }, (_, index) => index + 3));

@@ -162,13 +162,18 @@ export class InPlaceFile implements PublicFile {
   }
 
   snapshot(): FileSnapshot {
-    const bytes = this.#bytes;
-    return snapshotOf(this.contentType, this.#height, bytes.byteLength, this.#etag, this.#guard, async (start, end) => bytes.slice(start, end));
+    return this.#snapshotAs(this.#height);
   }
 
-  /** Only the current height: an older state's bytes were overwritten. */
+  /** Any height of the window whose bytes are the current ones (its `etag` is the current one): older bytes are not kept. */
   snapshotAt(height: number): FileSnapshot | undefined {
-    return height === this.#height ? this.snapshot() : undefined;
+    return this.#window.at(height)?.etag === this.#etag ? this.#snapshotAs(height) : undefined;
+  }
+
+  /** The current bytes, as the state of `height`. */
+  #snapshotAs(height: number | undefined): FileSnapshot {
+    const bytes = this.#bytes;
+    return snapshotOf(this.contentType, height, bytes.byteLength, this.#etag, this.#guard, async (start, end) => bytes.slice(start, end));
   }
 
   async close(): Promise<void> {

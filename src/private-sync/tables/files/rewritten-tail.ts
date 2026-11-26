@@ -189,9 +189,23 @@ export class RewrittenTailFile implements PublicFile {
   }
 
   snapshot(): FileSnapshot {
+    return this.#snapshotAs(this.#height);
+  }
+
+  /** Any height of the window whose bytes are the current ones (its `etag` is the current one). */
+  snapshotAt(height: number): FileSnapshot | undefined {
+    return this.#window.at(height)?.etag === this.#etag ? this.#snapshotAs(height) : undefined;
+  }
+
+  async close(): Promise<void> {
+    if (this.#guard.close()) await this.#stable.close();
+  }
+
+  /** The current bytes, as the state of `height`. */
+  #snapshotAs(height: number | undefined): FileSnapshot {
     const mark = this.#mark;
     const tail = this.#tail;
-    return snapshotOf(this.contentType, this.#height, mark + tail.byteLength, this.#etag, this.#guard, async (start, end) => {
+    return snapshotOf(this.contentType, height, mark + tail.byteLength, this.#etag, this.#guard, async (start, end) => {
       if (start >= mark) return tail.slice(start - mark, end - mark);
       const stable = await this.#stable.read(start, Math.min(end, mark) - start);
       if (end <= mark) return stable;
@@ -200,14 +214,5 @@ export class RewrittenTailFile implements PublicFile {
       bytes.set(tail.subarray(0, end - mark), mark - start);
       return bytes;
     });
-  }
-
-  /** Only the current height: an older state's tail was rewritten. */
-  snapshotAt(height: number): FileSnapshot | undefined {
-    return height === this.#height ? this.snapshot() : undefined;
-  }
-
-  async close(): Promise<void> {
-    if (this.#guard.close()) await this.#stable.close();
   }
 }
