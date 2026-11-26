@@ -3,8 +3,10 @@
 //! What the tests share: the production profile (`ipir-sp-1`, the one the manifest names), its public setups without
 //! the column count, the sizes of its requests, answers and masks, the recorded values the tests compare with
 //! (`expected/`), upstream's noise report and correctness certificate for one table, the digest of every word one
-//! column block's compile produces ([`pack_digest`]), and the digests of whole answers ([`respond_digest`]).
+//! column block's compile produces ([`pack_digest`]), the digests of whole answers ([`respond_digest`]), and the test
+//! vectors of an answer at an earlier height ([`answer_at_a_height`]).
 
+pub mod answer_at_a_height;
 pub mod pack_digest;
 pub mod respond_digest;
 
