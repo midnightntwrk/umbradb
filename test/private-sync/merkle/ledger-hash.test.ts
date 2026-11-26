@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { generationValue, type LedgerHashFunctions, ledgerTreeHash } from "../../../src/ledger/merkle-hash.js";
 import {
@@ -51,9 +50,14 @@ for (const [name, ledger] of Object.entries(PACKAGES)) {
     });
 
     it("a leaf is the stored value's bytes 0 to 30: the package's degradeToTransient equals the library's rule", () => {
+      // Seeded values with byte 31 set, and the same with byte 31, then bytes 30 and 31, cleared.
       for (let i = 0; i < 64; i++) {
-        const value = randomBytes(32);
-        expect(hex(hash.leaf(value))).toBe(hex(degrade(value)));
+        const value = valueAt(i, 23);
+        const cleared31 = Uint8Array.from(value);
+        cleared31[31] = 0;
+        const cleared30 = Uint8Array.from(cleared31);
+        cleared30[30] = 0;
+        for (const v of [value, cleared31, cleared30]) expect(hex(hash.leaf(v))).toBe(hex(degrade(v)));
       }
       expect(hex(hash.leaf(ZERO))).toBe(hex(ZERO));
       expect(() => hash.leaf(new Uint8Array(31))).toThrow(/32 bytes/);
