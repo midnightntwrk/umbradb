@@ -329,29 +329,36 @@ describe("the module's exports refuse what does not fit, with a message and with
 /**
  * Where the module lets its memory be read, a request's secret can be found in it: 2,048 coefficients, each stored as
  * a 64-bit word, from the profile's Gaussian (at most 65 in absolute value) modulo 2^54, so each word is at most 65
- * or at least 2^54 − 65, about half of them the latter. The search counts runs of such words, a secret for each
- * 2,048 of them; nothing else in the module's memory has had that shape. It finds the secret while its state lives and
- * nothing once the state is decoded or freed.
+ * or at least 2^54 − 65, about half of them the latter and few of them zero. The search counts windows of 2,048 such
+ * words with at least 1,536 non-zero and 512 of the latter, a window apart from the last one found; nothing else in
+ * the module's memory has had that shape, and memory erased to zeros beside a secret does not hide it. It finds the
+ * secret while its state lives and nothing once the state is decoded or freed.
  */
 function secretsInMemory(memory: WebAssembly.Memory): number {
   const words = new BigUint64Array(memory.buffer);
   const q = 1n << 54n;
-  let found = 0;
-  let run = 0;
-  let negative = 0;
-  const end = (): void => {
-    if (negative >= run / 4) found += Math.floor(run / 2048);
-    run = 0;
-    negative = 0;
-  };
-  for (const word of words) {
-    if (word <= 65n) run++;
-    else if (word >= q - 65n && word < q) {
-      run++;
-      negative++;
-    } else end();
+  const n = words.length;
+  const window = 2048;
+  // Running counts: words in the range, non-zero words in it, and words of the negative half.
+  const inRange = new Int32Array(n + 1);
+  const nonZero = new Int32Array(n + 1);
+  const negative = new Int32Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const word = words[i]!;
+    const isNegative = word >= q - 65n && word < q;
+    const isSmall = word <= 65n;
+    inRange[i + 1] = inRange[i]! + (isNegative || isSmall ? 1 : 0);
+    nonZero[i + 1] = nonZero[i]! + (isNegative || (isSmall && word !== 0n) ? 1 : 0);
+    negative[i + 1] = negative[i]! + (isNegative ? 1 : 0);
   }
-  end();
+  let found = 0;
+  for (let i = 0; i + window <= n; ) {
+    const count = (sums: Int32Array): number => sums[i + window]! - sums[i]!;
+    if (count(inRange) === window && count(nonZero) >= 1536 && count(negative) >= 512) {
+      found++;
+      i += window;
+    } else i++;
+  }
   return found;
 }
 
@@ -379,11 +386,12 @@ describe("a request's secret is erased from the module's memory once its state i
 
     const freed = w.request_new(client, 1, out, len);
     const kept = w.request_new(client, 2, out, len);
-    expect(secretsInMemory(w.memory)).toBe(2);
+    const third = w.request_new(client, 3, out, len);
+    expect(secretsInMemory(w.memory)).toBe(3);
     w.request_free(freed);
-    expect(secretsInMemory(w.memory)).toBe(1);
+    expect(secretsInMemory(w.memory)).toBe(2);
     w.client_free(client);
     expect(secretsInMemory(w.memory)).toBe(0);
-    expect(kept).toBeGreaterThan(freed);
+    expect(third).toBeGreaterThan(kept);
   });
 });
