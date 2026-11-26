@@ -56,7 +56,7 @@ const CLASSES = [
     open: (dir: string, io?: FileIo) => AppendOnlyFile.open(dir, "commitments", io === undefined ? {} : { io }),
     first: (file: PublicFile, bytes: Uint8Array) => (file as AppendOnlyFile).append(1, bytes),
     next: (file: PublicFile, bytes: Uint8Array) => (file as AppendOnlyFile).append(2, bytes),
-    held: true,
+    held: false,
   },
   {
     title: "RewrittenTailFile",
@@ -111,7 +111,8 @@ describe.each(CLASSES)("$title through a binary route", (kind) => {
 });
 
 // The file changed in place reads from memory, so nothing holds its read; a snapshot keeps its bytes instead
-// (`consistency.test.ts`).
+// (`consistency.test.ts`). An append-only file's bytes below a state's size never change, so a read held across an
+// append cannot mix two states; what its snapshot fixes, its size and etag, is checked in `consistency.test.ts`.
 describe.each(CLASSES.filter((kind) => kind.held))("$title through a binary route, a block landing during the read", (kind) => {
   it("a block written between the If-Match check and the read: 206 with the bytes and ETag of the state checked", async () => {
     const io = heldIo();

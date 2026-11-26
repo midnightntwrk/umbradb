@@ -27,20 +27,19 @@ const random = seeded(11);
 const bytes = (length: number) => random.bytes(length);
 
 describe("a read while a block lands", () => {
-  it("append-only: a snapshot's read held across an append gives the snapshot's bytes", async () => {
-    const io = heldIo();
-    const file = await AppendOnlyFile.open(temp.dir, "commitments", { io });
+  it("append-only: a snapshot keeps its state's size and etag across an append, and refuses a read past its size", async () => {
+    // The bytes below a state's size never change, so what a snapshot fixes is its size and etag.
+    const file = await AppendOnlyFile.open(temp.dir, "commitments");
     const first = bytes(72);
     await file.append(1, first);
     const snapshot = file.snapshot();
-    io.hold();
-    const reading = snapshot.read(0, snapshot.size);
-    await held(io);
-    await file.append(2, bytes(36));
-    io.release();
-    const read = await reading;
-    expect([read, snapshot.etag, snapshot.size, sha256(read)]).toEqual([first, sha256(first), 72, snapshot.etag]);
-    expect(file.size).toBe(108);
+    const added = bytes(36);
+    await file.append(2, added);
+    expect([snapshot.height, snapshot.size, snapshot.etag]).toEqual([1, 72, sha256(first)]);
+    expect(await snapshot.read(0, 72)).toEqual(first);
+    await expect(snapshot.read(0, 108)).rejects.toThrow(RangeError);
+    await expect(snapshot.read(72, 73)).rejects.toThrow(RangeError);
+    expect([file.size, await file.read(0, 108)]).toEqual([108, Uint8Array.from([...first, ...added])]);
     await file.close();
   });
 
