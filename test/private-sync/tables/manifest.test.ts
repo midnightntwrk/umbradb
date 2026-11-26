@@ -12,6 +12,7 @@ import {
   NAME_FIELDS,
   namedTable,
   parseManifest,
+  planBuild,
   type SyncModule,
   tableOfName,
   writeManifest,
@@ -192,6 +193,21 @@ describe("the design's two examples", () => {
     };
     expect(JSON.stringify(other)).not.toBe(JSON.stringify(m));
     expect(writeManifest(other)).toBe(writeManifest(m));
+  });
+
+  it("is canonical for given values only: two servers at one count with other build histories write other bytes", () => {
+    // At 400,000 commitments with the default chunk: a server that started at 0 last built at 335,872 records
+    // (2,048 rows, 10,240 columns allocated), one that started at 400,000 built then (4,096 × 6,144).
+    const chunk = namedTable("mod-shielded", "commitments").defaultChunk;
+    const early = planBuild(IPIR_SP_1, 98, { entries: 335_872, chunk });
+    const late = planBuild(IPIR_SP_1, 98, { entries: 400_000, chunk });
+    expect([early, late].map((b) => [b.tables, b.rows, b.cols])).toEqual([
+      [1, 2048, 10_240],
+      [1, 4096, 6144],
+    ]);
+    const m = parseManifest("mod-shielded", vector("shielded-mainnet.json"));
+    const at = (b: { rows: number }, cols: number): Manifest => ({ ...m, names: { ...m.names, commitments: { ...m.names.commitments!, entries: 400_000, rows: b.rows, cols } } });
+    expect(writeManifest(at(early, 10_240))).not.toBe(writeManifest(at(late, 6144)));
   });
 
   it("an absent name is not in the document; the rest still parses", () => {
