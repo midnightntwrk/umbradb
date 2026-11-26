@@ -65,13 +65,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The server's IPIR+SP tables and their N-API add-on. `native/ipir-sp/core/` holds a table allocated for a capacity of
   column blocks, of which only the blocks holding records are compiled, answered and published: its cells are written
   in place, one block is compiled alone or added, several blocks are compiled aside and served together at one
-  moment, and a call of several requests is answered at once, with the blocks served when it was made, each answer
-  byte-equal to upstream's server on the same cells. `native/ipir-sp/node/` is the add-on, built for the host by
-  `npm run build:native`; `src/private-sync/ipir-sp/` is its TypeScript layer (`load()`, `IpirSpAddon`,
-  `IpirSpTable`). The add-on is optional and not in the npm package: without it `load()` throws an error naming the
-  command that builds it. The request, answer and masks formats are in
-  `docs/private-sync/ipir-sp/request-and-answer.md`, with vectors in `test/private-sync/vectors/ipir-sp/`. Nothing in
-  UmbraDB uses it yet.
+  moment, and a call of 1 to 32 requests is answered at once, with the blocks served when it was made, each answer
+  byte-equal to upstream's server on the same cells. Every change of what a table's answers see raises its
+  generation, which answers and masks carry, so that a caller pairs an answer with the masks that decode it.
+  `native/ipir-sp/node/` is the add-on, built for the host by `npm run build:native`; `src/private-sync/ipir-sp/` is
+  its TypeScript layer (`load()`, `IpirSpAddon`, `IpirSpTable`). Every array a call is given is copied during the
+  call; a large table is built block by block; answers run on the add-on's pool, bounded in flight per process (a
+  call above the bound is refused with the kind `busy`). The add-on is optional and not in the npm package: without
+  it `load()` throws an error naming the command that builds it. The request, answer and masks formats are in
+  `docs/private-sync/ipir-sp/request-and-answer.md`, with vectors in `test/private-sync/vectors/ipir-sp/`; what a
+  caller of the add-on may rely on is in `docs/private-sync/ipir-sp/server-addon.md`. Nothing in UmbraDB uses it
+  yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

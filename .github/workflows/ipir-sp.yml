@@ -289,6 +289,7 @@ jobs:
         run: npm run build:native
 
       - name: The TypeScript tests with the add-on
-        # The layer, the acceptance tests at the default shapes, the server's vectors through the add-on, and the
-        # WebAssembly client decoding the add-on's answers.
+        # The layer, the acceptance tests at the default shapes, the server's vectors through the add-on, the order of
+        # a table's compiles and the answers in flight (with the add-on's test-only hold), and the WebAssembly client
+        # decoding the add-on's answers.
         run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts

@@ -170,6 +170,9 @@ pub fn cell_bytes(cells: &[u16]) -> Vec<u8> {
     cells.iter().flat_map(|c| c.to_le_bytes()).collect()
 }
 
+/// Bytes of one of a block's two masks in a masks file.
+pub const MASK_PART: usize = ipir_sp_core::MASK_PART_BYTES;
+
 /// The vectors' table: 2,048 rows allocated for 3 column blocks, 2 served at the build.
 pub const VECTOR_ROWS: usize = 2048;
 pub const VECTOR_CAPACITY: usize = 3;
@@ -237,7 +240,9 @@ fn vector_reads(table: &Table, all: &[u16], answers: &[u8]) -> Vec<serde_json::V
 }
 
 /// Every file of the server's vectors, by name (`docs/private-sync/ipir-sp/request-and-answer.md`): `table.json`, and
-/// the masks and answers it names. Every answer is checked to decode to its row's true cells before it is written.
+/// the masks and answers it names. At each step the table is checked against upstream's server on the same cells (the
+/// masks file, every block's masks and compiled matrix, and the answers to the vectors' own call, byte for byte), and
+/// every answer to decode to its row's true cells, before anything is written.
 pub fn vectors() -> Vec<(String, Vec<u8>)> {
     use serde_json::json;
     let (rows, capacity) = (VECTOR_ROWS, VECTOR_CAPACITY);
@@ -257,6 +262,13 @@ pub fn vectors() -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
 
     let built = table.respond(&call).unwrap().bytes;
+    let served = &all[..rows * VECTOR_SERVED * RING];
+    assert_equals_upstream(&table, rows, served, 1);
+    assert_eq!(
+        built,
+        upstream_answers(&upstream(rows, served), &call),
+        "the build's answers are upstream's"
+    );
     let built_reads = vector_reads(&table, &all, &built);
     let built_masks = masks.concat();
     let built_file = table.published_masks();
@@ -270,6 +282,21 @@ pub fn vectors() -> Vec<(String, Vec<u8>)> {
     let grown = table.compile_block(2).unwrap();
     assert_eq!(grown.served, 3);
     let grown_answers = table.respond(&call).unwrap().bytes;
+    assert_equals_upstream(&table, rows, &all, 2);
+    let theirs = upstream(rows, &all);
+    assert_eq!(
+        grown_answers,
+        upstream_answers(&theirs, &call),
+        "the grown table's answers are upstream's"
+    );
+    let file = theirs.published().to_bytes();
+    let part = MASK_PART;
+    let third = [
+        &file[36 + 2 * part..36 + 3 * part],
+        &file[36 + 5 * part..36 + 6 * part],
+    ]
+    .concat();
+    assert_eq!(grown.masks, third, "the third block's masks are upstream's");
     let grown_reads = vector_reads(&table, &all, &grown_answers);
     let grown_file = table.published_masks();
 

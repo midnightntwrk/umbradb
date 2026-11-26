@@ -174,6 +174,31 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
     b.table.release();
   });
 
+  it("a panic in the add-on's work is reported as failed, and the work after it goes on", async () => {
+    const cells = tableCells(ROWS, RING, 351);
+    const { table } = await ipir.build({ rows: ROWS, capacity: 1, cells });
+    const w = await wallet({ rows: ROWS, cols: RING, masks: table.publishedMasks().bytes });
+    const call = w.call([5]);
+    hooks().testHold({ answers: "panic", blockJobs: "panic" });
+    await expect(table.respond(call.bytes)).rejects.toMatchObject({
+      kind: "failed",
+      message: "the IPIR+SP answer panicked",
+    });
+    await expect(table.compileBlock(0)).rejects.toMatchObject({
+      kind: "failed",
+      message: "the IPIR+SP compile panicked",
+    });
+    // A preparation that panicked gives its place under the cap back.
+    await expect(table.prepareBlock(0)).rejects.toMatchObject({ kind: "failed" });
+    hooks().testHold({ answers: "run", blockJobs: "run" });
+    expect(call.decode(await table.respond(call.bytes))[0]).toEqual(rowOf(cells, ROWS, 5));
+    expect(await table.compileBlock(0)).toMatchObject({ dropped: false, generation: 2 });
+    expect((await table.prepareBlock(0)).block).toBe(0);
+    expect(table.info()).toMatchObject({ generation: 2, pending: [] });
+    w.free();
+    table.release();
+  });
+
   it("a release with a compile and a preparation in flight: both end with their table, which is then gone", async () => {
     const before = ipir.tableCount();
     const { table } = await ipir.build({ rows: ROWS, capacity: 2, cells: tableCells(ROWS, RING, 331) });
