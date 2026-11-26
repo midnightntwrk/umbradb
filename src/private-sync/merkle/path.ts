@@ -12,8 +12,13 @@
  *   where the open group is, and 0 for an empty subtree;
  * - the root, which the wallet checks against the root the server published for that height.
  *
- * A sibling to the left of the path is a subtree of full groups, whose root never changes: {@link UpperMemo} keeps those
- * between calls, so a wallet that refreshes a path hashes again only what lies to its right.
+ * In the two commitment trees a sibling to the left of the path is a subtree of full groups, whose root never changes:
+ * {@link UpperMemo} keeps those between calls, so a wallet that refreshes a path hashes again only what lies to its
+ * right. A memo belongs to one such tree of one chain and era, named when it is made; a call names its tree
+ * ({@link TreeId}) and is refused when the memo is another tree's. In the generation tree a full group's root changes
+ * when one of its leaves is rewritten, so every upper sibling, left or right, can change: that tree takes no memo, and
+ * its paths are computed from the roots given. A memo keeps only the nodes of a path (or root) that led to the expected
+ * root; a call with no expected root reads it and adds nothing.
  */
 
 import {
@@ -54,8 +59,82 @@ export interface MerklePath {
   readonly root: Uint8Array;
 }
 
-/** Roots of subtrees of full groups, by level and index: they never change, so a wallet keeps them between calls. */
-export type UpperMemo = Map<string, Uint8Array>;
+/** The tree a call is for, as a wallet tells its trees apart. */
+export interface TreeId {
+  /** A name for the tree, its chain and its era (for example `preprod/era-3348434/dust-commitments`), compared as given. */
+  readonly name: string;
+  /** The tree's leaves are rewritten in place (the generation tree), so its full groups' roots change: it takes no memo. */
+  readonly inPlace?: boolean;
+}
+
+/** What a call of the wallet's half takes besides the roots. */
+export interface PathOptions {
+  /** The root the path, the siblings or the groups' roots must lead to: the root published for the height. */
+  readonly expectedRoot?: Uint8Array;
+  /** Nodes kept from earlier calls for this tree; needs {@link PathOptions.tree}. */
+  readonly memo?: UpperMemo;
+  /** The tree this call is for: needed with a memo, which must be this tree's. */
+  readonly tree?: TreeId;
+}
+
+/** The nodes of each memo, by `level:index`: reached only from this file. */
+const KEPT = new WeakMap<UpperMemo, Map<string, Uint8Array>>();
+
+/**
+ * Roots of subtrees of full groups of one append-only tree (the Zswap or the Dust commitment tree) of one chain and era,
+ * by level and index, kept between calls: they never change there. Made for its tree, and refused by a call for any
+ * other; it cannot be made for a tree whose leaves change in place. It keeps only nodes of a path that led to the
+ * expected root.
+ */
+export class UpperMemo {
+  /** The name of the tree it belongs to. */
+  readonly tree: string;
+
+  constructor(tree: TreeId) {
+    if (typeof tree.name !== "string" || tree.name === "") throw new TypeError("a memo's tree needs a name");
+    if (tree.inPlace === true) {
+      throw new Error(`the tree ${tree.name} changes its leaves in place, so its full groups' roots change: it takes no memo`);
+    }
+    this.tree = tree.name;
+    KEPT.set(this, new Map());
+  }
+
+  /** How many nodes it keeps. */
+  get size(): number {
+    return KEPT.get(this)!.size;
+  }
+
+  /** The subtrees it keeps, as `level:index` (level 1 is two groups). */
+  keys(): IterableIterator<string> {
+    return KEPT.get(this)!.keys();
+  }
+}
+
+/** A memo's nodes, read by a call, and what the call hashed that a memo keeps, added once the call is checked. */
+interface Kept {
+  readonly read: Map<string, Uint8Array>;
+  readonly added: Map<string, Uint8Array>;
+}
+
+/** The memo's nodes for this call, after checking the memo belongs to the call's tree; undefined with no memo. */
+function keptFor(options: PathOptions): Kept | undefined {
+  const { memo, tree } = options;
+  if (memo === undefined) return undefined;
+  const read = memo instanceof UpperMemo ? KEPT.get(memo) : undefined;
+  if (read === undefined) throw new TypeError("a memo is made by new UpperMemo(tree)");
+  if (tree === undefined) throw new Error(`a memo is used with the tree it belongs to: name the tree (this memo is ${memo.tree}'s)`);
+  if (tree.inPlace === true) {
+    throw new Error(`the tree ${tree.name} changes its leaves in place, so its full groups' roots change: it takes no memo`);
+  }
+  if (tree.name !== memo.tree) throw new Error(`this memo belongs to the tree ${memo.tree}, not ${tree.name}`);
+  return { read, added: new Map() };
+}
+
+/** Adds what the call hashed to its memo, once the call led to the expected root; nothing without one. */
+function keep(kept: Kept | undefined, options: PathOptions): void {
+  if (kept === undefined || options.expectedRoot === undefined) return;
+  for (const [key, node] of kept.added) kept.read.set(key, node);
+}
 
 const ZERO: Uint8Array = new Uint8Array(NODE_BYTES);
 
@@ -139,49 +218,69 @@ function checkRoots(roots: GroupRoots): void {
 
 /**
  * The root of the subtree at upper level `u`, index `s` (groups s·2^u to (s + 1)·2^u − 1). A subtree of full groups
- * only is kept in `memo`.
+ * only is read from the memo's nodes, or hashed and set aside for it.
  */
-function upperNode(hash: TreeHash, roots: GroupRoots, u: number, s: number, memo: UpperMemo | undefined): Uint8Array {
+function upperNode(hash: TreeHash, roots: GroupRoots, u: number, s: number, kept: Kept | undefined): Uint8Array {
   const first = s * 2 ** u;
   if (first * GROUP_SIZE >= roots.size) return ZERO;
   if (u === 0) return groupRootAt(roots, s);
   const closed = (first + 2 ** u) * GROUP_SIZE <= roots.size;
   const key = `${u}:${s}`;
   if (closed) {
-    const kept = memo?.get(key);
-    if (kept !== undefined) return kept;
+    const node = kept?.read.get(key);
+    if (node !== undefined) return node;
   }
-  const node = hash.node(upperNode(hash, roots, u - 1, 2 * s, memo), upperNode(hash, roots, u - 1, 2 * s + 1, memo));
-  if (closed) memo?.set(key, node);
+  const node = hash.node(upperNode(hash, roots, u - 1, 2 * s, kept), upperNode(hash, roots, u - 1, 2 * s + 1, kept));
+  if (closed) kept?.added.set(key, node);
   return node;
 }
 
-/** The upper 24 siblings of group `group` (levels 8 to 31 of its positions' paths), from the groups' roots. Copies. */
-export function upperSiblings(hash: TreeHash, roots: GroupRoots, group: number, memo?: UpperMemo): Uint8Array[] {
-  checkRoots(roots);
-  checkIndex("group", group, Math.max(1, Math.ceil(roots.size / GROUP_SIZE)));
-  return Array.from({ length: UPPER_DEPTH }, (_, u) => Uint8Array.from(upperNode(hash, roots, u, Math.floor(group / 2 ** u) ^ 1, memo)));
+/** The upper 24 siblings of `group`, as kept or computed (not copies). */
+function upperOf(hash: TreeHash, roots: GroupRoots, group: number, kept: Kept | undefined): Uint8Array[] {
+  return Array.from({ length: UPPER_DEPTH }, (_, u) => upperNode(hash, roots, u, Math.floor(group / 2 ** u) ^ 1, kept));
 }
 
-/** The tree's root from the groups' roots alone (zero for an empty tree). A copy. */
-export function rootFromGroups(hash: TreeHash, roots: GroupRoots, memo?: UpperMemo): Uint8Array {
+/**
+ * The upper 24 siblings of group `group` (levels 8 to 31 of its positions' paths), from the groups' roots. With
+ * `expectedRoot`, the group's root hashed up through them must lead to it. Copies.
+ */
+export function upperSiblings(hash: TreeHash, roots: GroupRoots, group: number, options: PathOptions = {}): Uint8Array[] {
   checkRoots(roots);
-  return Uint8Array.from(upperNode(hash, roots, UPPER_DEPTH, 0, memo));
+  checkIndex("group", group, Math.max(1, Math.ceil(roots.size / GROUP_SIZE)));
+  const kept = keptFor(options);
+  const siblings = upperOf(hash, roots, group, kept);
+  if (options.expectedRoot !== undefined) {
+    // An empty tree's root is zero; any other is the group's root hashed up through its siblings.
+    let node = groupRootAt(roots, group);
+    for (let u = 0; u < UPPER_DEPTH && roots.size > 0; u++) {
+      node = Math.floor(group / 2 ** u) % 2 === 0 ? hash.node(node, siblings[u]!) : hash.node(siblings[u]!, node);
+    }
+    if (!equalBytes(node, options.expectedRoot)) throw new Error(`group ${group}'s upper siblings do not lead to the expected root`);
+  }
+  keep(kept, options);
+  return siblings.map((sibling) => Uint8Array.from(sibling));
+}
+
+/** The tree's root from the groups' roots alone (zero for an empty tree), checked against `expectedRoot` if given. A copy. */
+export function rootFromGroups(hash: TreeHash, roots: GroupRoots, options: PathOptions = {}): Uint8Array {
+  checkRoots(roots);
+  const kept = keptFor(options);
+  const root = upperNode(hash, roots, UPPER_DEPTH, 0, kept);
+  if (options.expectedRoot !== undefined && !equalBytes(root, options.expectedRoot)) {
+    throw new Error("the groups' roots do not lead to the expected root");
+  }
+  keep(kept, options);
+  return Uint8Array.from(root);
 }
 
 /**
  * The path of `position`, from its group's record and the groups' roots. Refuses a record that does not hash to its
  * group's published root, and, when `expectedRoot` is given, a path that does not lead to it.
  */
-export function merklePath(
-  hash: TreeHash,
-  roots: GroupRoots,
-  position: number,
-  record: Uint8Array,
-  options: { readonly expectedRoot?: Uint8Array; readonly memo?: UpperMemo } = {},
-): MerklePath {
+export function merklePath(hash: TreeHash, roots: GroupRoots, position: number, record: Uint8Array, options: PathOptions = {}): MerklePath {
   checkRoots(roots);
   checkIndex("position", position, roots.size);
+  const kept = keptFor(options);
   const group = Math.floor(position / GROUP_SIZE);
   const slot = position % GROUP_SIZE;
   const filled = Math.min(GROUP_SIZE, roots.size - group * GROUP_SIZE);
@@ -189,11 +288,12 @@ export function merklePath(
   if (!equalBytes(lower.root, groupRootAt(roots, group))) {
     throw new Error(`group ${group}'s record does not hash to its published root`);
   }
-  const siblings = [...lower.siblings, ...upperSiblings(hash, roots, group, options.memo)];
+  const siblings = [...lower.siblings, ...upperOf(hash, roots, group, kept).map((sibling) => Uint8Array.from(sibling))];
   const leaf = hash.leaf(record.subarray(slot * NODE_BYTES, (slot + 1) * NODE_BYTES));
   const root = rootFromPath(hash, leaf, position, siblings);
   if (options.expectedRoot !== undefined && !equalBytes(root, options.expectedRoot)) {
     throw new Error(`the path of position ${position} does not lead to the expected root`);
   }
+  keep(kept, options);
   return { position, leaf, siblings, goesLeft: directions(position), root };
 }

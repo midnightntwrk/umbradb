@@ -24,10 +24,12 @@ export {
   lowerSiblings,
   type MerklePath,
   merklePath,
+  type PathOptions,
   rootFromGroups,
   rootFromPath,
   siblingsInGroup,
-  type UpperMemo,
+  type TreeId,
+  UpperMemo,
   upperSiblings,
 } from "./path.js";
 export { rootFromStored } from "./stored.js";

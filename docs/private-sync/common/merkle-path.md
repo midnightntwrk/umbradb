@@ -83,15 +83,31 @@ A spend must reach the chain while its root is still among the ledger's past roo
 
 ## Refreshing a path
 
-A path taken at an older height is refreshed at a newer one without starting over:
+A path taken at an older height is refreshed at a newer one without starting over.
 
-- The siblings to the left of the path are roots of full groups only, which never change in the commitment trees: keep
-  them.
+In the two commitment trees:
+
+- The siblings to the left of the path are roots of full groups only, which never change: keep them. They belong to
+  that tree of that chain and ledger era only (a new era's Dust commitment tree starts again from empty).
 - The siblings to the right change only in the subtree that holds the open group: recompute them from the closed roots
   appended since (the file's entries from the count held) and the newer manifest's open root.
+
+In the generation tree a rewrite changes its group's root, and so every node above that group. Any upper sibling, left
+or right, changes when a group under it is marked changed: keep none of them, and recompute the upper siblings from the
+closed roots downloaded again (the groups the manifest's `changed` marks) and the newer manifest's open root. For a
+position in the open group this hashes its group (at most 255 nodes), about one node per full group of the tree, and
+the 32 of the check: 224 node hashes at 10,392 positions (Mainnet's generation tree on 2026-11-23), 3,997 at a million.
+
+In every tree:
+
 - The lower siblings change only when the coin's group was still open at the older height, or, in the generation tree,
   when its group is marked changed: read the group's record again by PIR then.
-- The new path must lead to the newer manifest's root.
+- The new path must lead to the newer manifest's root. Keep a node only once the path it was hashed for led to that
+  root: a node hashed from a damaged closed root would make every later path fail.
+
+The library's [`UpperMemo`](../../../src/private-sync/merkle/path.ts) keeps the left siblings this way: it is made
+for one named tree and refused by a call for another, cannot be made for the generation tree, and keeps a node only
+from a call given the expected root that led to it.
 
 ## Vectors
 
