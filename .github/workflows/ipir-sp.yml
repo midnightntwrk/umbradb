@@ -6,12 +6,15 @@ name: IPIR+SP crates
 # `test` runs the vendored crates' own tests in release with the locked dependency graph, on the toolchain
 # native/ipir-sp/rust-toolchain.toml pins, with their default features and then with every feature as upstream's own
 # workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
-# upstream's degree-2,048 round trip, the tests of ipir-sp's native server (with the patches' own) and the checks of the
-# patches (native/ipir-sp/checks/), the tests and the checks each in both builds of patch 0002's feature
-# `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories` reports published advisories against the
-# workspace's lock files and fails nothing. Nothing here is in the npm package, so the workflow runs when the workspace,
-# the test vectors its checks read back, or this file changes, and weekly, so that a new advisory against the unchanged
-# lock, or an upstream that no longer serves the pinned commit, shows without a change.
+# upstream's degree-2,048 round trip, the tests of ipir-sp's native server (with the patches' own), the checks of the
+# patches (native/ipir-sp/checks/) and the wallet's client crate (native/ipir-sp/client/), the tests and the checks
+# each in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories`
+# reports published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's
+# committed WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript
+# tests of the WebAssembly client. Nothing here is in the npm package, so the workflow runs when the workspace, the
+# client's TypeScript layer or tests, the test vectors its crates read back, or this file changes, and weekly, so that
+# a new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a
+# change.
 
 permissions:
   contents: read
@@ -20,7 +23,10 @@ on:
   pull_request:
     paths:
       - "native/ipir-sp/**"
+      - "src/private-sync/ipir-sp/client/**"
+      - "test/private-sync/ipir-sp/client/**"
       - "test/private-sync/vectors/setup-identifier/**"
+      - "test/private-sync/vectors/ipir-sp-client/**"
       - "test/private-sync/vectors/answer-at-a-height/**"
       - ".github/workflows/ipir-sp.yml"
   push:
@@ -28,7 +34,10 @@ on:
       - main
     paths:
       - "native/ipir-sp/**"
+      - "src/private-sync/ipir-sp/client/**"
+      - "test/private-sync/ipir-sp/client/**"
       - "test/private-sync/vectors/setup-identifier/**"
+      - "test/private-sync/vectors/ipir-sp-client/**"
       - "test/private-sync/vectors/answer-at-a-height/**"
       - ".github/workflows/ipir-sp.yml"
   schedule:
@@ -139,6 +148,12 @@ jobs:
         # The same checks without `fast-block-compile`: both builds must give the committed digests and results.
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-checks --no-default-features
 
+      - name: The wallet's client
+        # A command of its own, apart from the crates that turn on features the client must not have (the client crate's
+        # manifest). Its tests answer the client's requests with upstream's server and read back the committed vectors
+        # (test/private-sync/vectors/ipir-sp-client/).
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-client -p ipir-sp-wasm
+
   advisories:
     name: published advisories against the lock (reported, not blocking)
     runs-on: ubuntu-24.04
@@ -182,3 +197,48 @@ jobs:
           if [ "$found" != 0 ]; then
             echo "::warning::$found published advisories match packages of native/ipir-sp's lock files (job summary)"
           fi
+
+  wasm:
+    name: the committed WebAssembly rebuilds byte for byte
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: native/ipir-sp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        # rust-toolchain.toml names the wasm32-unknown-unknown target, which this installs with the toolchain.
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+
+      - name: Rebuild and compare
+        # Builds wasm/ipir-sp-client.wasm from nothing in a target folder of its own, with the paths of this machine
+        # remapped out, and fails unless its bytes and SHA-256 equal the committed ones.
+        run: ./build.sh --check
+
+  client:
+    name: WebAssembly client (TypeScript)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Tests of the client's layer over the committed WebAssembly
+        run: npx vitest run test/private-sync/ipir-sp/client test/private-sync/boundary.test.ts
