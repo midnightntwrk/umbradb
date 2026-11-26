@@ -54,8 +54,10 @@ export interface IpirSpBlockEdits {
 
 /** A block compiled aside by {@link IpirSpTable.prepareBlock}, not served yet. */
 export interface IpirSpPrepared {
-  /** The number {@link IpirSpTable.serve} and {@link IpirSpTable.discard} take. */
+  /** The number {@link IpirSpTable.serve} and {@link IpirSpTable.discard} take, unique in the process. */
   readonly id: number;
+  /** The number of the table it was prepared for ({@link IpirSpTableInfo.number}). */
+  readonly table: number;
   readonly block: number;
   /** The block's masks once it is served (no header). */
   readonly masks: Uint8Array;
@@ -72,6 +74,8 @@ export interface IpirSpServed {
   readonly generation: number;
   /** The blocks served, in increasing order. */
   readonly served: readonly number[];
+  /** The numbers of the other prepared blocks of the blocks served, which could no longer be served: dropped. */
+  readonly dropped: readonly number[];
 }
 
 /** What {@link IpirSpTable.compileBlock} did. */
@@ -125,7 +129,15 @@ export interface TableModule {
     handle: number,
     block: number,
     edits: { cells?: Uint16Array; runs?: IpirSpRun[] },
-  ): Promise<{ prepared: number; block: number; masks: Uint8Array; hintsMs: number; packingMs: number; compileMs: number }>;
+  ): Promise<{
+    prepared: number;
+    table: number;
+    block: number;
+    masks: Uint8Array;
+    hintsMs: number;
+    packingMs: number;
+    compileMs: number;
+  }>;
   serveBlocks(handle: number, prepared: number[]): IpirSpServed;
   discardPrepared(handle: number, prepared: number): boolean;
   release(handle: number): boolean;
@@ -162,6 +174,8 @@ export class IpirSpTable {
   readonly #module: TableModule;
   readonly #onWarning: (warning: string) => void;
   #handle: number | undefined;
+  /** The table's number in the process, once read. */
+  #number: number | undefined;
 
   /** Use `IpirSpAddon.build`. */
   constructor(module: TableModule, handle: number, rows: number, capacity: number, onWarning: (warning: string) => void) {
@@ -277,6 +291,7 @@ export class IpirSpTable {
       const p = await this.#module.prepareBlock(handle, block, given);
       return {
         id: p.prepared,
+        table: p.table,
         block: p.block,
         masks: plain(p.masks),
         hintsMs: p.hintsMs,
@@ -289,17 +304,36 @@ export class IpirSpTable {
   /**
    * Serves prepared blocks together, at once and on the calling thread: an answer called before sees none of them,
    * one called after sees all of them, and the table's generation is raised once. All are checked first; a refusal
-   * (kind `invalid`) serves none and keeps them prepared.
+   * (kind `invalid`) serves none and keeps them prepared: a prepared block of another table among them (its number
+   * is unique in the process), two of one block, one whose block changed since it was prepared. The table's other
+   * prepared blocks of the blocks served, which could no longer be served, are dropped (`dropped`).
    */
   serve(prepared: readonly (number | IpirSpPrepared)[]): IpirSpServed {
-    const ids = prepared.map((p) => whole(typeof p === "number" ? p : p.id, "a prepared block's number"));
+    const ids = prepared.map((p) => this.#preparedId(p));
     return this.#call((handle) => this.#module.serveBlocks(handle, ids));
   }
 
-  /** Drops a prepared block. False if the table has none of that number. */
+  /**
+   * Drops a prepared block. False if the table has none of that number; a prepared block of another table is refused
+   * (kind `invalid`), its number left alone.
+   */
   discard(prepared: number | IpirSpPrepared): boolean {
-    const id = whole(typeof prepared === "number" ? prepared : prepared.id, "a prepared block's number");
+    const id = this.#preparedId(prepared);
     return this.#call((handle) => this.#module.discardPrepared(handle, id));
+  }
+
+  /** A prepared block's number, refusing one this table did not prepare. */
+  #preparedId(prepared: number | IpirSpPrepared): number {
+    if (typeof prepared === "number") return whole(prepared, "a prepared block's number");
+    const id = whole(prepared.id, "a prepared block's number");
+    this.#number ??= this.info().number;
+    if (prepared.table !== this.#number) {
+      throw new IpirSpError(
+        "invalid",
+        `prepared block ${id} is table ${prepared.table}'s, not this table's (${this.#number}): serve it on its own table`,
+      );
+    }
+    return id;
   }
 
   /** A served block's masks (no header), with the generation they were read at. */

@@ -13,11 +13,13 @@ use reinspiring::{
 };
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
+/// Prepared blocks are numbered in the process, not per table: a number names one prepared block of one table.
+static NEXT_PREPARED: AtomicU64 = AtomicU64::new(1);
 
 /// A table of `rows` rows allocated for `capacity` column blocks of [`RING`] columns, of which the first `served`
 /// are compiled, answered and published.
@@ -40,6 +42,9 @@ pub struct Table {
     capacity: usize,
     context: HintContext,
     backend: Arc<dyn AnswerBackend>,
+    /// Preparations begun and not finished ([`Table::begin_prepare`]); they count against the cap with the prepared
+    /// blocks kept.
+    preparing: Arc<AtomicUsize>,
     state: RwLock<State>,
 }
 
@@ -54,9 +59,9 @@ struct State {
     served: usize,
     /// Raised by every change of what answers see; 1 after the build.
     generation: u64,
-    /// Blocks compiled aside by [`Table::prepare_block`], by number, until [`Table::serve`] or [`Table::discard`].
+    /// Blocks compiled aside by [`Table::prepare_block`], by number, until [`Table::serve`] or [`Table::discard`], or
+    /// until a block of theirs is served from other cells. With the preparations begun, at most the table's capacity.
     prepared: BTreeMap<u64, Prepared>,
-    next_prepared: u64,
 }
 
 /// A block compiled aside: the block's index, the count of writes to it its cells started from, and the block.
@@ -230,8 +235,11 @@ pub struct Run<'a> {
 /// A block compiled aside by [`Table::prepare_block`], not served yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedBlock {
-    /// The number [`Table::serve`] and [`Table::discard`] take, unique in the table.
+    /// The number [`Table::serve`] and [`Table::discard`] take, unique in the process: another table has no prepared
+    /// block of this number.
     pub id: u64,
+    /// The number of the table it was prepared for ([`Table::number`]).
+    pub table: u64,
     pub index: usize,
     /// The block's published masks once it is served ([`crate::BLOCK_MASKS_BYTES`]).
     pub masks: Vec<u8>,
@@ -248,6 +256,9 @@ pub struct ServedSet {
     pub indexes: Vec<usize>,
     /// The compiled blocks they replaced (none for a block served for the first time), handed back to the caller.
     pub previous: Vec<Arc<ServedBlock>>,
+    /// The other prepared blocks of the blocks served, which could no longer be served (their cells changed): dropped,
+    /// by number.
+    pub dropped: Vec<u64>,
 }
 
 /// One state of a table, as an answer sees it: the compiled blocks served when it was taken.
@@ -338,6 +349,17 @@ pub struct PrepareJob {
     /// The runs given, copied: (row, column in the block, cells).
     runs: Vec<(usize, usize, Vec<u16>)>,
     version: u64,
+    /// Its place under the table's cap of prepared blocks, given back when it is finished or dropped.
+    _reservation: Reservation,
+}
+
+/// A preparation counted against its table's cap until it is dropped.
+struct Reservation(Arc<AtomicUsize>);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A call's answers, laid end to end in the order of its requests.
@@ -514,12 +536,12 @@ impl Table {
             capacity,
             context,
             backend,
+            preparing: Arc::new(AtomicUsize::new(0)),
             state: RwLock::new(State {
                 slots: Vec::new(),
                 served: 0,
                 generation: 1,
                 prepared: BTreeMap::new(),
-                next_prepared: 1,
             }),
         };
         {
@@ -773,7 +795,8 @@ impl Table {
 
     /// Takes what a prepared block of block `index` is made from, now: `cells` and `runs`, copied (on the calling
     /// thread), and, without `cells`, the block's cells as written now. Neither a write after this call nor a later
-    /// change of the slices given reaches the prepared block.
+    /// change of the slices given reaches the prepared block. A table keeps at most its capacity of prepared blocks
+    /// and preparations begun; one more is refused until one is served or discarded.
     pub fn begin_prepare(
         &self,
         index: usize,
@@ -814,10 +837,23 @@ impl Table {
             }
             check_plaintexts(&self.setup, run.cells.iter().copied())?;
         }
-        let (base, version) = {
-            let state = self.read_state();
+        let (base, version, reservation) = {
+            let state = self.write_state();
+            let held = state.prepared.len() + self.preparing.load(Ordering::SeqCst);
+            if held >= self.capacity {
+                return Err(Error::invalid(format!(
+                    "the table holds {held} prepared blocks and preparations, the most it keeps (its capacity, {}): \
+                     serve or discard one first",
+                    self.capacity
+                )));
+            }
+            self.preparing.fetch_add(1, Ordering::SeqCst);
             let slot = &state.slots[index];
-            (slot.cells.clone(), slot.version)
+            (
+                slot.cells.clone(),
+                slot.version,
+                Reservation(self.preparing.clone()),
+            )
         };
         Ok(PrepareJob {
             table: self.number,
@@ -829,6 +865,7 @@ impl Table {
                 .map(|run| (run.row, run.col - start, run.cells.to_vec()))
                 .collect(),
             version,
+            _reservation: reservation,
         })
     }
 
@@ -845,6 +882,7 @@ impl Table {
             cells,
             runs,
             version,
+            _reservation,
             ..
         } = job;
         let mut new = match (cells, base) {
@@ -864,10 +902,10 @@ impl Table {
             Arc::new(new),
         )?);
         let mut state = self.write_state();
-        let id = state.next_prepared;
-        state.next_prepared += 1;
+        let id = NEXT_PREPARED.fetch_add(1, Ordering::Relaxed);
         let prepared = PreparedBlock {
             id,
+            table: self.number,
             index,
             masks: block.masks.clone(),
             timing: block.timing,
@@ -879,14 +917,17 @@ impl Table {
                 block,
             },
         );
+        // Kept: it counts against the cap as a prepared block now, not as a preparation.
+        drop(_reservation);
         Ok(prepared)
     }
 
     /// Serves the prepared blocks `ids` together, in one step under the table's lock: an answer sees all of them or
-    /// none. Each block's cells become the table's, and the compiled block it replaces is handed back. All are
-    /// checked before any is served, so a refusal serves none and keeps them all prepared: an unknown number, two of
-    /// one block, a block whose cells changed since it was prepared (a write, or another prepared block served), a
-    /// block past the served ones that does not continue them.
+    /// none. Each block's cells become the table's, and the compiled block it replaces is handed back; the other
+    /// prepared blocks of those blocks, which could no longer be served, are dropped. All are checked before any is
+    /// served, so a refusal serves none and keeps them all prepared: a number this table has not (another table's,
+    /// or one served, discarded or dropped), two of one block, a block whose cells changed since it was prepared (a
+    /// write, or another prepared block served), a block past the served ones that does not continue them.
     pub fn serve(&self, ids: &[u64]) -> Result<ServedSet, Error> {
         let mut state = self.write_state();
         if ids.is_empty() {
@@ -896,7 +937,8 @@ impl Table {
         for &id in ids {
             let prepared = state.prepared.get(&id).ok_or_else(|| {
                 Error::invalid(format!(
-                    "no prepared block {id}: it was served, discarded, or never made"
+                    "this table has no prepared block {id}: it is another table's, or it was served, discarded or \
+                     dropped"
                 ))
             })?;
             let index = prepared.block.index;
@@ -943,6 +985,17 @@ impl Table {
             );
             previous.extend(slot.served.replace(prepared.block));
         }
+        // The other prepared blocks of the blocks served were made from cells those blocks no longer have.
+        let indexes: Vec<usize> = chosen.iter().map(|&(index, _)| index).collect();
+        let dropped: Vec<u64> = state
+            .prepared
+            .iter()
+            .filter(|(_, prepared)| indexes.contains(&prepared.block.index))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &dropped {
+            state.prepared.remove(id);
+        }
         if served > state.served {
             state.served = served;
             self.backend
@@ -952,12 +1005,13 @@ impl Table {
         Ok(ServedSet {
             served,
             generation: state.generation,
-            indexes: chosen.iter().map(|&(index, _)| index).collect(),
+            indexes,
             previous,
+            dropped,
         })
     }
 
-    /// Drops a prepared block. False if there was none of that number.
+    /// Drops a prepared block. False if this table has none of that number (another table's is left alone).
     pub fn discard(&self, id: u64) -> bool {
         self.write_state().prepared.remove(&id).is_some()
     }

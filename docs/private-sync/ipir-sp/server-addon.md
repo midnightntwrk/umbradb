@@ -31,6 +31,16 @@ the published masks (`request-and-answer.md`).
   once and on the calling thread: an answer called before it sees none of them, one called after sees all.
 - **A build** puts its table in place when its promise resolves; before that there is no table.
 
+## Prepared blocks
+
+- **A prepared block is its table's.** Its number is unique in the process: `serve` and `discard` on another table
+  refuse it (`invalid`) and leave it alone.
+- **A serve drops the prepared blocks it makes stale.** Once a block is served, the table's other prepared blocks of
+  that block were made from cells it no longer has and could never be served: they are dropped, and the serve's
+  result lists them (`dropped`).
+- **A table keeps at most its capacity of prepared blocks**, counting the preparations still compiling; one more is
+  refused (`invalid`) until one is served or discarded.
+
 ## Pairing an answer with the masks that decode it
 
 - **Every table has a generation**: 1 when it is built, raised by one at each change of what its answers see (a block

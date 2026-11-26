@@ -122,24 +122,88 @@ fn a_serve_is_all_or_nothing() {
         "the same cells compile to the same block"
     );
 
-    // A block written after it was prepared, or served from another prepared block, is refused.
+    // A block written after it was prepared is refused; one whose block was served from another prepared block is
+    // dropped by that serve, since it could no longer be served.
     let b = table.prepare_block(1, None, &[]).unwrap();
     table.write(0, RING, &[1]).unwrap();
     invalid(
         table.serve(&[b.id]),
         "block 1's cells changed since prepared block",
     );
-    table.serve(&[a.id]).unwrap();
-    invalid(
-        table.serve(&[again.id]),
-        "block 0's cells changed since prepared block",
-    );
+    let served = table.serve(&[a.id]).unwrap();
+    assert_eq!(served.dropped, vec![again.id]);
+    invalid(table.serve(&[again.id]), "no prepared block");
+    assert!(!table.discard(again.id));
 
     assert!(table.discard(gap.id));
     assert!(!table.discard(gap.id));
     invalid(table.serve(&[gap.id]), "no prepared block");
-    assert!(table.discard(again.id) && table.discard(b.id));
+    assert!(table.discard(b.id));
     assert!(table.info().prepared.is_empty());
+}
+
+#[test]
+fn a_prepared_blocks_number_names_it_in_the_process_and_another_table_refuses_it() {
+    let rows = 2048;
+    let (a, _) = table(rows, 2, &cells(rows, RING, 161));
+    let (b, b_masks) = table(rows, 2, &cells(rows, RING, 162));
+    let from_a = a.prepare_block(0, None, &[]).unwrap();
+    let from_b = b
+        .prepare_block(0, Some(&cells(rows, RING, 163)), &[])
+        .unwrap();
+    assert_ne!(from_a.id, from_b.id, "numbers are unique in the process");
+    assert_eq!((from_a.table, from_b.table), (a.number(), b.number()));
+    // Table B given table A's number: refused, nothing served, A's block kept; a discard leaves it alone.
+    invalid(b.serve(&[from_a.id]), "this table has no prepared block");
+    assert!(!b.discard(from_a.id));
+    assert_eq!(b.block_masks(0).unwrap(), b_masks[0]);
+    assert_eq!(a.info().prepared, vec![(from_a.id, 0)]);
+    assert_eq!(b.info().prepared, vec![(from_b.id, 0)]);
+    a.serve(&[from_a.id]).unwrap();
+    b.serve(&[from_b.id]).unwrap();
+    assert_eq!(b.block_masks(0).unwrap(), from_b.masks);
+}
+
+#[test]
+fn a_serve_drops_the_other_prepared_blocks_of_its_blocks_and_keeps_the_rest() {
+    let rows = 2048;
+    let (table, _) = table(rows, 3, &cells(rows, 2 * RING, 171));
+    let zero_a = table.prepare_block(0, None, &[]).unwrap();
+    let zero_b = table
+        .prepare_block(0, Some(&cells(rows, RING, 172)), &[])
+        .unwrap();
+    let one = table.prepare_block(1, None, &[]).unwrap();
+    let served = table.serve(&[zero_b.id]).unwrap();
+    assert_eq!(served.dropped, vec![zero_a.id]);
+    assert_eq!(table.info().prepared, vec![(one.id, 1)]);
+    // The block of the other index is still servable.
+    table.serve(&[one.id]).unwrap();
+}
+
+#[test]
+fn a_table_keeps_at_most_its_capacity_of_prepared_blocks_and_preparations() {
+    let rows = 2048;
+    let (table, _) = table(rows, 2, &cells(rows, RING, 181));
+    let kept = table.prepare_block(0, None, &[]).unwrap();
+    let begun = table.begin_prepare(1, None, &[]).unwrap();
+    invalid(
+        table.begin_prepare(0, None, &[]),
+        "holds 2 prepared blocks and preparations, the most it keeps (its capacity, 2)",
+    );
+    // A preparation dropped unfinished gives its place back; one finished keeps it.
+    drop(begun);
+    let again = table.begin_prepare(1, None, &[]).unwrap();
+    let second = table.finish_prepare(again).unwrap();
+    invalid(
+        table.prepare_block(1, None, &[]),
+        "serve or discard one first",
+    );
+    assert!(table.discard(kept.id));
+    let third = table.prepare_block(0, None, &[]).unwrap();
+    table.serve(&[third.id, second.id]).unwrap();
+    assert!(table.info().prepared.is_empty());
+    table.prepare_block(0, None, &[]).unwrap();
+    table.prepare_block(1, None, &[]).unwrap();
 }
 
 #[test]

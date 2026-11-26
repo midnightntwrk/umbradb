@@ -166,9 +166,9 @@ function working(extra: Fake = {}): Fake {
           },
     prepareBlock: async (_h: number, block: number, edits: unknown) => {
       seenEdits.push(edits);
-      return { prepared: 9, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3 };
+      return { prepared: 9, table: 1, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3 };
     },
-    serveBlocks: (_h: number, prepared: number[]) => ({ blocks: 2, generation: 4, served: prepared }),
+    serveBlocks: (_h: number, prepared: number[]) => ({ blocks: 2, generation: 4, served: prepared, dropped: [] }),
     discardPrepared: (_h: number, prepared: number) => prepared === 9,
     tableCount: () => (released ? 0 : 1),
     ...extra,
@@ -312,13 +312,27 @@ describe("the layer's objects over the add-on", () => {
     const cells = new Uint16Array(4);
     const run = { row: 3, col: 2048, cells: Uint16Array.of(7) };
     const prepared = await table.prepareBlock(1, { cells, runs: [run] });
-    expect(prepared).toEqual({ id: 9, block: 1, masks: new Uint8Array([5]), hintsMs: 1, packingMs: 2, compileMs: 3 });
+    expect(prepared).toEqual({
+      id: 9,
+      table: 1,
+      block: 1,
+      masks: new Uint8Array([5]),
+      hintsMs: 1,
+      packingMs: 2,
+      compileMs: 3,
+    });
     expect(prepared.masks.constructor).toBe(Uint8Array);
     await table.prepareBlock(0);
     await table.prepareBlock(0, { runs: [] });
     expect(seenEdits).toEqual([{ cells, runs: [run] }, {}, {}]);
-    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4] });
+    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4], dropped: [] });
     expect(table.discard(prepared)).toBe(true);
+    // A prepared block of another table is refused before the add-on is called.
+    const foreign = { ...prepared, table: 2 };
+    expect(() => table.serve([foreign])).toThrow(
+      expect.objectContaining({ kind: "invalid", message: "prepared block 9 is table 2's, not this table's (1): serve it on its own table" }),
+    );
+    expect(() => table.discard(foreign)).toThrow(expect.objectContaining({ kind: "invalid" }));
     expect(table.discard(8)).toBe(false);
     expect(table.info().prepared).toEqual([]);
     expect(() => table.prepareBlock(0, { cells: [1] as unknown as Uint16Array })).toThrow(

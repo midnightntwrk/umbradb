@@ -1,8 +1,9 @@
+import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { masksBytes, responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
 import { ADDON_ABI, type IpirSpAddon, IpirSpError, MAX_CELLS_AT_ONCE } from "../../../src/private-sync/ipir-sp/index.js";
 import { fromHex, rowCells, tableVectors, vectorFile } from "./client/vectors.js";
-import { addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
+import { ADDON_FILE, addonOrSkip, backendsOf, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
 
 /**
  * The server's add-on through its TypeScript layer: a call of several requests answered off the JavaScript thread as
@@ -334,6 +335,64 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
       });
     });
   }
+
+  it("a prepared block is its table's, is dropped once it can no longer be served, and a table keeps a few", async () => {
+    const rows = 2048;
+    const [a, b] = await Promise.all([
+      ipir.build({ rows, capacity: 2, cells: tableCells(rows, RING, 51) }),
+      ipir.build({ rows, capacity: 2, cells: tableCells(rows, RING, 52) }),
+    ]);
+    const fromA = await a.table.prepareBlock(0, { runs: [{ row: 1, col: 1, cells: Uint16Array.of(9, 9) }] });
+    const fromB = await b.table.prepareBlock(0, { runs: [{ row: 2, col: 2, cells: Uint16Array.of(8, 8) }] });
+    expect(fromA.id).not.toBe(fromB.id);
+    expect([fromA.table, fromB.table]).toEqual([a.table.info().number, b.table.info().number]);
+    // Table B given table A's prepared block: refused, by the layer for the object and by the add-on for its number.
+    expect(() => b.table.serve([fromA])).toThrow(
+      expect.objectContaining({ kind: "invalid", message: expect.stringContaining("not this table's") }),
+    );
+    expect(() => b.table.serve([fromA.id])).toThrow(
+      expect.objectContaining({ kind: "invalid", message: expect.stringContaining("this table has no prepared block") }),
+    );
+    expect(() => b.table.discard(fromA)).toThrow(expect.objectContaining({ kind: "invalid" }));
+    expect(b.table.discard(fromA.id)).toBe(false);
+    expect(b.table.masks(0).bytes).toEqual(b.blockMasks[0]);
+    expect(a.table.info().prepared).toEqual([fromA.id]);
+    // Two prepared blocks of one block: serving one drops the other, which could no longer be served.
+    const other = await b.table.prepareBlock(0);
+    await expect(b.table.prepareBlock(1)).rejects.toMatchObject({ kind: "invalid" });
+    expect(b.table.serve([fromB])).toMatchObject({ served: [0], dropped: [other.id] });
+    expect(b.table.info().prepared).toEqual([]);
+    // A table keeps at most its capacity of prepared blocks and preparations in flight.
+    const first = b.table.prepareBlock(0);
+    const second = b.table.prepareBlock(1);
+    await expect(b.table.prepareBlock(1)).rejects.toMatchObject({
+      kind: "invalid",
+      message: expect.stringContaining("the most it keeps (its capacity, 2)"),
+    });
+    await Promise.all([first, second]);
+    expect(b.table.discard(await first)).toBe(true);
+    expect((await b.table.prepareBlock(0)).block).toBe(0);
+    a.table.release();
+    b.table.release();
+  });
+
+  it("tells V8 of a table's memory when it is registered and when it is released", async () => {
+    // What the add-on told V8 of for the tables it holds, and V8's own count, which Node's buffers move too (Node does
+    // not show it in `process.memoryUsage()`).
+    const raw = createRequire(import.meta.url)(ADDON_FILE) as { testExternalMemory(): { told: number; reported: number } };
+    const rows = 2048;
+    const before = raw.testExternalMemory().reported;
+    const { table } = await ipir.build({ rows, capacity: 4, cells: tableCells(rows, 2 * RING, 53) });
+    const { cellsBytes, packingBytes } = table.info();
+    expect(cellsBytes).toBe(4 * rows * RING * 2);
+    expect(raw.testExternalMemory().reported - before).toBe(cellsBytes + packingBytes);
+    // The release, bracketed on one turn of the event loop: V8's count falls by the table's bytes.
+    const held = raw.testExternalMemory().told;
+    table.release();
+    const after = raw.testExternalMemory();
+    expect(Math.abs(held - after.told - (cellsBytes + packingBytes))).toBeLessThan(2 ** 20);
+    expect(after.reported).toBe(before);
+  });
 
   it("refuses an unknown backend, a shape the profile refuses and cells that are not whole blocks", async () => {
     const cells = tableCells(2048, RING);

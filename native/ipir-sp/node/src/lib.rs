@@ -50,14 +50,20 @@ const ABI: u32 = 3;
 /// The most cells one call copies from the JavaScript thread: 2^27, 256 MiB (two column blocks at 32,768 rows).
 pub const COPY_LIMIT_CELLS: usize = 1 << 27;
 
-static TABLES: Mutex<BTreeMap<u32, Arc<Table>>> = Mutex::new(BTreeMap::new());
+/// A table in the registry, and the bytes reported to V8 for it when it was registered.
+struct Entry {
+    table: Arc<Table>,
+    bytes: i64,
+}
+
+static TABLES: Mutex<BTreeMap<u32, Entry>> = Mutex::new(BTreeMap::new());
 static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 
 /// Builds given block by block (`beginBuild`), by handle, until `endBuild` or `discardBuild`.
 static BUILDERS: Mutex<BTreeMap<u32, Builder>> = Mutex::new(BTreeMap::new());
 static NEXT_BUILDER: AtomicU32 = AtomicU32::new(1);
 
-fn tables() -> MutexGuard<'static, BTreeMap<u32, Arc<Table>>> {
+fn tables() -> MutexGuard<'static, BTreeMap<u32, Entry>> {
     TABLES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -90,11 +96,14 @@ fn guarded<T>(what: &str, body: impl FnOnce() -> std::result::Result<T, CoreErro
 }
 
 fn table(handle: u32) -> Result<Arc<Table>> {
-    tables().get(&handle).cloned().ok_or_else(|| {
-        invalid(format!(
-            "no IPIR+SP table has handle {handle}: it was released, or never built"
-        ))
-    })
+    tables()
+        .get(&handle)
+        .map(|entry| entry.table.clone())
+        .ok_or_else(|| {
+            invalid(format!(
+                "no IPIR+SP table has handle {handle}: it was released, or never built"
+            ))
+        })
 }
 
 fn ms(duration: Duration) -> f64 {
@@ -255,10 +264,10 @@ fn settle_build(
     match result {
         Ok((table, masks)) => {
             let build_ms = ms(started.elapsed());
-            deferred.resolve(Box::new(move |_env| {
+            deferred.resolve(Box::new(move |env| {
                 let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
                 let generation = table.generation() as f64;
-                tables().insert(handle, Arc::new(table));
+                register(&env, handle, table);
                 Ok(Built {
                     handle,
                     block_masks: masks.into_iter().map(Buffer::from).collect(),
@@ -652,8 +661,10 @@ pub struct BlockEdits {
 
 #[napi(object)]
 pub struct Prepared {
-    /// The number `serveBlocks` and `discardPrepared` take.
+    /// The number `serveBlocks` and `discardPrepared` take, unique in the process.
     pub prepared: u32,
+    /// The number of the table it was prepared for (`info(handle).number`).
+    pub table: f64,
     pub block: u32,
     /// The block's masks once served (`blockMasksBytes`, no header).
     pub masks: Buffer,
@@ -704,6 +715,7 @@ pub fn prepare_block<'env>(
             Ok((id, p)) => deferred.resolve(Box::new(move |_env| {
                 Ok(Prepared {
                     prepared: id,
+                    table: p.table as f64,
                     block: p.index as u32,
                     masks: p.masks.into(),
                     hints_ms: ms(p.timing.hints),
@@ -725,11 +737,14 @@ pub struct ServedBlocks {
     pub generation: f64,
     /// The blocks served, in increasing order.
     pub served: Vec<u32>,
+    /// The other prepared blocks of the blocks served, which could no longer be served: dropped.
+    pub dropped: Vec<u32>,
 }
 
 /// Serves the prepared blocks `prepared` of the table together, at once: an answer called before sees none of them,
-/// one called after sees all. All are checked first; a refusal serves none and keeps them prepared. The blocks they
-/// replace are dropped (freed once no answer uses them).
+/// one called after sees all. All are checked first; a refusal serves none and keeps them prepared (a number of
+/// another table's prepared block is refused: numbers are unique in the process). The blocks they replace are dropped
+/// (freed once no answer uses them), and so are the table's other prepared blocks of the blocks served.
 #[napi]
 pub fn serve_blocks(handle: u32, prepared: Vec<u32>) -> Result<ServedBlocks> {
     let table = table(handle)?;
@@ -739,10 +754,11 @@ pub fn serve_blocks(handle: u32, prepared: Vec<u32>) -> Result<ServedBlocks> {
         blocks: served.served as u32,
         generation: served.generation as f64,
         served: served.indexes.into_iter().map(|i| i as u32).collect(),
+        dropped: served.dropped.into_iter().map(|id| id as u32).collect(),
     })
 }
 
-/// Drops a prepared block. False if the table has none of that number.
+/// Drops a prepared block. False if the table has none of that number (another table's is left alone).
 #[napi]
 pub fn discard_prepared(handle: u32, prepared: u32) -> Result<bool> {
     Ok(table(handle)?.discard(u64::from(prepared)))
@@ -782,10 +798,34 @@ pub fn published_masks(handle: u32) -> Result<Masks> {
     })
 }
 
-/// Removes a table from the registry; it is freed once no answer is in flight. False if there was none.
+/// Adds a table to the registry under `handle`, and tells V8 of the memory behind it (its cells for the whole
+/// capacity and its served blocks' compiled state), so that a forgotten table's small JavaScript object is collected
+/// as soon as that memory warrants.
+fn register(env: &Env, handle: u32, table: Table) {
+    let info = table.info();
+    let bytes = i64::try_from(info.cells_bytes + info.packing_bytes).unwrap_or(i64::MAX);
+    // A failed report changes nothing but when V8 collects.
+    let _ = env.adjust_external_memory(bytes);
+    tables().insert(
+        handle,
+        Entry {
+            table: Arc::new(table),
+            bytes,
+        },
+    );
+}
+
+/// Removes a table from the registry, and its memory from what V8 is told of; it is freed once no answer or block
+/// work is in flight. False if there was none.
 #[napi]
-pub fn release(handle: u32) -> bool {
-    tables().remove(&handle).is_some()
+pub fn release(env: Env, handle: u32) -> bool {
+    match tables().remove(&handle) {
+        Some(entry) => {
+            let _ = env.adjust_external_memory(-entry.bytes);
+            true
+        }
+        None => false,
+    }
 }
 
 #[napi(object)]
@@ -813,7 +853,7 @@ pub struct TableInfo {
 /// The table under `handle`, or null when there is none.
 #[napi]
 pub fn info(handle: u32) -> Option<TableInfo> {
-    let table = tables().get(&handle).cloned()?;
+    let table = tables().get(&handle).map(|entry| entry.table.clone())?;
     let info = table.info();
     Some(TableInfo {
         number: info.number as f64,
@@ -892,4 +932,27 @@ pub fn test_holds() -> TestHolds {
         block_jobs_waiting: block_jobs_waiting as u32,
         block_jobs_done: block_jobs_done as f64,
     }
+}
+
+/// What V8 is told of the tables' memory, for tests only.
+#[doc(hidden)]
+#[napi(object)]
+pub struct TestExternalMemory {
+    /// V8's count of the external memory it was told of in this process, as `napi_adjust_external_memory` returns it
+    /// when told of no change. Node's own buffers move it too.
+    pub told: f64,
+    /// The bytes the add-on told V8 of for the tables it holds now.
+    pub reported: f64,
+}
+
+/// For tests only: what V8 is told of the tables' memory. A table's registration raises both counts by the table's
+/// bytes, its release lowers them by as many.
+#[doc(hidden)]
+#[napi]
+pub fn test_external_memory(env: Env) -> Result<TestExternalMemory> {
+    let reported: i64 = tables().values().map(|entry| entry.bytes).sum();
+    Ok(TestExternalMemory {
+        told: env.adjust_external_memory(0)? as f64,
+        reported: reported as f64,
+    })
 }
