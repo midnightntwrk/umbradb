@@ -44,15 +44,15 @@ function resolved(state: ServedState, height: number, genesis?: string): Refusal
 const code = (r: Refusal | number) => (typeof r === "number" ? r : r.code);
 
 describe("the refusals as data", () => {
-  it("give each code its status, the core's kind and its header, in the order a height is checked", () => {
+  it("give each code its status, the core's kind and its header, in the order a request is checked", () => {
     expect(REFUSALS.map((r) => [r.code, r.status, r.kind, r.header ?? null, r.body])).toEqual([
       ["not-ready", 503, "unavailable", "retry-after", true],
       ["chain-changed", 410, "failed-precondition", null, true],
       ["era-changed", 410, "failed-precondition", null, true],
       ["height-gone", 410, "out-of-range", null, true],
       ["height-ahead", 409, "unavailable", "retry-after", true],
-      ["bad-call", 400, "invalid-argument", null, true],
       ["not-found", 404, "not-found", null, false],
+      ["bad-call", 400, "invalid-argument", null, true],
     ]);
     expect(Object.isFrozen(REFUSALS)).toBe(true);
     expect(DEFAULT_RETRY_AFTER).toEqual({ heightAhead: 2, notReady: 5 });

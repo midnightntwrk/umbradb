@@ -14,10 +14,11 @@
  * | 3 | 410 | `era-changed` | `failed-precondition` | | `mod-dust` only: the height is below the era's first |
  * | 4 | 410 | `height-gone` | `out-of-range` | | The height is below the window's oldest |
  * | 5 | 409 | `height-ahead` | `unavailable` | `Retry-After` | The height is above the latest |
- * | 6 | 400 | `bad-call` | `invalid-argument` | | A body that is not the call's length, or a request the scheme refuses |
+ * | 6 | 404 | `not-found` | `not-found` | | A name, table or block the module does not serve at that height |
+ * | 7 | 400 | `bad-call` | `invalid-argument` | | A body that is not the call's length, or a request the scheme refuses |
  *
- * A name, table or block the module does not serve at that height is `not-found`: 404 in the core's own envelope
- * `{ "error": { "code", "message" } }`, so its refusal has no body. A message never repeats what the request sent.
+ * `not-found` is answered in the core's own envelope `{ "error": { "code", "message" } }`, as for a path no route has,
+ * so its refusal has no body. A message never repeats what the request sent.
  */
 
 import { checkCount } from "./profile.js";
@@ -41,15 +42,15 @@ export interface RefusalRule {
   readonly body: boolean;
 }
 
-/** Every refusal, in the order a height is checked; `bad-call` after the height, `not-found` after the height too. */
+/** Every refusal, in the order a request is checked: the height's five, then what is not served, then the body. */
 export const REFUSALS: readonly RefusalRule[] = Object.freeze([
   { code: "not-ready", status: 503, kind: "unavailable", header: "retry-after", body: true },
   { code: "chain-changed", status: 410, kind: "failed-precondition", body: true },
   { code: "era-changed", status: 410, kind: "failed-precondition", body: true },
   { code: "height-gone", status: 410, kind: "out-of-range", body: true },
   { code: "height-ahead", status: 409, kind: "unavailable", header: "retry-after", body: true },
-  { code: "bad-call", status: 400, kind: "invalid-argument", body: true },
   { code: "not-found", status: 404, kind: "not-found", body: false },
+  { code: "bad-call", status: 400, kind: "invalid-argument", body: true },
 ] satisfies RefusalRule[]);
 
 const ruleOf = (code: RefusalCode): RefusalRule => REFUSALS.find((rule) => rule.code === code)!;
