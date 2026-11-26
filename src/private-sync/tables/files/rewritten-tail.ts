@@ -10,7 +10,10 @@
  * On disk: the stable part as `<name>` (only ever appended to), the tail in one of two slot files, `<name>.tail-0`
  * and `<name>.tail-1`, and the record `<name>.json`, which names the slot. A block appends to the stable part, writes
  * the tail to the slot the record does not name, then writes the record; a crash before the record leaves the old
- * slot whole. The tail is also kept in memory, with each snapshot, so a snapshot's bytes never change.
+ * slot whole. The tail is also kept in memory, with each snapshot, so a snapshot's bytes never change. A block that
+ * leaves the mark and the tail as they were writes nothing to disk: its state joins the window, and the record keeps
+ * the height of the last block that changed the file, which a start reports; the module then gives again every block
+ * after it.
  */
 
 import { join } from "node:path";
@@ -152,7 +155,7 @@ export class RewrittenTailFile implements PublicFile {
    * Publishes the file at `height` as the stable part up to the current mark followed by `bytes`. `mark`, the new
    * mark, is between the current one and the new end (the current one by default): `bytes` up to it join the stable
    * part and never change again, the rest is the new tail. A mark before the current one is refused
-   * (`mark-backwards`). A block that leaves the mark and the tail as they were hashes nothing.
+   * (`mark-backwards`). A block that leaves the mark and the tail as they were hashes and writes nothing.
    */
   async rewriteTail(height: number, bytes: Uint8Array, mark: number = this.#mark): Promise<FileState> {
     this.#guard.check(height, this.#height);
@@ -165,7 +168,8 @@ export class RewrittenTailFile implements PublicFile {
     const tail = written.slice(moved);
     return this.#guard.run(async () => {
       let { stableHash, etag, slot } = { stableHash: this.#stableHash, etag: this.#etag, slot: this.#slot };
-      if (moved > 0 || !equalBytes(tail, this.#tail)) {
+      const changed = moved > 0 || !equalBytes(tail, this.#tail);
+      if (changed) {
         if (moved > 0) stableHash = stableHash.copy().update(closed);
         etag = stableHash.copy().update(tail).hex();
         if (moved > 0) {
@@ -176,7 +180,7 @@ export class RewrittenTailFile implements PublicFile {
         await writeWhole(this.#io, this.#slots[slot], tail);
       }
       const state: FileState = Object.freeze({ height, size: mark + tail.byteLength, etag });
-      await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state, mark, slot });
+      if (changed) await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state, mark, slot });
       this.#stableHash = stableHash;
       this.#height = height;
       this.#mark = mark;

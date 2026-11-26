@@ -19,7 +19,10 @@
  *   answers with `snapshot()`. The file object is itself a `BinaryFile` of the current state, whose `read` takes the
  *   state at the moment it is called.
  * - **On disk** each file is one or more files named after it in a directory the sync module gives, with a record
- *   (`<name>.json`) written last, by rename, at each height: the record is what a start trusts. Data written after
+ *   (`<name>.json`) written last, by rename, at each height that changed the file: the record is what a start
+ *   trusts. A block that adds nothing writes nothing to disk; its state joins the window in memory. So a start finds
+ *   the height of the last block that changed the file (`height`), which can be below the module's own: the module
+ *   gives again every block after it, and those it skipped add nothing again. Data written after
  *   the last record (a crash in a write) is cut back at the next start, once the bytes the record covers hash to its
  *   `etag`; data shorter than the record, or bytes that do not hash to its `etag`, refuse the start and are left as
  *   they are.
@@ -67,7 +70,10 @@ export interface PublicFile {
   readonly name: string;
   readonly kind: PublicFileKind;
   readonly contentType: string;
-  /** The height of the current state; undefined before the first write. */
+  /**
+   * The height of the current state; undefined before the first block. After a start, the height of the last block
+   * that changed the file (undefined if none did): the module gives again every block after it.
+   */
   readonly height: number | undefined;
   readonly size: number;
   readonly etag: string;

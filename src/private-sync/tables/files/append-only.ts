@@ -4,7 +4,9 @@
  * prefix of the file and is served from it, and a cache in front of the server can keep any range.
  *
  * On disk: the data as `<name>`, and the record `<name>.json`. A block writes its bytes at the end, syncs them, then
- * writes the record. The hash state is kept at the file's end, so a block costs a hash of its new bytes only.
+ * writes the record. The hash state is kept at the file's end, so a block costs a hash of its new bytes only. A block
+ * that adds no byte writes nothing to disk: its state joins the window, and the record keeps the height of the last
+ * block that added bytes, which a start reports; the module then gives again every block after it.
  */
 
 import { join } from "node:path";
@@ -115,18 +117,26 @@ export class AppendOnlyFile implements PublicFile {
     return this.#window.at(height);
   }
 
-  /** Appends `bytes` (none at a block that adds nothing) and publishes the file at `height`. */
+  /**
+   * Appends `bytes` and publishes the file at `height`. A block that adds nothing (no bytes) publishes the same size
+   * and `etag` at `height` and writes nothing to disk.
+   */
   async append(height: number, bytes: Uint8Array): Promise<FileState> {
     this.#guard.check(height, this.#height);
     const added = ownBytes(bytes, "an append");
     return this.#guard.run(async () => {
-      const hash = this.#hash.copy().update(added);
-      const state: FileState = Object.freeze({ height, size: this.#size + added.byteLength, etag: hash.hex() });
+      let hash = this.#hash;
+      let etag = this.#etag;
+      if (added.byteLength > 0) {
+        hash = hash.copy().update(added);
+        etag = hash.hex();
+      }
+      const state: FileState = Object.freeze({ height, size: this.#size + added.byteLength, etag });
       if (added.byteLength > 0) {
         await this.#data.write(this.#size, added);
         await this.#data.sync();
+        await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state });
       }
-      await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state });
       this.#hash = hash;
       this.#height = height;
       this.#size = state.size;

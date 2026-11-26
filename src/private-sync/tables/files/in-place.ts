@@ -6,7 +6,9 @@
  *
  * On disk: the file in one of two slot files, `<name>.0` and `<name>.1`, written whole, and the record `<name>.json`,
  * which names the slot. A block that changed the file writes it to the slot the record does not name, then writes
- * the record; a crash before the record leaves the old slot whole. Each snapshot keeps its own bytes.
+ * the record; a crash before the record leaves the old slot whole. Each snapshot keeps its own bytes. A block that
+ * changes no byte writes nothing to disk: its state joins the window, and the record keeps the height of the last
+ * block that changed the file, which a start reports; the module then gives again every block after it.
  */
 
 import { join } from "node:path";
@@ -125,7 +127,7 @@ export class InPlaceFile implements PublicFile {
 
   /**
    * Applies `edits` in order and publishes the file at `height`. An edit starts within the file or at its end, never
-   * past it. A block whose edits change no byte (or that has none) keeps the `etag` and hashes nothing.
+   * past it. A block whose edits change no byte (or that has none) keeps the `etag`, and hashes and writes nothing.
    */
   async write(height: number, edits: readonly FileEdit[]): Promise<FileState> {
     this.#guard.check(height, this.#height);
@@ -151,7 +153,7 @@ export class InPlaceFile implements PublicFile {
         await writeWhole(this.#io, this.#slots[slot], next);
       }
       const state: FileState = Object.freeze({ height, size: next.byteLength, etag });
-      await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state, slot });
+      if (changed) await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state, slot });
       if (changed) this.#bytes = next;
       this.#height = height;
       this.#slot = slot;

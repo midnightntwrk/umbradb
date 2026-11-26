@@ -143,8 +143,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   changed, kept in memory). The `etag` is the SHA-256 of the bytes, kept incrementally so a block hashes only its new
   bytes (the file changed in place is hashed again whole); each file keeps the size and `etag` of the last 20 heights;
   `snapshot()` serves one state whatever is written meanwhile. On disk, a record per file written last by rename at
-  each height: a start finds the state before or after a block whatever step of its write failed, cuts back data past
-  the record, and refuses data shorter than it or not hashing to its `etag`. The date map's writer and reader (T0,
+  each height that changed the file (a block that adds nothing writes nothing to disk; a start reports the last height
+  that changed the file, and the module gives again the blocks after it): a start finds the state before or after a
+  block whatever step of its write failed, cuts back data past the record, and refuses data shorter than it or not
+  hashing to its `etag`. The date map's writer and reader (T0,
   then per day a pair of unsigned LEB128 counters); the writer gives a block's bytes as a step that the module commits
   once they are appended, so a block given again after a failed append gives the same bytes. The client documents `docs/private-sync/common/public-files.md`
   and `docs/private-sync/common/date-map.md`, and the date map's vectors in `test/private-sync/vectors/date-map/`,

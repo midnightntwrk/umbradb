@@ -78,6 +78,14 @@ a large download is several ranges (asking for more is refused with `429`).
 A wallet that kept up through the WebSocket messages has each block's new entries already and reads the files only at
 a first sync or after a gap.
 
+## On the server
+
+- Each file keeps a record beside its data, written at each block that changed the file. A block that adds nothing to
+  a file writes nothing to disk: its height still has a state, with the `etag` of the block before, which that
+  height's manifest names.
+- At a start, a module opens each file and reads its height: the last block that changed it, which can be below the
+  module's own height. The module gives again every block after it; the blocks that added nothing add nothing again.
+
 ## Vectors
 
 The date map's vectors are in [`test/private-sync/vectors/date-map/`](../../../test/private-sync/vectors/date-map/);
