@@ -23,7 +23,7 @@ mod table;
 
 use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
-use crate::{CheckedRequest, Table, TableView};
+use crate::{CheckedRequest, MatrixWords, Table, TableView};
 use device::{working_for, Gpu, Pipelines};
 use ipir_sp_client::profile::RING;
 use std::any::Any;
@@ -338,16 +338,33 @@ impl Inner {
         lock(&self.tables).values().map(|t| t.layout.resident).sum()
     }
 
-    /// Copies every block set and not yet on the device, in one submission, under the table's physical lock: a call
-    /// sees the device before or after the copy, never in between. The copy waits first until every call made against
-    /// the blocks the device holds has been answered, so that those calls are answered by the device and not left for
-    /// the CPU. A failure ends the table's use of the device; the table's next call reports it, and its table moves to
-    /// the CPU.
+    /// Copies every block set and not yet on the device, under the table's physical lock: a call sees the device before
+    /// or after the copy, never in between. The copy waits first until every call made against the blocks the device
+    /// holds has been answered, so that those calls are answered by the device and not left for the CPU.
+    ///
+    /// - A step (the device holds the table's blocks already) is copied in one submission, its blocks' matrices turned
+    ///   into the device's words before the lock is taken.
+    /// - The table's first copy (its build: nothing of it is answered yet) is copied block by block, one submission a
+    ///   block, each waited for before the next is staged: no more than one block is staged at a time, on the host or
+    ///   on the device, and other tables' calls run between the blocks.
+    ///
+    /// A failure ends the table's use of the device; the table's next call reports it, and its table moves to the CPU.
     fn bring_up_to_date(&self, table: &DeviceTable) -> Result<(), String> {
+        let _working = working_for(table.number);
+        // A step's matrices, turned into words outside the lock that calls read under.
+        let mut converted: Vec<(Arc<crate::ServedBlock>, MatrixWords)> = Vec::new();
+        {
+            let physical = table.read();
+            if physical.iter().any(Option::is_some) {
+                for block in table.pending(&physical).unwrap_or_default() {
+                    let words = table::words(&block).inspect_err(|why| table.fail(why))?;
+                    converted.push((block, words));
+                }
+            }
+        }
         if !table.begin_copy() {
             return Ok(());
         }
-        let _working = working_for(table.number);
         let mut physical = table.write();
         let result = (|| {
             let pending = table.pending(&physical)?;
@@ -360,9 +377,29 @@ impl Inner {
                     first.index()
                 ));
             }
+            let build = physical.iter().all(Option::is_none);
             // A panic of the copy is the copy's failure, with what it said.
-            catch_unwind(AssertUnwindSafe(|| {
-                table.upload(&self.gpu, &self.pipelines, &pending)
+            let submissions = catch_unwind(AssertUnwindSafe(|| -> Result<u64, String> {
+                if build {
+                    for block in &pending {
+                        let words = table::words(block)?;
+                        let submission =
+                            table.upload(&self.gpu, &self.pipelines, &[(block.clone(), words)])?;
+                        table.wait_for(&self.gpu, submission)?;
+                    }
+                    return Ok(pending.len() as u64);
+                }
+                let mut staged = Vec::with_capacity(pending.len());
+                for block in &pending {
+                    // Converted before the lock, unless a newer step came meanwhile.
+                    let words = match converted.iter().position(|(c, _)| Arc::ptr_eq(c, block)) {
+                        Some(at) => converted.swap_remove(at).1,
+                        None => table::words(block)?,
+                    };
+                    staged.push((block.clone(), words));
+                }
+                table.upload(&self.gpu, &self.pipelines, &staged)?;
+                Ok(1)
             }))
             .unwrap_or_else(|panic| {
                 Err(format!(
@@ -372,7 +409,7 @@ impl Inner {
             })?;
             let mut uploads = lock(&self.uploads);
             uploads.counts.copies += 1;
-            uploads.counts.submissions += 1;
+            uploads.counts.submissions += submissions;
             uploads.counts.blocks += pending.len() as u64;
             drop(uploads);
             for block in pending {

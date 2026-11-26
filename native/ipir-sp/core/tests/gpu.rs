@@ -553,7 +553,7 @@ fn serve_step(table: &Table, rows: usize, cells: &[u16]) -> ipir_sp_core::Served
 }
 
 #[test]
-fn a_step_of_several_blocks_reaches_the_device_in_one_submission_and_the_step_never_waits_for_it() {
+fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
     if wgpu().is_none() {
         return;
     }
@@ -567,8 +567,8 @@ fn a_step_of_several_blocks_reaches_the_device_in_one_submission_and_the_step_ne
     let before = wgpu.upload_counts();
     assert_eq!(
         (before.copies, before.submissions, before.blocks),
-        (1, 1, 2),
-        "the build's two blocks, in one submission"
+        (1, 2, 2),
+        "the build's two blocks, in one copy of one submission a block"
     );
     // While the copies are held, a step of three blocks (two replaced, one added) is served: it returns at once.
     wgpu.hold_uploads(true);

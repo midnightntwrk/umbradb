@@ -3,7 +3,7 @@
 
 use super::device::{scoped, Gpu, Pipelines};
 use super::kernels::{MAX_REQUESTS_PER_INVOCATION, PACK_ROWS, SCAN_COLUMNS};
-use crate::{CheckedRequest, ServedBlock};
+use crate::{CheckedRequest, MatrixWords, ServedBlock};
 use ipir_sp_client::profile::{GADGET_DIGITS, HEADER_BYTES, KEY_BYTES, RESPONSE_BITS, RING};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -444,37 +444,25 @@ impl DeviceTable {
             .collect())
     }
 
-    /// Copies the cells and compiled matrices of `blocks` (a step's, or the steps' set since the last copy) to the
-    /// device, each block into its place in the chunks, in one submission. Each block's cells and matrix are staged in
-    /// buffers of their own for the submission's length (`rows × 4 KiB` and 32 MiB a block), so that one submission
-    /// carries them all. The caller holds the physical lock for writing and records the blocks there once this
-    /// returns; on a failure it records none.
+    /// Copies the cells and compiled matrices of `blocks` (a step's, or the steps' set since the last copy, each with its
+    /// matrix as [`words`] gives it) to the device, each block into its place in the chunks, in one submission, and
+    /// returns that submission. Each block's cells and matrix are staged in buffers of their own for the submission's
+    /// length (`rows × 4 KiB` and 32 MiB a block), so that one submission carries them all. The caller holds the
+    /// physical lock for writing and records the blocks there once this returns; on a failure it records none.
     pub fn upload(
         &self,
         gpu: &Gpu,
         pipelines: &Pipelines,
-        blocks: &[Arc<ServedBlock>],
-    ) -> Result<(), String> {
+        staged: &[(Arc<ServedBlock>, MatrixWords)],
+    ) -> Result<wgpu::SubmissionIndex, String> {
         let rows = self.layout.rows;
-        let mut staged = Vec::with_capacity(blocks.len());
-        for block in blocks {
-            let index = block.index();
-            let words = block.matrix_words().map_err(|e| e.message().to_string())?;
-            if (words.rows, words.cols) != (RING, KEY_WORDS) {
-                return Err(format!(
-                    "block {index}'s compiled matrix is {} × {}, not {RING} × {KEY_WORDS}",
-                    words.rows, words.cols
-                ));
-            }
-            staged.push((block, words));
-        }
         // A block's cells are staged whole, in slabs of whole columns only past the largest binding.
         let column_bytes = rows * 2;
         let slab_cols = ((gpu.binding_limit() as usize / column_bytes / 2) * 2).clamp(2, RING);
         scoped(gpu, || {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             let mut sources = Vec::with_capacity(staged.len() * (RING.div_ceil(slab_cols) + 1));
-            for (block, words) in &staged {
+            for (block, words) in staged {
                 let index = block.index();
                 let cells = block.cells();
                 for c0 in (0..RING).step_by(slab_cols) {
@@ -520,10 +508,22 @@ impl DeviceTable {
                 );
                 sources.push(source);
             }
-            gpu.queue.submit([encoder.finish()]);
+            let index = gpu.queue.submit([encoder.finish()]);
             // The staged buffers are freed once the submission no longer uses them.
             drop(sources);
+            index
         })
+    }
+
+    /// Waits until the device has run `submission`.
+    pub fn wait_for(&self, gpu: &Gpu, submission: wgpu::SubmissionIndex) -> Result<(), String> {
+        gpu.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(DEVICE_WAIT),
+            })
+            .map(drop)
+            .map_err(|e| format!("waiting for the device: {e}"))
     }
 
     /// Runs one batch of a call (at most [`MAX_BATCH`] requests) on the first `served` blocks and reads its result
@@ -745,6 +745,20 @@ impl DeviceTable {
         };
         Ok((bytes, device_ms))
     }
+}
+
+/// A block's compiled matrix as the device takes it: signed 32-bit words, [`RING`] × [`KEY_WORDS`].
+pub fn words(block: &ServedBlock) -> Result<MatrixWords, String> {
+    let words = block.matrix_words().map_err(|e| e.message().to_string())?;
+    if (words.rows, words.cols) != (RING, KEY_WORDS) {
+        return Err(format!(
+            "block {}'s compiled matrix is {} × {}, not {RING} × {KEY_WORDS}",
+            block.index(),
+            words.rows,
+            words.cols
+        ));
+    }
+    Ok(words)
 }
 
 /// Whether `held` holds `blocks` as its first blocks, the very same ones.
