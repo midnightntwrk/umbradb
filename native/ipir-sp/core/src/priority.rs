@@ -75,6 +75,14 @@ pub fn thread_priority() -> Priority {
     imp::current()
 }
 
+/// Sets the calling thread's priority to the process's own, whatever thread started it: on macOS the default QoS class;
+/// on Linux the nice value of the process's main thread when the thread's is higher (raising a priority back needs a
+/// privilege the process may not have, so a thread that must run at the process's priority is better started by a
+/// thread that has it: [`crate::pools::spawn_at_process_priority`]). `Err` with the system's reason when it refused.
+pub(crate) fn run_at_process_priority() -> Result<(), String> {
+    imp::to_process()
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use super::{Priority, BUILD_NICE};
@@ -119,6 +127,28 @@ mod imp {
     pub(super) fn current() -> Priority {
         nice().map_or(Priority::Unknown, Priority::Nice)
     }
+
+    pub(super) fn to_process() -> Result<(), String> {
+        // `getpriority` with the process's id reads the nice value of its main thread, whose thread id it is.
+        // SAFETY: `getpid` takes no argument and cannot fail.
+        let main = unsafe { libc::getpid() } as libc::id_t;
+        // SAFETY: `__errno_location` returns the address of the calling thread's errno, valid while the thread lives.
+        unsafe { *libc::__errno_location() = 0 };
+        // SAFETY: `getpriority` reads the nice value of the thread `main`; it takes no pointer.
+        let process = unsafe { libc::getpriority(libc::PRIO_PROCESS, main) };
+        if process == -1 && io::Error::last_os_error().raw_os_error().unwrap_or(0) != 0 {
+            return Err(format!("getpriority: {}", io::Error::last_os_error()));
+        }
+        let now = nice().map_err(|e| format!("getpriority: {e}"))?;
+        if now <= process {
+            return Ok(());
+        }
+        // SAFETY: `setpriority` sets the nice value of the thread `thread_id()` only; it takes no pointer.
+        if unsafe { libc::setpriority(libc::PRIO_PROCESS, thread_id(), process) } != 0 {
+            return Err(format!("setpriority: {}", io::Error::last_os_error()));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -156,6 +186,19 @@ mod imp {
         }
         Priority::Qos { class, relative }
     }
+
+    pub(super) fn to_process() -> Result<(), String> {
+        // SAFETY: sets the calling thread's own QoS class; it takes no pointer.
+        let status =
+            unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_DEFAULT, 0) };
+        if status != 0 {
+            return Err(format!(
+                "pthread_set_qos_class_self_np: {}",
+                io::Error::from_raw_os_error(status)
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -168,5 +211,9 @@ mod imp {
 
     pub(super) fn current() -> Priority {
         Priority::Unknown
+    }
+
+    pub(super) fn to_process() -> Result<(), String> {
+        Ok(())
     }
 }

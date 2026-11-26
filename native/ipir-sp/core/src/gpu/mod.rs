@@ -141,6 +141,8 @@ struct Inner {
     faults: Mutex<Faults>,
     uploads: Mutex<Uploads>,
     uploads_freed: Condvar,
+    /// The priority the last thread that copied steps to the device ran at, read back from the system: for tests.
+    upload_priority: Mutex<Option<crate::Priority>>,
 }
 
 /// The copies of tables' steps to the device: counted, and held for tests.
@@ -199,6 +201,7 @@ impl WgpuBackend {
                 faults: Mutex::new(Faults::default()),
                 uploads: Mutex::new(Uploads::default()),
                 uploads_freed: Condvar::new(),
+                upload_priority: Mutex::new(None),
             }),
         }
     }
@@ -266,6 +269,13 @@ impl WgpuBackend {
     pub fn provoke_uncaptured_error(&self, table: Option<u64>) {
         let _working = table.map(working_for);
         self.inner.gpu.provoke_uncaptured_error();
+    }
+
+    /// For tests only: the priority the last thread that copied a table's steps to the device ran at, as the system
+    /// reported it on that thread.
+    #[doc(hidden)]
+    pub fn upload_thread_priority(&self) -> Option<crate::Priority> {
+        *lock(&self.inner.upload_priority)
     }
 
     /// The copies of tables' steps to the device since the backend was opened.
@@ -476,36 +486,42 @@ impl Inner {
         }
     }
 
-    /// Copies the blocks set to the device on a thread of its own, unless one is at it.
+    /// Copies the blocks set to the device on a thread of its own, unless one is at it. The thread runs at the process's
+    /// priority whatever thread asks (a build's runs at the build pool's lower one): its copies hold the table's device
+    /// lock, which calls wait for.
     fn schedule_upload(self: &Arc<Self>, table: Arc<DeviceTable>) {
         if table.upload_scheduled.swap(true, Ordering::AcqRel) {
             return;
         }
         let inner = self.clone();
         let mine = table.clone();
-        let spawned = std::thread::Builder::new()
-            .name("ipir-sp-wgpu-upload".to_string())
-            .spawn(move || loop {
-                let table = &mine;
-                {
-                    // Cleared however this copy ends, a panic included.
-                    let _scheduled = Scheduled(&table.upload_scheduled);
-                    inner.wait_for_uploads();
-                    // A failure is recorded in the table; its next call reports it. A panic fails the table too.
-                    if let Err(panic) =
-                        catch_unwind(AssertUnwindSafe(|| inner.bring_up_to_date(table)))
+        let spawned =
+            crate::pools::spawn_at_process_priority("ipir-sp-wgpu-upload".to_string(), move || {
+                // A refusal leaves the thread at the priority it was started with, the process's.
+                let _ = crate::pools::run_at_process_priority();
+                *lock(&inner.upload_priority) = Some(crate::pools::thread_priority());
+                loop {
+                    let table = &mine;
                     {
-                        table.fail(&format!(
-                            "the copy to the device panicked ({})",
-                            panic_text(&*panic)
-                        ));
+                        // Cleared however this copy ends, a panic included.
+                        let _scheduled = Scheduled(&table.upload_scheduled);
+                        inner.wait_for_uploads();
+                        // A failure is recorded in the table; its next call reports it. A panic fails the table too.
+                        if let Err(panic) =
+                            catch_unwind(AssertUnwindSafe(|| inner.bring_up_to_date(table)))
+                        {
+                            table.fail(&format!(
+                                "the copy to the device panicked ({})",
+                                panic_text(&*panic)
+                            ));
+                        }
                     }
-                }
-                let more = !table.released.load(Ordering::Acquire)
-                    && table.failed().is_none()
-                    && table.pending(&table.read()).is_ok_and(|p| !p.is_empty());
-                if !more || table.upload_scheduled.swap(true, Ordering::AcqRel) {
-                    break;
+                    let more = !table.released.load(Ordering::Acquire)
+                        && table.failed().is_none()
+                        && table.pending(&table.read()).is_ok_and(|p| !p.is_empty());
+                    if !more || table.upload_scheduled.swap(true, Ordering::AcqRel) {
+                        break;
+                    }
                 }
             });
         if spawned.is_err() {

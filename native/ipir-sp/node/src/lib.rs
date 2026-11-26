@@ -58,10 +58,12 @@ mod hold;
 const ABI: u32 = 5;
 
 /// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
-/// the pool is idle, so that `pools()` never waits for the pool's threads.
+/// the pool is idle, so that `pools()` never waits for the pool's threads, and makes, on the JavaScript thread, the
+/// thread that starts the GPU's copy threads at the process's priority.
 #[napi(module_exports)]
 pub fn read_pools_when_loaded(_exports: Object) -> Result<()> {
     pools::read_main_pool();
+    pools::make_thread_starter();
     Ok(())
 }
 

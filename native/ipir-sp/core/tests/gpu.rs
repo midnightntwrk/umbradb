@@ -825,6 +825,59 @@ fn an_error_the_device_reports_outside_a_scope_fails_only_the_table_whose_work_r
 }
 
 #[test]
+fn the_copy_thread_runs_at_the_process_priority_when_a_build_thread_starts_it() {
+    use ipir_sp_core::pools::{self, Pool};
+    if wgpu().is_none() {
+        return;
+    }
+    // As the add-on does when it is loaded: the thread that starts threads, at the process's priority.
+    pools::make_thread_starter();
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let cells = cells(rows, RING, 501);
+    let placement = backends.placement(Some("wgpu")).unwrap();
+    let parts = blocks(rows, &cells);
+    let (sent, received) = std::sync::mpsc::channel();
+    // Built on a thread of the build pool, which tells the device of the table and so starts its copy thread.
+    pools::spawn_build(
+        Pool::Build,
+        move || Table::build_placed(rows, 1, parts, &placement).map(|(table, _)| table),
+        move |built| sent.send(built).unwrap(),
+    )
+    .unwrap();
+    let table = received
+        .recv_timeout(std::time::Duration::from_secs(300))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(table.info().pool, Pool::Build);
+    let (call, _) = call_of(rows, 1, 500);
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    let started = std::time::Instant::now();
+    let copy = loop {
+        if let Some(priority) = wgpu.upload_thread_priority() {
+            break priority;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    let build = pools::status().unwrap()[1].priority.clone();
+    eprintln!("the copy thread: {copy}; the build pool: {build}");
+    assert_ne!(
+        copy.to_string(),
+        build,
+        "the copy thread ran at the build pool's priority"
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(copy.to_string(), "qos default");
+    }
+    if cfg!(target_os = "linux") {
+        assert_eq!(copy, pools::thread_priority(), "the process's nice value");
+    }
+}
+
+#[test]
 fn a_call_the_cpu_will_answer_is_not_queued_for_the_device() {
     if wgpu().is_none() {
         return;
