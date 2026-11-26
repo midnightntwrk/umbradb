@@ -282,13 +282,21 @@ pub struct ServedSet {
     pub warnings: Vec<String>,
 }
 
-/// One state of a table, as an answer sees it: the compiled blocks served when it was taken.
+/// One state of a table, as an answer sees it: the compiled blocks served when it was taken, and the table's
+/// generation then.
 pub struct TableView<'a> {
     table: &'a Table,
+    generation: u64,
     blocks: Vec<Arc<ServedBlock>>,
 }
 
 impl TableView<'_> {
+    /// The table's generation this state is: an answer made with exactly these blocks is that generation's, and the
+    /// masks of that generation decode it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The table's number, unique in the process ([`TableChange`] names tables by it).
     pub fn number(&self) -> u64 {
         self.table.number
@@ -739,6 +747,7 @@ impl Table {
         let snapshot = self.snapshot();
         TableView {
             table: self,
+            generation: snapshot.generation,
             blocks: snapshot.blocks,
         }
     }
@@ -1214,6 +1223,7 @@ impl Table {
         let requests = request::check_call(&self.setup, call)?;
         let view = TableView {
             table: self,
+            generation: snapshot.generation,
             blocks: snapshot.blocks.clone(),
         };
         let cols = view.cols();

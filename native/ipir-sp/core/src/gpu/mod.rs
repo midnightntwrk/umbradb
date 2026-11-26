@@ -2,16 +2,20 @@
 //!
 //! A table placed here is allocated on the device once, for its capacity ([`Layout`]): its cells in chunks of whole
 //! rows, laid out row-major at the capacity's row stride, two cells a word, and every block's compiled matrix as
-//! signed 32-bit words, column-major, in chunks of whole blocks; zero-filled. A block set ([`TableChange::BlockCompiled`])
-//! is recorded at once and copied to the device outside the table's lock, by a thread of its own or by the next call,
-//! whichever comes first. A call is answered in one submission a batch of up to 32 requests: the requests unpacked,
-//! the first pass of every request in one scan of the served blocks, the packing product of every block, the sums
-//! rounded and packed; the host checks the requests and writes the answers' heads (the table's part).
+//! signed 32-bit words, column-major, in chunks of whole blocks; zero-filled. The blocks of one step of a table (a
+//! build, a block put in place, a set served together: one [`AnswerBackend::changes`]) are recorded at once, without
+//! waiting for anything, and copied to the device together, in one submission, outside the table's lock, by a thread
+//! of its own or by the next call, whichever comes first. A call is answered in one submission a batch of up to 32
+//! requests: the requests unpacked, the first pass of every request in one scan of the served blocks, the packing
+//! product of every block, the sums rounded and packed; the host checks the requests and writes the answers' heads
+//! (the table's part).
 //!
-//! A call asked against blocks the device no longer holds (a block set since) is answered by the CPU, and so is a
-//! call whose scratch memory does not fit the memory budget; neither is a failure. A failure of the device (a lost
-//! device, an allocation it refuses, a mapping error) fails the call: its table answers it with the CPU and moves to
-//! the CPU for good.
+//! A call is answered on the device only when the device holds exactly the blocks it was asked against (compared by
+//! identity), so a device's answer is made at the generation of the call's view ([`TableView::generation`]). A call
+//! asked against blocks the device no longer holds (a step since) is answered by the CPU, and so is a call whose
+//! scratch memory does not fit the memory budget; neither is a failure. A failure of the device (a lost device, an
+//! allocation it refuses, a mapping error, while it answers or while it copies a step) fails the call: its table
+//! answers it with the CPU and moves to the CPU for good, each later answer with a warning.
 
 mod device;
 pub mod kernels;
@@ -108,9 +112,33 @@ struct Inner {
     budget: Option<u64>,
     chunk_limit: u64,
     timing: bool,
+    /// The tables open here. Held only to look a table up, add or remove one: never while the device works, so that
+    /// a table told of a change never waits for another's allocation.
     tables: Mutex<HashMap<u64, Arc<DeviceTable>>>,
+    /// Orders the tables' allocations, so that each is checked against the budget with those before it.
+    opening: Mutex<()>,
     gate: Gate,
     faults: Mutex<Faults>,
+    uploads: Mutex<Uploads>,
+    uploads_freed: Condvar,
+}
+
+/// The copies of tables' steps to the device: counted, and held for tests.
+#[derive(Default)]
+struct Uploads {
+    held: bool,
+    counts: UploadCounts,
+}
+
+/// The copies of tables' steps to the device since the backend was opened: for tests and measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadCounts {
+    /// Times blocks were copied: each copies every block set since the last, one step's or more.
+    pub copies: u64,
+    /// Submissions those copies made: one each.
+    pub submissions: u64,
+    /// Blocks copied.
+    pub blocks: u64,
 }
 
 /// The backend `wgpu`: one device of the process, shared by the tables placed on it.
@@ -146,8 +174,11 @@ impl WgpuBackend {
                 budget,
                 timing: settings.timing,
                 tables: Mutex::new(HashMap::new()),
+                opening: Mutex::new(()),
                 gate: Gate::default(),
                 faults: Mutex::new(Faults::default()),
+                uploads: Mutex::new(Uploads::default()),
+                uploads_freed: Condvar::new(),
             }),
         }
     }
@@ -188,6 +219,23 @@ impl WgpuBackend {
             Fault::SetBlock => faults.set_block += 1,
             Fault::Call => faults.call += 1,
         }
+    }
+
+    /// For tests only: while `hold` is true, the thread that copies a table's steps to the device waits before it
+    /// copies, so the device keeps the blocks it holds; a call still brings the device up to date itself.
+    pub fn hold_uploads(&self, hold: bool) {
+        lock(&self.inner.uploads).held = hold;
+        self.inner.uploads_freed.notify_all();
+    }
+
+    /// The copies of tables' steps to the device since the backend was opened.
+    pub fn upload_counts(&self) -> UploadCounts {
+        lock(&self.inner.uploads).counts
+    }
+
+    /// Whether the copies are held ([`WgpuBackend::hold_uploads`]).
+    pub fn uploads_held(&self) -> bool {
+        lock(&self.inner.uploads).held
     }
 
     /// The first pass alone, unrounded: `count × cols` values modulo 2^54, request-major (upstream's `dot` a column).
@@ -250,21 +298,32 @@ impl Inner {
         lock(&self.tables).values().map(|t| t.layout.resident).sum()
     }
 
-    /// Copies every block set and not yet on the device. A failure ends the table's use of the device.
+    /// Copies every block set and not yet on the device, in one submission, under the table's physical lock: a call
+    /// sees the device before or after the copy, never in between. A failure ends the table's use of the device; the
+    /// table's next call reports it, and its table moves to the CPU.
     fn bring_up_to_date(&self, table: &DeviceTable) -> Result<(), String> {
         let mut physical = table.write();
         if table.released.load(Ordering::Acquire) {
             return Ok(());
         }
         let result = (|| {
-            for block in table.pending(&physical)? {
-                if self.take_fault(Fault::SetBlock) {
-                    return Err(format!(
-                        "out of memory: the device refused a buffer while block {} was set (a test's fault)",
-                        block.index()
-                    ));
-                }
-                table.upload(&self.gpu, &self.pipelines, &block)?;
+            let pending = table.pending(&physical)?;
+            let Some(first) = pending.first() else {
+                return Ok(());
+            };
+            if self.take_fault(Fault::SetBlock) {
+                return Err(format!(
+                    "out of memory: the device refused a buffer while block {} was set (a test's fault)",
+                    first.index()
+                ));
+            }
+            table.upload(&self.gpu, &self.pipelines, &pending)?;
+            let mut uploads = lock(&self.uploads);
+            uploads.counts.copies += 1;
+            uploads.counts.submissions += 1;
+            uploads.counts.blocks += pending.len() as u64;
+            drop(uploads);
+            for block in pending {
                 let index = block.index();
                 physical[index] = Some(block);
             }
@@ -274,6 +333,17 @@ impl Inner {
             table.fail(why);
         }
         result
+    }
+
+    /// Waits while the tests hold the copies.
+    fn wait_for_uploads(&self) {
+        let mut uploads = lock(&self.uploads);
+        while uploads.held {
+            uploads = self
+                .uploads_freed
+                .wait(uploads)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 
     /// Copies the blocks set to the device on a thread of its own, unless one is at it.
@@ -287,6 +357,7 @@ impl Inner {
             .name("ipir-sp-wgpu-upload".to_string())
             .spawn(move || loop {
                 let table = &mine;
+                inner.wait_for_uploads();
                 // A failure is recorded in the table; its next call reports it.
                 let _ = inner.bring_up_to_date(table);
                 table.upload_scheduled.store(false, Ordering::Release);
@@ -445,15 +516,21 @@ impl AnswerBackend for WgpuBackend {
         inner.gpu.check_lost().map_err(AnswerFailure)?;
         let layout = Layout::new(rows, capacity, inner.chunk_limit, inner.gpu.binding_limit())
             .map_err(AnswerFailure)?;
-        let mut tables = lock(&inner.tables);
+        // One allocation at a time, so each is checked with those before it; the tables' map is held only to read and
+        // to add, so that a table told of a change does not wait for this allocation.
+        let _opening = lock(&inner.opening);
         if let Some(budget) = inner.budget {
-            let resident: u64 = tables.values().map(|t| t.layout.resident).sum();
-            let scratch = tables
-                .values()
-                .map(|t| t.layout.scratch)
-                .chain([layout.scratch])
-                .max()
-                .unwrap_or(0);
+            let (resident, scratch) = {
+                let tables = lock(&inner.tables);
+                let resident: u64 = tables.values().map(|t| t.layout.resident).sum();
+                let scratch = tables
+                    .values()
+                    .map(|t| t.layout.scratch)
+                    .chain([layout.scratch])
+                    .max()
+                    .unwrap_or(0);
+                (resident, scratch)
+            };
             if resident + layout.resident + scratch > budget {
                 return Err(AnswerFailure(format!(
                     "it needs {} on the device ({} of cells, {} of compiled matrices) and {} for a call of 32; the \
@@ -469,25 +546,38 @@ impl AnswerBackend for WgpuBackend {
             }
         }
         let allocated = DeviceTable::allocate(&inner.gpu, layout).map_err(AnswerFailure)?;
-        tables.insert(table, Arc::new(allocated));
+        lock(&inner.tables).insert(table, Arc::new(allocated));
         Ok(())
     }
 
     fn changed(&self, table: u64, change: TableChange<'_>) {
+        self.changes(table, &[change]);
+    }
+
+    /// Records a step's blocks at once and queues their copy to the device, which a thread of its own (or the
+    /// table's next call) makes in one submission; returns without waiting for the device or another table.
+    fn changes(&self, table: u64, changes: &[TableChange<'_>]) {
         let inner = &self.inner;
-        match change {
-            TableChange::BlockCompiled { block } => {
-                if let Some(device) = inner.table(table) {
-                    device.set(block);
-                    inner.schedule_upload(device);
-                }
+        let blocks: Vec<&Arc<crate::ServedBlock>> = changes
+            .iter()
+            .filter_map(|change| match change {
+                TableChange::BlockCompiled { block } => Some(*block),
+                _ => None,
+            })
+            .collect();
+        if !blocks.is_empty() {
+            if let Some(device) = inner.table(table) {
+                device.set_step(&blocks);
+                inner.schedule_upload(device);
             }
-            TableChange::Released => {
-                if let Some(device) = lock(&inner.tables).remove(&table) {
-                    device.released.store(true, Ordering::Release);
-                }
+        }
+        if changes
+            .iter()
+            .any(|change| matches!(change, TableChange::Released))
+        {
+            if let Some(device) = lock(&inner.tables).remove(&table) {
+                device.released.store(true, Ordering::Release);
             }
-            TableChange::Built { .. } | TableChange::Served { .. } => {}
         }
     }
 

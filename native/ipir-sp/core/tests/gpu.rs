@@ -501,3 +501,187 @@ fn the_probe_fails_on_answers_that_differ_and_the_cpu_is_picked() {
         good.adapter.as_deref().unwrap()
     );
 }
+
+/// Prepares the blocks `0..count` of `table` from `cells` (`rows × RING` each, end to end) and serves them together.
+fn serve_step(table: &Table, rows: usize, cells: &[u16]) -> ipir_sp_core::ServedSet {
+    let ids: Vec<u64> = cells
+        .chunks_exact(rows * RING)
+        .enumerate()
+        .map(|(block, cells)| table.prepare_block(block, Some(cells), &[]).unwrap().id)
+        .collect();
+    table.serve(&ids).unwrap()
+}
+
+#[test]
+fn a_step_of_several_blocks_reaches_the_device_in_one_submission_and_the_step_never_waits_for_it() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let first = cells(rows, 2 * RING, 391);
+    let table = on(&backends, "wgpu", rows, 4, &first);
+    let (call, picked) = call_of(rows, 32, 390);
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    let before = wgpu.upload_counts();
+    assert_eq!(
+        (before.copies, before.submissions, before.blocks),
+        (1, 1, 2),
+        "the build's two blocks, in one submission"
+    );
+    // While the copies are held, a step of three blocks (two replaced, one added) is served: it returns at once.
+    wgpu.hold_uploads(true);
+    let fresh = cells(rows, 3 * RING, 392);
+    let served = serve_step(&table, rows, &fresh);
+    assert_eq!((served.served, served.warnings.len()), (3, 0));
+    assert_eq!(
+        wgpu.upload_counts(),
+        before,
+        "nothing was copied while the copies were held"
+    );
+    // The next call copies the step itself: one copy, one submission, the three blocks.
+    let answers = table.respond(&call).unwrap();
+    wgpu.hold_uploads(false);
+    assert_eq!(
+        (answers.backend.as_str(), answers.warnings.len()),
+        ("wgpu", 0)
+    );
+    assert!(answers.bytes == upstream_answers(&upstream(rows, &fresh), &call));
+    assert_decodes_picked(
+        rows,
+        &fresh,
+        &table.published_masks(),
+        &answers.bytes,
+        &picked,
+    );
+    let after = wgpu.upload_counts();
+    assert_eq!(
+        (
+            after.copies - before.copies,
+            after.submissions - before.submissions,
+            after.blocks - before.blocks
+        ),
+        (1, 1, 3)
+    );
+}
+
+#[test]
+fn a_device_answer_is_made_at_the_generation_of_the_blocks_it_was_asked_against() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let old_cells = cells(rows, 2 * RING, 401);
+    let table = on(&backends, "wgpu", rows, 2, &old_cells);
+    let (call, picked) = call_of(rows, 4, 400);
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    let old = table.snapshot();
+    wgpu.hold_uploads(true);
+    let new_cells = cells(rows, 2 * RING, 402);
+    let served = serve_step(&table, rows, &new_cells);
+    assert_eq!(served.generation, old.generation() + 1);
+    // The device still holds the old blocks: it answers a call asked against them, at their generation.
+    let at_old = table.respond_at(&old, &call).unwrap();
+    assert_eq!(
+        (at_old.backend.as_str(), at_old.generation),
+        ("wgpu", old.generation())
+    );
+    assert!(at_old.bytes == upstream_answers(&upstream(rows, &old_cells), &call));
+    assert_decodes_picked(
+        rows,
+        &old_cells,
+        &old.published_masks(),
+        &at_old.bytes,
+        &picked,
+    );
+    // A call asked now copies the step first, and its answer is the new generation's.
+    let new = table.snapshot();
+    let at_new = table.respond_at(&new, &call).unwrap();
+    wgpu.hold_uploads(false);
+    assert_eq!(
+        (at_new.backend.as_str(), at_new.generation),
+        ("wgpu", served.generation)
+    );
+    assert!(at_new.bytes == upstream_answers(&upstream(rows, &new_cells), &call));
+    assert_decodes_picked(
+        rows,
+        &new_cells,
+        &new.published_masks(),
+        &at_new.bytes,
+        &picked,
+    );
+    // The old blocks again: the device holds them no more, so the CPU answers, still at their generation.
+    let again = table.respond_at(&old, &call).unwrap();
+    assert_eq!(
+        (
+            again.backend.as_str(),
+            again.generation,
+            again.warnings.len()
+        ),
+        ("cpu", old.generation(), 0)
+    );
+    assert!(again.bytes == at_old.bytes);
+}
+
+#[test]
+fn a_failure_while_a_step_is_copied_moves_the_table_to_the_cpu_and_every_answer_says_so() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let first = cells(rows, 2 * RING, 411);
+    let table = on(&backends, "wgpu", rows, 2, &first);
+    let (call, picked) = call_of(rows, 4, 410);
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    wgpu.inject(Fault::SetBlock);
+    let fresh = cells(rows, 2 * RING, 412);
+    let served = serve_step(&table, rows, &fresh);
+    assert!(
+        served.warnings.is_empty(),
+        "the copy fails after the step returned: {:?}",
+        served.warnings
+    );
+    let expected = upstream_answers(&upstream(rows, &fresh), &call);
+    let answers = table.respond(&call).unwrap();
+    assert_eq!(answers.backend, "cpu");
+    assert!(answers.bytes == expected);
+    assert_eq!(answers.warnings.len(), 1, "{:?}", answers.warnings);
+    assert!(
+        answers.warnings[0].starts_with("the wgpu backend failed to answer a call of 4 requests")
+            && answers.warnings[0].contains("while block 0 was set"),
+        "{}",
+        answers.warnings[0]
+    );
+    let info = table.info();
+    assert_eq!((info.backend.as_str(), info.device_bytes), ("cpu", 0));
+    let why = info.backend_reason.unwrap_or_default();
+    assert!(why.contains("while block 0 was set"), "{why}");
+    assert_eq!(wgpu.total_device_bytes(), 0);
+    // From then on every answer is the CPU's, and says why.
+    for _ in 0..2 {
+        let answers = table.respond(&call).unwrap();
+        assert_eq!(
+            (answers.backend.as_str(), answers.warnings.len()),
+            ("cpu", 1)
+        );
+        assert!(
+            answers.warnings[0].starts_with("the wgpu backend failed to answer a call (")
+                && answers.warnings[0].ends_with("the CPU answered the call"),
+            "{}",
+            answers.warnings[0]
+        );
+        assert!(answers.bytes == expected);
+        assert_decodes_picked(
+            rows,
+            &fresh,
+            &table.published_masks(),
+            &answers.bytes,
+            &picked,
+        );
+    }
+}

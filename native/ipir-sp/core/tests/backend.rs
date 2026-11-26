@@ -322,3 +322,104 @@ fn a_backend_that_panics_when_told_leaves_the_set_served_whole_and_the_cpu_answe
         "{error}"
     );
 }
+
+/// Answers as the CPU does until it fails: at its next answer (`Err`), or by panicking when told of a step once armed.
+/// Records what it is told.
+#[derive(Default)]
+struct Breaks {
+    in_answer: std::sync::atomic::AtomicBool,
+    when_told: std::sync::atomic::AtomicBool,
+    told: Mutex<Vec<String>>,
+}
+
+impl AnswerBackend for Breaks {
+    fn name(&self) -> &str {
+        "breakable"
+    }
+
+    fn answer(
+        &self,
+        table: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<Vec<u64>>, AnswerFailure> {
+        if self.in_answer.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AnswerFailure("the device was lost".to_string()));
+        }
+        CpuBackend.answer(table, requests)
+    }
+
+    fn changes(&self, _table: u64, changes: &[TableChange<'_>]) {
+        let released = matches!(changes, [TableChange::Released]);
+        self.told
+            .lock()
+            .unwrap()
+            .push(if released { "released" } else { "step" }.to_string());
+        if !released && self.when_told.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("a device lost while it was told of a step");
+        }
+    }
+}
+
+#[test]
+fn a_failed_backend_leaves_the_table_on_the_cpu_for_good_and_every_answer_says_so() {
+    use std::sync::atomic::Ordering;
+    let rows = 2048;
+    let all = cells(rows, 2 * RING, 111);
+    let call = call(rows, 11);
+    let expected = upstream_answers(&upstream(rows, &all), &call);
+    for in_answer in [true, false] {
+        let breaks = Arc::new(Breaks::default());
+        let (table, _) = Table::build(rows, 2, blocks(rows, &all), breaks.clone()).unwrap();
+        let answers = table.respond(&call).unwrap();
+        assert_eq!(
+            (answers.backend.as_str(), answers.warnings.len()),
+            ("breakable", 0)
+        );
+        let first = if in_answer {
+            breaks.in_answer.store(true, Ordering::SeqCst);
+            let answers = table.respond(&call).unwrap();
+            assert_eq!(answers.warnings.len(), 1, "{:?}", answers.warnings);
+            assert!(answers.warnings[0]
+                .contains("failed to answer a call of 4 requests (the device was lost)"));
+            answers
+        } else {
+            breaks.when_told.store(true, Ordering::SeqCst);
+            let compiled = table.compile_block(1).unwrap();
+            assert_eq!(compiled.warnings.len(), 1, "{:?}", compiled.warnings);
+            assert!(compiled.warnings[0].contains("panicked when told of a change of the table"));
+            let answers = table.respond(&call).unwrap();
+            assert_eq!(answers.warnings.len(), 1, "{:?}", answers.warnings);
+            assert!(answers.warnings[0].contains("failed when told of a change of the table"));
+            answers
+        };
+        assert_eq!(first.backend, "cpu");
+        assert_eq!(first.bytes, expected);
+        let info = table.info();
+        assert_eq!(info.backend, "cpu");
+        assert!(info
+            .backend_reason
+            .unwrap_or_default()
+            .starts_with("the breakable backend"));
+        // It is told once that the table is gone from it, and of nothing after.
+        let told = breaks.told.lock().unwrap().clone();
+        assert_eq!(told.last().map(String::as_str), Some("released"));
+        assert_eq!(told.iter().filter(|t| *t == "released").count(), 1);
+        table.compile_block(0).unwrap();
+        assert_eq!(*breaks.told.lock().unwrap(), told);
+        // Every later answer is the CPU's, with a warning.
+        for _ in 0..2 {
+            let answers = table.respond(&call).unwrap();
+            assert_eq!(
+                (answers.backend.as_str(), answers.warnings.len()),
+                ("cpu", 1)
+            );
+            assert_eq!(answers.bytes, expected);
+        }
+        drop(table);
+        assert_eq!(
+            *breaks.told.lock().unwrap(),
+            told,
+            "not told again at the drop"
+        );
+    }
+}

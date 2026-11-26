@@ -1,5 +1,5 @@
 //! A table's part on the GPU: its cells and its blocks' compiled matrices, allocated once for the table's capacity,
-//! a block set by two uploads, and a call answered in one submission.
+//! the blocks of a step copied in one submission, and a call answered in one submission.
 
 use super::device::{scoped, Gpu, Pipelines};
 use super::kernels::{MAX_REQUESTS_PER_INVOCATION, PACK_ROWS, SCAN_COLUMNS};
@@ -8,6 +8,7 @@ use ipir_sp_client::profile::{GADGET_DIGITS, HEADER_BYTES, KEY_BYTES, RESPONSE_B
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
+use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 /// Key words of a request, and columns of a block's compiled matrix (two limbs of [`RING`]).
 pub const KEY_WORDS: usize = GADGET_DIGITS * RING;
@@ -26,8 +27,6 @@ const PARTIAL_BUDGET: u64 = 512 << 20;
 /// Most requests answered in one submission: a longer call is answered in batches of this many, so no call needs
 /// more scratch memory than a call of 32, which a table's placement reserved.
 pub const MAX_BATCH: usize = 32;
-/// Bytes of a block's cells copied to the device at once when a block is set.
-const SLAB_BYTES: usize = 32 << 20;
 /// Timestamps a timed call writes: the start and the end of its unpacking, first pass and packing.
 const STAMPS: u32 = 6;
 /// How long a call waits for the device before it is a failure.
@@ -307,11 +306,14 @@ impl DeviceTable {
         (self.cells.len(), self.matrices.len())
     }
 
-    /// Records a block compiled; the device copy follows at the next upload.
-    pub fn set(&self, block: &Arc<ServedBlock>) {
+    /// Records the blocks of one step of the table (a build, a block put in place, a set served together) at once,
+    /// so that an upload copies all of them or none; the device copy follows at the next upload.
+    pub fn set_step(&self, blocks: &[&Arc<ServedBlock>]) {
         let mut logical = lock(&self.logical);
-        if let Some(slot) = logical.blocks.get_mut(block.index()) {
-            *slot = Some(block.clone());
+        for block in blocks {
+            if let Some(slot) = logical.blocks.get_mut(block.index()) {
+                *slot = Some((*block).clone());
+            }
         }
     }
 
@@ -366,80 +368,85 @@ impl DeviceTable {
             .collect())
     }
 
-    /// Copies a block's cells and compiled matrix to the device, into its place in the chunks. The caller holds the
-    /// physical lock for writing and records the block there once this returns.
+    /// Copies the cells and compiled matrices of `blocks` (a step's, or the steps' set since the last copy) to the
+    /// device, each block into its place in the chunks, in one submission. Each block's cells and matrix are staged in
+    /// buffers of their own for the submission's length (`rows × 4 KiB` and 32 MiB a block), so that one submission
+    /// carries them all. The caller holds the physical lock for writing and records the blocks there once this
+    /// returns; on a failure it records none.
     pub fn upload(
         &self,
         gpu: &Gpu,
         pipelines: &Pipelines,
-        block: &ServedBlock,
+        blocks: &[Arc<ServedBlock>],
     ) -> Result<(), String> {
-        let index = block.index();
-        let words = block.matrix_words().map_err(|e| e.message().to_string())?;
-        if (words.rows, words.cols) != (RING, KEY_WORDS) {
-            return Err(format!(
-                "block {index}'s compiled matrix is {} × {}, not {RING} × {KEY_WORDS}",
-                words.rows, words.cols
-            ));
-        }
         let rows = self.layout.rows;
-        let cells = block.cells();
-        let column_bytes = rows * 2;
-        let slab_cols = ((SLAB_BYTES / column_bytes / 2) * 2).clamp(2, RING);
-        let chunk = &self.matrices[index / self.layout.matrices_per_chunk];
-        let words_at = (index - chunk.block0) * MATRIX_WORDS;
-        scoped(gpu, || {
-            let slab = gpu.buffer(
-                "IPIR+SP cells slab",
-                (slab_cols * column_bytes) as u64,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            );
-            // Slabs of whole columns, each laid out into every chunk of rows; a write to the slab reaches the device
-            // at the next submission, after the work of the one before.
-            for c0 in (0..RING).step_by(slab_cols) {
-                let n = slab_cols.min(RING - c0);
-                gpu.queue.write_buffer(
-                    &slab,
-                    0,
-                    bytemuck::cast_slice(&cells[c0 * rows..(c0 + n) * rows]),
-                );
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                for chunk in &self.cells {
-                    let params = gpu.params(&[
-                        rows as u64,
-                        (index * RING + c0) as u64,
-                        n as u64,
-                        chunk.row0 as u64,
-                        chunk.rows as u64,
-                        (self.layout.cols() / 2) as u64,
-                    ]);
-                    gpu.dispatch(
-                        &mut encoder,
-                        &pipelines.upload_cells,
-                        &[&slab, &chunk.buffer, &params],
-                        (n / 2 * chunk.rows) as u64,
-                        None,
-                    );
-                }
-                gpu.queue.submit([encoder.finish()]);
+        let mut staged = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let index = block.index();
+            let words = block.matrix_words().map_err(|e| e.message().to_string())?;
+            if (words.rows, words.cols) != (RING, KEY_WORDS) {
+                return Err(format!(
+                    "block {index}'s compiled matrix is {} × {}, not {RING} × {KEY_WORDS}",
+                    words.rows, words.cols
+                ));
             }
-            let source = gpu.buffer(
-                "IPIR+SP matrix",
-                MATRIX_BYTES,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            );
-            gpu.queue
-                .write_buffer(&source, 0, bytemuck::cast_slice(&words.words));
+            staged.push((block, words));
+        }
+        // A block's cells are staged whole, in slabs of whole columns only past the largest binding.
+        let column_bytes = rows * 2;
+        let slab_cols = ((gpu.binding_limit() as usize / column_bytes / 2) * 2).clamp(2, RING);
+        scoped(gpu, || {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let params = gpu.params(&[RING as u64, KEY_WORDS as u64, words_at as u64]);
-            gpu.dispatch(
-                &mut encoder,
-                &pipelines.upload_matrix,
-                &[&source, &chunk.buffer, &params],
-                MATRIX_WORDS as u64,
-                None,
-            );
+            let mut sources = Vec::with_capacity(staged.len() * (RING.div_ceil(slab_cols) + 1));
+            for (block, words) in &staged {
+                let index = block.index();
+                let cells = block.cells();
+                for c0 in (0..RING).step_by(slab_cols) {
+                    let n = slab_cols.min(RING - c0);
+                    let slab = gpu.device.create_buffer_init(&BufferInitDescriptor {
+                        label: Some("IPIR+SP block cells"),
+                        contents: bytemuck::cast_slice(&cells[c0 * rows..(c0 + n) * rows]),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    });
+                    for chunk in &self.cells {
+                        let params = gpu.params(&[
+                            rows as u64,
+                            (index * RING + c0) as u64,
+                            n as u64,
+                            chunk.row0 as u64,
+                            chunk.rows as u64,
+                            (self.layout.cols() / 2) as u64,
+                        ]);
+                        gpu.dispatch(
+                            &mut encoder,
+                            &pipelines.upload_cells,
+                            &[&slab, &chunk.buffer, &params],
+                            (n / 2 * chunk.rows) as u64,
+                            None,
+                        );
+                    }
+                    sources.push(slab);
+                }
+                let chunk = &self.matrices[index / self.layout.matrices_per_chunk];
+                let words_at = (index - chunk.block0) * MATRIX_WORDS;
+                let source = gpu.device.create_buffer_init(&BufferInitDescriptor {
+                    label: Some("IPIR+SP block matrix"),
+                    contents: bytemuck::cast_slice(&words.words),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+                let params = gpu.params(&[RING as u64, KEY_WORDS as u64, words_at as u64]);
+                gpu.dispatch(
+                    &mut encoder,
+                    &pipelines.upload_matrix,
+                    &[&source, &chunk.buffer, &params],
+                    MATRIX_WORDS as u64,
+                    None,
+                );
+                sources.push(source);
+            }
             gpu.queue.submit([encoder.finish()]);
+            // The staged buffers are freed once the submission no longer uses them.
+            drop(sources);
         })
     }
 
