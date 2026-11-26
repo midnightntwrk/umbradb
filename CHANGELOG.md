@@ -128,7 +128,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   masks it downloads, the call, the setup inputs, file entries and byte ranges, the Dust spend file's chunks, where a
   wallet of a known date starts); and what a returning wallet reads again since its copy, a group table only in the
   half of each group that gained leaves (a group's record is two column blocks, leaves 0 to 127 in the first and 128
-  to 255 in the second). The public nullifier file is in two parts, `nullifiers` and `nullifiers-next` (7 bytes a
+  to 255 in the second), and every block of a unit new to it, so that it ends with the masks a fresh wallet
+  downloads. The public nullifier file is in two parts, `nullifiers` and `nullifiers-next` (7 bytes a
   nullifier, a match being a spend), and the 36-byte nullifier record is found in its bucket by bytes 4 to 31 of the
   nullifier; the nullifier table is read only for a wallet's history, so a sync downloads none of its masks. The
   client document `docs/private-sync/common/manifest.md` is written from the code and the vectors by

@@ -86,14 +86,57 @@ describe("what changed since the wallet's copy", () => {
     expect(c.names[1]).toEqual({ name: "paths", why: "updated", masks: masks(H + 1, "paths/0/0") });
   });
 
-  it("a group table whose old unit was full: only the new unit, the first half of its first group", () => {
-    // 2,048 groups fill unit 0 of a 2,048-row table: 524,288 leaves, every group full.
+  it("a group table whose old unit was full: the new unit whole, both halves, though only its first gained leaves", () => {
+    // 2,048 groups fill unit 0 of a 2,048-row table: 524,288 leaves, every group full. Unit 1 held no record in the
+    // copy: a fresh wallet downloads both its blocks, so the returning wallet reads both too.
     const copy = at(shieldedMainnet(), H, { commitments: { entries: 524_288, cols: 14336 }, paths: { cols: 4096 } });
     const now = at(copy, H + 1, { commitments: { entries: 524_300 }, paths: { cols: 8192 } });
     expect(changesSince(copy, now).names.find((n) => n.name === "paths")).toEqual({
       name: "paths",
       why: "updated",
-      masks: masks(H + 1, "paths/0/2"),
+      masks: masks(H + 1, "paths/0/2", "paths/0/3"),
+    });
+  });
+
+  describe("a unit that held no record in the copy is read whole", () => {
+    const pathsMasks = (copy: Manifest, now: Manifest) => changesSince(copy, now).names.find((n) => n.name === "paths")?.masks;
+
+    it("a tree that was empty: the first unit, both halves, from 0 to 100 leaves", () => {
+      const copy = at(shieldedMainnet(), H, { commitments: { entries: 0 } });
+      const now = at(copy, H + 1, { commitments: { entries: 100 } });
+      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/0/0", "paths/0/1"));
+    });
+
+    it("two tables: table 1's first unit opens with group 1, both its halves", () => {
+      // 256 leaves are group 0 (table 0); 300 open group 1, table 1's first record, at offsets 0 to 43.
+      const two = { paths: { tables: 2 } };
+      const copy = at(shieldedMainnet(), H, { commitments: { entries: 256 }, ...two });
+      const now = at(copy, H + 1, { commitments: { entries: 300 }, ...two });
+      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/1/0", "paths/1/1"));
+    });
+
+    it("a record table: a new unit is the block of its new records, as before", () => {
+      const copy = at(shieldedMainnet(), H, { commitments: { entries: 83_968 } });
+      const now = at(copy, H + 1, { commitments: { entries: 83_969, cols: 4096 } });
+      expect(changesSince(copy, now).names[0]!.masks).toEqual(masks(H + 1, "commitments/0/1"));
+    });
+
+    it("a table carrying changed: a new unit's blocks whatever changed says of them", () => {
+      // 524,288 first coins fill unit 0 of generation-paths (2,048 groups); 524,300 open unit 1, whose second half no
+      // leaf has written yet. A server that wrote 0 there still has its block read: a fresh wallet downloads it.
+      const fc = tablesFor(dustMainnet().profile, 64, 524_300);
+      const fcChanged = (height: number) => Array.from({ length: fc.tables }, () => Array<number>(fc.cols / 2048).fill(height));
+      const copy = at(dustMainnet(), H, {
+        "first-coins": { entries: 524_288, ...fc, changed: fcChanged(H - 1) },
+        "generation-paths": { cols: 4096, changed: [[H - 1, H - 1]] },
+      });
+      const now = at(copy, H + 1, {
+        "first-coins": { entries: 524_300, changed: fcChanged(H + 1) },
+        "generation-paths": { cols: 8192, changed: [[H - 1, H - 1, H + 1, 0]] },
+      });
+      expect(changesSince(copy, now).names.find((n) => n.name === "generation-paths")!.masks).toEqual(
+        masks(H + 1, "generation-paths/0/2", "generation-paths/0/3"),
+      );
     });
   });
 
@@ -119,11 +162,12 @@ describe("what changed since the wallet's copy", () => {
       expect(pathsMasks(tree(H, 37_600), tree(H + 1, 37_900))).toEqual(masks(H + 1, "paths/0/0", "paths/0/1"));
     });
 
-    it("across units: the second half of the last group of unit 0, the first half of unit 1's first group", () => {
-      // Group 2,047 (unit 0) gains offsets 168 to 255; group 2,048 (unit 1) offsets 0 to 43.
+    it("across units: the second half of the last group of unit 0, and unit 1 whole, new to the wallet", () => {
+      // Group 2,047 (unit 0) gains offsets 168 to 255; group 2,048 opens unit 1 with offsets 0 to 11. Unit 1 held no
+      // record in the copy, so both its blocks are read, not only the half its leaves are in.
       const copy = tree(H, 524_200, { commitments: { entries: 524_200, cols: 14_336 }, paths: { cols: 4096 } });
       const now = tree(H + 1, 524_300, { commitments: { entries: 524_300, cols: 14_336 }, paths: { cols: 8192 } });
-      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/0/1", "paths/0/2"));
+      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/0/1", "paths/0/2", "paths/0/3"));
     });
 
     it("several tables: each group's half in its own table", () => {

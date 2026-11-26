@@ -239,8 +239,9 @@ export function leavesPerBlock(profile: Profile): number {
 /**
  * The column blocks holding leaves [first, end) of a group table's tree, per table, in order: for each group holding
  * some of them, only the half or halves they fall in (a leaf at position p is in its group record's first block when
- * p mod 256 < 128, the second otherwise). These are the blocks a server compiles again when those leaves arrive, and
- * the masks a wallet whose copy ended at `first` downloads again.
+ * p mod 256 < 128, the second otherwise). These are the blocks a server compiles again when those leaves arrive. A
+ * wallet whose copy ended at `first` downloads their masks again, and every block of a unit its copy held no record
+ * of (`changesSince`): a fresh wallet holds both blocks of every group unit holding records.
  */
 export function blocksOfLeaves(manifest: Manifest, name: string, [first, end]: Range): MaskPart[] {
   const size = treeSize(manifest, name);

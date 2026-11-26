@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
 
-import { type Manifest, type NameEntry, parseManifest, type SyncModule, writeManifest } from "../../../src/private-sync/tables/index.js";
+import {
+  changesSince,
+  type Manifest,
+  type MaskPart,
+  masksToDownload,
+  type NameEntry,
+  parseManifest,
+  type SyncModule,
+  writeManifest,
+} from "../../../src/private-sync/tables/index.js";
 
 const VECTORS = new URL("../vectors/manifest/", import.meta.url);
 
@@ -38,4 +47,25 @@ export function patched(manifest: Manifest, patch: Patch): Manifest {
   }
   const next: Manifest = { ...manifest, ...patch.top, names };
   return parseManifest(manifest.module, writeManifest(next));
+}
+
+/** A mask part as `name/table/block`. */
+export const maskKey = (m: MaskPart): string => `${m.name}/${m.table}/${m.block}`;
+
+/**
+ * The masks a wallet holds, as `name/table/block`, after it applies `changesSince(copy, now)` to those it downloaded at
+ * `copy`: a name rebuilt, new or restarted is read again from nothing, a dropped one is forgotten, an updated one keeps
+ * its masks and replaces the listed ones.
+ */
+export function heldAfter(copy: Manifest, now: Manifest): Set<string> {
+  const c = changesSince(copy, now);
+  const held = new Map<string, Set<string>>();
+  const of = (name: string): Set<string> => held.get(name) ?? held.set(name, new Set()).get(name)!;
+  if (c.restart === undefined) for (const m of masksToDownload(copy)) of(m.name).add(maskKey(m));
+  for (const name of c.dropped) held.delete(name);
+  for (const n of c.names) {
+    if (n.why !== "updated") held.set(n.name, new Set());
+    for (const m of n.masks) of(n.name).add(maskKey(m));
+  }
+  return new Set([...held.values()].flatMap((s) => [...s]));
 }

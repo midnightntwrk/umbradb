@@ -27,7 +27,7 @@ import {
   tablesOf,
   writeManifest,
 } from "../../../src/private-sync/tables/index.js";
-import { vectorJson, vectorManifest } from "./manifests.js";
+import { heldAfter, maskKey, vectorJson, vectorManifest } from "./manifests.js";
 
 /** The client vectors of the manifest, read as a client developer reads them. */
 describe("the manifest vectors", () => {
@@ -122,6 +122,8 @@ describe("the manifest vectors", () => {
       expect(writeManifest(copy)).toBe(c.copy);
       expect(writeManifest(now)).toBe(c.now);
       expect(JSON.parse(JSON.stringify(changesSince(copy, now)))).toEqual(c.expect);
+      // Whatever was recorded, a wallet that applies it ends with the masks a fresh wallet downloads.
+      expect(heldAfter(copy, now), c.name).toEqual(new Set(masksToDownload(now).map(maskKey)));
     }
   });
 

@@ -608,7 +608,7 @@
     ]
   },
   "groupHalves": {
-    "description": "A group's record is two column blocks, leaves 0 to 127 in the first and 128 to 255 in the second. leafBlocks: the block holding a position's leaf. newLeaves: the blocks that leaves [first, end) of a group table's tree are in, per table, as mask routes: the masks a wallet whose copy ended at `first` downloads again.",
+    "description": "A group's record is two column blocks, leaves 0 to 127 in the first and 128 to 255 in the second. leafBlocks: the block holding a position's leaf. newLeaves: the blocks that leaves [first, end) of a group table's tree are in, per table, as mask routes: the blocks a server compiles again when they arrive. A wallet whose copy ended at `first` downloads these masks again, and every block of a unit its copy held no record of (changes.json).",
     "leafBlocks": [
       {
         "manifest": "shielded-mainnet.json",

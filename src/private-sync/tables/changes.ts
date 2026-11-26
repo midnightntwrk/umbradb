@@ -10,10 +10,14 @@
  * - **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the
  *   records that changed. For `commitments` those are the new records. For a group table, the halves of the groups
  *   holding the new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128
- *   to 255 in the second, so a group that was still filling in the copy is read again only in the half or halves
- *   that gained leaves. A block that was full and stayed so is not read again.
+ *   to 255 in the second, so a group that was already in the copy is read again only in the half or halves that
+ *   gained leaves. A block that was full and stayed so is not read again.
  * - **Masks of a table that carries `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose
  *   `changed` is above the copy's height.
+ * - **Every block of a unit new to the wallet**, in every table it keeps masks of: the units that hold records now and
+ *   held none in the copy, every block of them, though a record may have written only one (a new group unit's second
+ *   half has no leaf until its group passes 128). The wallet ends with the masks a fresh wallet downloads: every block
+ *   holding records.
  * - **No masks of `nullifiers`**: a match on the nullifier file's 7 bytes is a spend, so the table is not read at a
  *   sync. A wallet that shows where a coin was spent downloads its masks then (`nullifierReadMasks`).
  * - **Everything of a name again** when its `rows`, `tables` or the profile changed (a rebuild or a split moves every
@@ -121,6 +125,31 @@ function blocksOfKeys(now: Manifest, name: string, [first, end]: Range): MaskPar
   return parts;
 }
 
+/**
+ * Per table, every block of the units that hold records now and held none in the copy: units ⌈records of table k in
+ * the copy / P⌉ to ⌈records of table k now / P⌉ − 1. The wallet has no mask of them, and a fresh wallet downloads every
+ * block of a unit holding records, both halves of a group unit included, whichever of them a record wrote.
+ */
+function blocksOfNewUnits(copy: Manifest, now: Manifest, name: string): MaskPart[] {
+  const before = tablesOf(copy, name).records!;
+  const t = tablesOf(now, name);
+  const s = t.geometry.blocksPerRecord;
+  const parts: MaskPart[] = [];
+  for (let k = 0; k < t.tables; k++) {
+    const u0 = Math.ceil(recordsInTable(before, t.tables, k) / t.recordsPerBlock);
+    const u1 = Math.ceil(recordsInTable(t.records!, t.tables, k) / t.recordsPerBlock);
+    for (let b = u0 * s; b < u1 * s; b++) parts.push({ name, table: k, block: b, route: maskRoute(now.height, name, k, b) });
+  }
+  return parts;
+}
+
+/** The parts of both lists, each once, by table and then block. */
+function joined(a: readonly MaskPart[], b: readonly MaskPart[]): MaskPart[] {
+  const byKey = new Map<string, MaskPart>();
+  for (const part of [...a, ...b]) byKey.set(`${part.table}/${part.block}`, part);
+  return [...byKey.values()].sort((x, y) => x.table - y.table || x.block - y.block);
+}
+
 /** The blocks holding records whose `changed` is above the copy's height. */
 function changedBlocks(copy: Manifest, now: Manifest, name: string): MaskPart[] {
   const changed = now.names[name]!.changed!;
@@ -161,13 +190,12 @@ function since(copy: Manifest, now: Manifest, description: NameDescription): Nam
     if (t0.rows !== t1.rows || t0.tables !== t1.tables || copy.profile.name !== now.profile.name) {
       why = "rebuilt";
       masks = masksOf(now, name);
-    } else if (hasChanged) {
-      masks = changedBlocks(copy, now, name);
-    } else if (description.tree !== undefined) {
-      masks = blocksOfLeaves(now, name, [treeSize(copy, name), treeSize(now, name)]);
     } else {
-      const before = old.entries!;
-      if (entry.entries! > before) masks = blocksOfKeys(now, name, [before, entry.entries!]);
+      let changed: MaskPart[] = [];
+      if (hasChanged) changed = changedBlocks(copy, now, name);
+      else if (description.tree !== undefined) changed = blocksOfLeaves(now, name, [treeSize(copy, name), treeSize(now, name)]);
+      else if (entry.entries! > old.entries!) changed = blocksOfKeys(now, name, [old.entries!, entry.entries!]);
+      masks = joined(changed, blocksOfNewUnits(copy, now, name));
     }
   }
   if (file === undefined && masks.length === 0) return undefined;
