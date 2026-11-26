@@ -1,0 +1,15 @@
+{
+  "description": "SHA-256 of whole answers of NativeServer::respond (src/respond_digest.rs): the profile ipir-sp-1, setup without the column count, zero seed and snapshot, rows x cols cells from ChaCha20Rng::seed_from_u64(cellStream), each request for row drawn from ChaCha20Rng::seed_from_u64(requestStream). Written by respond as it was before it was cut into steps; it must still give these.",
+  "writtenBy": "cargo run --locked --release -p ipir-sp-checks --no-default-features --example respond_digests -- checks/expected/respond-digests.json",
+  "answers": [
+    { "rows": 2048, "cols": 2048, "cellStream": 1, "row": 0, "requestStream": 11, "answerSha256": "f9cd0f466aca2210c6d353be0551daaeece63f593be96720f374c115d3029478" },
+    { "rows": 2048, "cols": 2048, "cellStream": 1, "row": 1234, "requestStream": 12, "answerSha256": "866471867444962a5062ee4661b91c77836d3cb32804333dfe05171992a3b546" },
+    { "rows": 2048, "cols": 2048, "cellStream": 1, "row": 2047, "requestStream": 13, "answerSha256": "b957eb1cdda1a295bd8a2533a3192b5ee3a0320241ad9757d6c70fa13d0cafee" },
+    { "rows": 2048, "cols": 6144, "cellStream": 2, "row": 0, "requestStream": 11, "answerSha256": "2f37359e03611a2021db55d5efc2b5cad3f5e7dfc4a2169a280c7abd0f2ede60" },
+    { "rows": 2048, "cols": 6144, "cellStream": 2, "row": 1234, "requestStream": 12, "answerSha256": "688008cec4dcaff2b1e20b502765674b72e8f792c1d04964cfb83eff4f03e2cc" },
+    { "rows": 2048, "cols": 6144, "cellStream": 2, "row": 2047, "requestStream": 13, "answerSha256": "0008db896967f8ed3165831989a9eeabf9b97ba8189567a7fc2ae8ebc0af5647" },
+    { "rows": 8192, "cols": 4096, "cellStream": 3, "row": 0, "requestStream": 11, "answerSha256": "f5ebcd7b576b5621f77f8c653aca0b57e3c67bb00dc9f85f44b7df10bc0f9c44" },
+    { "rows": 8192, "cols": 4096, "cellStream": 3, "row": 1234, "requestStream": 12, "answerSha256": "fac484e3601bfa7e22e5555849564b6668c365c340ea99f1c739d0a7c0ffe81d" },
+    { "rows": 8192, "cols": 4096, "cellStream": 3, "row": 8191, "requestStream": 13, "answerSha256": "26efe167631bc1f6e4aa9776db4a423ccee16ae98cc7731bf99f676e2dfa931a" }
+  ]
+}
