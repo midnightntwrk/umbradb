@@ -137,7 +137,7 @@ describe("the table-layout vectors", () => {
     expect(isOpenGroup(paths.expect.openGroup, paths.treeSize)).toBe(true);
   });
 
-  it("examples.json, example 2: 50 million outputs, three tables, the output at position 49,999,999", () => {
+  it("examples.json, example 2: 50 million outputs, three tables, the output at position 49,999,999; two group tables", () => {
     const { commitments: c, paths } = read("examples.json").examples[1];
     const g = recordGeometry(p, c.recordBytes);
     const a = tablesFor(p, c.recordBytes, c.entries);
@@ -167,6 +167,8 @@ describe("the table-layout vectors", () => {
       group: group.group,
       open: isOpenGroup(group.group, paths.treeSize),
       ...pa,
+      table: pat.table,
+      index: pat.index,
       unit: pat.unit,
       row: pat.row,
       blocks: [pat.firstBlock, pat.lastBlock],

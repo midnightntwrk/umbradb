@@ -1,5 +1,5 @@
 {
-  "description": "The four worked examples of the derivation rules. Each gives what the server publishes (entries, tables, rows, cols) or the record count it sizes from, then the key, then what a wallet computes. Columns, blocks and bytes are inclusive ranges.",
+  "description": "The four worked examples of the derivation rules. Each gives what the server publishes (entries, tables, rows, cols) or the record count it sizes from, then the key, then what a wallet computes. Columns, blocks and bytes are inclusive ranges. A group table (records of 8192 bytes) is at most 8 column blocks wide.",
   "examples": [
     {
       "name": "Mainnet, one table: a shielded output at position 30,000",
@@ -47,8 +47,8 @@
         "position": 49999999,
         "expect": {
           "group": 195312, "open": true,
-          "tables": 1, "rows": 16384, "cols": 49152,
-          "unit": 11, "row": 15088, "blocks": [22, 23]
+          "tables": 2, "rows": 24576, "cols": 16384,
+          "table": 0, "index": 97656, "unit": 3, "row": 23928, "blocks": [6, 7]
         }
       }
     },
@@ -85,7 +85,7 @@
         "chunk": 38000,
         "position": 700123,
         "expect": {
-          "tables": 1, "rows": 6144, "cols": 28672,
+          "tables": 1, "rows": 12288, "cols": 16384,
           "group": 2734, "offset": 219, "bytes": [7008, 7039],
           "unit": 0, "row": 2734, "blocks": [0, 1]
         }

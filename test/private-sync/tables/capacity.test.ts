@@ -7,6 +7,7 @@ import {
   estimatedFullestBucket,
   IPIR_SP_1,
   memoryBytes,
+  mostRecordsPerTable,
   NAMED_TABLES,
   namedTable,
   nextNullifier,
@@ -49,11 +50,24 @@ describe("balanced tables", () => {
   it("gives the spec's splits at 50 and 100 million outputs", () => {
     expect(tablesFor(p, 98, 50_000_000)).toEqual({ tables: 3, rows: 20_480, cols: 40_960 });
     expect(tablesFor(p, 98, 100_000_000)).toEqual({ tables: 5, rows: 20_480, cols: 49_152 });
-    expect(tablesFor(p, 8192, Math.ceil(50_000_000 / 256))).toEqual({ tables: 1, rows: 16_384, cols: 49_152 });
-    expect(tablesFor(p, 8192, Math.ceil(100_000_000 / 256))).toEqual({ tables: 2, rows: 16_384, cols: 49_152 });
+    // Group tables are at most 8 blocks wide, so they split by rows: 195,313 and 390,625 groups.
+    expect(tablesFor(p, 8192, Math.ceil(50_000_000 / 256))).toEqual({ tables: 2, rows: 24_576, cols: 16_384 });
+    expect(tablesFor(p, 8192, Math.ceil(100_000_000 / 256))).toEqual({ tables: 3, rows: 32_768, cols: 16_384 });
     expect(bucketTablesFor(p, 36, estimate(50_000_000))).toEqual({ tables: 2, bucketBits: 14, rows: 16_384, cols: 43_008 });
     expect(bucketTablesFor(p, 36, estimate(100_000_000))).toEqual({ tables: 3, bucketBits: 14, rows: 16_384, cols: 57_344 });
     expect(bucketTablesFor(p, 36, estimate(10_000_000))).toEqual({ tables: 1, bucketBits: 13, rows: 8192, cols: 34_816 });
+  });
+
+  it("gives a group table its first split past 131,072 groups (33,554,432 leaves), 4 groups a row of 32,768 rows", () => {
+    expect(mostRecordsPerTable(p, 8192)).toBe(131_072);
+    expect(tablesFor(p, 8192, 131_072)).toEqual({ tables: 1, rows: 32_768, cols: 16_384 });
+    expect(tablesFor(p, 8192, 131_073)).toEqual({ tables: 2, rows: 18_432, cols: 16_384 });
+    // 10 million leaves: one table, 8 blocks.
+    expect(tablesFor(p, 8192, Math.ceil(10_000_000 / 256))).toEqual({ tables: 1, rows: 10_240, cols: 16_384 });
+    // The most a table of records one block wide holds is unchanged: 2^30 cells.
+    expect(mostRecordsPerTable(p, 98)).toBe(21_495_808);
+    expect(mostRecordsPerTable(p, 64)).toBe(33_554_432);
+    expect(mostRecordsPerTable(p, 36)).toBe(2 ** 19 * 113);
   });
 
   it("never lowers N: a name keeps at least the tables it has", () => {
@@ -82,7 +96,7 @@ describe("chunks and capacity", () => {
     const cases = [
       ["mod-shielded", "commitments", 38_053, 66_053, 2048, 2048, 0.04],
       ["mod-shielded", "paths", 149, 259, 2048, 4096, 0.08],
-      ["mod-dust", "paths", 3647, 41_647, 6144, 28_672, 0.82],
+      ["mod-dust", "paths", 3647, 41_647, 12_288, 16_384, 0.67],
       ["mod-dust", "first-coins", 10_410, 120_410, 2048, 2048, 0.04],
       ["mod-dust", "generation-paths", 41, 461, 2048, 4096, 0.08],
     ] as const;
@@ -171,6 +185,24 @@ describe("the next record, one below, at and one above each boundary", () => {
     expect(paths(2048)).toEqual({ kind: "opens-block", table: 0, unit: 1, cols: 8192 });
     expect(paths(4095)).toEqual({ kind: "fits", table: 0, unit: 1, cols: 8192 });
     expect(paths(4096)).toEqual({ kind: "rebuild", build: { tables: 1, rows: 2048, cols: 12_288, capacity: 4206 } });
+  });
+
+  it("a group table at 8 blocks rebuilds with more rows, and splits past 32,768 rows", () => {
+    const dust = (entries: number, allocation: { tables: number; rows: number; cols: number }) => nextRecord(p, 8192, { entries, chunk: 38_000, allocation });
+    // The Dust `paths` allocation at a start holds 4 × 12,288 groups.
+    const start = { tables: 1, rows: 12_288, cols: 16_384 };
+    expect(dust(3647, start)).toEqual({ kind: "fits", table: 0, unit: 0, cols: 4096 });
+    expect(dust(49_151, start)).toEqual({ kind: "fits", table: 0, unit: 3, cols: 16_384 });
+    expect(dust(49_152, start)).toEqual({ kind: "rebuild", build: { tables: 1, rows: 22_528, cols: 16_384, capacity: 87_152 } });
+    const full = { tables: 1, rows: 32_768, cols: 16_384 };
+    expect(dust(131_071, full)).toEqual({ kind: "fits", table: 0, unit: 3, cols: 16_384 });
+    expect(dust(131_072, full)).toEqual({ kind: "split", build: { tables: 2, rows: 22_528, cols: 16_384, capacity: 169_072 } });
+  });
+
+  it("refuses a group allocation wider than 8 blocks; a table of records one block wide may be wider", () => {
+    expect(() => servedCols(p, 8192, { tables: 1, rows: 6144, cols: 28_672 }, 3647)).toThrow(/at most 16384 columns/);
+    expect(() => nextRecord(p, 8192, { entries: 3647, chunk: 38_000, allocation: { tables: 1, rows: 6144, cols: 28_672 } })).toThrow(/at most 16384 columns/);
+    expect(servedCols(p, 98, { tables: 1, rows: 16_384, cols: 30_720 }, 10_000_000)).toBe(30_720);
   });
 
   it("refuses a chunk of no record", () => {

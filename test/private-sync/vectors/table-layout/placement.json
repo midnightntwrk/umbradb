@@ -183,22 +183,22 @@
     },
     {
       "recordBytes": 8192,
-      "rows": 16384,
-      "tables": 1,
+      "rows": 24576,
+      "tables": 2,
       "key": 195312,
       "table": 0,
-      "index": 195312,
-      "unit": 11,
-      "row": 15088,
+      "index": 97656,
+      "unit": 3,
+      "row": 23928,
       "slot": 0,
-      "firstBlock": 22,
-      "lastBlock": 23,
-      "firstColumn": 45056,
-      "lastColumn": 49151
+      "firstBlock": 6,
+      "lastBlock": 7,
+      "firstColumn": 12288,
+      "lastColumn": 16383
     },
     {
       "recordBytes": 8192,
-      "rows": 6144,
+      "rows": 12288,
       "tables": 1,
       "key": 2734,
       "table": 0,
@@ -228,18 +228,18 @@
     },
     {
       "recordBytes": 8192,
-      "rows": 16384,
-      "tables": 2,
+      "rows": 32768,
+      "tables": 3,
       "key": 390624,
       "table": 0,
-      "index": 195312,
-      "unit": 11,
-      "row": 15088,
+      "index": 130208,
+      "unit": 3,
+      "row": 31904,
       "slot": 0,
-      "firstBlock": 22,
-      "lastBlock": 23,
-      "firstColumn": 45056,
-      "lastColumn": 49151
+      "firstBlock": 6,
+      "lastBlock": 7,
+      "firstColumn": 12288,
+      "lastColumn": 16383
     },
     {
       "recordBytes": 98,
@@ -671,10 +671,10 @@
     },
     {
       "recordBytes": 8192,
-      "rows": 16384,
-      "cols": 49152,
-      "records": 195313,
-      "blocks": 24
+      "rows": 24576,
+      "cols": 16384,
+      "records": 97657,
+      "blocks": 8
     },
     {
       "recordBytes": 8192,

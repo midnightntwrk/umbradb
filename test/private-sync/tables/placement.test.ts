@@ -12,6 +12,8 @@ import {
   isOpenGroup,
   keyAtCell,
   keyOf,
+  maxColsFor,
+  mostRecordsPerTable,
   nullifierPrefix,
   placeNullifier,
   placeRecord,
@@ -195,12 +197,13 @@ describe("placement properties, over generated inputs", () => {
       const bytes = [98, 36, 64, GROUP_RECORD_BYTES, rng.int(1, 9000)][i % 5]!;
       const g = recordGeometry(p, bytes);
       // Up to 90 % of what one table can hold.
-      const records = rng.int(0, Math.floor((0.9 * p.maxCells * g.recordsPerRow) / (g.blocksPerRecord * p.ring)));
+      const records = rng.int(0, Math.floor(0.9 * mostRecordsPerTable(p, bytes)));
       const shape = shapeFor(p, bytes, records)!;
       const key = records === 0 ? 0 : rng.int(0, records - 1);
       const at = placeRecord(p, bytes, { rows: shape.rows, tables: 1 }, key);
       expect(at.row).toBeLessThan(shape.rows);
       expect(at.lastColumn).toBeLessThan(shape.cols);
+      expect(shape.cols).toBeLessThanOrEqual(maxColsFor(p, g));
       if (g.blocksPerRecord === 1) expect(Math.floor(at.lastColumn / p.ring)).toBe(at.unit);
       else expect(at.firstColumn % p.ring).toBe(0);
     }

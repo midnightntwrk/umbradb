@@ -2,16 +2,18 @@
  * Balanced tables, chunks and capacity: how many tables a name has, how much each allocates at a build, and what
  * the next record does to them.
  *
- * - **Balanced tables.** A name is one table while one shape within `maxCells` holds its records. Past that it gains
- *   tables: N is the fewest whose shape holds ⌈records / N⌉, and a record's table is key mod N (`./placement.ts`), so
- *   every table holds the same number of records, to one. A split gives every record its place again at key mod the
- *   new N; N never goes down.
+ * - **Balanced tables.** A name is one table while one shape within `maxCells` (and, for a group table,
+ *   `GROUP_TABLE_MAX_BLOCKS` blocks) holds its records. Past that it gains tables: N is the fewest whose shape holds
+ *   ⌈records / N⌉, and a record's table is key mod N (`./placement.ts`), so every table holds the same number of
+ *   records, to one. A split gives every record its place again at key mod the new N; N never goes down. A group
+ *   table, 4 groups a row, gains its second table past 131,072 groups.
  * - **Capacity.** At a build (a start, a rebuild, a split) a name's capacity is its records at that moment plus one
  *   chunk, the chunk being an option of its sync module in records (`NAMED_TABLES`: about 6 months of growth). The
  *   server allocates the shape the rule gives for that capacity, rows and columns, and keeps it until the next build.
  *   It serves only the column blocks that hold records, one more when the records reach it: `cols` in the manifest.
  * - **The next record** fits in its block, opens the next block, or finds its table full. A full table is rebuilt
- *   with a new chunk; when the shape for that capacity would pass `maxCells`, the name gains tables instead (a split).
+ *   with a new chunk; when no shape for that capacity is allowed (past `maxCells`, or a group table past
+ *   `maxRows` rows of 8 blocks), the name gains tables instead (a split).
  * - **Buckets.** The nullifier table's row is a bucket of fixed capacity, the records its columns hold. A full
  *   bucket is a full table: rebuilt with a new chunk, or split past `maxCells`, every nullifier placed again at
  *   prefix mod the new N. At a build the fullest bucket is taken as the larger of the estimate for the capacity
@@ -26,6 +28,7 @@ import {
   capacityOf,
   colsFor,
   estimatedFullestBucket,
+  maxColsFor,
   recordGeometry,
   recordsPerBlock,
   shapeFor,
@@ -92,10 +95,16 @@ export function namedTable(module: string, name: string): NamedTable {
   return found;
 }
 
-/** No table holds more records of this geometry than this, whatever its shape. */
-function mostPerTable(profile: Profile, recordBytes: number): number {
+/**
+ * No table holds more records of `recordBytes` bytes than this, whatever its shape: the records of 2^30 cells of
+ * whole units, and for a group table those of `maxRows` rows of `GROUP_TABLE_MAX_BLOCKS` blocks (131,072 groups).
+ */
+export function mostRecordsPerTable(profile: Profile, recordBytes: number): number {
   const g = recordGeometry(profile, recordBytes);
-  return Math.floor((profile.maxCells / (g.blocksPerRecord * profile.ring)) * g.recordsPerRow);
+  const unitCols = g.blocksPerRecord * profile.ring;
+  const byCells = Math.floor((profile.maxCells / unitCols) * g.recordsPerRow);
+  const byWidth = profile.maxRows * Math.floor(maxColsFor(profile, g) / unitCols) * g.recordsPerRow;
+  return Math.min(byCells, byWidth);
 }
 
 /**
@@ -105,7 +114,7 @@ function mostPerTable(profile: Profile, recordBytes: number): number {
 export function tablesFor(profile: Profile, recordBytes: number, records: number, atLeast = 1): Allocation {
   checkCount(records, "records");
   checkCount(atLeast, "tables", 1);
-  for (let tables = Math.max(atLeast, Math.ceil(records / mostPerTable(profile, recordBytes))); ; tables++) {
+  for (let tables = Math.max(atLeast, Math.ceil(records / mostRecordsPerTable(profile, recordBytes))); ; tables++) {
     const shape = shapeFor(profile, recordBytes, Math.ceil(records / tables));
     if (shape !== undefined) return { tables, ...shape };
   }
@@ -182,12 +191,17 @@ function checkAllocation(profile: Profile, allocation: Allocation): void {
 
 /**
  * The columns a name of `entries` records serves: the blocks holding records in its fullest table (table 0), at
- * least one unit. Throws when the allocation does not hold them.
+ * least one unit. Throws when the allocation does not hold them, or is wider than a table of these records may be.
  */
 export function servedCols(profile: Profile, recordBytes: number, allocation: Allocation, entries: number): number {
   checkAllocation(profile, allocation);
+  const g = recordGeometry(profile, recordBytes);
+  const maxCols = maxColsFor(profile, g);
+  if (allocation.cols > maxCols) {
+    throw new RangeError(`a table of ${recordBytes}-byte records is at most ${maxCols} columns wide, got ${allocation.rows} × ${allocation.cols}`);
+  }
   const records = recordsInTable(entries, allocation.tables, 0);
-  const cols = colsFor(profile, recordGeometry(profile, recordBytes), allocation.rows, records);
+  const cols = colsFor(profile, g, allocation.rows, records);
   if (cols > allocation.cols) throw new RangeError(`${entries} records do not fit ${allocation.tables} tables of ${allocation.rows} × ${allocation.cols}`);
   return cols;
 }

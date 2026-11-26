@@ -115,7 +115,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The private sync table layer (`src/private-sync/tables/`, not exported from the package yet): how IPIR+SP tables
   are laid out, as pure functions the server and a wallet share. The `ipir-sp-1` profile and every byte length of a
   shape (request, answer, a column block's masks, a call, the server's memory); the shape rule, column block first,
-  for records, groups of 256 leaves and nullifier buckets; a record's table, row and columns from its key, and back;
+  for records, groups of 256 leaves (a group table at most 8 column blocks wide, 4 groups a row) and nullifier
+  buckets; a record's table, row and columns from its key, and back;
   balanced tables (key mod N) and their splits; capacity at a build as the records plus one chunk, with the default
   chunks of the six tables, and what the next record does (fits, opens a block, rebuild, split). The client
   document `docs/private-sync/common/table-layout.md` and its test vectors in `test/private-sync/vectors/table-layout/`.

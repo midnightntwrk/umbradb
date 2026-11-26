@@ -25,6 +25,9 @@ import {
  * The nullifier table's figures are the 36-byte record's (113 a row of a block), by the rule; the design printed those
  * measured with an earlier 40-byte record (102 a row), whose shapes the rule also gives (`shape.test.ts`). They
  * differ from 2 million nullifiers on: 4,096 × 14,336 at 2 million, 8,192 × 34,816 at 10 million.
+ * A group table is at most 8 column blocks wide (4 groups a row), where the design printed the shapes of no width
+ * limit: 10,240 × 16,384 at 10 million outputs (the same cells as 8,192 × 20,480, in 8 blocks instead of 10), and three
+ * tables of 32,768 × 16,384 at 100 million (two of 16,384 × 49,152).
  */
 
 const p = IPIR_SP_1;
@@ -37,6 +40,11 @@ const read = (outputs: number) => tablesFor(p, 98, outputs);
 const nullifier = (outputs: number) => bucketTablesFor(p, namedTable("mod-shielded", "nullifiers").recordBytes, estimate(outputs));
 const group = (outputs: number) => tablesFor(p, 8192, Math.ceil(outputs / 256));
 const shapeOf = (a: Shape): string => `${a.rows} × ${a.cols}`;
+/** One call to a name of N tables: ⌈32 / N⌉ requests to each, both ways. */
+const callBytes = (a: Shape & { tables: number }): number => {
+  const call = callSize(p, a, a.tables);
+  return call.up + call.down;
+};
 
 describe("sizes at 1 and 10 million outputs", () => {
   const row = (a: Shape & { tables: number }) => ({
@@ -54,7 +62,7 @@ describe("sizes at 1 and 10 million outputs", () => {
     expect(row(nullifier(1e6))).toEqual({ shape: "4096 × 8192", tables: 1, request: 52.8, answer: 22.6, call: 2.4, masks: 59 });
     expect(row(nullifier(1e7))).toEqual({ shape: "8192 × 34816", tables: 1, request: 77.9, answer: 95.8, call: 5.6, masks: 252 });
     expect(row(group(1e6))).toEqual({ shape: "2048 × 8192", tables: 1, request: 40.2, answer: 22.6, call: 2.0, masks: 59 });
-    expect(row(group(1e7))).toEqual({ shape: "8192 × 20480", tables: 1, request: 77.9, answer: 56.4, call: 4.3, masks: 148 });
+    expect(row(group(1e7))).toEqual({ shape: "10240 × 16384", tables: 1, request: 90.4, answer: 45.1, call: 4.3, masks: 119 });
   });
 
   it("gives the cells of the three tables at 10 million, all under half the limit", () => {
@@ -74,14 +82,15 @@ describe("the layout C′: the group tables", () => {
         tables: a.tables,
         memory: gb(memoryBytes(p, a, a.tables)),
         spend: kb(exchangeBytes(p, a), 0),
-        call: mb(32 * exchangeBytes(p, a)),
+        call: mb(callBytes(a)),
         roots: fullGroups(outputs) * 32 >= 1e6 ? `${mb(fullGroups(outputs) * 32, 2)} MB` : `${kb(fullGroups(outputs) * 32, 0)} KB`,
       };
     };
     expect(row(1e6)).toEqual({ shape: "2048 × 8192", tables: 1, memory: 0.17, spend: 63, call: 2.0, roots: "125 KB" });
     expect(row(2e6)).toEqual({ shape: "4096 × 8192", tables: 1, memory: 0.2, spend: 75, call: 2.4, roots: "250 KB" });
-    expect(row(1e7)).toEqual({ shape: "8192 × 20480", tables: 1, memory: 0.67, spend: 134, call: 4.3, roots: "1.25 MB" });
-    expect(row(1e8)).toEqual({ shape: "16384 × 49152", tables: 2, memory: 4.83, spend: 263, call: 8.4, roots: "12.5 MB" });
+    expect(row(1e7)).toEqual({ shape: "10240 × 16384", tables: 1, memory: 0.6, spend: 136, call: 4.3, roots: "1.25 MB" });
+    // Three tables: a call is 11 requests to each, 33 in all.
+    expect(row(1e8)).toEqual({ shape: "32768 × 16384", tables: 3, memory: 4.03, spend: 274, call: 9.0, roots: "12.5 MB" });
   });
 });
 
@@ -120,18 +129,18 @@ describe("sizes and build times: memory and tables", () => {
     const at2e6 = row(2e6);
     expect([gb(at2e6.read), gb(at2e6.nullifier), gb(at2e6.group), gb(at2e6.total)]).toEqual([0.47, 0.35, 0.2, 1.02]);
     const at1e7 = row(1e7);
-    expect([gb(at1e7.read), gb(at1e7.nullifier), gb(at1e7.group), gb(at1e7.total, 1)]).toEqual([1.51, 1.14, 0.67, 3.3]);
+    expect([gb(at1e7.read), gb(at1e7.nullifier), gb(at1e7.group), gb(at1e7.total, 1)]).toEqual([1.51, 1.14, 0.6, 3.3]);
     const at1e8 = row(1e8);
-    expect([gb(at1e8.read, 1), gb(at1e8.nullifier, 1), gb(at1e8.group, 1), gb(at1e8.total, 0)]).toEqual([14.1, 8.5, 4.8, 27]);
-    expect(at1e8.tables).toEqual([5, 3, 2]);
+    expect([gb(at1e8.read, 1), gb(at1e8.nullifier, 1), gb(at1e8.group, 1), gb(at1e8.total, 0)]).toEqual([14.1, 8.5, 4.0, 27]);
+    expect(at1e8.tables).toEqual([5, 3, 3]);
     expect(shapeOf(read(1e8))).toBe("20480 × 49152");
   });
 
-  it("gives a wallet's masks for the three tables: 5 blocks at 100,000 outputs, 42 at 10 million", () => {
+  it("gives a wallet's masks for the three tables: 5 blocks at 100,000 outputs, 40 at 10 million", () => {
     const blocks = (outputs: number) => [read(outputs), nullifier(outputs), group(outputs)].reduce((n, a) => n + a.cols / p.ring, 0);
     expect(blocks(1e5)).toBe(5);
     expect(kb(blocks(1e5) * blockMasksBytes(p), 0)).toBe(74);
-    expect(blocks(1e7)).toBe(42);
-    expect(kb(blocks(1e7) * blockMasksBytes(p), 0)).toBe(624);
+    expect(blocks(1e7)).toBe(40);
+    expect(kb(blocks(1e7) * blockMasksBytes(p), 0)).toBe(594);
   });
 });

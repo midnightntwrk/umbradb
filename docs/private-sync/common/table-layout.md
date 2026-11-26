@@ -74,7 +74,9 @@ The wallet requests that row of table k and decodes those columns of the answer,
 
 **Groups.** A tree position p is in group ⌊p / 256⌋ at offset p mod 256; its leaf is bytes 32 × offset to
 32 × offset + 31 of the group's 8,192-byte record. A tree of n leaves has ⌈n / 256⌉ groups, ⌊n / 256⌋ of them full;
-when n is not a multiple of 256, the last group is still filling.
+when n is not a multiple of 256, the last group is still filling. The record's two column blocks are its two halves,
+side by side in one row: leaves 0 to 127 (bytes 0 to 4,095) in its first block, 128 to 255 in its second. A new leaf
+changes cells of one block only, the first when its offset is below 128 and the second otherwise.
 
 **Records in each table.** Table k holds ⌈(`entries` − k) / N⌉ records, so the tables differ by one at most, table 0
 being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most `cols` / `ring`.
@@ -101,6 +103,10 @@ deterministic and two servers on the same chain publish the same shapes.
 - For `records` records: for every `rows` from 2,048 to 32,768 in steps of 2,048, the columns that hold them column
   block first are max(1, ⌈`records` / P⌉) × S × `ring`. Among the shapes of at most 2^30 cells, the one whose request
   plus answer is fewest bytes is taken; a tie goes to fewer cells, then to fewer rows.
+- **A group table is at most 8 column blocks wide** (16,384 columns): 4 groups a row. The shapes wider than that
+  are not among those the rule picks from, so a group table has less packing memory and fewer masks than the
+  cheapest shape would have, for a request a little longer. The Dust `paths` table sized for 41,647 groups is
+  12,288 × 16,384, where 6,144 × 28,672 would be the cheapest. A table of records one block wide has no such limit.
 - An empty table is the smallest: 2,048 × 2,048, or 2,048 × 4,096 for group records.
 - For buckets: for bits from 11 to 15, the columns are max(1, ⌈fullest bucket / 113⌉) × `ring`, and the same rule
   picks. Before the nullifiers are known, the fullest bucket of a table of n records cut by `bits` bits is estimated
@@ -111,7 +117,8 @@ deterministic and two servers on the same chain publish the same shapes.
 A table holds at most 2^30 cells. A name is one table while a shape holds all its records; past that it is split
 into N **balanced tables**: the fewest N whose shape holds ⌈records / N⌉ each. The `commitments` table holds
 at most 21,495,808 records in one table (2^30 cells are 2^19 rows of one column block, each holding 41 records), so
-its first split is at 21,495,809.
+its first split is at 21,495,809. A group table holds at most 32,768 rows of 4 groups, 131,072 groups (33,554,432
+leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384.
 
 - Every table of a name serves the same shape (`rows`, `cols`).
 - A call sends ⌈32 / N⌉ requests to each of the N tables (11 each, 33 in all, at N = 3), the real ones among them
@@ -130,7 +137,8 @@ its first split is at 21,495,809.
   public setup depends on the rows only. The wallet downloads the masks of the new block.
 - When the records fill the allocation, the name is **rebuilt** with a new chunk, usually with more rows. A change of
   rows changes every block's public data: the wallet downloads every block's masks again at the first height of the
-  new shape. When the new capacity would pass 2^30 cells, the name is **split** instead (above).
+  new shape. When no shape holds the new capacity (past 2^30 cells, or for a group table past 32,768 rows of 8
+  blocks), the name is **split** instead (above).
 - The nullifier table rebuilds when its fullest bucket is full, and splits when its new shape would pass 2^30
   cells.
 
@@ -152,14 +160,15 @@ its first split is at 21,495,809.
 2. **50 million outputs, three tables: the output at position 49,999,999.** One `commitments` table would need 2.45 billion
    cells; N = 3 at 20,480 × 40,960, 20 blocks each. k = 1, l = 16,666,666; P = 839,680: block 19, row 17,384, slot 2,
    columns 39,010 to 39,058 of table 1. The call: 11 requests to each table, 33 in all; masks: 3 × 20 = 60 blocks.
-   Its group 195,312 is still filling. `paths` is one table of 16,384 × 49,152: unit 11, row 15,088, blocks 22 and 23.
+   Its group 195,312 is still filling. `paths` has 195,313 groups, more than one group table holds: N = 2 at
+   24,576 × 16,384. k = 195,312 mod 2 = 0, l = 97,656: unit 3, row 23,928, blocks 6 and 7.
 3. **50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7.** `nullifiers` has N = 2 at
    16,384 × 43,008 (14 bits). k = prefix mod 2 = 1; row = 0x9C3A51E7 >> 18 = 9,998. The answer is the whole bucket,
    up to 21 × 113 = 2,373 records. The call: 16 requests to each table.
 4. **Dust on Mainnet: a first coin at map index 9,876.** `first-coins` has 10,410 entries at 2,048 × 2,048: E = 32,
    64 per row, P = 131,072; block 0, row 154, slot 20, columns 640 to 671. Its commitment at position 700,123 is in
-   group 2,734 at slot 219, bytes 7,008 to 7,039 of the group record; Dust `paths` at its starting shape,
-   6,144 × 28,672, holds it in unit 0, row 2,734, blocks 0 and 1. Its generation group is 38: `generation-paths`
+   group 2,734 at slot 219, bytes 7,008 to 7,039 of the group record (in its second half, block 1 of the unit); Dust
+   `paths` at its starting shape, 12,288 × 16,384, holds it in unit 0, row 2,734, blocks 0 and 1. Its generation group is 38: `generation-paths`
    row 38, blocks 0 and 1.
 
 ## Test vectors
@@ -169,7 +178,7 @@ its first split is at 21,495,809.
 | File | Holds |
 |---|---|
 | `sizes.json` | The profile, and for shapes the request, answer, masks, cells and memory bytes; calls to N tables |
-| `shapes.json` | The shape rule and balanced tables for record counts (splits at 21,495,809, 50 and 100 million), the nullifier table from the estimate, and the allocations at a start |
+| `shapes.json` | The shape rule and balanced tables for record counts (splits at 21,495,809, 50 and 100 million; a group table's at 131,073 groups), the nullifier table from the estimate, and the allocations at a start |
 | `placement.json` | Places by key (table, index, unit, row, slot, blocks, columns), records per table, blocks holding records, requests per table, nullifier buckets, a bucket's slots, groups and trees |
 | `examples.json` | The four worked examples above, inputs and expected values |
 
