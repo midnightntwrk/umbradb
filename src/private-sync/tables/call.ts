@@ -13,10 +13,15 @@
  *   follows the height in the route.
  * - **Every call of a name at a height is the same size**, whatever the wallet reads: its length is a function of the
  *   manifest and the name alone. A body of any other length is refused before any work.
+ * - **The wallet's half** plans its reads into calls: each table's R requests are the wallet's rows of that table
+ *   (each table and row once), then dummies, each asking a row drawn uniformly from the table's rows by a
+ *   cryptographic source and built by the same scheme function as a real request. A wallet with nothing to read
+ *   still sends one call; one with more than R rows of a table sends more calls, each the same size.
+ * - **The server's half** takes the route's parameters and the body's bytes only: no key, position or row.
  */
 
 import { type Manifest } from "./manifest.js";
-import { type Range, tablesOf } from "./derive.js";
+import { type Range, type SetupInputs, setupInputs, tablesOf } from "./derive.js";
 import { requestsPerTable } from "./placement.js";
 import { answerBytes, checkCount, type Profile, requestBytes } from "./profile.js";
 
@@ -165,4 +170,145 @@ export function joinAnswers(layout: CallLayout, answers: readonly Uint8Array[]):
     out.set(answer, k * share);
   });
   return out;
+}
+
+/** A row a wallet reads: its table k and its row, from `placeKey` or `placeNullifierIn`. */
+export interface RowRead {
+  readonly table: number;
+  readonly row: number;
+}
+
+/** One request of a planned call: its table, the row it asks, and whether it is one of the wallet's reads. */
+export interface PlannedRequest {
+  readonly table: number;
+  readonly row: number;
+  /** A row the wallet reads; a dummy otherwise. */
+  readonly real: boolean;
+}
+
+/** One padded call a wallet sends: its layout, each table's setup inputs, and its N × R requests in the body's order. */
+export interface PlannedCall {
+  readonly layout: CallLayout;
+  /** Table k's setup inputs, `setupInputs(manifest, name, k)`. */
+  readonly setups: readonly SetupInputs[];
+  /** Table 0's R requests, then table 1's, up to table N − 1's. */
+  readonly requests: readonly PlannedRequest[];
+}
+
+/** A uniform integer in [0, `bound`). */
+export type RandomSource = (bound: number) => number;
+
+const U32 = 2 ** 32;
+
+/**
+ * Uniform integers from the platform's cryptographic source (`crypto.getRandomValues`, in Node.js and in browsers),
+ * by rejection: a draw at or above the largest multiple of `bound` below 2^32 is drawn again.
+ */
+export const cryptoRandom: RandomSource = (bound) => {
+  if (!Number.isSafeInteger(bound) || bound < 1 || bound > U32) throw new RangeError(`a bound is an integer from 1 to 2^32, got ${bound}`);
+  const limit = U32 - (U32 % bound);
+  const word = new Uint32Array(1);
+  for (;;) {
+    globalThis.crypto.getRandomValues(word);
+    if (word[0]! < limit) return word[0]! % bound;
+  }
+};
+
+/**
+ * The calls a wallet sends to `name` at the manifest's height to read `reads`: each table and row once, R to a table a
+ * call, the wallet's rows first in each table's share and dummies after them, each dummy a row drawn from
+ * [0, `rows`) by `random`. As many calls as the largest ⌈rows of table k / R⌉, at least one: a wallet with nothing to
+ * read still sends one. Every call has the layout's N × R requests, whatever the reads.
+ */
+export function planCalls(manifest: Manifest, name: string, reads: readonly RowRead[], random: RandomSource = cryptoRandom): PlannedCall[] {
+  const layout = callLayout(manifest, name);
+  const { tables, requestsPerTable: r, rows } = layout;
+  const wanted: number[][] = Array.from({ length: tables }, () => []);
+  const seen = new Set<number>();
+  for (const { table, row } of reads) {
+    if (!Number.isSafeInteger(table) || table < 0 || table >= tables) throw new RangeError(`${name} has ${tables} tables at height ${manifest.height}, no table ${table}`);
+    if (!Number.isSafeInteger(row) || row < 0 || row >= rows) throw new RangeError(`${name}'s tables have ${rows} rows at height ${manifest.height}, no row ${row}`);
+    const key = table * rows + row;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    wanted[table]!.push(row);
+  }
+  const setups = Object.freeze(Array.from({ length: tables }, (_, k) => setupInputs(manifest, name, k)));
+  const calls = Math.max(1, ...wanted.map((own) => Math.ceil(own.length / r)));
+  const planned: PlannedCall[] = [];
+  for (let c = 0; c < calls; c++) {
+    const requests: PlannedRequest[] = [];
+    for (let k = 0; k < tables; k++) {
+      const own = wanted[k]!.slice(c * r, (c + 1) * r);
+      for (const row of own) requests.push(Object.freeze({ table: k, row, real: true }));
+      for (let i = own.length; i < r; i++) {
+        const row = random(rows);
+        if (!Number.isSafeInteger(row) || row < 0 || row >= rows) throw new RangeError(`the random source gave ${row}, not an integer in [0, ${rows})`);
+        requests.push(Object.freeze({ table: k, row, real: false }));
+      }
+    }
+    planned.push(Object.freeze({ layout, setups, requests: Object.freeze(requests) }));
+  }
+  return planned;
+}
+
+/** A request the scheme built: its bytes, and whatever the scheme keeps to decode its answer. */
+export interface BuiltRequest {
+  readonly bytes: Uint8Array;
+}
+
+/**
+ * The wallet's seam to the IPIR+SP scheme: one request for `row` of a table whose setup inputs are `setup`. The same
+ * function builds a wallet's request and a dummy, so the two differ in nothing the table layer writes.
+ */
+export interface RequestScheme<R extends BuiltRequest = BuiltRequest> {
+  request(setup: SetupInputs, row: number): R | Promise<R>;
+}
+
+/** A call ready to send: its body, and the scheme's request for each planned request, in the same order. */
+export interface AssembledCall<R extends BuiltRequest = BuiltRequest> {
+  readonly plan: PlannedCall;
+  readonly body: Uint8Array;
+  readonly requests: readonly R[];
+}
+
+/**
+ * The body of `plan`: each planned request built by `scheme`, laid out in the body's order. A request of another
+ * length than the layout's is a failure of the scheme (a plain `Error`).
+ */
+export async function assembleCall<R extends BuiltRequest>(plan: PlannedCall, scheme: RequestScheme<R>): Promise<AssembledCall<R>> {
+  const { layout } = plan;
+  const body = new Uint8Array(layout.bodyBytes);
+  const built: R[] = [];
+  for (const [i, { table, row }] of plan.requests.entries()) {
+    const request = await scheme.request(plan.setups[table]!, row);
+    const bytes: unknown = request?.bytes;
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength !== layout.requestBytes) {
+      const got = bytes instanceof Uint8Array ? `${bytes.byteLength} bytes` : "no bytes";
+      throw new Error(`the scheme built a request of ${got} for ${layout.name}, not ${layout.requestBytes}`);
+    }
+    body.set(bytes, i * layout.requestBytes);
+    built.push(request);
+  }
+  return Object.freeze({ plan, body, requests: Object.freeze(built) });
+}
+
+/** The answer to one planned request. */
+export interface PlannedAnswer extends PlannedRequest {
+  /** Its answer's bytes: a view of the answer's body. */
+  readonly answer: Uint8Array;
+}
+
+/**
+ * The answer of each planned request of `plan`, in the plan's order, from the answer's body; a wallet keeps those
+ * whose `real` is set. Throws a `RangeError` for an answer of another length than the layout's.
+ */
+export function splitAnswers(plan: PlannedCall, answer: Uint8Array): PlannedAnswer[] {
+  const { layout } = plan;
+  if (answer.byteLength !== layout.answerBodyBytes) {
+    throw new RangeError(`an answer to a call to ${layout.name} at height ${layout.height} is ${layout.answerBodyBytes} bytes, got ${answer.byteLength}`);
+  }
+  return plan.requests.map((request, i) =>
+    Object.freeze({ ...request, answer: answer.subarray(i * layout.answerBytes, (i + 1) * layout.answerBytes) }),
+  );
 }

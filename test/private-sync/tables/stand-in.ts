@@ -105,3 +105,19 @@ export interface MasksAt {
 /** The stand-in's masks of one column block. */
 export const standInMasks = (profile: Profile, at: MasksAt): Uint8Array =>
   filler(`masks/${at.name}/${at.table}/${at.block}/${at.height}`, blockMasksBytes(profile));
+
+/** A stand-in request as the scheme's seam builds it: its bytes, and the row it asks (which a real one hides). */
+export interface StandInRequest {
+  readonly bytes: Uint8Array;
+  readonly row: number;
+  readonly rows: number;
+}
+
+/** The stand-in behind the wallet's seam (`RequestScheme`): a request for any row, real or dummy alike. */
+export const standInScheme = {
+  request: (setup: { readonly profile: Profile; readonly rows: number }, row: number): StandInRequest => ({
+    bytes: standInRequest(setup.profile, setup.rows, row),
+    row,
+    rows: setup.rows,
+  }),
+};
