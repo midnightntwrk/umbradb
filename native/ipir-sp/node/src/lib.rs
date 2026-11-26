@@ -48,7 +48,7 @@ use napi_derive::napi;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 mod hold;
@@ -81,8 +81,27 @@ static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 static BUILDERS: Mutex<BTreeMap<u32, Builder>> = Mutex::new(BTreeMap::new());
 static NEXT_BUILDER: AtomicU32 = AtomicU32::new(1);
 
-/// The process's answer backends, once probed. The lock is held for a probe's length, so a process probes once.
-static BACKENDS: Mutex<Option<Arc<Backends>>> = Mutex::new(None);
+/// The process's answer backends: not probed, being probed, or probed. The lock is held only to read and to change
+/// this, never for a probe's length, so nothing that takes it waits for a probe but [`wait_probed`].
+enum Probed {
+    Not,
+    /// A probe runs with `settings`; `before` is what was probed before it (a test's second probe).
+    Probing {
+        settings: Settings,
+        before: Option<Arc<Backends>>,
+    },
+    Done(Arc<Backends>),
+}
+
+static BACKENDS: Mutex<Probed> = Mutex::new(Probed::Not);
+/// Signalled when a probe ends.
+static PROBE_ENDED: Condvar = Condvar::new();
+
+fn probed_state() -> MutexGuard<'static, Probed> {
+    BACKENDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn tables() -> MutexGuard<'static, BTreeMap<u32, Entry>> {
     TABLES
@@ -131,32 +150,145 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
-/// The process's backends: probed with `settings` (the default setting when `None`) at the first call, then kept. A
-/// later call that names other settings is refused, unless `again` (tests only) asks for a new probe.
-fn backends_with(
+/// The setting a later probe or load named, refused when it is not the one the process's backends were probed with.
+fn another_setting(probed: &Settings) -> CoreError {
+    CoreError::new(
+        ipir_sp_core::ErrorKind::Invalid,
+        format!(
+            "the answer backends of this process were probed already with the setting {} and the memory budget {:?}: \
+             one process has one setting",
+            probed
+                .order()
+                .map(|order| order.join(","))
+                .unwrap_or_default(),
+            probed.memory_budget
+        ),
+    )
+}
+
+/// The probe to run for `settings` (the default setting when `None`), claimed: `None` when the process's backends were
+/// probed already, or a probe runs, with the same setting (another one is refused). `again` (tests only) claims a new
+/// probe whatever was probed, after a probe that runs. Never waits but with `again`.
+fn claim_probe(
     settings: Option<Settings>,
     again: bool,
-) -> std::result::Result<Arc<Backends>, CoreError> {
-    let mut held = BACKENDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let (Some(backends), false) = (held.as_ref(), again) {
-        return match settings {
-            Some(settings) if &settings != backends.settings() => Err(CoreError::new(
-                ipir_sp_core::ErrorKind::Invalid,
-                format!(
-                    "the answer backends of this process were probed already with the setting {} and the memory \
-                     budget {:?}: one process has one setting",
-                    backends.report().order.join(","),
-                    backends.settings().memory_budget
-                ),
-            )),
-            _ => Ok(backends.clone()),
+) -> std::result::Result<Option<Settings>, CoreError> {
+    let mut state = probed_state();
+    loop {
+        let probed_with = match &*state {
+            Probed::Probing { .. } if again => {
+                state = PROBE_ENDED
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            }
+            Probed::Probing { settings, .. } => settings,
+            Probed::Done(backends) if !again => backends.settings(),
+            _ => break,
+        };
+        return match &settings {
+            Some(settings) if !settings.is_same(probed_with) => Err(another_setting(probed_with)),
+            _ => Ok(None),
         };
     }
-    let backends = Arc::new(Backends::probe(settings.unwrap_or_default())?);
-    *held = Some(backends.clone());
-    Ok(backends)
+    let settings = settings.unwrap_or_default();
+    let before = match std::mem::replace(&mut *state, Probed::Not) {
+        Probed::Done(backends) => Some(backends),
+        _ => None,
+    };
+    *state = Probed::Probing {
+        settings: settings.clone(),
+        before,
+    };
+    Ok(Some(settings))
+}
+
+/// Runs a probe [`claim_probe`] claimed, on the calling thread with its parallel work on a pool of its own, keeps its
+/// result (or what was there before, when it fails), and wakes those waiting for it.
+fn run_probe(settings: Settings) -> std::result::Result<Arc<Backends>, CoreError> {
+    hold::point(hold::Work::Probe);
+    // A pool of its own: a worker of the main or the build pool that waited inside the probe's parallel work could take
+    // up a build that waits for this very probe.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let probed = catch_unwind(AssertUnwindSafe(|| {
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("ipir-sp-probe-{index}"))
+            .build()
+        {
+            Ok(pool) => pool.install(|| Backends::probe(settings)),
+            Err(_) => Backends::probe(settings),
+        }
+    }))
+    .unwrap_or_else(|_| {
+        Err(CoreError::new(
+            ipir_sp_core::ErrorKind::Failed,
+            "the IPIR+SP probe panicked",
+        ))
+    })
+    .map(Arc::new);
+    let mut state = probed_state();
+    let before = match std::mem::replace(&mut *state, Probed::Not) {
+        Probed::Probing { before, .. } => before,
+        Probed::Done(backends) => Some(backends),
+        Probed::Not => None,
+    };
+    *state = match (&probed, before) {
+        (Ok(backends), _) => Probed::Done(backends.clone()),
+        (Err(_), Some(before)) => Probed::Done(before),
+        (Err(_), None) => Probed::Not,
+    };
+    drop(state);
+    PROBE_ENDED.notify_all();
+    probed
+}
+
+/// Starts the probe `claimed` names, if any, on a thread of its own started here (at the calling thread's priority:
+/// the JavaScript thread's), and settles `then` with the process's backends once probed.
+fn probe_in_background(
+    claimed: Option<Settings>,
+    then: impl FnOnce(std::result::Result<Arc<Backends>, CoreError>) + Send + 'static,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("ipir-sp-probe".to_string())
+        .spawn(move || {
+            let backends = match claimed {
+                Some(settings) => run_probe(settings),
+                None => wait_probed(),
+            };
+            then(backends)
+        })
+        .map(drop)
+}
+
+/// The process's backends once probed: waits for a probe that runs. Refused when none ran (a first probe failed).
+fn wait_probed() -> std::result::Result<Arc<Backends>, CoreError> {
+    let mut state = probed_state();
+    loop {
+        match &*state {
+            Probed::Probing { .. } => {
+                state = PROBE_ENDED
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+            }
+            Probed::Done(backends) => return Ok(backends.clone()),
+            Probed::Not => {
+                return Err(CoreError::new(
+                    ipir_sp_core::ErrorKind::Failed,
+                    "the answer backends of this process were not probed: the probe failed",
+                ))
+            }
+        }
+    }
+}
+
+/// The process's backends as they are now, without waiting: during a probe, those before it, if any.
+fn current_backends() -> Option<Arc<Backends>> {
+    match &*probed_state() {
+        Probed::Done(backends) => Some(backends.clone()),
+        Probed::Probing { before, .. } => before.clone(),
+        Probed::Not => None,
+    }
 }
 
 /// How the answer backends of this process are chosen (`probe`).
@@ -288,54 +420,75 @@ fn report_of(backends: &Backends) -> BackendsReport {
 
 type Settle<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
 
-/// Probes `settings`' answer backends on a thread of its own, unless this process probed them already, and resolves
-/// to the report. The first probe of a process sets its settings; a later call with other settings is refused
-/// (`[invalid]`). A probe where no backend passed resolves too (`picked` absent); building a table then fails.
+/// Probes `settings`' answer backends on a thread of its own, unless this process probed them already or a probe of the
+/// same setting runs, and resolves to the report. The first probe of a process sets its settings; a later call with
+/// other settings is refused (`[invalid]`), whether its setting names the default list or leaves it out. A probe where
+/// no backend passed resolves too (`picked` absent); building a table then fails. The probe is claimed when this is
+/// called, so a build called right after waits for it.
 #[napi(ts_return_type = "Promise<BackendsReport>")]
 pub fn probe<'env>(env: &'env Env, settings: Option<ProbeSettings>) -> Result<Object<'env>> {
-    start_probe(env, settings, false)
+    let settings = settings.map(settings_of).transpose()?;
+    let (deferred, promise) = env.create_deferred::<BackendsReport, Settle<BackendsReport>>()?;
+    match claim_probe(settings, false) {
+        Err(error) => deferred.reject(core_error(error)),
+        Ok(claimed) => settle_probe(claimed, deferred)?,
+    }
+    Ok(promise)
 }
 
-/// For tests only: probes again with `settings`, replacing the process's backends; tables built before keep theirs.
+/// For tests only: probes again with `settings`, replacing the process's backends once a probe that runs has ended;
+/// tables built before keep theirs.
+#[doc(hidden)]
 #[napi(ts_return_type = "Promise<BackendsReport>")]
 pub fn probe_again<'env>(env: &'env Env, settings: Option<ProbeSettings>) -> Result<Object<'env>> {
-    start_probe(env, settings, true)
-}
-
-fn start_probe<'env>(
-    env: &'env Env,
-    settings: Option<ProbeSettings>,
-    again: bool,
-) -> Result<Object<'env>> {
     let settings = settings.map(settings_of).transpose()?;
     let (deferred, promise) = env.create_deferred::<BackendsReport, Settle<BackendsReport>>()?;
     std::thread::Builder::new()
         .name("ipir-sp-probe".to_string())
-        .spawn(
-            move || match guarded("probe", || backends_with(settings, again)) {
-                Ok(backends) => {
-                    let report = report_of(&backends);
-                    deferred.resolve(Box::new(move |_env| Ok(report)))
-                }
-                Err(error) => deferred.reject(error),
-            },
-        )
+        .spawn(move || match claim_probe(settings, true) {
+            Err(error) => deferred.reject(core_error(error)),
+            Ok(claimed) => {
+                let backends = claimed.map_or_else(wait_probed, run_probe);
+                resolve_report(deferred, backends)
+            }
+        })
         .map_err(|e| kind_error("failed", format!("the probe's thread did not start: {e}")))?;
     Ok(promise)
 }
 
-/// The probe's report, with the bytes held on devices now; null before the process probed.
+type ProbeDeferred = napi::JsDeferred<BackendsReport, Settle<BackendsReport>>;
+
+fn resolve_report(
+    deferred: ProbeDeferred,
+    backends: std::result::Result<Arc<Backends>, CoreError>,
+) {
+    match backends {
+        Ok(backends) => {
+            let report = report_of(&backends);
+            deferred.resolve(Box::new(move |_env| Ok(report)))
+        }
+        Err(error) => deferred.reject(core_error(error)),
+    }
+}
+
+/// Runs the probe `claimed` names, or waits for the one that runs, on a thread of its own, and settles `deferred` with
+/// the report.
+fn settle_probe(claimed: Option<Settings>, deferred: ProbeDeferred) -> Result<()> {
+    probe_in_background(claimed, move |backends| resolve_report(deferred, backends))
+        .map_err(|e| kind_error("failed", format!("the probe's thread did not start: {e}")))
+}
+
+/// The probe's report, with the bytes held on devices now; null before the process probed. It never waits: during a
+/// probe it reports what was probed before, or null.
 #[napi]
 pub fn backends() -> Option<BackendsReport> {
-    let held = BACKENDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    held.as_deref().map(report_of)
+    current_backends().as_deref().map(report_of)
 }
 
 /// For tests only: the next failure of `kind` (`open`, `set-block`, `call`) on the process's `wgpu` backend happens
 /// as an allocation the device refused; `lose` destroys the device, as a driver reset loses it (for the rest of the
 /// process). False when the process has no `wgpu` backend.
+#[doc(hidden)]
 #[napi]
 pub fn inject_fault(kind: String) -> Result<bool> {
     #[cfg(feature = "wgpu")]
@@ -352,9 +505,7 @@ pub fn inject_fault(kind: String) -> Result<bool> {
                 )))
             }
         };
-        let held = BACKENDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = current_backends();
         Ok(match held.as_ref().and_then(|b| b.wgpu()) {
             Some(wgpu) => {
                 match fault {
@@ -397,9 +548,7 @@ pub struct TestUploads {
 pub fn test_uploads(hold: Option<bool>) -> Option<TestUploads> {
     #[cfg(feature = "wgpu")]
     {
-        let held = BACKENDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = current_backends();
         let wgpu = held.as_ref().and_then(|b| b.wgpu())?;
         if let Some(hold) = hold {
             wgpu.hold_uploads(hold);
@@ -684,6 +833,11 @@ fn queue_build<'env>(
             blocks.len()
         )));
     }
+    // A process that has not probed its backends probes them now, on a thread started here; the build waits for it.
+    if let Some(settings) = claim_probe(None, false).map_err(core_error)? {
+        probe_in_background(Some(settings), drop)
+            .map_err(|e| kind_error("failed", format!("the probe's thread did not start: {e}")))?;
+    }
     on_pool(
         env,
         pool,
@@ -692,7 +846,7 @@ fn queue_build<'env>(
             hold::point(hold::Work::Builds);
             let started = Instant::now();
             let (table, masks) = guarded("build", || {
-                let placement = backends_with(None, false)?.placement(first.as_deref())?;
+                let placement = wait_probed()?.placement(first.as_deref())?;
                 Table::build_placed(rows as usize, capacity as usize, blocks, &placement)
             })?;
             Ok((table, masks, ms(started.elapsed())))
@@ -1506,6 +1660,8 @@ pub struct TestHold {
     pub block_jobs: Option<String>,
     /// `build`'s and `endBuild`'s work.
     pub builds: Option<String>,
+    /// The probe of the answer backends.
+    pub probe: Option<String>,
 }
 
 /// For tests only: makes pool work wait at its hold point (after what it took at its call, before it compiles or
@@ -1517,6 +1673,7 @@ pub fn test_hold(options: TestHold) -> Result<()> {
         (hold::Work::Answers, options.answers),
         (hold::Work::BlockJobs, options.block_jobs),
         (hold::Work::Builds, options.builds),
+        (hold::Work::Probe, options.probe),
     ] {
         if let Some(mode) = mode {
             let mode = hold::Mode::from_name(&mode)
@@ -1541,6 +1698,8 @@ pub struct TestHolds {
     pub block_jobs_done: f64,
     /// `build`'s and `endBuild`'s work waiting at its hold point.
     pub builds_waiting: u32,
+    /// The probe waiting at its hold point.
+    pub probe_waiting: u32,
 }
 
 /// For tests only: the pool work waiting at its hold point, and the block work ended.
@@ -1550,12 +1709,14 @@ pub fn test_holds() -> TestHolds {
     let (answers_waiting, _) = hold::counts(hold::Work::Answers);
     let (block_jobs_waiting, block_jobs_done) = hold::counts(hold::Work::BlockJobs);
     let (builds_waiting, _) = hold::counts(hold::Work::Builds);
+    let (probe_waiting, _) = hold::counts(hold::Work::Probe);
     TestHolds {
         answers_in_flight: ANSWERS_IN_FLIGHT.load(Ordering::SeqCst) as u32,
         answers_waiting: answers_waiting as u32,
         block_jobs_waiting: block_jobs_waiting as u32,
         block_jobs_done: block_jobs_done as f64,
         builds_waiting: builds_waiting as u32,
+        probe_waiting: probe_waiting as u32,
     }
 }
 

@@ -678,17 +678,20 @@ export class IpirSpAddon {
         );
       }
       // The add-on copies the cells at its call, so it is called before anything is awaited: the table is built from
-      // the cells as they are now. Only this object's first build waits for the probe first, so it copies them here.
-      let cells = input.cells;
-      if (!this.#ready) {
-        cells = cells.slice();
-        await this.backends();
+      // the cells as they are now, copied once. This object's first build starts its probe first (the add-on claims
+      // it at once, and the build waits for it on its pool).
+      const probing = this.#ready ? undefined : this.backends();
+      const cells = input.cells;
+      // An async function, so that an argument the add-on refuses at its call rejects instead of throwing; it calls the
+      // add-on before its first await, so the cells are copied now.
+      const making = (async () => this.#module.build(rows, capacity, cells, options))();
+      const [made, probed] = await Promise.allSettled([making, probing]);
+      if (probed.status === "rejected") {
+        if (made.status === "fulfilled") this.#module.release(made.value.handle);
+        throw probed.reason;
       }
-      try {
-        built = await this.#module.build(rows, capacity, cells, options);
-      } catch (error) {
-        throw addonError(error);
-      }
+      if (made.status === "rejected") throw addonError(made.reason);
+      built = made.value;
     } else {
       if (input.cells !== undefined) {
         throw new IpirSpError("invalid", "a table is built from cells or blocks, not both");

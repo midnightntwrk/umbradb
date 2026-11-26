@@ -39,8 +39,9 @@ const NO_WGPU = BUILT ? "failed (no GPU adapter" : "not-built (";
 
 /** The add-on's test-only hold of its pool work. */
 interface Hooks {
-  testHold(options: { answers?: string }): void;
-  testHolds(): { answersWaiting: number };
+  testHold(options: { answers?: string; probe?: string }): void;
+  testHolds(): { answersWaiting: number; probeWaiting: number };
+  backends(): { picked?: string | null } | null;
 }
 
 const hooks = (): Hooks => createRequire(import.meta.url)(ADDON_FILE) as Hooks;
@@ -70,7 +71,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
   afterAll(async () => {
     await ipir.testing.probeAgain(withSwitches());
   });
-  afterEach(() => hooks().testHold({ answers: "run" }));
+  afterEach(() => hooks().testHold({ answers: "run", probe: "run" }));
 
   /** A table of `rows` × `cols` on the CPU and the bytes it answers `rowsRead` with, to compare others with. */
   async function reference(rows: number, cols: number, salt: number) {
@@ -114,6 +115,42 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
     await expect(ipir.testing.probeAgain(withSwitches({ backends: ["abacus"] }))).rejects.toMatchObject({ kind: "invalid" });
     expect(() => load({ path: ipir.path, memoryBudget: -1 })).toThrow(IpirSpError);
     expect(() => load({ path: ipir.path, backends: "cpu" as unknown as string[] })).toThrow(/list of names/);
+  });
+
+  it("takes a load that spells out the default list of backends as the setting that named none", async () => {
+    const { load } = await import("../../../src/private-sync/ipir-sp/index.js");
+    const spelled = load({ path: ipir.path, ...withSwitches({ backends: ["cuda", "wgpu", "cpu"] }) });
+    expect((await spelled.backends()).picked).toBe(first!.picked);
+  });
+
+  it("a probe in progress holds no one: the report answers at once, and builds asked for meanwhile end after it", async () => {
+    const rows = 2048;
+    const cells = tableCells(rows, RING, 17);
+    hooks().testHold({ probe: "hold" });
+    const probing = ipir.testing.probeAgain(withSwitches());
+    await until(() => hooks().testHolds().probeWaiting === 1, "the probe held at its start");
+    // The JavaScript thread asks for the report during the probe: what was probed before, at once.
+    expect(hooks().backends()).toMatchObject({ picked: first!.picked });
+    expect((await ipir.backends()).picked).toBe(first!.picked);
+    // Builds on both pools, asked for during the probe: each waits for it on its pool, and none ends before it.
+    let ended = 0;
+    const builds = (["build", "main"] as const).map((pool) =>
+      ipir.build({ rows, capacity: 1, cells, pool }).then((built) => {
+        ended++;
+        return built;
+      }),
+    );
+    await until(
+      () => ipir.pools().build.running === 1 && ipir.pools().main.running === 1,
+      "both builds started on their pools",
+    );
+    expect(ended).toBe(0);
+    hooks().testHold({ probe: "run" });
+    expect((await probing).picked).toBe(first!.picked);
+    for (const { table, pool } of await Promise.all(builds)) {
+      expect(table.info()).toMatchObject({ pool, backend: first!.picked });
+      table.release();
+    }
   });
 
   it("a forced cpu opens no device; wgpu,cpu without an adapter answers on the CPU with the reason", async () => {

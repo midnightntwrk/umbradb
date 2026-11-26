@@ -58,6 +58,16 @@ pub struct Testing {
 }
 
 impl Settings {
+    /// Whether `other` asks for the same probe: the same backends in the same order (a setting that names the default
+    /// list is the same as one that leaves it out), the same budget, timing and test switches.
+    pub fn is_same(&self, other: &Settings) -> bool {
+        let order = |s: &Settings| s.order().ok();
+        order(self) == order(other)
+            && self.memory_budget == other.memory_budget
+            && self.timing == other.timing
+            && self.testing == other.testing
+    }
+
     /// The backends to try, in order, checked: known names, no repeats, at least one.
     pub fn order(&self) -> Result<Vec<String>, Error> {
         let order = self
