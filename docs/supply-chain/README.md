@@ -85,9 +85,10 @@ The governing rule differs by ecosystem, because the *security value* of each pi
   the packages of the crate not copied, and the toolchain pinned. Bump = take the copy again from the new commit with
   `native/ipir-sp/patches/apply.sh` as `native/ipir-sp/vendor/ORIGIN.md` describes, update the commit there and in
   `apply.sh`, carry the patches over, and commit with the new lock; Renovate is kept off this
-  workspace (`renovate.json`), so its pins move only with upstream's. Watch: `valargroup/ipir-sp` commits and the
-  crates' crates.io releases; published advisories against the lock are reported by `ipir-sp.yml`'s weekly scan
-  (below), which a person reads.
+  workspace (`renovate.json`), so its pins move only with upstream's. A change to the crates the
+  wallet's WebAssembly links means `native/ipir-sp/build.sh wasm` and a commit of its three outputs.
+  Watch: `valargroup/ipir-sp` commits and the crates' crates.io releases; published advisories
+  against the lock are reported by `ipir-sp.yml`'s weekly scan (below), which a person reads.
 - **Lean toolchain + mathlib (`lean-toolchain`, `lake-manifest.json`)** — bump the Lean version
   and re-run `lake update` to a mathlib tag matching that toolchain; the transitive Lake deps
   (batteries, aesop, Qq, …) move with mathlib and are recorded as exact git revs in the manifest.
@@ -122,14 +123,18 @@ The vendored ledger builds have their own gate, **`.github/workflows/vendored-le
 `vendor/ledger/` package from its pinned commit and patches on amd64 and arm64 runners and fails if any output file's
 SHA-256 differs from the recorded `SHA256SUMS` (or the committed `pkg/` does).
 
-The vendored IPIR+SP crates have theirs, **`.github/workflows/ipir-sp.yml`**: on every change under `native/ipir-sp/`
-it compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`), checks
+The vendored IPIR+SP crates have theirs, **`.github/workflows/ipir-sp.yml`**: on every change under `native/ipir-sp/` it
+compares the copy with a fresh archive of the pinned upstream commit (`native/ipir-sp/vendor/check-copy.sh`), checks
 that every package of the workspace's `Cargo.lock` is one of its crates or comes from crates.io with a checksum, with no
 `[patch]`, `[replace]` or Cargo configuration in the way (`native/ipir-sp/vendor/check-sources.sh`), and runs the
 crates' tests with `cargo test --locked`: with their default features, with every feature as upstream's own workflow
-runs them, and upstream's degree-2,048 round trip. Its `advisories` job scans the workspace's lock files with the Trivy release
-`supply-chain.yml` pins for its image scan (version and SHA-256), on every run and weekly with no change; it lists
-matches in the job's summary and as a warning, and blocks nothing.
+runs them, and upstream's degree-2,048 round trip. Its `advisories` job scans the workspace's lock files with the Trivy
+release `supply-chain.yml` pins for its image scan (version and SHA-256), on every run and weekly with no change; it
+lists matches in the job's summary and as a warning, and blocks nothing. It also rebuilds the wallet's committed
+WebAssembly, `native/ipir-sp/wasm/ipir-sp-client.wasm`, from nothing (`native/ipir-sp/build.sh --check`, the `wasm` job)
+and fails unless the bytes equal the committed file, its `.sha256` and the digest compiled into the TypeScript layer
+(`src/private-sync/ipir-sp/client/wasm-digest.ts`); what the rebuild depends on is in
+`docs/private-sync/ipir-sp/wasm-client.md`, "Rebuilding it".
 
 ## SLSA posture in one paragraph
 

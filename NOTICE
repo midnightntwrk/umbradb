@@ -16,3 +16,7 @@ native/ipir-sp/vendor/ (LICENSE-MIT, LICENSE-APACHE, ORIGIN.md). They are not pa
 The file native/ipir-sp/vendor/ipir-sp/ipir-native-client/src/bits.rs of those crates holds code ported from YPIR
 (https://github.com/menonsamir/ypir), Copyright (c) 2024, Samir Menon, licensed under the MIT License; its licence text
 is native/ipir-sp/vendor/LICENSE-YPIR-MIT.
+
+The committed WebAssembly native/ipir-sp/wasm/ipir-sp-client.wasm contains code of three of those crates (inspiring,
+reinspiring and ipir-native-client) and of the crates.io packages its build links, each under its own licence;
+docs/supply-chain/inventory.md (section 10) lists them with their licences. It is not part of the npm package.

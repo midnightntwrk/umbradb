@@ -57,8 +57,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   WebAssembly module with a C ABI and one host import for randomness, committed as `ipir-sp-client.wasm` with its
   SHA-256. `native/ipir-sp/build.sh wasm` builds it, and `build.sh --check` rebuilds it byte for byte (run by
   `ipir-sp.yml`). `src/private-sync/ipir-sp/client/` loads it in Node and in a browser
-  (`docs/private-sync/ipir-sp/wasm-client.md`); test vectors are in `test/private-sync/vectors/ipir-sp-client/`. The
-  WebAssembly is not in the npm package, and nothing in UmbraDB uses it yet.
+  (`docs/private-sync/ipir-sp/wasm-client.md`) and checks its bytes against a SHA-256 compiled into the layer;
+  test vectors are in `test/private-sync/vectors/ipir-sp-client/`. Decoding binds an answer to a setup and a request,
+  not to a table's contents: decoded cells are unauthenticated until the caller checks them, as the document says. A
+  request's state is freed by its decode. The WebAssembly is not in the npm package, and nothing in UmbraDB uses it
+  yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

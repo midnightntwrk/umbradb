@@ -17,9 +17,9 @@ left out and how to check the copy, and `patches/README.md` what each patch chan
 | `vendor/ipir-sp/` | `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel`, patched |
 | `patches/` | The numbered patches, their list (`README.md`) and `apply.sh`, which builds `vendor/ipir-sp/` from upstream |
 | `checks/` | `ipir-sp-checks`, UmbraDB's crate of the patches' checks, with the values they compare with (`checks/README.md`) |
-| `client/` | `ipir-sp-client`, the wallet's half: the profile `ipir-sp-1`, a table's setup, a request for a row and the decoding of its answer; no server code. Its tests answer its requests with upstream's server and read back the vectors of `test/private-sync/vectors/ipir-sp-client/` (its example `write_vectors` writes them) |
-| `wasm/` | `ipir-sp-wasm`, `client` behind a C ABI for `wasm32-unknown-unknown`, and its build: `ipir-sp-client.wasm` with `ipir-sp-client.wasm.sha256`, both committed (`docs/private-sync/ipir-sp/wasm-client.md`) |
-| `build.sh` | `wasm` builds the WebAssembly reproducibly and writes the two files; `--check` builds it again from nothing and compares |
+| `client/` | `ipir-sp-client`, the wallet's half: the profile `ipir-sp-1`, a table's setup, a request for a row and the decoding of its answer; no server code. Its feature `seeded-requests` (off by default, on in its own tests and example) adds the entries that take a request's randomness from the caller. Its tests answer its requests with upstream's server and read back the vectors of `test/private-sync/vectors/ipir-sp-client/` (its example `write_vectors` writes them) |
+| `wasm/` | `ipir-sp-wasm`, `client` behind a C ABI for `wasm32-unknown-unknown`, and its build: `ipir-sp-client.wasm` with `ipir-sp-client.wasm.sha256`, both committed (`docs/private-sync/ipir-sp/wasm-client.md`). Its test `graph` holds that the client's crates are built with no feature and no server crate is linked |
+| `build.sh` | `wasm` builds the WebAssembly reproducibly and writes the two files and the layer's `wasm-digest.ts`; `--check` builds it again from nothing and compares all three |
 
 Nothing here is in the npm package (`package.json`'s `files` names no path under `native/`). The only TypeScript that
 uses it is the client's layer, `src/private-sync/ipir-sp/client/`, which loads the committed WebAssembly; nothing else
@@ -62,7 +62,7 @@ and `fast-block-compile` by default; `--no-default-features` runs them on upstre
 for every crate of one command, so the commands stay apart. The full-size tables are left out by default;
 `checks/run-all.sh` runs everything. The client's crates also get a command of their own, so that no feature another
 crate turns on reaches the client's build. After a change to the client, `./build.sh wasm` writes the WebAssembly and
-its digest again, and the client's example `write_vectors` its vectors (`cargo run --locked --release -p ipir-sp-client
+its digests again, and the client's example `write_vectors` its vectors (`cargo run --locked --release -p ipir-sp-client
 --example write_vectors`). The workflow `.github/workflows/ipir-sp.yml` runs the copy check, the sources check,
 upstream's tests in both builds, the native server's tests in both builds, the default checks in both builds, the
 client's tests, `build.sh --check` and the client's TypeScript tests on every change under this folder, and reports

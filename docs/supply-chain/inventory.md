@@ -19,7 +19,8 @@ locked rev is the real pin behind a range).
   and compared by CI (§9).
 - **Vendored IPIR+SP crates:** 5 Rust crates copied from one `valargroup/ipir-sp` commit into
   `native/ipir-sp/vendor/`, with the patches of `native/ipir-sp/patches/` applied, and 295 crates.io packages in their
-  `Cargo.lock`, each with a checksum (§10). Not in the npm package.
+  `Cargo.lock`, each with a checksum (§10). Not in the npm package. One binary is built from them and committed: the
+  wallet's WebAssembly, `native/ipir-sp/wasm/ipir-sp-client.wasm`, rebuilt and compared by CI (§10).
 
 ---
 
@@ -242,6 +243,16 @@ advisories against the lock weekly, without blocking (Trivy, the release `supply
 | `valar-spiral-rs` | 0.5.3-rc.1 | exact (`=`) in the workspace manifest, checksum in `Cargo.lock` | crates.io | The lattice arithmetic (NTT, polynomials, sampling) the crates build on: Valar's fork of `spiral-rs` | upstream's pin |
 | The crates.io graph of the five crates | 295 packages | exact versions and checksums in `Cargo.lock` | crates.io | Their dependencies (`rayon`, `rand`, `sha2`, `serde`, …) | with a new copy of upstream |
 | Rust toolchain | 1.92.0 | `native/ipir-sp/rust-toolchain.toml` (upstream pins 1.89.0) | rustup | Builds and tests the workspace | Rust releases |
+| The wallet's WebAssembly, `native/ipir-sp/wasm/ipir-sp-client.wasm` (committed) | its SHA-256 in `ipir-sp-client.wasm.sha256` and in `src/private-sync/ipir-sp/client/wasm-digest.ts` | built by `native/ipir-sp/build.sh wasm` from `native/ipir-sp/wasm/` and `native/ipir-sp/client/`, the vendored `ipir-native-client`, `reinspiring` and `inspiring`, and the crates.io packages below, with `Cargo.lock`, the toolchain above, the profile `wasm` and the remapped paths fixing its bytes; the job `wasm` of `ipir-sp.yml` rebuilds it from nothing and compares (`build.sh --check`) | this repository | The wallet's IPIR+SP client on the Web (`docs/private-sync/ipir-sp/wasm-client.md`); the TypeScript layer refuses other bytes | with a change to the client or the crates it links |
+
+The WebAssembly links 39 crates of the 44 its build resolves (`cargo tree -p ipir-sp-wasm --target
+wasm32-unknown-unknown -e normal`; the other five, `proc-macro2`, `quote`, `syn`, `thiserror-impl` and
+`unicode-ident`, run at build time only). Apart from UmbraDB's two crates (Apache-2.0) and the three vendored ones
+(`MIT OR Apache-2.0`; `ipir-native-client` with YPIR's MIT code in `src/bits.rs`), they are 34 crates.io packages:
+28 under `MIT OR Apache-2.0` (or the same two in the other order), `generic-array` and `zmij` under MIT, `subtle` under
+BSD-3-Clause, `bytemuck` under `Zlib OR Apache-2.0 OR MIT`, `zerocopy` under `BSD-2-Clause OR Apache-2.0 OR MIT` and
+`memchr` under `Unlicense OR MIT`. A wallet that ships the file ships their code, so it carries their notices: the MIT
+and BSD-3-Clause texts with each package's copyright line, and for the others the licence it takes them under.
 
 ## License summary
 
@@ -257,6 +268,8 @@ advisories against the lock weekly, without blocking (Trivy, the release `supply
   Apache-2.0 (midnightntwrk). Lean/mathlib: Apache-2.0.
 - **Vendored ledger builds:** `midnight-ledger` and the translation crate Apache-2.0 (midnightntwrk); the patches
   are UmbraDB's (Apache-2.0); their crate dependencies are listed in each patched `Cargo.lock`.
+- **The wallet's WebAssembly (`native/ipir-sp/wasm/ipir-sp-client.wasm`):** the licences of the crates it links (§10),
+  whose notices go with the file when a wallet ships it; not in the npm package.
 - **Vendored IPIR+SP crates:** `MIT OR Apache-2.0` (each crate's `license`; texts in `native/ipir-sp/vendor/`), and
   in one file of `ipir-native-client` (`src/bits.rs`) code of YPIR, MIT, Copyright (c) 2024, Samir Menon
   (`native/ipir-sp/vendor/LICENSE-YPIR-MIT`, named in `NOTICE`). Their 295 crates.io packages: all permissive, most
