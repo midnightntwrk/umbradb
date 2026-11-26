@@ -404,7 +404,7 @@ export class FollowedName {
   /**
    * Serves a prepared chain block, synchronously: every table's prepared blocks put in place, the counts, masks and
    * `changed` heights updated, and on a switch the new layout put in place of the old, which is released. Throws when
-   * a table refuses its serve; the tables served before it stay served (the follower then stops: `ps18-15`).
+   * a table refuses its serve; the tables served before it stay served, and the follower stops.
    */
   serve(prepared: PreparedName): void {
     const p = prepared as Prepared;
