@@ -464,8 +464,11 @@ describe("no leftover of the earlier nullifier design", () => {
 
 /** What a sentence says of decoding that it may not: that decoding authenticates or verifies. */
 function decodingClaims(file: string, body: string): string[] {
+  // Only a phrase that denies it, "is not authenticated", "not verified by", "unauthenticated", lets a sentence about
+  // decoding name authentication: a "no" or "nothing" elsewhere in the sentence does not.
+  const denied = /\b(?:not|never)\s+(?:[\w-]+\s+){0,2}?(?:authenticat\w*|verif\w*)\b|\bun\w*authenticated\b/i;
   return sentences(body)
-    .filter(({ text: s }) => /decod/i.test(s) && /\b(authenticat\w*|verif\w*)\b/i.test(s) && !/\b(not|no|nothing|never|un\w*authenticated|unauthenticated)\b/i.test(s))
+    .filter(({ text: s }) => /decod/i.test(s) && /\b(authenticat\w*|verif\w*)\b/i.test(s) && !denied.test(s))
     .map(({ line }) => `${file}:${line}`);
 }
 
@@ -479,6 +482,10 @@ describe("decoding and authentication", () => {
     expect(ALL.flatMap((p) => decodingClaims(p, page(p)))).toEqual([]);
     expect(decodingClaims("x", "A decoded record is authenticated by its decoding.")).toEqual(["x:1"]);
     expect(decodingClaims("x", "A decoded record is not authenticated by its decoding.")).toEqual([]);
+    // Negative control on a copy of a page: a claim with a "no" elsewhere in its sentence is found.
+    const claim = "Decoding an IPIR+SP answer verifies it, so no further check of the cells is needed.";
+    const copy = `${page(doc("what-is-authenticated.md"))}\n${claim}\n`;
+    expect(decodingClaims("x", copy)).toEqual([`x:${copy.split("\n").length - 1}`]);
   });
 
   it("every record and file entry of the manifests has its row in what-is-authenticated.md, whose links resolve", () => {
@@ -499,8 +506,12 @@ describe("decoding and authentication", () => {
 
 /** What a client page says of the server's admission of calls, which only the server's pages may. */
 function networkWords(file: string, body: string): string[] {
+  // Busy, queues, gates and answers in flight; a rate ("at most … a second", "calls a second", a rate limit); a wait
+  // or a retry in seconds. The refusals' `Retry-After` is the routes' own, and a line that gives it is not counted.
+  const words =
+    /\bbusy\b|\bqueue[ds]?\b|\bgates?\b|\bin flight\b|\bat most\b[^.]*?\b(?:a|per) second\b|\b(?:requests?|calls?) (?:a|per) second\b|\brate[- ]limit\w*|\bwait\w*\s+(?:[\w`-]+\s+){0,3}?seconds?\b|\bretr(?:y|ies|ied|ying)\b(?!-After)[^.]*?\bseconds?\b/i;
   return proseLines(body)
-    .filter(({ text: t }) => /\bbusy\b|\bqueue[ds]?\b|\bgates?\b|\bin flight\b/i.test(t))
+    .filter(({ text: t }) => words.test(t) && !t.includes("Retry-After"))
     .map(({ line }) => `${file}:${line}`);
 }
 
@@ -512,6 +523,14 @@ describe("network rules", () => {
   it("outside the server's pages, no page mentions busy, a queue, a gate or answers in flight", () => {
     expect(CLIENT.flatMap((p) => networkWords(p, page(p)))).toEqual([]);
     expect(networkWords("x", "A call is refused as busy.")).toEqual(["x:1"]);
+    // Negative controls on copies of pages: a rate and a retry after a delay, each found.
+    for (const [p, line] of [
+      ["reaching-a-server.md", "A server admits at most 4 calls a second from one address."],
+      ["shielded/path.md", "A wallet refused retries after 30 seconds, the delay the server asks for."],
+    ] as const) {
+      const copy = `${page(doc(p))}\n${line}\n`;
+      expect(networkWords("x", copy), p).toEqual([`x:${copy.split("\n").length - 1}`]);
+    }
   });
 
   it("no page says a route answers the add-on's busy with 503 or Retry-After: the routes have no refusal for it", () => {
@@ -598,7 +617,89 @@ describe("one section says that a match is a candidate, and each prefix file's p
   });
 });
 
+/**
+ * Phrases that tell a wallet to call because of what it found or of when it spends: a read made again, once more, a
+ * retry, a read at once, a read just before. A client page may use one only in a sentence that forbids it (a "not",
+ * "never", "no" or "nothing" in the sentence), or where it is listed below with its page, line and why it is not such
+ * a call.
+ */
+const CALL_PHRASES: readonly (readonly [phrase: string, pattern: RegExp])[] = [
+  ["read again", /\bread(?:s|ing)?\s+(?:[\w`'’-]+\s+){0,3}?again\b/i],
+  ["once more", /\bonce more\b/i],
+  ["retry", /\bretr(?:y|ies|ied|ying)\b(?!-After)/i],
+  ["at once", /\bat once\b/i],
+  ["just before", /\bjust before\b/i],
+];
+
+/** The sentences that use a phrase of `CALL_PHRASES` and are not such a call, by page and line, with why. */
+const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
+  ["README.md", 100, "the fee prices read before a transaction: a read timed to a spend, kept until the page gives it as an option with what it shows"],
+  ["README.md", 175, "at once: the requests of one call, together"],
+  ["common/binary-routes.md", 56, "at once: one answer's bytes"],
+  ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
+  ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
+  ["common/manifest.md", 103, "a block's masks read again by `changed`: the same list for every wallet with that copy"],
+  ["common/manifest.md", 199, "the nullifier table's masks downloaded again at the next read's own height"],
+  ["common/manifest.md", 238, "the halves of a group read again by a returning wallet: the same list for every wallet with that copy"],
+  ["common/manifest.md", 239, "group roots of a changed unit read again: the same list for every wallet with that copy"],
+  ["common/manifest.md", 283, "the vectors of what a returning wallet reads again"],
+  ["common/merkle-path.md", 112, "a group's record read again must equal the one held: a check of what a read gave"],
+  ["common/parameters.md", 95, "the fee prices read before a transaction: a read timed to a spend, kept until the page gives it as an option with what it shows"],
+  ["common/public-files.md", 46, "at once: one answer's bytes"],
+  ["common/public-files.md", 59, "the manifest read again after a 412: a public route"],
+  ["dust/commitment-path.md", 132, "at once: the chains a call holds together"],
+  ["dust/commitment-path.md", 153, "paths read again past the grace period: a read timed to a spend, kept until the page gives it as an option with what it shows"],
+  ["dust/first-coins.md", 150, "a candidate read again only inside the next sync's own calls"],
+  ["dust/first-coins.md", 156, "the generation group the next sync reads, as every sync does"],
+  ["dust/manifest-fields.md", 17, "paths read again past the grace period: a read timed to a spend, kept until the page gives it as an option with what it shows"],
+  ["dust/spend-file.md", 103, "the spend file's last chunk read again whole: a public file"],
+  ["dust/spend-file.md", 105, "the manifest read again after a 412: a public route"],
+  ["ipir-sp/wasm-client.md", 160, "says what a retry shows the server"],
+  ["shielded/path.md", 110, "a refresh that reads the coin's group again: a read timed to a spend, kept until the page gives it as an option with what it shows"],
+  ["shielded/read-record.md", 113, "a position read again only inside the next sync's own calls"],
+  ["../../test/private-sync/vectors/README.md", 37, "the vectors of what a returning wallet reads again"],
+  ["../../test/private-sync/vectors/README.md", 51, "the vectors of a refresh's reads"],
+];
+
+/** Where a client page uses a phrase of `CALL_PHRASES` outside a sentence that forbids it, as `page:line: phrase`. */
+function callPhrases(file: string, body: string): string[] {
+  return sentences(body).flatMap(({ line, text: t }) =>
+    /\b(?:not|never|no|nothing)\b/i.test(t) ? [] : CALL_PHRASES.filter(([, pattern]) => pattern.test(t)).map(([phrase]) => `${file}:${line}: ${phrase}`),
+  );
+}
+
+describe("a wallet's calls do not follow what it found", () => {
+  const exempt = new Set(CALL_PHRASE_EXEMPT.map(([p, line]) => `${doc(p).replace("docs/private-sync/../../", "")}:${line}`));
+  const hits = (): string[] => CLIENT.flatMap((p) => callPhrases(p, page(p)));
+
+  it("no client page tells a wallet to read again, once more, at once or just before, or to retry, but where it is listed", () => {
+    expect(hits().filter((h) => !exempt.has(h.split(": ")[0]!))).toEqual([]);
+  });
+
+  it("every exemption is still used, so a line that moved is listed again where it now is", () => {
+    const used = new Set(hits().map((h) => h.split(": ")[0]!));
+    expect([...exempt].filter((e) => !used.has(e))).toEqual([]);
+  });
+
+  it("negative controls on copies of pages: a read again at once after a failed check, and one in another call, each found", () => {
+    const first = page(doc("dust/first-coins.md"));
+    const from = "the candidate is dropped at this sync, and no read is made for it";
+    expect(first).toContain(from);
+    const broken = first.replace(from, "the wallet reads the candidate again at once, in a call of its own");
+    expect(callPhrases("x", broken).length).toBeGreaterThan(callPhrases("x", first).length);
+    expect(callPhrases("x", "When none does, the wallet reads that position again, in another call, before it decides.")).toEqual(["x:1: read again"]);
+    expect(callPhrases("x", "A wallet reads the latest parameters just before it builds a transaction.")).toEqual(["x:1: just before"]);
+    expect(callPhrases("x", "It is not read again at this sync.")).toEqual([]);
+  });
+});
+
 describe("the index's list of generated pages", () => {
+  it("says how many pages are generated, in the index and in the common folder's page", () => {
+    const words = ["no", "one", "two", "three", "four", "five", "six", "seven"];
+    expect(page(INDEX)).toMatch(new RegExp(`\\b${words[GENERATED.length]} pages are written`, "i"));
+    expect(page(doc("common/README.md"))).toMatch(new RegExp(`\\b${words[GENERATED.length]} of\\s+them are written`, "i"));
+  });
+
   it("names each generator, and each exists", () => {
     const index = page(INDEX);
     for (const script of ["manifest-document.ts", "table-layout-document.ts", "calls-documents.ts", "vectors-bundle.ts"]) {
