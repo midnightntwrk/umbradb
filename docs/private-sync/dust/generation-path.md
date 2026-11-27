@@ -87,9 +87,9 @@ it will pay a fee. It never reads them only to pay a fee ("What a read shows the
 
 1. **Where the group lies**: `pathOf(manifest, "generation-paths", i)` gives group ⌊i / 256⌋, its table, row and two
    column blocks, and the slot i mod 256 ([../common/table-layout.md](../common/table-layout.md)).
-2. **The masks**: those of every block of `generation-paths` holding records. A client's masks file for a table two
-   blocks wide or more is the header, then every block's first mask, then every block's second mask
-   ([../common/masks.md](../common/masks.md)).
+2. **The masks**: those of every block of `generation-paths` the route serves, blocks 0 to `cols` / `ring` − 1 of
+   every table. A client's masks file for a table two blocks wide or more is the header, then every block's first
+   mask, then every block's second mask ([../common/masks.md](../common/masks.md)).
 3. **The call**: the groups' rows in the sync's one padded call to `POST /mod-dust/<height>/query/generation-paths`
    ([../common/calls.md](../common/calls.md)); a wallet with no group to read sends a call of the same size.
 4. **The record**: cut from the decoded row (`recordOfRow`): slot s is the leaf at index 256·g + s, zeros past the
