@@ -13,9 +13,9 @@ import { type DustChain, fieldBytes, ledger, ledgerHash, PARAMETERS, testChain }
  *   its slot (all 32 bytes, one with byte 31 not 0), its group's root (a closed root of `file/paths`, or `openRoot`),
  *   the 32 siblings, the directions and the root, which is the manifest's and the ledger's own; the open position again
  *   after its group closed.
- * - `check.json`: each chain's end, its commitment the ledger's for that coin; each candidate read, the commitment the
- *   wallet derives from its spend entry against the 32 bytes its slot held, equal only for the chains' own coins; the
- *   candidates past `leaves` at height 8.
+ * - `check.json`: the one call of a sync, each chain's end, its commitment the ledger's for that coin; each coin read,
+ *   the commitment the wallet derives from its spend entry against the 32 bytes its slot held, equal only for the
+ *   chains' own coins; the coins past `leaves` at height 8.
  */
 
 interface Read {
@@ -151,14 +151,14 @@ describe("the Dust commitment path vectors: check.json", () => {
     return hex(fieldBytes(ledger.dustCommitment(coin)));
   }
 
-  it("at the head: each chain ends at its own last coin, every candidate's slot read, the other owners' entries refused", () => {
+  it("at the head: one call reads every coin the walk reached; each chain ends at its own last coin, the coins from other owners' entries fail", () => {
     const walk = check.headWalk;
     expect([walk.height, walk.leaves, walk.spendsHeight]).toEqual([13, 775, 13]);
-    expect(walk.calls).toEqual([[200, 261, 524, 422], [200, 422], [523, 774], [773], [773]]);
+    expect(walk.calls).toEqual([[10, 200, 261, 523, 773, 50, 524, 774, 90, 422, 771]]);
     for (const c of walk.chains) {
       const last = chain.lastCoin(c.name, walk.height);
       expect([c.position, c.commitment, c.group, c.slot], c.name).toEqual([Number(last.coin.mtIndex), hex(last.commitment), Math.floor(c.position / GROUP_SIZE), c.position % GROUP_SIZE]);
-      expect(c.status).toBe(c.steps.length > 0 ? "checked" : "first-coin");
+      expect(c.status).toBe("checked");
     }
     expect(Object.fromEntries(walk.chains.map((c) => [c.name, c.dropped]))).toEqual({ A: [200, 773], B: [], C: [422], D: [] });
     // Each candidate: the coin it would have made, from the coin its chain was at, against the value its slot held.
@@ -178,7 +178,7 @@ describe("the Dust commitment path vectors: check.json", () => {
     }
   });
 
-  it("at height 8 with the head's spend entries: the candidates at or past its leaves are not checkable yet", () => {
+  it("at height 8 with the head's spend entries: the coins at or past its leaves are not read, not checkable yet", () => {
     const walk = check.pastLeaves;
     expect([walk.height, walk.leaves, walk.spendsHeight]).toEqual([8, 422, 13]);
     expect(walk.chains.map((c) => [c.name, c.status, c.position])).toEqual([
@@ -186,7 +186,7 @@ describe("the Dust commitment path vectors: check.json", () => {
       ["B", "not-checkable", 50],
       ["C", "not-checkable", 90],
     ]);
-    // A wallet with nothing left to read in a round still sends its call: the third.
-    expect(walk.calls).toEqual([[200, 261], [200], []]);
+    // One call: the first coins and the coins reached below 422.
+    expect(walk.calls).toEqual([[10, 200, 261, 50, 90]]);
   });
 });

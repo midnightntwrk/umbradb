@@ -74,34 +74,63 @@ At the height h of a manifest the wallet holds:
    the blocks' masks laid one after another do not decode.
 3. **The call.** One request for each group's row, all the wallet's groups in one padded call to
    `POST /mod-dust/<h>/query/paths` ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉
-   to each table). A wallet with nothing to read at a sync sends a call of the same size.
+   to each table). A wallet sends this one call at every sync, whatever it has to read; with nothing to read it sends
+   a call of the same size.
 4. **The records.** Each decoded row's cells, from the record's first column, 4,096 cells, give its 8,192 bytes
    (`recordOfRow`): slot s is bytes 32·s to 32·s + 31, the commitment stored at position 256·g + s, and zeros past
    `leaves`.
 
 ## The check of a chain's last coin
 
-At every sync that walked a chain, the wallet checks the coins its walk ended at:
+A wallet follows each of its chains from a coin it holds (the chain's first coin, or the coin its last sync ended the
+chain at) through the spend file, and settles where every chain ends with the sync's one call. At every sync, whatever
+its chains did:
 
-1. **Every match is a candidate.** In the spend file, every entry after the current coin's position whose 4 bytes are
-   the coin's nullifier's is a candidate, never only the first ([../common/manifest.md](../common/manifest.md)). From
-   each, the wallet derives the coin that spend would have made (the ledger's `successorDustUtxo` with the entry's
-   declared time, fee and position) and computes its commitment.
-2. **One call for all.** The groups of every candidate of every chain go in one call at the height h of the manifest
-   whose spend file it walked (above).
-3. **The outcome of each candidate:**
-   - **Its slot holds its commitment** (slot p mod 256, all 32 bytes): the candidate is the chain's next coin; the walk
-     goes on from it, its matches the next round's candidates.
-   - **Its slot holds another value**: the entry is another owner's, sharing the 4 bytes, or the cells are wrong (a
-     forged or stale answer, masks of another height). The wallet reads the group once more at the latest height, with
-     that height's manifest and masks; a second failure drops the candidate. A chain whose candidates are all dropped
-     ends at its current coin.
-   - **Its position is at or past `leaves`**: the coin is not in the tree at h, so not checkable yet; the wallet checks
-     it at a later height.
-4. **A chain with no match** ends at its current coin: the first coin, or the last candidate kept.
+1. **The walk needs no call.** In the spend file, every entry after a coin's position whose 4 bytes are the coin's
+   nullifier's is a match, never only the first ([../common/manifest.md](../common/manifest.md)). Each match opens a
+   branch: the wallet derives the coin that spend would have made (the ledger's `successorDustUtxo` with the entry's
+   declared time, fee and position), computes its commitment and nullifier, and walks on from it the same way, to the
+   end of the file it read. Every coin the walk reaches is kept, the coin it started from with them: each is the last
+   coin of one branch, the one in which every match after it is another owner's.
+2. **One call settles them.** The groups of every coin kept, of every chain, go in the sync's one padded call at the
+   height h of the manifest whose spend file it walked (above). A coin passes when its slot, p mod 256, holds the
+   commitment the wallet computed for it, all 32 bytes.
+3. **Where each chain ends.** From the coin it started from, the chain goes on to the coin derived from it that passed,
+   and from that one the same way; it ends at a coin from which no coin passed. That is the chain's last coin, and its
+   group's record, read in the same call, gives its lower siblings to pay a fee.
+4. **What does not fit waits for the next sync.** A coin at or past `leaves` is not in the tree at h, and is not read.
+   The groups beyond the call's requests (⌈32 / N⌉ to each table) are left out, the chains that waited taken first at
+   the next sync. A chain whose next coins were not read ends, for this sync, at the last coin that passed; the next
+   sync walks on from there.
+5. **A coin that fails is dropped.** It is another owner's coin, or the cells are wrong (a forged or stale answer,
+   masks of another height). It is not read again at this sync: the next sync's walk, starting where its chain ended,
+   derives it again and checks it in that sync's own call.
 
-Two candidates of one chain both passing would mean two spends of one coin, which the ledger refuses: it does not
-happen on a served chain, and a wallet that sees it reads again at the latest height.
+**How a false branch is told from the true one.** A coin derived from another owner's entry fails: the slot at that
+entry's position holds the coin that owner's spend made, with another key, and its commitment is not the one the
+wallet computed. Nothing derived from a failed coin is followed. A false coin is told at its own position, and every
+coin the walk reached is read, so the false coin is read in the same call whether it ends its branch or not. It ends
+its branch but for two cases, neither of which needs another call or changes where the chain ends:
+
+- its own nullifier shares 4 bytes with a later entry (about once in 2^32 entries): the coins derived from it are
+  false too, and fail;
+- it was derived from another owner's spend with the same declared time and fee as the chain's own spend of that coin:
+  it is then the chain's own next coin in every field but its position, its nullifier is the same, and the coins
+  derived from it are the chain's own coins at their own positions, which pass. They are reached from the true coin
+  too, so the chain ends at its true last coin.
+
+A chain's true last coin can itself be matched by another owner's later entry, as A2 is in the vectors below: the coin
+derived from that entry fails, and A2, read in the same call, passes. Each coin's commitment and position come from the
+spend file and the wallet's key alone, so no check waits for another's outcome, and the call that checks the branches'
+first coins checks their last ones too.
+
+Two coins derived from one coin, at different positions, both passing would mean two spends of one coin, which the
+ledger refuses: it does not happen on a served chain, and a wallet that sees it keeps the chain where it was and walks
+it again at the next sync.
+
+**What a sync costs.** One group a coin reached, shared by coins of one group: a chain that did not move since the
+last sync reads one group, its last coin's; one that paid k fees since reads up to k + 1, and one more for each false
+match. A call of 32 holds the chains of most wallets at once.
 
 ## Paying a fee with the path
 
@@ -109,7 +138,8 @@ A Dust spend needs the coin's path in the commitment tree and its Night's genera
 tree (`generation-paths`, its own document). Both come from one height of `mod-dust`, and the spend declares a time at
 which that height's roots are in force:
 
-1. **The lower siblings** are hashed from the coin's group, read as above (the check's read gives them).
+1. **The lower siblings** are hashed from the coin's group, read as above: the sync's call read it, as it reads every
+   chain's last coin, so no read is made for the fee.
 2. **The path**: check that slot p mod 256 holds the coin's commitment, then assemble the path with the closed roots
    held, the manifest's `openRoot` and `leaves`, requiring it to lead to the manifest's `root`
    (`merklePath(hash, { size: leaves, closedRoots, openRoot }, position, record, { expectedRoot: root })`,
@@ -149,8 +179,8 @@ the newer `root`. The siblings left of the path are full groups' roots and never
   commitment the wallet computed with its own key; and for a path, the record must hash to its group's closed root (or
   to `openRoot`) and the 32 siblings must lead to the manifest's `root`. A wrong record, wrong closed roots, masks of
   another height or a stale answer fail one of these.
-- **A failed check** means a false match in the spend file or the first-coins map, or wrong cells. The wallet reads once
-  more at the latest height before it drops the match and resumes its walk.
+- **A failed check** means a false match in the spend file or the first-coins map, or wrong cells. The wallet drops the
+  coin at this sync; the next sync's walk derives it again and checks it in that sync's call.
 - **A check that passes shows the coin is in the tree** of that height. It does not show the coin is unspent: a server
   that leaves a spend out of the spend file leaves the wallet at a spent coin, and the ledger refuses a spend of it.
 - **The manifest's `root` is the server's word.** The ledger checks a Dust spend's roots while it verifies the spend's
@@ -161,10 +191,12 @@ the newer `root`. The siblings left of the path are full groups' roots and never
 ## What a read shows the server
 
 A group read shows its height and that a wallet read `paths` then; never which group: the call's size is the same for
-any groups and for none, and the masks downloaded are every block's. Since every sync that walked a chain reads
-`paths` to check its last coin, a read does not announce a fee. A wallet keeps to the rules: a call at every sync that
-walked a chain, padded as [../common/calls.md](../common/calls.md) says, and the masks of every block of `paths` holding
-records, never only its own groups'.
+any groups and for none, and the masks downloaded are every block's. A wallet sends one call at every sync, whatever
+its chains did: whether they moved, by one spend or by several, and whether a match was another owner's. So neither
+the number of calls nor their timing tells the server how many Dust spends a wallet made, or which entries of the
+spend file were false matches; and since every sync reads each chain's last coin, a read does not announce a fee. A
+wallet keeps to the rules: one call at every sync, padded as [../common/calls.md](../common/calls.md) says, never a
+second one at the same sync, and the masks of every block of `paths` holding records, never only its own groups'.
 
 ## On the server
 
@@ -198,6 +230,6 @@ tests' Dust chain (first coins and spends made with the vendored ledger package,
 - `groups.json`: at two heights, the manifest's `paths` entry and `file/paths`; for a position in a full group and one
   in the open group, its place, the record cut from the row, the 32 siblings with their directions and the root; a
   commitment whose byte 31 is not 0.
-- `check.json`: the wallet's chains at the head: each chain's last coin, its commitment, group and slot, and the
-  outcome; the candidates of another owner sharing a coin's 4 bytes, and theirs; a coin past `leaves` at an earlier
-  height.
+- `check.json`: the one call of a sync at the head, reading every coin the walk reached; each chain's last coin, its
+  commitment, group and slot, and the outcome; the coins derived from another owner's entries sharing a coin's 4 bytes,
+  and what their slots hold; the coins past `leaves` at an earlier height, not read.

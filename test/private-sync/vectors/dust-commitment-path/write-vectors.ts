@@ -9,8 +9,8 @@
  * - `groups.json`: at heights 10 and 13, the manifest as published and `file/paths`; for a position in a full group (one
  *   whose commitment's byte 31 is not 0) and one in the open group, what a wallet reads and computes; the open position
  *   of height 10 again at 13, its group closed.
- * - `check.json`: the wallet's walk at the head (every candidate, its derived commitment, the value its group's slot
- *   holds, the outcome) and at height 8 with the head's spend entries (candidates past `leaves`).
+ * - `check.json`: the wallet's walk at the head (every coin it reached, read in one call: its group and slot, the value
+ *   the slot holds, the outcome) and at height 8 with the head's spend entries (coins past `leaves`).
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -109,8 +109,8 @@ const later = await height(LATER, [open, Number(chain.lastCoin("B", LATER).coin.
 async function walkAt(manifest: Manifest, spendsHeight: number): Promise<Record<string, unknown>> {
   const checked: Record<string, unknown>[] = [];
   const names = ["A", "B", "C", "D"].filter((n) => chain.coins[chain.chains.get(n)![0]!]!.height <= manifest.height);
-  const walk = await walkChains(chain, names, manifest, groupsAt, { spendsHeight, latest: latest() });
-  // The candidates again, each with its derived commitment and its slot, in the walk's order.
+  const walk = await walkChains(chain, names, manifest, groupsAt, { spendsHeight });
+  // The coins read again, each with its slot, in the call's order.
   for (const call of walk.calls) {
     const groups = await groupsAt(manifest, call);
     for (const g of groups) {
@@ -175,13 +175,15 @@ writeFileSync(
     {
       about:
         "The wallet's check of its four Dust chains (A, B, C, D) in the tests' chain, through the group table of paths. " +
-        "Every spend entry after a coin's position whose 4 bytes are the coin's nullifier's is a candidate; each candidate's " +
-        "derived coin's commitment must be the value its group's slot holds (all 32 bytes). headWalk: at height 13 with its " +
-        "spend entries, one padded call a round (calls), a refused candidate read once more at the latest height (the same " +
-        "here); the candidates 200 and 773 (another owner's entries sharing A's and A2's 4 bytes) and 422 (sharing C's, a " +
-        "coin never spent) are refused, the chains end at A2 (523), B2 (774), C (90) and D (771). pastLeaves: the paths of " +
-        "height 8 (422 leaves) with the spend entries of height 13: the candidates at or past 422 are not checkable yet. " +
-        "reads gives each position read, its group and slot, and the 32 bytes the slot held.",
+        "The walk needs no call: from each chain's first coin, every spend entry after a coin's position whose 4 bytes are " +
+        "the coin's nullifier's opens a branch, the coin that spend would have made derived and walked on in turn. Every " +
+        "coin reached, each chain's first coin with them, is read in one padded call (calls: one list), and a coin passes " +
+        "when its group's slot holds the commitment the wallet derived (all 32 bytes); a chain ends at the coin reached " +
+        "through coins that passed from which no coin passed. headWalk: at height 13 with its spend entries; the coins 200 " +
+        "and 773 (from another owner's entries sharing A's and A2's 4 bytes) and 422 (sharing C's, a coin never spent) fail, " +
+        "the chains end at A2 (523), B2 (774), C (90) and D (771). pastLeaves: the paths of height 8 (422 leaves) with the " +
+        "spend entries of height 13: the coins at or past 422 are not read, not checkable yet. reads gives each position " +
+        "read, its group and slot, and the 32 bytes the slot held.",
       profile: IPIR_SP_1.name,
       headWalk: atHead,
       pastLeaves,
@@ -190,4 +192,4 @@ writeFileSync(
     2,
   )}\n`,
 );
-console.log(`groups.json: positions ${full}, ${open}; check.json: ${(atHead.calls as unknown[]).length} calls at the head`);
+console.log(`groups.json: positions ${full}, ${open}; check.json: ${(atHead.calls as unknown[][])[0]!.length} positions in the call at the head`);

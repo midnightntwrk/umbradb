@@ -21,12 +21,13 @@ import { type GroupReader, walkChains } from "./dust-wallet.js";
  * The acceptance of `mod-dust-paths` in the default run: `mod-dust`'s core with this submodule's builder, over the
  * tests' Dust chain stored in the core modules' own tables on each backend, the stand-in engine at `ipir-sp-1`, served
  * by UmbraDB's own listener. At every height of the window a wallet walks its chains, every spend entry sharing a coin's
- * 4 bytes a candidate, and checks every candidate in one padded call to `paths`: the last coin of each chain passes, a
- * coin derived from another owner's entry fails and is dropped, a coin past `leaves` is not checkable yet. A fee paid
- * with a path read from a group (a coin in a full group and one in the group still filling, at the latest height and an
- * earlier one) gives the ledger's local state both stored roots, and the transaction passes the wallet SDK's
- * validation. Then the roots and the file at every height, the controls, a refresh with and without a memo, one column
- * block changed per half, what a read shows, a failure at a block, absence, restarts and a second server.
+ * 4 bytes opening a branch, and checks every coin its walk reached in the one padded call it sends to `paths` at every
+ * sync: the last coin of each chain passes, a coin derived from another owner's entry fails and is dropped, a coin past
+ * `leaves` is not checkable yet, and what does not fit the call waits for the next sync. A fee paid with a path read from
+ * a group (a coin in a full group and one in the group still filling, at the latest height and an earlier one) gives the
+ * ledger's local state both stored roots, and the transaction passes the wallet SDK's validation. Then the roots and the
+ * file at every height, the controls, a refresh with and without a memo, one column block changed per half, what a read
+ * shows, a failure at a block, absence, restarts and a second server.
  */
 
 const CHUNKS = { paths: 8 };
@@ -130,23 +131,67 @@ describe.each(ROWS_BACKENDS)("mod-dust-paths on $name: a chain's check and a fee
       const manifest = await w.manifest(h);
       await w.downloadMasks(manifest);
       const names = chainsAt(h);
-      const walk = await walkChains(chain, names, manifest, reader(w), { latest });
+      const walk = await walkChains(chain, names, manifest, reader(w));
       const got = Object.fromEntries(walk.chains.map((c) => [c.name, c.position]));
       expect(got, `the last coins at ${h}`).toEqual(ends(h));
       for (const c of walk.chains) {
-        expect(c.status, `${c.name} at ${h}`).toBe(c.steps.length > 0 ? "checked" : "first-coin");
+        expect(c.status, `${c.name} at ${h}`).toBe("checked");
         expect(hex(chain.coins[c.position]!.commitment)).toBe(hex(chain.lastCoin(c.name, h).commitment));
+        expect(c.read!.position, `${c.name}'s group read at ${h}`).toBe(c.position);
       }
       const dropped = Object.fromEntries(walk.chains.map((c) => [c.name, c.dropped]));
       expect(dropped.A, `A's dropped at ${h}`).toEqual([...(h >= 6 ? [200] : []), ...(h >= 13 ? [773] : [])]);
       expect(dropped.C, `C's dropped at ${h}`).toEqual(h >= 9 ? [422] : []);
       expect(dropped.B).toEqual([]);
+      expect(walk.calls, `the calls at ${h}`).toHaveLength(1);
     }
-    // At the head: two entries share A's 4 bytes (200, another's; 261, its own) and one A2's (773, another's); one
-    // shares C's, which was never spent. Every candidate of every chain goes in one call a round; a refused one is read
-    // once more at the latest height.
-    const head = await walkChains(chain, chainsAt(chain.head), latest, reader(w), { latest });
-    expect(head.calls).toEqual([[200, 261, 524, 422], [200, 422], [523, 774], [773], [773]]);
+    // At the head: two entries share A's 4 bytes (200, another's; 261, its own) and one A2's (773, another's, though
+    // A2 was never spent); one shares C's, which was never spent. Every coin the walk reached, each chain's start coin
+    // with them, goes in one call: A2 is the last coin of A because it passed and 773, the only coin derived from it,
+    // did not.
+    const head = await walkChains(chain, chainsAt(chain.head), latest, reader(w));
+    expect(head.calls).toEqual([[10, 200, 261, 523, 773, 50, 524, 774, 90, 422, 771]]);
+  });
+
+  it("leaves what does not fit one call to the next sync, which walks on from where each chain ended", async () => {
+    const w = wallet();
+    const latest = await w.manifest(chain.head);
+    // Three rows of the table a call, taken chain by chain, each chain's start coin first: groups 0, 1 and 2, so 773,
+    // 774 (group 3) and D (771, group 3) wait.
+    const first = await walkChains(chain, chainsAt(chain.head), latest, reader(w), { requests: 3 });
+    expect(first.calls).toEqual([[10, 200, 261, 523, 50, 524, 90, 422]]);
+    expect(first.chains.map((c) => [c.name, c.status, c.position])).toEqual([
+      ["A", "waiting", 523],
+      ["B", "waiting", 524],
+      ["C", "checked", 90],
+      ["D", "waiting", 771],
+    ]);
+    // The next sync walks on from each chain's end: groups 2, 3 and 0, so C's coin from another owner's entry (422,
+    // group 1) waits this time, C staying at its coin.
+    const from = new Map(first.chains.map((c) => [c.name, c.coin]));
+    const second = await walkChains(chain, chainsAt(chain.head), latest, reader(w), { requests: 3, from });
+    expect(second.calls).toEqual([[523, 773, 524, 774, 90, 771]]);
+    expect(second.chains.map((c) => [c.name, c.status, c.position])).toEqual([
+      ["A", "checked", 523],
+      ["B", "checked", 774],
+      ["C", "waiting", 90],
+      ["D", "checked", 771],
+    ]);
+    expect(second.chains[0]!.dropped).toEqual([773]);
+  });
+
+  it("sends one padded call at every sync whatever its chains did, of the size of a call for nothing", async () => {
+    const w = wallet();
+    for (let h = START; h <= chain.head; h++) {
+      const manifest = await w.manifest(h);
+      await w.downloadMasks(manifest);
+      const before = w.asked.length;
+      await walkChains(chain, chainsAt(h), manifest, reader(w));
+      const posts = w.asked.slice(before).filter((q) => q.method === "POST");
+      expect(posts.map((q) => q.path.replace(/\?.*/, "")), `the calls at ${h}`).toEqual([`${h}/query/paths`]);
+      const none = await w.readGroups(manifest, [], STAND_IN_SCHEME, decoder(manifest));
+      expect(posts[0]!.bytes, `the call's size at ${h}`).toBe(none.callBytes[0]);
+    }
   });
 
   it("finds a coin past the tree's leaves not checkable yet, and a wallet with nothing to check sends a call of the same size", async () => {
@@ -178,7 +223,11 @@ describe.each(ROWS_BACKENDS)("mod-dust-paths on $name: a chain's check and a fee
       const position = Number(stored.coin.mtIndex);
       const size = chain.sizes[h]!;
       expect(Math.floor(position / GROUP_SIZE) < Math.floor(size / GROUP_SIZE) ? "full" : "open", `${name} at ${h}`).toBe(kind);
-      const [read] = (await w.readGroups(manifest, [position], STAND_IN_SCHEME, decoder(manifest))).groups;
+      // The group comes from the sync's one call, which read every chain's last coin: no read is made for the fee.
+      const calls = w.asked.length;
+      const walk = await walkChains(chain, chainsAt(h), manifest, reader(w));
+      const read = walk.chains.find((c) => c.name === name)!.read;
+      expect(w.asked.slice(calls).filter((q) => q.method === "POST")).toHaveLength(1);
       const path = w.assemble(manifest, position, read!.record, stored.commitment);
       expect(hex(path.root)).toBe(hex(chain.roots[h]!));
       const local = chain.localState(stored, path, h);

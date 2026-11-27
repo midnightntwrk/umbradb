@@ -18,9 +18,10 @@ import { walkChains } from "./dust-wallet.js";
  * The acceptance of `mod-dust-paths` over the server's IPIR+SP add-on, with real requests and answers: a wallet built
  * with the client's WebAssembly reads each height's manifest and the masks of every block of `paths` (a table two
  * column blocks wide, so its masks file is the header, every block's first mask, then every block's second mask), walks
- * its chains and checks every candidate in one padded call through UmbraDB's listener, at every height of the window;
- * at the head it pays a fee with the path of a coin in a full group and one in the group still filling, the ledger's
- * local state reaching both stored roots. On PGlite. Skipped without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1`.
+ * its chains and checks every coin its walk reached in one padded call through UmbraDB's listener, at every height of
+ * the window; at the head it pays a fee with the path of a coin in a full group and one in the group still filling,
+ * from the groups that sync's call read, the ledger's local state reaching both stored roots. On PGlite. Skipped
+ * without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1`.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -65,34 +66,36 @@ describe.skipIf(addon === undefined)(`mod-dust-paths over the add-on${skip}`, ()
         return { read, free: () => client.free() };
       };
       const latest = await wallet.manifest(chain.head);
+      const names = (h: number): string[] => ["A", "B", "C", "D"].filter((n) => chain.coins[chain.chains.get(n)![0]!]!.height <= h);
       let checked = 0;
       for (let h = chain.first; h <= chain.head; h++) {
         const manifest = await wallet.manifest(h);
         const at = await readerAt(manifest);
-        const again = h === chain.head ? at : await readerAt(latest);
         try {
-          const names = ["A", "B", "C", "D"].filter((n) => chain.coins[chain.chains.get(n)![0]!]!.height <= h);
-          const walk = await walkChains(chain, names, manifest, (m, p) => (m.height === h ? at.read(m, p) : again.read(m, p)), { latest });
+          const walk = await walkChains(chain, names(h), manifest, at.read);
+          expect(walk.calls).toHaveLength(1);
           for (const c of walk.chains) {
             expect(hex(chain.coins[c.position]!.commitment), `${c.name} at ${h}`).toBe(hex(chain.lastCoin(c.name, h).commitment));
+            expect(c.status, `${c.name} at ${h}`).toBe("checked");
             checked++;
           }
           if (h >= 6) expect(walk.chains[0]!.dropped, `A's dropped at ${h}`).toContain(200);
         } finally {
           at.free();
-          if (again !== at) again.free();
         }
       }
       expect(checked).toBeGreaterThan(30);
 
-      // At the head: a fee paid with the path of A2 (group 2, full) and of B2 (group 3, still filling).
+      // At the head: a fee paid with the path of A2 (group 2, full) and of B2 (group 3, still filling), each from the
+      // group the sync's one call read.
       await wallet.refreshRoots(latest);
       const at = await readerAt(latest);
       try {
+        const walk = await walkChains(chain, names(chain.head), latest, at.read);
         for (const name of ["A", "B"]) {
           const stored = chain.lastCoin(name, chain.head);
           const position = Number(stored.coin.mtIndex);
-          const [group] = await at.read(latest, [position]);
+          const group = walk.chains.find((c) => c.name === name)!.read;
           const path = wallet.assemble(latest, position, group!.record, stored.commitment);
           const local = chain.localState(stored, path, chain.head);
           expect(hex(rootBytes(local.commitmentTreeRoot())), name).toBe(hex(chain.roots[chain.head]!));
