@@ -3,8 +3,10 @@
  * first coins and spends made with the vendored `v9` ledger package, its stored roots the ledger's own) served by
  * `mod-dust`'s core with `mod-dust-paths` over its rows in the core modules' tables (PGlite) and the stand-in engine at
  * `ipir-sp-1`. The chain is the same at every run (its owners' keys from fixed seeds, drawn values from a fixed
- * stream), so the files change only when the format or the chain does. Run by hand: `npx tsx test/private-sync/vectors/dust-commitment-path/write-vectors.ts`.
- * The test that reads them is `test/features/mod-dust-paths/vectors.test.ts`.
+ * stream), so the files change only when the format or the chain does. Run by hand: `npx tsx test/private-sync/vectors/dust-commitment-path/write-vectors.ts`;
+ * given a folder as its argument, it writes there instead. The test that reads them is
+ * `test/features/mod-dust-paths/vectors.test.ts`; the one that writes them again and compares is
+ * `test/private-sync/vectors-writers.test.ts`.
  *
  * - `groups.json`: at heights 10 and 13, the manifest as published and `file/paths`; for a position in a full group (one
  *   whose commitment's byte 31 is not 0) and one in the open group, what a wallet reads and computes; the open position
@@ -15,7 +17,8 @@
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { STORED_DUST_COMMITMENT_ROWS } from "../../../../src/features/mod-dust-paths/rows.js";
 import { GROUP_SIZE, merklePath, NODE_BYTES } from "../../../../src/private-sync/merkle/index.js";
@@ -27,6 +30,9 @@ import type { GroupRead } from "../../tables/module/paths/path-wallet.js";
 import { dustPathsCore, follow } from "../../../features/mod-dust-paths/core.js";
 import { fieldBytes, ledger, ledgerHash, testChain } from "../../../features/mod-dust-paths/dust-chain.js";
 import { walkChains } from "../../../features/mod-dust-paths/dust-wallet.js";
+
+/** Where the files are written: beside this script, or in the folder given as the argument. */
+const OUT = process.argv[2] === undefined ? new URL("./", import.meta.url) : pathToFileURL(`${resolve(process.argv[2])}/`);
 
 const FIRST = 10;
 const LATER = 13;
@@ -147,7 +153,7 @@ await db.close();
 rmSync(folder, { recursive: true, force: true });
 
 writeFileSync(
-  new URL("./groups.json", import.meta.url),
+  new URL("./groups.json", OUT),
   `${JSON.stringify(
     {
       about:
@@ -170,7 +176,7 @@ writeFileSync(
   )}\n`,
 );
 writeFileSync(
-  new URL("./check.json", import.meta.url),
+  new URL("./check.json", OUT),
   `${JSON.stringify(
     {
       about:
