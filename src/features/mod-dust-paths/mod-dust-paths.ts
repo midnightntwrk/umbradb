@@ -5,10 +5,11 @@
  * - **What it gives**: both parts of `mod-dust`'s name `paths`: the public file of the full groups' roots of the Dust
  *   commitment tree (`file/paths`, 32 bytes a group of 256 commitments) and the PIR table of groups, each group's 256
  *   commitments in one 8,192-byte record; and, at each height, the tree's size (`leaves`), its `root` and the open
- *   group's `openRoot` for the manifest. A wallet reads its chain's last coin's group by one PIR request at every sync:
- *   the record's slot checks the coin (its commitment, which the wallet computes), and the same record gives the
- *   coin's lower 8 siblings to pay a fee; the group roots and `openRoot` give the upper 24
- *   (`docs/private-sync/dust/commitment-path.md`). `paths` depends on no other name.
+ *   group's `openRoot` for the manifest. At every sync a wallet reads, in one padded call, the group of every coin its
+ *   walk reached: each record's slot checks a coin (its commitment, which the wallet computes), the chain ending at
+ *   the coin reached through coins that passed, and the same record gives that coin's lower 8 siblings to pay a fee;
+ *   the group roots and `openRoot` give the upper 24 (`docs/private-sync/dust/commitment-path.md`). `paths` depends on
+ *   no other name.
  * - **The era.** `mod-dust` serves the current ledger era: the tree starts empty at its first block, which the builder
  *   is told at each start; its file lives in the era's folder.
  * - **Nothing of its own is served or stored**: no route, no topic, no table, no migration. It registers its builder

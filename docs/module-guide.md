@@ -1430,8 +1430,8 @@ the date map's first column.
 ### `mod-dust-paths`: a submodule of `mod-dust`
 
 `mod-dust-paths` (`src/features/mod-dust-paths/`) gives `mod-dust` the name `paths`: the Dust commitment tree's file of
-full groups' roots and its PIR table of groups of 256 commitments, which a wallet reads at every sync to check its
-chains' last coins and to take a coin's lower siblings to pay a fee
+full groups' roots and its PIR table of groups of 256 commitments, which a wallet reads at every sync, in one padded
+call, to check every coin its walk reached and to take a coin's lower siblings to pay a fee
 ([docs/private-sync/dust/commitment-path.md](private-sync/dust/commitment-path.md)). It is the submodule pattern of
 `mod-shielded-paths` over another tree: it requires `mod-dust-registry` and the items of the tables it reads
 (`ledger-state`, `dust-generations`, `dust-spends`), and registers the library's `PathsBuilder` with the Dust tree's
