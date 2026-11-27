@@ -161,10 +161,11 @@ describe("records, blocks and masks of each name", () => {
     expect([0, 1].map((k) => recordsIn(split, "nullifiers", k))).toEqual([150_001, 150_000]);
   });
 
-  it("lists the masks a wallet downloads at a sync by route, every block served of every name it queries then", () => {
+  it("lists the masks a wallet downloads at a sync by route, every block served of every name it queries then and of the shielded paths", () => {
     const s = shieldedMainnet();
     expect(queryNames(s)).toEqual(["commitments", "nullifiers", "paths"]);
-    expect(syncNames(s)).toEqual(["commitments", "paths"]);
+    // The shielded paths are needed only to spend, read at a time of the wallet's own; their masks are kept at a sync.
+    expect(syncNames(s)).toEqual(["commitments"]);
     expect(masksToDownload(s).map((p) => p.route)).toEqual(["3605000/masks/commitments/0/0", "3605000/masks/paths/0/0", "3605000/masks/paths/0/1"]);
     const d = dustMainnet();
     expect(queryNames(d)).toEqual(["paths", "first-coins", "generation-paths"]);
