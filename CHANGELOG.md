@@ -194,6 +194,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   is given no state is refused; an answer takes its states and opens their files when it is called, so it finishes
   whatever is released or removed after. The add-on's interface version is now 6: build it again (`npm run
   build:native`). `docs/private-sync/ipir-sp/server-addon.md` says what a caller may rely on.
+- The private sync tables answer every height of a window: the heights published since the follower started, up to
+  the last 20 (`window: { folder, heights?, loadedBytes? }` of the follower; without it, the latest height alone).
+  Each height of the window is answered as the tables built whole at that height would answer, with that height's
+  shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
+  each height wrote with their values before, the blocks each height replaced (their states written to the window's
+  folder, `windowFolder(path)`, the newest kept loaded within a byte budget, 512 MiB by default) and the shape before
+  each height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
+  released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
+  window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
+  of the window, `window()` what the window keeps. The client document `docs/private-sync/common/window.md`, with the
+  vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
