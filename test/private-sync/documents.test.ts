@@ -3,11 +3,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { GROUP_SIZE } from "../../src/private-sync/merkle/index.js";
+import { FILE_READ_BYTES } from "../../src/private-sync/tables/module/routes.js";
 import { DEFAULT_WINDOW_HEIGHTS } from "../../src/private-sync/tables/follow/window.js";
 import {
   answerBytes,
   blockMasksBytes,
   COMMITMENT_ENTRY_BYTES,
+  entryRange,
   FIRST_COIN_CHANGE_BYTES,
   FIRST_COIN_MAP_ENTRY_BYTES,
   FIRST_COIN_RECORD_BYTES,
@@ -17,12 +19,15 @@ import {
   NAME_FIELDS,
   NULLIFIER_ENTRY_BYTES,
   NULLIFIER_RECORD,
+  pathOf,
+  placeKey,
   READ_RECORD_BYTES,
   requestBytes,
   ROUTE_REFUSALS,
   SPEND_CHUNK_ENTRIES,
   SPEND_INDEX_ENTRY_BYTES,
   SPEND_MAGIC,
+  tablesOf,
 } from "../../src/private-sync/tables/index.js";
 import { GENERATIONS_TOPIC } from "../../src/private-sync/tables/module/topic.js";
 import {
@@ -48,6 +53,8 @@ import {
   VECTORS,
   VECTORS_PAGE,
 } from "./documents.js";
+import { firstContactPage } from "./first-contact.js";
+import { dustMainnet, shielded50Million, shieldedMainnet } from "./tables/manifests.js";
 
 /**
  * The client documents of private sync (`docs/private-sync/`) as one set: the index reaches every page and every
@@ -277,6 +284,155 @@ describe("the sizes the hand-written pages give are the table layer's", () => {
   });
 });
 
+/**
+ * A worked example or count a hand-written page gives, with the library's values: its page, a pattern over the page's
+ * prose with its lines joined, whose groups are the numbers, and the numbers the library gives.
+ */
+const WORKED: readonly (readonly [page: string, pattern: RegExp, truth: () => readonly number[]])[] = [
+  [
+    "shielded/read-record.md",
+    /a row of a column block of ([\d,]+) columns holds (\d+) records side by side, so a block holds ([\d,]+) records at ([\d,]+) rows/,
+    () => {
+      const t = tablesOf(shieldedMainnet(), "commitments");
+      return [IPIR_SP_1.ring, t.geometry.recordsPerRow, t.recordsPerBlock, t.rows];
+    },
+  ],
+  [
+    "shielded/read-record.md",
+    /position 30,000\*\*: the match is file bytes \[([\d,]+), ([\d,]+)\)\. Table (\d+), index ([\d,]+), column block (\d+), row ([\d,]+), slot (\d+): columns ([\d,]+) to ([\d,]+)/,
+    () => {
+      const m = shieldedMainnet();
+      const at = placeKey(m, "commitments", 30_000);
+      return [...entryRange(m, "commitments", 30_000), at.table, at.index, at.unit, at.row, at.slot, at.firstColumn, at.lastColumn];
+    },
+  ],
+  [
+    "shielded/read-record.md",
+    /position 49,999,999\*\*: table 49,999,999 mod 3 = (\d+), index ([\d,]+); a block holds ([\d,]+) × (\d+) = ([\d,]+) records, so block (\d+), row ([\d,]+), slot (\d+): columns ([\d,]+) to ([\d,]+) of table (\d+)/,
+    () => {
+      const m = shielded50Million();
+      const t = tablesOf(m, "commitments");
+      const at = placeKey(m, "commitments", 49_999_999);
+      return [at.table, at.index, t.rows, t.geometry.recordsPerRow, t.recordsPerBlock, at.unit, at.row, at.slot, at.firstColumn, at.lastColumn, at.table];
+    },
+  ],
+  [
+    "shielded/nullifier-record.md",
+    /record 38,052 is in table (\d+), row (\d+), slot (\d+), columns (\d+) to (\d+)/,
+    () => {
+      const at = placeKey(shieldedMainnet(), "nullifiers", 38_052);
+      return [at.table, at.row, at.slot, at.firstColumn, at.lastColumn];
+    },
+  ],
+  [
+    "dust/first-coins.md",
+    /(\d+) cells, (\d+) records a row of a column block, P = ([\d,]+) records a block at ([\d,]+) rows/,
+    () => {
+      const t = tablesOf(dustMainnet(), "first-coins");
+      return [t.geometry.cellsPerRecord, t.geometry.recordsPerRow, t.recordsPerBlock, t.rows];
+    },
+  ],
+  [
+    "dust/first-coins.md",
+    /map index 9,876, one table of ([\d,]+) rows: block (\d+), row (\d+) \(⌊9,876 \/ 64⌋\), slot (\d+) \(9,876 mod 64\), columns (\d+) to (\d+)/,
+    () => {
+      const m = dustMainnet();
+      const at = placeKey(m, "first-coins", 9_876);
+      return [tablesOf(m, "first-coins").rows, at.unit, at.row, at.slot, at.firstColumn, at.lastColumn];
+    },
+  ],
+  [
+    "shielded/path.md",
+    /position 30,000 is group (\d+), row (\d+) of table (\d+), blocks (\d+) and (\d+)/,
+    () => {
+      const at = pathOf(shieldedMainnet(), "paths", 30_000);
+      return [at.group, at.place.row, at.place.table, at.place.firstBlock, at.place.lastBlock];
+    },
+  ],
+  [
+    "dust/commitment-path.md",
+    /position 700,123 is group ([\d,]+), slot (\d+): row ([\d,]+) of table (\d+), blocks (\d+) and (\d+), its commitment bytes ([\d,]+) to ([\d,]+) of the record/,
+    () => {
+      const at = pathOf(dustMainnet(), "paths", 700_123);
+      return [at.group, at.offset, at.place.row, at.place.table, at.place.firstBlock, at.place.lastBlock, at.leafBytes[0], at.leafBytes[1] - 1];
+    },
+  ],
+  [
+    "shielded/commitments-file.md",
+    /In ranges\*\* of at most (\d+) MiB \(([\d,]+) entries a range\)/,
+    () => [FILE_READ_BYTES / 2 ** 20, Math.floor(FILE_READ_BYTES / COMMITMENT_ENTRY_BYTES)],
+  ],
+];
+
+/** The page's prose, its lines joined by single spaces. */
+const joined = (text: string): string => proseLines(text).map((l) => l.text.trim()).join(" ").replace(/\s+/g, " ");
+
+/** What is wrong with one worked example in `text`: it is not found, or found more than once, or its numbers differ. */
+function workedProblems(text: string, [page, pattern, truth]: (typeof WORKED)[number]): string[] {
+  const found = [...joined(text).matchAll(new RegExp(pattern.source, "g"))];
+  if (found.length !== 1) return [`${page}: the pattern matches ${found.length} times, not once`];
+  const values = found[0]!.slice(1).map(number);
+  return values.every((v, i) => v === truth()[i]) ? [] : [`${page}: ${values.join(", ")}, not ${truth().join(", ")}`];
+}
+
+describe("the worked examples and counts the hand-written pages give are the library's", () => {
+  it.each(WORKED.map((w) => [w[0], w] as const))("%s", (_page, w) => {
+    expect(workedProblems(page(doc(w[0])), w)).toEqual([]);
+  });
+
+  it("negative controls: each example with its first number one more is found", () => {
+    for (const w of WORKED) {
+      const text = page(doc(w[0]));
+      const at = joined(text).match(w[1])!;
+      const first = at[1]!;
+      // The page's text with that number, in the matched span only, one more.
+      const span = at[0];
+      const broken = joined(text).replace(span, span.replace(first, String(number(first) + 1)));
+      expect(workedProblems(broken, w), w[0]).not.toEqual([]);
+    }
+  });
+});
+
+/** The statuses of every code a refusal or UmbraDB's own error carries, from the refusals' vectors. */
+const STATUS_OF: ReadonlyMap<string, number> = (() => {
+  const cases = (JSON.parse(read(`${VECTORS}/calls/refusals.json`)) as { cases: { status: number; body: { code?: string; error?: { code: string } } }[] }).cases;
+  return new Map(cases.map((c) => [c.body.code ?? c.body.error!.code, c.status]));
+})();
+
+describe("the first contact's statements are the code's", () => {
+  /** What the first contact of a text of `reaching-a-server.md` states that the code does not. */
+  const problems = (text: string): string[] => {
+    const stated = firstContactPage(text);
+    const out: string[] = [];
+    if (stated.masksBytes !== blockMasksBytes(IPIR_SP_1)) out.push(`the masks are ${stated.masksBytes} bytes, not ${blockMasksBytes(IPIR_SP_1)}`);
+    // The Dust era's first block on Preprod, as recorded from the chain.
+    const recorded = (JSON.parse(read("test/ledger/fixtures/dust-events/preprod.json")) as { eraFirstHeight: number }).eraFirstHeight;
+    if (stated.preprod.eraFirstHeight !== recorded) out.push(`Preprod's Dust era is ${stated.preprod.eraFirstHeight}, not ${recorded}`);
+    for (const [n, { status, code }] of stated.steps) {
+      const want = code === undefined ? 200 : STATUS_OF.get(code);
+      if (status !== want) out.push(`step ${n}: ${status}${code === undefined ? "" : ` ${code}`}, not ${want}`);
+    }
+    return out;
+  };
+  const reaching = (): string => page(doc("reaching-a-server.md"));
+
+  it("its masks' length, Preprod's Dust era, and each step's status and code", () => {
+    expect(problems(reaching())).toEqual([]);
+    expect([...firstContactPage(reaching()).steps.values()].filter((s) => s.code !== undefined).map((s) => s.code)).toEqual(["chain-changed", "chain-changed", "invalid-request"]);
+  });
+
+  it("negative controls: each of these numbers, changed on a copy of the page, is found", () => {
+    const edited = (from: string, to: string): string => {
+      expect(reaching()).toContain(from);
+      return reaching().split(from).join(to);
+    };
+    expect(problems(edited("`200`, 14,848 bytes", "`200`, 14,849 bytes"))).toEqual(["the masks are 14849 bytes, not 14848"]);
+    expect(problems(edited("3,348,434", "3,348,435"))).toEqual(["Preprod's Dust era is 3348435, not 3348434"]);
+    expect(problems(edited("`410`, the code `chain-changed`", "`409`, the code `chain-changed`"))).toEqual(["step 7: 409 chain-changed, not 410"]);
+    expect(problems(edited("`400`, `invalid-request`", "`404`, `invalid-request`"))).toEqual(["step 9: 404 invalid-request, not 400"]);
+  });
+});
+
 /** Files whose text the nullifier check reads: every page, the vectors' text files and the generators. */
 function leftoverFiles(): string[] {
   const vectors = (readdirSync(path.join(ROOT, VECTORS), { recursive: true }) as string[])
@@ -365,17 +521,27 @@ describe("network rules", () => {
     expect(busyAnswers("x", "A call refused as busy reaches the client as 500.")).toEqual([]);
   });
 
+  /**
+   * Where a text gives a refusal's or UmbraDB's own error's code with a status that is not its own: `410 height-gone`,
+   * `` `410` with the code `chain-changed` ``, `` `410`, the code `chain-changed` `` and `` `400`, `invalid-request` ``.
+   */
+  const wrongStatuses = (file: string, body: string): string[] =>
+    sentences(body).flatMap(({ line, text: t }) =>
+      [...t.matchAll(/\b(\d{3})`?(?: with the code|, the code|,)?\s+`?(not-ready|chain-changed|era-changed|height-gone|height-ahead|bad-call|invalid-request)\b/g)]
+        .filter((m) => STATUS_OF.get(m[2]!) !== Number(m[1]))
+        .map((m) => `${file}:${line}: ${m[1]} ${m[2]}`),
+    );
+
   it("every status a client page gives with a refusal's code is the routes'", () => {
     expect([...statusOf.keys()].sort()).toEqual(ROUTE_REFUSALS.filter((r) => r.body).map((r) => r.code).sort());
     const pages = CLIENT.filter((p) => p !== doc("common/parameters.md"));
-    const wrong = pages.flatMap((p) =>
-      proseLines(page(p)).flatMap(({ line, text: t }) =>
-        [...t.matchAll(/\b(\d{3})`?\s+`?(not-ready|chain-changed|era-changed|height-gone|height-ahead|bad-call)\b/g)]
-          .filter((m) => statusOf.get(m[2]!) !== Number(m[1]))
-          .map((m) => `${p}:${line}: ${m[1]} ${m[2]}`),
-      ),
-    );
-    expect(wrong).toEqual([]);
+    expect(pages.flatMap((p) => wrongStatuses(p, page(p)))).toEqual([]);
+    // Negative controls: a status before its code, and with "with the code" or a comma between, each found.
+    const reaching = page(doc("reaching-a-server.md"));
+    expect(reaching).toContain("answers `410` with the code `chain-changed`");
+    expect(wrongStatuses("x", reaching.replace("answers `410` with the code `chain-changed`", "answers `409` with the code `chain-changed`"))).toHaveLength(1);
+    expect(wrongStatuses("x", "A call is refused `409 height-gone`.")).toEqual(["x:1: 409 height-gone"]);
+    expect(wrongStatuses("x", "Without it: `404`, `invalid-request`.")).toEqual(["x:1: 404 invalid-request"]);
   });
 
   it("no page has a wallet fetch masks with a tag: the masks route has none, and answers If-Match naming one with 412", () => {
