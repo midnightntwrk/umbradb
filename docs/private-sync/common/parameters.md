@@ -2,8 +2,9 @@
 
 UmbraDB's core module `core-ledger-parameters` keeps the ledger parameters in force after each block and answers
 them at one route (the [module guide](../../module-guide.md), "Ledger parameters"). A wallet reads it for two things:
-how long the paths it synced stay valid (`shieldedRootTtl` for a shielded path, `globalTtl` for a Dust path), and the
-parameters it prices a transaction with (the fee prices and the rest of the parameters).
+how long the paths it synced stay valid (`shieldedRootTtl` for a shielded path; a Dust path, by the grace period
+`dust.dustGracePeriodSeconds`, below), and the parameters it prices a transaction with (the fee prices and the rest
+of the parameters).
 
 ## The route
 
@@ -41,7 +42,7 @@ hexadecimal.
 | Field | Unit | What it is |
 |---|---|---|
 | `height` | block | The block the parameters are in force after; they govern the next block |
-| `globalTtl` | seconds | The ledger parameter `global_ttl`, as the parameters hold it: how long a Dust path's root stays accepted, and the longest an intent may live (below) |
+| `globalTtl` | seconds | The ledger parameter `global_ttl`, as the parameters hold it: how long the ledger keeps the Dust trees' past roots, and the longest an intent may live (below) |
 | `shieldedRootTtl` | seconds | How long a shielded path's root stays accepted after its block: 3,600 under ledger 8, `global_ttl` from ledger 9 on (below) |
 | `dust.nightDustRatio` | specks per star | A Night output's Dust cap: the specks each of its stars generates at most (`night_dust_ratio`) |
 | `dust.generationDecayRate` | specks per star per second | How fast that Dust is generated, and lost once the Night is spent (`generation_decay_rate`) |
@@ -60,8 +61,11 @@ is among the roots of the last `shieldedRootTtl` seconds: at the end of each blo
 is within that window of the block's time. So a path taken at height h, with h's root, can be spent until a block more
 than `shieldedRootTtl` seconds after h's block time ends; a wallet whose path is older syncs again before it spends.
 
-The ledger parameter `global_ttl` (`globalTtl`) bounds the Dust roots a Dust spend is checked against in the same way,
-and an intent's time to live (at most its block's time plus `global_ttl`), under every ledger.
+The ledger parameter `global_ttl` (`globalTtl`) is how long the ledger keeps the Dust trees' past roots, and bounds an
+intent's time to live (at most its block's time plus `global_ttl`), under every ledger. A Dust spend is checked
+against one root of each Dust tree, not any root of that window: the one in force at the time the spend declares,
+which may be at most `dustGracePeriodSeconds` before the block that holds it. So a Dust path stays usable while its roots are
+those in force at a time the spend may still declare: the grace period, not `global_ttl`, is the limit that binds.
 
 - Under ledger 9 the zswap roots are kept `global_ttl` too, so `shieldedRootTtl` equals `globalTtl`. Mainnet, Preprod
   and Preview hold 1,209,600 s (14 days).
