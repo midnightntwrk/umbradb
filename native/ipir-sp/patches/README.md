@@ -111,6 +111,8 @@ the scratch-row ring FFT stage) is compiled with the feature only.
   the data is left, but neither version is a constant-time guarantee. **A client build, and any build that holds a
   wallet's secret, keeps the feature off** and runs upstream's code: the wallet's WebAssembly must not turn it on, and
   must not be built in one Cargo command with a crate that does. The stock code stays in the tree for that build.
+  `reinspiring` does not compile for `wasm32` with the feature on (a `compile_error!` that says why), so the
+  WebAssembly cannot be built with it by mistake; a native client build is kept apart by its own Cargo command.
 
 ## Compile one block (0003)
 
