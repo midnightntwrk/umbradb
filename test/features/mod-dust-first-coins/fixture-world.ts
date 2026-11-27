@@ -13,7 +13,8 @@ import { coinCommitment, elementBytes, elementOf, publicKeyOf } from "./ledger.j
  * world's at the record's position.
  *
  * Heights (the era begins at 2):
- * - 2: other, A's first, other; 3: the false match (A's 4 bytes), other; 4: B's; 5 to 9: others drawn, one Night of
+ * - 2: other, A's first, other (then `filler` more coins of others, to make the table wider); 3: the false match (A's
+ *   4 bytes), other; 4: B's; 5 to 9: others drawn, one Night of
  *   another owner spent at 6; 8 also A's second; 10: A's third and B's second; 11: others;
  * - 12: the wallet's last sync; 13: A's first Night spent, and two others'; 14: A's third Night spent, and one other's;
  *   15: nothing; 16: a coin of A's created and its Night spent in the same block.
@@ -38,10 +39,12 @@ export class FirstCoinWorld {
   readonly indexes: { readonly a: number[]; readonly b: number[]; readonly falseMatch: number[] } = { a: [], b: [], falseMatch: [] };
   /** The wallet's last sync before it goes away, and the height it returns at. */
   readonly away = { from: 12, to: 15 } as const;
-  /** The Dust commitment at each first coin's position, as the tree holds it. */
-  readonly #commitments = new Map<bigint, Uint8Array>();
+  /** Each first coin's index by its position in the Dust commitment tree. */
+  readonly #byPosition = new Map<bigint, number>();
+  readonly #commitments = new Map<number, Uint8Array>();
 
-  constructor() {
+  /** `filler`: coins of other owners added to the first block after its three, to make the table wider. */
+  constructor(options: { readonly filler?: number } = {}) {
     const wallet = (name: string): TestWallet => {
       const key = publicKeyOf(sha(`wallet ${name} seed`));
       return { name, key, keyBytes: elementBytes(key) };
@@ -69,7 +72,7 @@ export class FirstCoinWorld {
       });
       chain.add({ coins: owners.length, owners: keys, spends: [...spends] });
     };
-    block(["other", "a", "other"]); // 2
+    block(["other", "a", "other", ...Array.from({ length: options.filler ?? 0 }, () => "other" as const)]); // 2
     block(["false", "other"]); // 3
     block(["b"]); // 4
     block(["other", "other"]); // 5
@@ -84,15 +87,19 @@ export class FirstCoinWorld {
     block(["other"], [this.indexes.a[2]!, 7]); // 14
     block([]); // 15
     block(["a"], [chain.coins.length]); // 16
-    for (const coin of chain.coins) {
-      const parts = firstCoinRecordParts(chain.recordAt(coin.index, coin.height));
-      this.#commitments.set(coin.position, coinCommitment(elementOf(coin.owner), parts));
-    }
+    for (const coin of chain.coins) this.#byPosition.set(coin.position, coin.index);
   }
 
-  /** The commitment the Dust commitment tree holds at `position`, if a first coin is there. */
+  /** The commitment the Dust commitment tree holds at `position`, if a first coin is there: its real owner's. */
   commitmentAt(position: bigint): Uint8Array | undefined {
-    return this.#commitments.get(position);
+    const index = this.#byPosition.get(position);
+    if (index === undefined) return undefined;
+    const known = this.#commitments.get(index);
+    if (known !== undefined) return known;
+    const coin = this.chain.coins[index]!;
+    const commitment = coinCommitment(elementOf(coin.owner), firstCoinRecordParts(this.chain.recordAt(index, coin.height)));
+    this.#commitments.set(index, commitment);
+    return commitment;
   }
 
   /** The indexes of `wallet`'s first coins at `height`. */
