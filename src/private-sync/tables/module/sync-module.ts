@@ -63,7 +63,7 @@ import { type BlockAt, HeightLeft, type MasksSource, type Served, type TableAnsw
 import { windowFolder } from "../window-folder.js";
 import type { BuilderBlockResult, BuilderStarted, NameFields, ReadSource, RowRead } from "./builder.js";
 import { ModuleDateMap } from "./date-map.js";
-import { DATE_MAP_COLUMNS, DATE_MAP_NAME, type NamePresence, namePresence } from "./names.js";
+import { DATE_MAP_COLUMNS, DATE_MAP_NAME, type NamePresence, namePresence, nameOfFile, secondFilesOf } from "./names.js";
 import { checkFolder, emptyOwned, ownedEntries, WINDOW_FOLDER, writeModuleRecord } from "./record.js";
 import { MODULE_OWN_NAMES, type SubmoduleRegistration, type SubmoduleRegistry } from "./registry.js";
 import { type GenerationsMessage, generationsMessage } from "./topic.js";
@@ -797,10 +797,10 @@ export class SyncModuleCore {
     return state.size / description.fileBytes;
   }
 
-  /** The file of a present name: its file part's submodule's, or the date map. */
+  /** The file of a present name, or of a file that comes with one: its file part's submodule's, or the date map. */
   #fileOf(name: string): PublicFile | undefined {
     if (name === DATE_MAP_NAME) return this.#dateMap?.file;
-    const holder = this.#options.registry.holder(name, "file");
+    const holder = this.#options.registry.holder(nameOfFile(this.module, name), "file");
     return holder === undefined ? undefined : this.#running.get(holder)?.started.files[name];
   }
 
@@ -860,6 +860,12 @@ export class SyncModuleCore {
       if (state === undefined || snapshot === undefined) throw new Error(`${p.name}'s file holds no state of height ${height}`);
       names[p.name] = this.#entryOf(p, state, height);
       files.set(p.name, reads.counted(snapshot));
+      // The files that come with the name, at the same height (no manifest entry), their reads counted as the name's.
+      for (const second of secondFilesOf(this.module, p.name)) {
+        const taken = this.#fileOf(second)?.snapshotAt(height);
+        if (taken === undefined) throw new Error(`${second}'s file holds no state of height ${height}`);
+        files.set(second, reads.counted(taken));
+      }
     }
     const manifest: Manifest = {
       module: this.module,
@@ -1079,14 +1085,18 @@ async function closeQuietly(registration: SubmoduleRegistration): Promise<void> 
 function startProblem(module: SyncModule, registration: SubmoduleRegistration, started: BuilderStarted, height: number): string | undefined {
   if (typeof started !== "object" || started === null) return "its start gave nothing";
   const own = (name: string, part: "file" | "table"): boolean => registration.names[name]?.includes(part) === true;
-  for (const name of Object.keys(started.files ?? {})) if (!own(name, "file")) return `its start gave the file of ${name}, which it did not register`;
+  for (const name of Object.keys(started.files ?? {})) {
+    if (!own(nameOfFile(module, name), "file")) return `its start gave the file of ${name}, which it did not register`;
+  }
   for (const name of Object.keys(started.sources ?? {})) if (!own(name, "table")) return `its start gave the source of ${name}, which it did not register`;
   for (const name of Object.keys(started.fields ?? {})) if (registration.names[name] === undefined) return `its start gave fields of ${name}, which it did not register`;
   for (const [name, parts] of Object.entries(registration.names)) {
     if (parts.includes("file")) {
-      const file = started.files?.[name];
-      if (file === undefined) return `its start gave no file of ${name}`;
-      if (file.stateAt(height) === undefined) return `its file of ${name} holds no state of the start's height ${height}`;
+      for (const each of [name, ...secondFilesOf(module, name)]) {
+        const file = started.files?.[each];
+        if (file === undefined) return `its start gave no file of ${each}`;
+        if (file.stateAt(height) === undefined) return `its file of ${each} holds no state of the start's height ${height}`;
+      }
       if ((DATE_MAP_COLUMNS[module] as readonly string[]).includes(name) && typeof started.entriesBefore !== "function") {
         return `${name} is a column of the date map, and its start gave no entriesBefore`;
       }
@@ -1115,7 +1125,10 @@ function blockProblem(module: SyncModule, running: Running, result: BuilderBlock
     if (!(bytes instanceof Uint8Array)) return `its message bytes of ${name} are not a Uint8Array`;
   }
   for (const [name, parts] of Object.entries(names)) {
-    if (parts.includes("file") && running.started.files[name]?.stateAt(height) === undefined) return `its file of ${name} holds no state of height ${height}`;
+    if (!parts.includes("file")) continue;
+    for (const each of [name, ...secondFilesOf(module, name)]) {
+      if (running.started.files[each]?.stateAt(height) === undefined) return `its file of ${each} holds no state of height ${height}`;
+    }
   }
   return undefined;
 }

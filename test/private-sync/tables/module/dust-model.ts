@@ -289,6 +289,8 @@ export interface DustSubmoduleOptions {
   readonly failStart?: boolean;
   /** Its `block` throws at this height. */
   readonly failAt?: number;
+  /** Its start gives the file of `spends` without its index, `spends-chunks`. */
+  readonly noIndex?: boolean;
 }
 
 /** What a start was given, as a test reads it back. */
@@ -336,7 +338,8 @@ export class DustSubmodule implements SubmoduleBuilder {
     for (const name of this.#names()) {
       if (this.#gives(name, "file")) {
         files[name] = await openFile(name, start.folder, options);
-        this.files[name] = files[name];
+        // The spend file's index comes with it, from the same start (no manifest entry).
+        if (name === "spends" && this.options.noIndex !== true) files["spends-chunks"] = await openFile("spends-chunks", start.folder, options);
       }
       if (this.#gives(name, "table")) sources[name] = this.source(name);
     }
@@ -369,7 +372,7 @@ export class DustSubmodule implements SubmoduleBuilder {
     const m = this.model;
     for (const [name, file] of Object.entries(this.files)) {
       if (file.height !== undefined && file.height >= height) continue;
-      const want = m.fileBytes(name as DustName, this.first, height);
+      const want = m.fileBytes(name as DustName | "spends-chunks", this.first, height);
       if (file instanceof RewrittenTailFile) {
         await file.rewriteTail(height, want.subarray(file.mark), m.spendMark(this.first, height));
       } else if (file instanceof InPlaceFile) {
@@ -455,7 +458,7 @@ function changedSlots(have: Uint8Array, want: Uint8Array): FileEdit[] {
   return edits;
 }
 
-/** Every Dust name in one submodule, each with all its parts. */
+/** Every Dust name in one submodule, each with all its parts (`spends` with its index, `spends-chunks`). */
 export const ALL_DUST_NAMES: DustSubmoduleOptions["names"] = {
   spends: ["file"],
   paths: ["file", "table"],

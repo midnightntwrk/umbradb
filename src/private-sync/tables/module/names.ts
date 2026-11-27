@@ -7,7 +7,8 @@
  *   `spends` and `first-coins`).
  *
  * A present name whose table the follower stopped following keeps its file: it is present with its table not served.
- * An absent name is not in the manifest; its file, query and masks routes answer 404.
+ * An absent name is not in the manifest; its file, query and masks routes answer 404, and so do those of the files that
+ * come with it ({@link SECOND_FILES}).
  */
 
 import { manifestNames, type SyncModule, tableOfName } from "../manifest.js";
@@ -21,6 +22,30 @@ export const DATE_MAP_COLUMNS: Readonly<Record<SyncModule, readonly [string, str
 
 /** The date map's name. */
 export const DATE_MAP_NAME = "date-map";
+
+/**
+ * Files served beside a name's own, with no entry in the manifest: per module, each such file and the name it comes
+ * with. The submodule that gives the name's file gives them from the same start and writes them at the same heights;
+ * they are served while the name is present (`GET /<module>/file/<file>`), their snapshots taken at the same
+ * publication as the name's file, and a wallet checks their length against the name's entry. `spends-chunks` is the
+ * Dust spend file's index: 8 bytes a chunk of `spends`.
+ */
+export const SECOND_FILES: Readonly<Record<SyncModule, Readonly<Record<string, string>>>> = Object.freeze({
+  "mod-shielded": Object.freeze({}),
+  "mod-dust": Object.freeze({ "spends-chunks": "spends" }),
+});
+
+/** The files served beside `name`'s own file ({@link SECOND_FILES}). */
+export function secondFilesOf(module: SyncModule, name: string): readonly string[] {
+  return Object.entries(SECOND_FILES[module])
+    .filter(([, of]) => of === name)
+    .map(([file]) => file);
+}
+
+/** The name a file of `module` belongs to: itself, or the name a second file comes with. */
+export function nameOfFile(module: SyncModule, file: string): string {
+  return SECOND_FILES[module][file] ?? file;
+}
 
 /** Whether a name is published, and whether its table is served. */
 export interface NamePresence {
