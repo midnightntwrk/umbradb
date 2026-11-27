@@ -1,7 +1,7 @@
 /**
  * The parts of a path builder that do not depend on how its tree changes: the values of a range of positions read from
  * the stored rows, the table's record source, the tree restored at a height and tied to the stored root, and the fields
- * the manifest takes. {@link PathsBuilder} (`./builder.ts`) composes them for a tree that only grows; a builder of a tree
+ * the manifest takes. `PathsBuilder` (`./builder.ts`) composes them for a tree that only grows; a builder of a tree
  * whose leaves are rewritten in place takes the same parts with its own {@link ValuesOf}, and writes its own block step
  * and file.
  *

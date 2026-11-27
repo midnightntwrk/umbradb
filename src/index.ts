@@ -71,6 +71,7 @@ export { MOD_SHIELDED_PATHS } from "./features/mod-shielded-paths/mod-shielded-p
 export { MOD_DUST } from "./features/mod-dust/mod-dust.js";
 export { MOD_DUST_SPENDS } from "./features/mod-dust-spends/mod-dust-spends.js";
 export { MOD_DUST_FIRST_COINS } from "./features/mod-dust-first-coins/mod-dust-first-coins.js";
+export { MOD_DUST_PATHS } from "./features/mod-dust-paths/mod-dust-paths.js";
 export { hexBytes } from "./config/core-settings.js";
 export { coreEntry, defineConfig, type Entry, type UmbraConfig, versionEntry } from "./config/entries.js";
 export type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "./db/api.js";
