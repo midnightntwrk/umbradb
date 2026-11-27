@@ -59,7 +59,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 | `genesis` | The genesis hash. A wallet drops its files when it changes |
 | `height`, `blockHash`, `blockTime` | The height served, its block's hash and time |
 | `oldestHeight` | The oldest height a query may name; the window runs to `height` |
-| `globalTtl` | `global_ttl` in force at the height: how long this height's paths stay valid |
+| `globalTtl` | `global_ttl` in force at the height, in seconds: how long the ledger keeps past roots. Under ledger 9 a shielded path of this height stays valid that long; a Dust path follows the roots in force at its spend's declared time, at most `dustGracePeriodSeconds` before the spend's block |
 | `eraFirstHeight` (Dust) | The first height of the ledger era served; a new one drops the Dust files |
 | `parameters` (Dust) | The Dust parameters in force at the height, as decimal strings |
 | `profile` | The IPIR+SP profile: its `name`, and the values the name fixes that the rules use. A client built for another profile refuses it |
