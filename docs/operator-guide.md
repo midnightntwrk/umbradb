@@ -407,8 +407,9 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
     of the cores would make a build about twice as long as half: an estimate, not a measurement. Run the script on the
     server itself (`--build-threads N` for another size) to see what its cores do.
 - **Answers in flight** are bounded per process: 64 by default (the layer's `load({ maxAnswersInFlight })`). Above the
-  bound a call is refused at once, nothing answered, and the route answers 503 with `Retry-After`; the wallet calls
-  again. A call of more than 32 requests is refused as malformed.
+  bound a call is refused at once, nothing answered; the query route has no refusal of its own for it, so the wallet
+  gets a failure of the server, 500 (below, "What bounds the calls"). A call of more than 32 requests is refused as
+  malformed.
 - **Memory.** A table holds the cells of its whole capacity (2 bytes a cell, committed by the operating system as
   they are written) and 33.6 MB of compiled state per column block it serves; a block prepared for the next height
   holds its own cells and compiled state until it is served, and a table keeps at most its capacity of them. The
