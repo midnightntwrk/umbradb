@@ -168,8 +168,9 @@ led to the expected root. At a new era it is dropped with the Dust files: the tr
 ## Refreshing
 
 A path read at h1 no longer leads to the root of a later height h2 once leaves were added. The wallet reads the newest
-manifest, the new entries of `file/paths` from the count held, and its coin's group again if it was still filling at
-h1 (its record and root changed since); a group that was full keeps its record. It assembles the path again against
+manifest, the new entries of `file/paths` from the count held, and its coin's group again in the sync's call at h2,
+whether the group was full or still filling at h1: every sync's call reads each chain's last coin's group, so no read is
+made for a refresh alone, and none tells the server which group was open at h1. It assembles the path again against
 the newer `root`. The siblings left of the path are full groups' roots and never change (a memo keeps them).
 
 ## What authenticates the check and the path
