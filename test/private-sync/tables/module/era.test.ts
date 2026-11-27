@@ -167,6 +167,26 @@ describe("a sync module's files from a first block", () => {
     await restarted.core.close();
   });
 
+  it("a new era starts again a submodule dropped in the earlier one, as a restart would", async () => {
+    const model = new DustModel("dropped in an era", { eras: [10, 25] });
+    const trees = new DustSubmodule(model, { id: "trees", names: { spends: ["file"], paths: ["file", "table"], "generation-paths": ["file", "table"] } });
+    const coins = new DustSubmodule(model, { id: "coins", names: { "first-coins": ["file", "table"], "first-coins-changes": ["file"] }, failAt: 15 });
+    const { core } = makeDustCore({ model, submodules: [trees, coins], folder: folder(), eraFolders: true, startWithin: 1000 });
+    core.head(30);
+    await follow(core, 0, 24);
+    expect(Object.keys(core.published().latest!.manifest.names).sort()).toEqual(["paths", "spends"]);
+    expect(core.report().submodules.coins).toEqual({ running: false, reason: expect.stringContaining("dropped at block 15") });
+
+    await follow(core, 25, 28);
+    expect(coins.starts.map(({ height, first }) => [height, first])).toEqual([
+      [10, 10],
+      [25, 25],
+    ]);
+    expect(core.report().submodules.coins).toEqual({ running: true });
+    await expectEra(core, model, 25, 28);
+    await core.close();
+  });
+
   it("a start in the middle of an era serves the files of one that followed from the era's first block", async () => {
     const model = new DustModel("middle", { eras: [4] });
     const a = new DustSubmodule(model, { id: "all", names: ALL_DUST_NAMES });

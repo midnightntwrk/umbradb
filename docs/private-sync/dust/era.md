@@ -40,8 +40,9 @@ era's first block (its stored blocks begin after the chain's genesis): it serves
 ## A new era
 
 A later ledger may wipe the Dust state again. At the first block of a new era the server stops serving the earlier
-one and starts again at that block: the new manifests name the new `eraFirstHeight`, the files start again from it,
-and the window of heights holds one height and grows again.
+one and starts again at that block, as at a restart: the new manifests name the new `eraFirstHeight`, the files start
+again from it, and the window of heights holds one height and grows again. Every submodule is started again, so a
+name left out of the earlier era's manifests after a failure is back in the new era's when its submodule starts.
 
 - **A height below the era** is refused `410 era-changed` on the manifest, query and masks routes, before
   `height-gone`, with the latest height and its manifest's route in the body.

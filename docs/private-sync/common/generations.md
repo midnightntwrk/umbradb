@@ -44,7 +44,7 @@ records change in place, and the change log is how a returning wallet learns of 
 
 - A name absent from a manifest is not served: its routes answer `404`. A submodule that is not installed, failed
   at its start, or failed at a block leaves the manifest with the names that depend on it, from that height until the
-  server restarts.
+  server restarts (for `mod-dust`, or until a new ledger era starts: [../dust/era.md](../dust/era.md)).
 - A name whose table the server stopped serving keeps its file: its entry has its file's fields only, and its query
   and masks routes answer `404` ([manifest.md](manifest.md), "Names").
 - A module with no submodule publishes a manifest with no name at every height.

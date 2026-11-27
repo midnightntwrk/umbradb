@@ -735,8 +735,8 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
     public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8 a change of one, and 32 a full
     group of each tree; about 9 MB for Mainnet's era as read on 2026-11-23 (923,157 spends, 10,392 first coins).
   - **A new ledger era** (a later fork that empties the Dust state) stops what it serves and starts again at its first
-    block, in a new era folder: every table is built again and the window holds one height. Earlier heights answer
-    `410 era-changed`.
+    block, in a new era folder: every submodule is started again (one dropped in the earlier era too), every table is
+    built again and the window holds one height. Earlier heights answer `410 era-changed`.
 - **A block's budget is 1 s for all its tables.** Beyond the measured cases above (every served block of
   `first-coins` and `generation-paths` changed in one chain block: 1.7 s on the CPU), two cases pass it and are left
   for the performance work: hashing alone takes 1.24 s when Nights are spent in about 100 different groups of the

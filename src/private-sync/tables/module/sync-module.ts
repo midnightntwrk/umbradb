@@ -20,8 +20,9 @@
  *   answers `503 not-ready`.
  * - **A new first block** (a new ledger era): a height whose files would begin at another block than those served, or
  *   at which nothing is served, is not published; the module stops what it serves and starts again at the committed
- *   height, as at a restart, in the folder of the new first block. Its manifests then name the new era, and a height
- *   below it is `410 era-changed`.
+ *   height, as at a restart, in the folder of the new first block: every registered submodule is started, one dropped
+ *   at a block of the earlier files too. Its manifests then name the new era, and a height below it is
+ *   `410 era-changed`.
  * - **A height h**. In a read of the module's own: block h's hash and time and `globalTtl`; every running submodule's
  *   `block` in registration order (one that throws, or gives what it does not own, is dropped with the names that
  *   depend on it, and h is published without them; the tables keep those names for the window's heights that published
@@ -271,8 +272,10 @@ export class SyncModuleCore {
   readonly #running = new Map<string, Running>();
   /** Why a registered submodule is not running. */
   readonly #notRunning = new Map<string, string>();
-  /** Dropped at a block: not started again before the process restarts. */
+  /** Dropped at a block: not started again before the process restarts, or a start from another first block. */
   readonly #dropped = new Set<string>();
+  /** The first block of the files of the last start: a start from another one tries every submodule again. */
+  #startedFrom: number | undefined;
   /** Builders to close once no state serves their files. */
   #toClose: SubmoduleRegistration[] = [];
   /** The reads under way of the state served now's files. */
@@ -510,6 +513,13 @@ export class SyncModuleCore {
         this.#waiting = undefined;
         this.#waitingAt = undefined;
         options.registry.close();
+        // Files from another first block (a new ledger era) start every submodule, as a restart of the process does:
+        // one dropped at a block of the earlier files too.
+        if (from.first !== this.#startedFrom) {
+          for (const id of this.#dropped) this.#notRunning.delete(id);
+          this.#dropped.clear();
+        }
+        this.#startedFrom = from.first;
         this.#from = from.first;
         this.#folder = options.folderOf === undefined ? this.folder : await options.folderOf(from.first);
         this.#logChange();
