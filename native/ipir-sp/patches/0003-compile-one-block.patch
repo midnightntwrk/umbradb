@@ -1,6 +1,18 @@
+--- a/ipir-sp/Cargo.toml
++++ b/ipir-sp/Cargo.toml
+@@ -39,6 +39,9 @@
+ native-reinspiring = []
+ # UmbraDB patch 0002: forwards `reinspiring`'s faster block compile (off by default).
+ fast-block-compile = ["reinspiring/fast-block-compile"]
++# UmbraDB patch 0003: two read-only accessors that only UmbraDB's checks of the patches use
++# (`NativeServer::stored_cells`, `NativeServerBlock::preprocessed`), off in every other build.
++checks = []
+ http_server = ["dep:actix-web"]
+ http_client = ["dep:reqwest"]
+ 
 --- a/ipir-sp/src/native.rs
 +++ b/ipir-sp/src/native.rs
-@@ -470,9 +470,515 @@
+@@ -470,9 +470,519 @@
                  serialization: t.elapsed(),
              },
          ))
@@ -38,7 +50,9 @@
 +    pub fn offline_timing(&self) -> NativeOfflineTiming {
 +        self.offline
 +    }
-+    /// The block's packing state, read only, so a program can compare compiles word for word. Not part of the API.
++    /// The block's packing state, read only, so a program can compare compiles word for word. Not part of the API:
++    /// compiled for the crate's tests and with the feature `checks` only.
++    #[cfg(any(test, feature = "checks"))]
 +    #[doc(hidden)]
 +    pub fn preprocessed(&self) -> &NativePreprocessed {
 +        &self.pre
@@ -234,7 +248,9 @@
 +    }
 +
 +    /// The cells as stored (column-major, or re-tiled where the host's scan uses tiles), for 16-bit storage; read
-+    /// only, so a program can compare tables. Not part of the API.
++    /// only, so a program can compare tables. Not part of the API: compiled for the crate's tests and with the feature
++    /// `checks` only.
++    #[cfg(any(test, feature = "checks"))]
 +    #[doc(hidden)]
 +    pub fn stored_cells(&self) -> Option<&[u16]> {
 +        match &self.db {

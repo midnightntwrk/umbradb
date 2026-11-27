@@ -504,7 +504,9 @@ impl NativeServerBlock {
     pub fn offline_timing(&self) -> NativeOfflineTiming {
         self.offline
     }
-    /// The block's packing state, read only, so a program can compare compiles word for word. Not part of the API.
+    /// The block's packing state, read only, so a program can compare compiles word for word. Not part of the API:
+    /// compiled for the crate's tests and with the feature `checks` only.
+    #[cfg(any(test, feature = "checks"))]
     #[doc(hidden)]
     pub fn preprocessed(&self) -> &NativePreprocessed {
         &self.pre
@@ -700,7 +702,9 @@ impl NativeServer {
     }
 
     /// The cells as stored (column-major, or re-tiled where the host's scan uses tiles), for 16-bit storage; read
-    /// only, so a program can compare tables. Not part of the API.
+    /// only, so a program can compare tables. Not part of the API: compiled for the crate's tests and with the feature
+    /// `checks` only.
+    #[cfg(any(test, feature = "checks"))]
     #[doc(hidden)]
     pub fn stored_cells(&self) -> Option<&[u16]> {
         match &self.db {

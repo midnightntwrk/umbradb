@@ -90,7 +90,8 @@ changes and why in `../patches/README.md`:
   patch 0002 (`midnight-experiments/ipir-benchmark-nvidia` at `d400e43b`); upstream's code stays for the build without
   it.
 - `0003-compile-one-block.patch`: `ipir-sp` gains `NativeServer::compile_block` and the calls that put separately
-  compiled column blocks into a table (`from_blocks`, `replace_block`, `push_block`).
+  compiled column blocks into a table (`from_blocks`, `replace_block`, `push_block`), and the feature `checks` (two
+  read-only accessors that only UmbraDB's checks use).
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.
