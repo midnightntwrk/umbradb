@@ -250,6 +250,14 @@ adheres to [Semantic Versioning](https://semver.org/).
   is in the table layer's pure index. Client documents `docs/private-sync/shielded/commitments-file.md` and `scan.md`,
   with their vectors in `test/private-sync/vectors/commitments-file/`; `scan.md` gives Poseidon's every constant, with
   its parameters and hashes in `test/private-sync/vectors/poseidon/`.
+- `mod-shielded-outputs` (`MOD_SHIELDED_OUTPUTS`), a submodule of `mod-shielded`: the table part of `commitments`, one
+  98-byte read record per shielded output by tree position (the commitment's first 16 bytes and the ciphertext's
+  elements 1 to 5 shortened to 82 bytes, zeros for an output without a ciphertext), which a wallet reads by PIR for each
+  match of its scan, decrypts with its own pads and checks against the commitment. Its source reads the stored outputs
+  by position, in pieces, the block holding a position found by a search over the stored tree sizes; it writes
+  nothing. The record's codec (`readRecord`, `readRecordParts`, `rebuildElements`) is in the table layer's pure index.
+  Client document `docs/private-sync/shielded/read-record.md`, with its vectors in
+  `test/private-sync/vectors/read-record/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

@@ -1364,6 +1364,20 @@ map's first column. It shows what a submodule is:
 - **A name needs all its parts**: `commitments` is published once its table's submodule runs too, and `paths` and the
   date map need it.
 
+### `mod-shielded-outputs`: the table of output records
+
+`mod-shielded-outputs` (`src/features/mod-shielded-outputs/`) is the submodule that gives the table part of
+`commitments`: one 98-byte read record per shielded output by tree position, which a wallet reads by PIR for each match
+of its scan ([docs/private-sync/shielded/read-record.md](private-sync/shielded/read-record.md)). It shows a table part:
+
+- **It writes nothing.** Its builder's start returns a `RecordSource` over the stored rows, and each block returns the
+  records the block appends; `mod-shielded`'s follower places them, builds, follows and serves the table, so the
+  submodule keeps no table in the database, on disk or in memory, and the table is built again at each start.
+- **Its source reads outside every callback**, through the reads the module gives at the start (`BuilderStart.reads`),
+  one short read a piece of positions: the follower reads it for a start's build and for a rebuild beside the chain.
+- **A block without outputs gives no change**, so the table does no work at it; a gap in the positions throws, and the
+  module drops the submodule with the names that depend on it.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,

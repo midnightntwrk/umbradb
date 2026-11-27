@@ -4,8 +4,8 @@
 server which they are: one 36-byte entry per shielded output, in tree order. It is an append-only public file
 ([../common/public-files.md](../common/public-files.md)), written by the submodule `mod-shielded-commitments`
 (`src/features/mod-shielded-commitments/`), and published under the name `commitments` of `mod-shielded`'s manifest
-([../common/manifest.md](../common/manifest.md)) once the name's table (the output's record, read by PIR) is served
-too. How a wallet tests an entry is [scan.md](scan.md).
+([../common/manifest.md](../common/manifest.md)) once the name's table (the output's record, read by PIR,
+[read-record.md](read-record.md)) is served too. How a wallet tests an entry is [scan.md](scan.md).
 
 ## An entry
 
