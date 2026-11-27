@@ -24,7 +24,7 @@ deployment puts TLS in front of it.
 | `GET /<module>/file/<name>` | A public file, whole or by `Range`, with `If-Match` | [common/public-files.md](common/public-files.md) |
 | `GET /<module>/<height>/masks/<name>/<table>/<block>?genesis=…` | One column block's masks | [common/masks.md](common/masks.md#the-route) |
 | `POST /<module>/<height>/query/<name>?genesis=…` | A call to a name's tables | [common/calls.md](common/calls.md#the-route) |
-| `mod-shielded.generations`, `mod-dust.generations` | The topic of each module, over the module API's WebSocket | [common/generations-topic.md](common/generations-topic.md#subscribing) |
+| `mod-shielded.generations`, `mod-dust.generations` | The topic of each module, over the module API's WebSocket at the base URL with `wss://` in place of `https://` (`wss://<host>`, any path) | [common/generations-topic.md](common/generations-topic.md#subscribing) |
 | `GET /core-ledger-parameters/v1/parameters` | The ledger parameters, the fee prices among them | [common/parameters.md](common/parameters.md#the-route) |
 
 `<module>` is `mod-shielded` or `mod-dust`. A module the server does not run answers `404` on every route
@@ -98,7 +98,9 @@ UMBRADB_PRIVATE_SYNC_SERVER=https://<host> npx vitest run test/private-sync/firs
 Until a Preprod address is published, a client is built against a server of its own, run against a Preprod node:
 
 - UmbraDB from a clone of this repository, its database synced from height 0 with the core modules
-  `core-ledger-state` and `core-ledger-parameters` ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded));
+  `core-ledger-state` and `core-ledger-parameters` ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded)),
+  and `core-dust-spends` and `core-dust-generations`, which the Dust submodules read: without them `mod-dust`
+  publishes a manifest with no name ([operator guide](../operator-guide.md#private-dust-sync-mod-dust));
 - the IPIR+SP add-on built on that machine with `npm run build:native`, which needs a Rust toolchain
   ([operator guide](../operator-guide.md#the-ipirsp-add-on-private-sync)); it answers on the machine's GPU when its
   probe passes there and on its cores otherwise, with the same bytes either way
