@@ -88,7 +88,7 @@ The wallet keeps the answers of its own rows (`splitAnswers`) and decodes each w
 
 - **A split.** When a name gains a table at height h, a full call at h − 1 still sends 32 requests to the one table and one at h 16 to each of two. Each height's full call sent at the other is refused `400 bad-call` when its length differs, which it does whenever the rows changed with the split. A split that kept the rows gives two full calls of one length, 32 = 2 × 16 requests, and one setup identifier: a full call built for one height and sent at the other is then answered from the other layout's tables. The server cannot tell; a client always builds a call from the manifest of the height its route names. A short call's counts name one count a table, so counts built for one N are `400 bad-call` at another.
 - **A new column block** (the same rows, `cols` one block more): the request's length is unchanged and each answer is 5,632 bytes longer, a full call of 32 answers 180,224 bytes longer. The setup identifier does not depend on the columns, so a wallet's requests do not change with a new block; it decodes the answers with the `cols` of the height its route names.
-- **An empty table** (0 entries, its smallest shape) is called as any other.
+- **An empty table** (0 entries, its smallest shape): no block holds records, so a wallet downloads none of its masks (`masksToDownload` lists none) and has no record to read in it. A wallet that sends full calls still sends one full call to the name, of dummies, which the server answers as any call and the wallet does not decode; one that sends short calls sends none (`planCalls`).
 
 ## The route's limit
 
