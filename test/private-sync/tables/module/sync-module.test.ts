@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { type FileIo, nodeFileIo } from "../../../../src/private-sync/tables/files/index.js";
 import { HeightLeft, namedTable, parseManifest, placeRecord, queryNames, requestsPerTable, tablesOf } from "../../../../src/private-sync/tables/index.js";
 import { blockTimeText, lastHeights, MODULE_RECORD, readModuleRecord, writeModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
 import { deferred } from "../follow/harness.js";
@@ -30,6 +31,43 @@ const NAMES = ["commitments", "nullifiers", "paths"] as const;
 
 /** The window's length: the module's default, 20 heights. */
 const WINDOW = 20;
+
+/**
+ * File operations whose reads a test can hold: `hold(read)` starts `read` with the next disk read held until
+ * `release()`, as a slow disk would hold a wallet's range read.
+ */
+function heldReads(): { readonly io: FileIo; hold<T>(read: () => Promise<T>): Promise<T>; release(): void } {
+  let gate: ReturnType<typeof deferred<void>> | undefined;
+  const io: FileIo = {
+    ...nodeFileIo,
+    async open(path, mode) {
+      const file = await nodeFileIo.open(path, mode);
+      return {
+        ...file,
+        read: async (position, length) => {
+          const waiting = gate;
+          gate = undefined;
+          await waiting?.promise;
+          return file.read(position, length);
+        },
+        write: (position, bytes) => file.write(position, bytes),
+        truncate: (length) => file.truncate(length),
+        sync: () => file.sync(),
+        close: () => file.close(),
+      };
+    },
+  };
+  let held: ReturnType<typeof deferred<void>> | undefined;
+  return {
+    io,
+    hold: (read) => {
+      held = deferred();
+      gate = held;
+      return read();
+    },
+    release: () => held?.resolve(),
+  };
+}
 
 /** A call of one table of `name` at the height `manifest` names: the stand-in's request for `row`, as many as a call holds. */
 function callOf(manifest: { readonly names: Readonly<Record<string, { readonly rows?: number; readonly tables?: number } | undefined>> }, name: string, row = 0): Uint8Array {
@@ -337,6 +375,49 @@ describe("absent names", () => {
     expect(core.report().names[0]).toMatchObject({ name: "commitments", present: true, table: false });
     expect(core.report().names[0]!.reason).toMatch(/^its table is not served: commitments stopped following at height 10/);
     await core.close();
+  });
+
+  it("finishes a file read that took the state before its submodule was dropped, and closes the file after it", async () => {
+    const model = new ChainModel("read across a drop");
+    const held = heldReads();
+    const nullifiers = new ModelSubmodule(model, { id: "nullifier-files", names: { nullifiers: ["file", "table"] }, failAt: 14, io: held.io });
+    const outputs = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
+    const { core } = makeCore({ model, submodules: [nullifiers, outputs], folder: folder() });
+    core.head(30, 10);
+    await core.idle();
+    await follow(core, 11, 13);
+    // A wallet's read of the nullifier file at 13, held in its disk read while 14 drops the submodule.
+    const file = core.published().file("nullifiers")!;
+    const reading = held.hold(() => file.read(0, file.size));
+    core.tell(14);
+    while (core.published().latest!.manifest.height < 14) await new Promise((resolve) => setImmediate(resolve));
+    expect(Object.keys(core.published().latest!.manifest.names)).toEqual(["commitments", "paths"]);
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(nullifiers.closed).toBe(0);
+    held.release();
+    expect(Buffer.from(await reading).equals(Buffer.from(model.fileBytes("nullifiers", 13)))).toBe(true);
+    await core.idle();
+    expect(nullifiers.closed).toBe(1);
+    await core.close();
+  });
+
+  it("finishes a file read under way when the module closes, then closes its files", async () => {
+    const model = new ChainModel("read across a close");
+    const held = heldReads();
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES, io: held.io });
+    const { core } = makeCore({ model, submodules: [sub], folder: folder() });
+    core.head(30, 10);
+    await core.idle();
+    await follow(core, 11, 12);
+    const file = core.published().file("commitments")!;
+    const reading = held.hold(() => file.read(0, file.size));
+    const closing = core.close();
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(sub.closed).toBe(0);
+    held.release();
+    expect(Buffer.from(await reading).equals(Buffer.from(model.fileBytes("commitments", 12)))).toBe(true);
+    await closing;
+    expect(sub.closed).toBe(1);
   });
 
   it("keeps following a name whose table stopped when another submodule is dropped", async () => {

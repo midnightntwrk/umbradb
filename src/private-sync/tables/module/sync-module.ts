@@ -22,7 +22,8 @@
  *   synchronous turn,
  *   the tables serve h and a new frozen state replaces the old one: the window's manifests with their bytes, each
  *   present file's snapshot at h. A request that took the state before the turn is answered from it whole, one that
- *   took it after from the new one. The manifest of a height that left the window is dropped; a manifest's bytes are
+ *   took it after from the new one: a file the new state no longer serves (its submodule dropped, or the module
+ *   stopping) is closed once the reads that took the old state have ended. The manifest of a height that left the window is dropped; a manifest's bytes are
  *   fixed at its publication. Then h's message is queued for the `generations` topic and the module's record written.
  * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
  *   default): the follower keeps them, its past blocks' files in the folder's `window/` (`../window-folder.ts`). Its
@@ -236,6 +237,10 @@ export class SyncModuleCore {
   readonly #dropped = new Set<string>();
   /** Builders to close once no state serves their files. */
   #toClose: SubmoduleRegistration[] = [];
+  /** The reads under way of the state served now's files. */
+  #reads = new StateReads();
+  /** Those of the states it replaced, while one of their reads may be under way. */
+  #earlierReads: StateReads[] = [];
   #follower: ModuleFollower | undefined;
   #dateMap: ModuleDateMap | undefined;
   /** The fields each name's submodule gave last. */
@@ -673,10 +678,12 @@ export class SyncModuleCore {
     }
   }
 
-  /** Closes the builders dropped, once the state that served their files is replaced. */
+  /** Closes the builders dropped, once the state that served their files is replaced and its reads have ended. */
   async #closeDropped(): Promise<void> {
     const closing = this.#toClose;
     this.#toClose = [];
+    if (closing.length === 0) return;
+    await this.#earlierReadsEnded();
     for (const registration of closing) await closeQuietly(registration);
   }
 
@@ -701,6 +708,7 @@ export class SyncModuleCore {
     const oldest = Math.max(asked, follower.oldest);
     const names: Record<string, NameEntry> = {};
     const files = new Map<string, FileSnapshot>();
+    const reads = new StateReads();
     for (const p of presence) {
       if (!p.present) continue;
       const file = this.#fileOf(p.name)!;
@@ -708,7 +716,7 @@ export class SyncModuleCore {
       const snapshot = file.snapshotAt(height);
       if (state === undefined || snapshot === undefined) throw new Error(`${p.name}'s file holds no state of height ${height}`);
       names[p.name] = this.#entryOf(p, state, height);
-      files.set(p.name, snapshot);
+      files.set(p.name, reads.counted(snapshot));
     }
     const manifest: Manifest = {
       module: this.module,
@@ -737,6 +745,23 @@ export class SyncModuleCore {
       manifestAt: (h: number) => byHeight.get(h),
       file: (name: string) => files.get(name),
     });
+    this.#replaceReads(reads);
+  }
+
+  /** The state served now reads through `next`; the replaced state's reads are kept while one may be under way. */
+  #replaceReads(next: StateReads): void {
+    this.#earlierReads = [...this.#earlierReads.filter((r) => !r.idle), this.#reads];
+    this.#reads = next;
+  }
+
+  /**
+   * Waits until every request that took a replaced state has read it: one turn of the event loop, in which a request
+   * whose handler took the state has called its read (the core reads a binary route's file right after its handler
+   * returns), then the reads of the replaced states under way. A file closed after it serves every read that took it.
+   */
+  async #earlierReadsEnded(): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve));
+    await Promise.all(this.#earlierReads.map((r) => r.ended()));
   }
 
   #entryOf(p: NamePresence, state: FileState, height: number): NameEntry {
@@ -815,10 +840,13 @@ export class SyncModuleCore {
   /** Closes the tables, the date map and every running submodule; the routes answer `503 not-ready` after. */
   async #stopAll(): Promise<void> {
     this.#state = emptyState(this.module, this.genesis, this.prefix);
+    this.#replaceReads(new StateReads());
     this.#manifests = [];
     this.#first = undefined;
     this.#follower?.close();
     this.#follower = undefined;
+    // A read that took the state before finishes on it: the files close after.
+    await this.#earlierReadsEnded();
     const dateMap = this.#dateMap;
     this.#dateMap = undefined;
     await dateMap?.close().catch(() => undefined);
@@ -841,6 +869,40 @@ export class SyncModuleCore {
     if (key === this.#lastLine) return;
     this.#lastLine = key;
     this.#log(line);
+  }
+}
+
+/**
+ * The reads under way of one state's files, from the routes: a file that state served is closed once they have ended,
+ * so a read that took the state finishes on it.
+ */
+class StateReads {
+  #count = 0;
+  #ended: (() => void)[] = [];
+
+  /** `snapshot`, its reads counted. */
+  counted(snapshot: FileSnapshot): FileSnapshot {
+    return Object.freeze({
+      ...snapshot,
+      read: async (start: number, end: number): Promise<Uint8Array> => {
+        this.#count++;
+        try {
+          return await snapshot.read(start, end);
+        } finally {
+          if (--this.#count === 0) for (const wake of this.#ended.splice(0)) wake();
+        }
+      },
+    });
+  }
+
+  /** No read is under way. */
+  get idle(): boolean {
+    return this.#count === 0;
+  }
+
+  /** Resolves once no read is under way. */
+  async ended(): Promise<void> {
+    while (this.#count > 0) await new Promise<void>((resolve) => this.#ended.push(resolve));
   }
 }
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { AppendOnlyFile, type PublicFile } from "../../../../src/private-sync/tables/files/index.js";
+import { AppendOnlyFile, type FileIo, type PublicFile } from "../../../../src/private-sync/tables/files/index.js";
 import type { BlockChanges, RecordSource } from "../../../../src/private-sync/tables/follow/index.js";
 import { nullifierEntry, nullifierRecord, type Profile } from "../../../../src/private-sync/tables/index.js";
 import type {
@@ -158,6 +158,8 @@ export interface ModelSubmoduleOptions {
   readonly failAt?: number;
   /** Called at each `block`, before it writes. */
   readonly onBlock?: (height: number) => void | Promise<void>;
+  /** The file operations of its public files; Node.js's by default. */
+  readonly io?: FileIo;
 }
 
 /** A test submodule over the model: its files written as a real one would write them, its records from the model. */
@@ -204,7 +206,7 @@ export class ModelSubmodule implements SubmoduleBuilder {
     const fields: Record<string, { root?: string; openRoot?: string }> = {};
     for (const name of Object.keys(this.options.names) as ModelName[]) {
       if (this.#gives(name, "file")) {
-        const file = await AppendOnlyFile.open(start.folder, name, { windowHeights: start.windowHeights });
+        const file = await AppendOnlyFile.open(start.folder, name, { windowHeights: start.windowHeights, ...(this.options.io === undefined ? {} : { io: this.options.io }) });
         // The blocks after the file's record, written at the start's height: a start serves no earlier height.
         const from = file.height ?? -1;
         if (from < start.height) await file.append(start.height, this.#addedBetween(name, from, start.height));
