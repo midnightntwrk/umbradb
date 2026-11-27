@@ -45,8 +45,11 @@ One message per generation published: `{ height, entries }`.
 
 ## What a wallet does
 
-- **Connected**: it appends each message's bytes to the files it holds, checks them against the next manifest's
-  `etag` when it reads one, and can query the tables at the message's `height` at once.
+- **Connected**: it appends each message's bytes to the files it holds, and checks them against the next manifest's
+  `etag` when it reads one. It reads by PIR only in its syncs, on a schedule fixed in advance that does not depend on
+  what the messages brought: every height while connected, or every N heights, the wallet's choice. A match a message
+  brings waits for the next sync of that schedule: a call made because a message matched would tie the call to the
+  few entries that height added, and so to the wallet's coin.
 - **After a gap** (a frame whose `height` is not the one after the last, a message whose `height` is not the one after
   the last it applied, or a reconnect): nothing is replayed. It reads the latest manifest and catches up through the
   routes ([generations.md](generations.md), "What a wallet reads").
