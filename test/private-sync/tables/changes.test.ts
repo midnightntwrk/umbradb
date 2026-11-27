@@ -41,15 +41,13 @@ describe("what changed since the wallet's copy", () => {
     const now = at(s, H + 1, {
       commitments: { entries: 38060, etag: h("c1") },
       nullifiers: { entries: 38060, etag: h("n1") },
-      "nullifiers-next": { etag: h("n1 next") },
     });
     expect(changesSince(s, now)).toEqual({
       dropped: [],
       names: [
         { name: "commitments", why: "updated", file: { ...entries(36, [38053, 38060]), ifMatch: h("c1") }, masks: masks(H + 1, "commitments/0/0") },
-        // Both parts of the nullifier file over the same entries; no masks of the nullifier table at a sync.
-        { name: "nullifiers", why: "updated", file: { ...entries(4, [38053, 38060]), ifMatch: h("n1") }, masks: [] },
-        { name: "nullifiers-next", why: "updated", file: { ...entries(3, [38053, 38060]), ifMatch: h("n1 next") }, masks: [] },
+        // The nullifier file's new entries, 7 bytes each; no masks of the nullifier table at a sync.
+        { name: "nullifiers", why: "updated", file: { ...entries(7, [38053, 38060]), ifMatch: h("n1") }, masks: [] },
         // No new full group (148 still), but group 148, open in the copy, gained leaves 165 to 171: its second half.
         { name: "paths", why: "updated", masks: masks(H + 1, "paths/0/1") },
       ],
@@ -285,25 +283,19 @@ describe("what changed since the wallet's copy", () => {
     expect(changesSince(copy, now).names.find((n) => n.name === "generation-paths")!.file).toEqual({ ...entries(32, [0, 41]), ifMatch: h("g3") });
   });
 
-  it("new nullifiers: both parts of the file over the same entries, and no masks of the nullifier tables", () => {
+  it("new nullifiers: the file's new entries, and no masks of the nullifier table at a sync", () => {
     const copy = shielded50Million();
-    const now = at(copy, copy.height + 1, { nullifiers: { entries: 50_000_003, etag: h("n2") }, "nullifiers-next": { etag: h("n2 next") } });
+    const now = at(copy, copy.height + 1, { nullifiers: { entries: 50_000_003, etag: h("n2") } });
     expect(changesSince(copy, now)).toEqual({
       dropped: [],
-      names: [
-        { name: "nullifiers", why: "updated", file: { ...entries(4, [50_000_000, 50_000_003]), ifMatch: h("n2") }, masks: [] },
-        { name: "nullifiers-next", why: "updated", file: { ...entries(3, [50_000_000, 50_000_003]), ifMatch: h("n2 next") }, masks: [] },
-      ],
+      names: [{ name: "nullifiers", why: "updated", file: { ...entries(7, [50_000_000, 50_000_003]), ifMatch: h("n2") }, masks: [] }],
     });
   });
 
   it("a rebuilt or split nullifier table: still no masks at a sync, only the new file entries", () => {
     const copy = shieldedMainnet();
     const now = at(copy, H + 1, { nullifiers: { entries: 38_060, tables: 2, rows: 4096, cols: 2048 } });
-    expect(changesSince(copy, now).names.map((n) => [n.name, n.why, n.file?.kind, n.masks.length])).toEqual([
-      ["nullifiers", "updated", "entries", 0],
-      ["nullifiers-next", "updated", "entries", 0],
-    ]);
+    expect(changesSince(copy, now).names.map((n) => [n.name, n.why, n.file?.kind, n.masks.length])).toEqual([["nullifiers", "updated", "entries", 0]]);
   });
 
   it("a rebuild (rows change): every block of the new shape, whatever was appended", () => {
@@ -370,16 +362,15 @@ describe("what changed since the wallet's copy", () => {
     const now = at(copy, 30, { commitments: { entries: 5 }, nullifiers: { entries: 2 } }, { genesis: h("another chain") });
     const c = changesSince(copy, now);
     expect(c.restart).toBe("genesis");
-    expect(c.dropped).toEqual(["commitments", "nullifiers", "nullifiers-next", "paths", "date-map"]);
+    expect(c.dropped).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
     expect(c.names.map((n) => [n.name, n.why, n.file?.kind, n.masks.length])).toEqual([
       ["commitments", "new", "entries", 1],
       ["nullifiers", "new", "entries", 0],
-      ["nullifiers-next", "new", "entries", 0],
       ["paths", "new", undefined, 2],
       ["date-map", "new", "whole", 0],
     ]);
     expect(c.names[0]!.file).toEqual({ ...entries(36, [0, 5]), ifMatch: now.names.commitments!.etag });
-    expect(c.names[2]!.file).toEqual({ ...entries(3, [0, 2]), ifMatch: now.names["nullifiers-next"]!.etag });
+    expect(c.names[1]!.file).toEqual({ ...entries(7, [0, 2]), ifMatch: now.names.nullifiers!.etag });
   });
 
   it("a name that appeared is read whole; a name that disappeared is dropped", () => {
@@ -389,11 +380,10 @@ describe("what changed since the wallet's copy", () => {
       dropped: [],
       names: [{ name: "paths", why: "new", file: { ...entries(32, [0, 148]), ifMatch: s.names.paths!.etag }, masks: masks(H, "paths/0/0", "paths/0/1") }],
     });
-    expect(changesSince(s, at(s, H + 1, { nullifiers: null, "nullifiers-next": null }))).toEqual({ dropped: ["nullifiers", "nullifiers-next"], names: [] });
-    const withoutNullifiers = at(s, H - 1, { nullifiers: null, "nullifiers-next": null });
+    expect(changesSince(s, at(s, H + 1, { nullifiers: null }))).toEqual({ dropped: ["nullifiers"], names: [] });
+    const withoutNullifiers = at(s, H - 1, { nullifiers: null });
     expect(changesSince(withoutNullifiers, s).names.map((n) => [n.name, n.why, n.file, n.masks])).toEqual([
-      ["nullifiers", "new", { ...entries(4, [0, 38053]), ifMatch: s.names.nullifiers!.etag }, []],
-      ["nullifiers-next", "new", { ...entries(3, [0, 38053]), ifMatch: s.names["nullifiers-next"]!.etag }, []],
+      ["nullifiers", "new", { ...entries(7, [0, 38053]), ifMatch: s.names.nullifiers!.etag }, []],
     ]);
   });
 

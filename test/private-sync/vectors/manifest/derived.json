@@ -1,5 +1,5 @@
 {
-  "description": "What follows from each manifest of this folder, name by name: its file's entries and bytes, its tables (records, records per table, blocks holding records, the call, the setup inputs), its tree's groups, the masks a wallet downloads at a sync, the masks of a nullifier read, the spend file's chunks; then byte ranges of single entries, both parts of the nullifier file from an entry, where the spend file is read from an entry, the date map\\'s pointers for given dates and steps back, and nullifier records found in a bucket. `records` and `recordsPerTable` are null for the nullifier buckets. Ranges are [first, end). The expected values are recorded results, the library's output when they were written, except the date map's days and positions and the nullifier records' bytes, written by hand.",
+  "description": "What follows from each manifest of this folder, name by name: its file's entries and bytes, its tables (records, records per table, blocks holding records, the call, the setup inputs), its tree's groups, the masks a wallet downloads at a sync, the masks of a nullifier read, the spend file's chunks; then byte ranges of single entries, where the spend file is read from an entry, the date map's pointers for given dates and steps back, nullifier entries and records, and records read at a position. Ranges are [first, end). The expected values are recorded results, the library's output when they were written, except the date map's days and positions and the nullifier entries' and records' bytes, written by hand.",
   "manifests": [
     {
       "module": "mod-shielded",
@@ -39,18 +39,18 @@
           "name": "nullifiers",
           "file": {
             "entries": 38053,
-            "bytes": 152212
+            "bytes": 266371
           },
           "table": {
             "tables": 1,
             "rows": 2048,
             "cols": 2048,
-            "records": null,
-            "cellsPerRecord": 18,
+            "records": 38053,
+            "cellsPerRecord": 17,
             "blocksPerRecord": 1,
-            "recordsPerRow": 113,
-            "recordsPerBlock": 231424,
-            "recordsPerTable": null,
+            "recordsPerRow": 120,
+            "recordsPerBlock": 245760,
+            "recordsPerTable": [38053],
             "blocksHoldingRecords": [1],
             "call": {
               "tables": 1,
@@ -63,13 +63,6 @@
               "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
               "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
             }
-          }
-        },
-        {
-          "name": "nullifiers-next",
-          "file": {
-            "entries": 38053,
-            "bytes": 114159
           }
         },
         {
@@ -288,37 +281,30 @@
           "name": "nullifiers",
           "file": {
             "entries": 50000000,
-            "bytes": 200000000
+            "bytes": 350000000
           },
           "table": {
-            "tables": 2,
-            "rows": 16384,
-            "cols": 43008,
-            "records": null,
-            "cellsPerRecord": 18,
+            "tables": 1,
+            "rows": 18432,
+            "cols": 47104,
+            "records": 50000000,
+            "cellsPerRecord": 17,
             "blocksPerRecord": 1,
-            "recordsPerRow": 113,
-            "recordsPerBlock": 1851392,
-            "recordsPerTable": null,
-            "blocksHoldingRecords": [21, 21],
+            "recordsPerRow": 120,
+            "recordsPerBlock": 2211840,
+            "recordsPerTable": [50000000],
+            "blocksHoldingRecords": [23],
             "call": {
-              "tables": 2,
-              "requestsPerTable": 16,
+              "tables": 1,
+              "requestsPerTable": 32,
               "requests": 32
             },
             "setup": {
               "profile": "ipir-sp-1",
-              "rows": 16384,
+              "rows": 18432,
               "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
               "snapshotHex": "0000000000000000000000000000000000000000000000000000000000000000"
             }
-          }
-        },
-        {
-          "name": "nullifiers-next",
-          "file": {
-            "entries": 50000000,
-            "bytes": 150000000
           }
         },
         {
@@ -365,7 +351,7 @@
         }
       ],
       "masks": ["8861000/masks/commitments/0/0", "8861000/masks/commitments/0/1", "8861000/masks/commitments/0/2", "8861000/masks/commitments/0/3", "8861000/masks/commitments/0/4", "8861000/masks/commitments/0/5", "8861000/masks/commitments/0/6", "8861000/masks/commitments/0/7", "8861000/masks/commitments/0/8", "8861000/masks/commitments/0/9", "8861000/masks/commitments/0/10", "8861000/masks/commitments/0/11", "8861000/masks/commitments/0/12", "8861000/masks/commitments/0/13", "8861000/masks/commitments/0/14", "8861000/masks/commitments/0/15", "8861000/masks/commitments/0/16", "8861000/masks/commitments/0/17", "8861000/masks/commitments/0/18", "8861000/masks/commitments/0/19", "8861000/masks/commitments/1/0", "8861000/masks/commitments/1/1", "8861000/masks/commitments/1/2", "8861000/masks/commitments/1/3", "8861000/masks/commitments/1/4", "8861000/masks/commitments/1/5", "8861000/masks/commitments/1/6", "8861000/masks/commitments/1/7", "8861000/masks/commitments/1/8", "8861000/masks/commitments/1/9", "8861000/masks/commitments/1/10", "8861000/masks/commitments/1/11", "8861000/masks/commitments/1/12", "8861000/masks/commitments/1/13", "8861000/masks/commitments/1/14", "8861000/masks/commitments/1/15", "8861000/masks/commitments/1/16", "8861000/masks/commitments/1/17", "8861000/masks/commitments/1/18", "8861000/masks/commitments/1/19", "8861000/masks/commitments/2/0", "8861000/masks/commitments/2/1", "8861000/masks/commitments/2/2", "8861000/masks/commitments/2/3", "8861000/masks/commitments/2/4", "8861000/masks/commitments/2/5", "8861000/masks/commitments/2/6", "8861000/masks/commitments/2/7", "8861000/masks/commitments/2/8", "8861000/masks/commitments/2/9", "8861000/masks/commitments/2/10", "8861000/masks/commitments/2/11", "8861000/masks/commitments/2/12", "8861000/masks/commitments/2/13", "8861000/masks/commitments/2/14", "8861000/masks/commitments/2/15", "8861000/masks/commitments/2/16", "8861000/masks/commitments/2/17", "8861000/masks/commitments/2/18", "8861000/masks/commitments/2/19", "8861000/masks/paths/0/0", "8861000/masks/paths/0/1", "8861000/masks/paths/0/2", "8861000/masks/paths/0/3", "8861000/masks/paths/0/4", "8861000/masks/paths/0/5", "8861000/masks/paths/0/6", "8861000/masks/paths/0/7", "8861000/masks/paths/1/0", "8861000/masks/paths/1/1", "8861000/masks/paths/1/2", "8861000/masks/paths/1/3", "8861000/masks/paths/1/4", "8861000/masks/paths/1/5", "8861000/masks/paths/1/6", "8861000/masks/paths/1/7"],
-      "nullifierReadMasks": ["8861000/masks/nullifiers/0/0", "8861000/masks/nullifiers/0/1", "8861000/masks/nullifiers/0/2", "8861000/masks/nullifiers/0/3", "8861000/masks/nullifiers/0/4", "8861000/masks/nullifiers/0/5", "8861000/masks/nullifiers/0/6", "8861000/masks/nullifiers/0/7", "8861000/masks/nullifiers/0/8", "8861000/masks/nullifiers/0/9", "8861000/masks/nullifiers/0/10", "8861000/masks/nullifiers/0/11", "8861000/masks/nullifiers/0/12", "8861000/masks/nullifiers/0/13", "8861000/masks/nullifiers/0/14", "8861000/masks/nullifiers/0/15", "8861000/masks/nullifiers/0/16", "8861000/masks/nullifiers/0/17", "8861000/masks/nullifiers/0/18", "8861000/masks/nullifiers/0/19", "8861000/masks/nullifiers/0/20", "8861000/masks/nullifiers/1/0", "8861000/masks/nullifiers/1/1", "8861000/masks/nullifiers/1/2", "8861000/masks/nullifiers/1/3", "8861000/masks/nullifiers/1/4", "8861000/masks/nullifiers/1/5", "8861000/masks/nullifiers/1/6", "8861000/masks/nullifiers/1/7", "8861000/masks/nullifiers/1/8", "8861000/masks/nullifiers/1/9", "8861000/masks/nullifiers/1/10", "8861000/masks/nullifiers/1/11", "8861000/masks/nullifiers/1/12", "8861000/masks/nullifiers/1/13", "8861000/masks/nullifiers/1/14", "8861000/masks/nullifiers/1/15", "8861000/masks/nullifiers/1/16", "8861000/masks/nullifiers/1/17", "8861000/masks/nullifiers/1/18", "8861000/masks/nullifiers/1/19", "8861000/masks/nullifiers/1/20"]
+      "nullifierReadMasks": ["8861000/masks/nullifiers/0/0", "8861000/masks/nullifiers/0/1", "8861000/masks/nullifiers/0/2", "8861000/masks/nullifiers/0/3", "8861000/masks/nullifiers/0/4", "8861000/masks/nullifiers/0/5", "8861000/masks/nullifiers/0/6", "8861000/masks/nullifiers/0/7", "8861000/masks/nullifiers/0/8", "8861000/masks/nullifiers/0/9", "8861000/masks/nullifiers/0/10", "8861000/masks/nullifiers/0/11", "8861000/masks/nullifiers/0/12", "8861000/masks/nullifiers/0/13", "8861000/masks/nullifiers/0/14", "8861000/masks/nullifiers/0/15", "8861000/masks/nullifiers/0/16", "8861000/masks/nullifiers/0/17", "8861000/masks/nullifiers/0/18", "8861000/masks/nullifiers/0/19", "8861000/masks/nullifiers/0/20", "8861000/masks/nullifiers/0/21", "8861000/masks/nullifiers/0/22"]
     }
   ],
   "entryRanges": [
@@ -391,13 +377,7 @@
       "manifest": "shielded-mainnet.json",
       "name": "nullifiers",
       "entry": 38052,
-      "bytes": [152208, 152212]
-    },
-    {
-      "manifest": "shielded-mainnet.json",
-      "name": "nullifiers-next",
-      "entry": 38052,
-      "bytes": [114156, 114159]
+      "bytes": [266364, 266371]
     },
     {
       "manifest": "shielded-mainnet.json",
@@ -428,31 +408,20 @@
       "name": "generation-paths",
       "entry": 39,
       "bytes": [1248, 1280]
+    },
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "entry": 0,
+      "bytes": [0, 7]
+    },
+    {
+      "manifest": "shielded-mainnet.json",
+      "name": "nullifiers",
+      "entry": 30000,
+      "bytes": [210000, 210007]
     }
   ],
-  "nullifierFile": {
-    "manifest": "shielded-mainnet.json",
-    "reads": [
-      {
-        "from": 0,
-        "entries": [0, 38053],
-        "nullifiers": [0, 152212],
-        "next": [0, 114159]
-      },
-      {
-        "from": 30000,
-        "entries": [30000, 38053],
-        "nullifiers": [120000, 152212],
-        "next": [90000, 114159]
-      },
-      {
-        "from": 38053,
-        "entries": [38053, 38053],
-        "nullifiers": [152212, 152212],
-        "next": [114159, 114159]
-      }
-    ]
-  },
   "spendEntries": {
     "manifest": "dust-mainnet.json",
     "entries": [
@@ -586,55 +555,58 @@
     }
   },
   "nullifierRecords": {
-    "description": "A bucket of 5 records (3 nullifiers, then 2 zero records of padding), each nullifier's 36-byte record, and the record found for a nullifier, or null. The nullifiers are SHA-256 of labels.",
+    "description": "Three nullifiers, each one's entry of file/nullifiers (its first 7 bytes) and its 33-byte record; then records read at a position with the nullifier a wallet holds, and what the record says of its spend, or null when its 25 bytes are not the nullifier's bytes 7 to 31. The nullifiers are SHA-256 of labels.",
     "records": [
       {
         "nullifierHex": "0dbb1479d3883cd6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1",
+        "entryHex": "0dbb1479d3883c",
         "height": 3604990,
         "transactionIndex": 0,
-        "recordHex": "d3883cd6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1fe01370000000000"
+        "recordHex": "d6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1fe01370000000000"
       },
       {
         "nullifierHex": "b7482a5744d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922",
+        "entryHex": "b7482a5744d34f",
         "height": 3604998,
         "transactionIndex": 2,
-        "recordHex": "44d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a539220602370002000000"
+        "recordHex": "5e62bc91198204001d67c2bc4b2fe891a792e5663947a539220602370002000000"
       },
       {
         "nullifierHex": "6012bb5eb6d7147b1c1a6c8ab68f3f8787d20dc147603d85887fae6be910bbe4",
+        "entryHex": "6012bb5eb6d714",
         "height": 3605000,
         "transactionIndex": 17,
-        "recordHex": "b6d7147b1c1a6c8ab68f3f8787d20dc147603d85887fae6be910bbe40802370011000000"
+        "recordHex": "7b1c1a6c8ab68f3f8787d20dc147603d85887fae6be910bbe40802370011000000"
       }
     ],
-    "bucketHex": "d3883cd6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1fe0137000000000044d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a539220602370002000000b6d7147b1c1a6c8ab68f3f8787d20dc147603d85887fae6be910bbe40802370011000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-    "finds": [
+    "reads": [
       {
+        "recordHex": "5e62bc91198204001d67c2bc4b2fe891a792e5663947a539220602370002000000",
         "nullifierHex": "b7482a5744d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922",
         "found": {
-          "index": 1,
           "height": 3604998,
           "transactionIndex": 2
         }
       },
       {
+        "recordHex": "7b1c1a6c8ab68f3f8787d20dc147603d85887fae6be910bbe40802370011000000",
         "nullifierHex": "6012bb5eb6d7147b1c1a6c8ab68f3f8787d20dc147603d85887fae6be910bbe4",
         "found": {
-          "index": 2,
           "height": 3605000,
           "transactionIndex": 17
         }
       },
       {
-        "nullifierHex": "4abb764b77336f9c99a9b07eecce8ffe82c177b9bc416c12d0603bd7f29fb4b5",
+        "recordHex": "5e62bc91198204001d67c2bc4b2fe891a792e5663947a539220602370002000000",
+        "nullifierHex": "b7482a5744d34f9c99a9b07eecce8ffe82c177b9bc416c12d0603bd7f29fb4b5",
         "found": null
       },
       {
-        "nullifierHex": "0000000044d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922",
+        "recordHex": "d6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1fe01370000000000",
+        "nullifierHex": "00000000000000d6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1",
         "found": {
-          "index": 1,
-          "height": 3604998,
-          "transactionIndex": 2
+          "height": 3604990,
+          "transactionIndex": 0
         }
       }
     ]

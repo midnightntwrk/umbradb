@@ -3,25 +3,25 @@
  * (`./placement.ts`, `./shape.ts`). The server and a wallet run the same functions, so they agree on every place,
  * size and route.
  *
- * - **Records of a name.** `commitments` and `first-coins`: `entries`, by key. A group table (`paths`,
- *   `generation-paths`): the groups of its tree, ⌈tree size / 256⌉, the tree size being the shielded
- *   `commitments.entries`, the Dust `paths.leaves` or `first-coins.entries`. `nullifiers`: buckets, which every served
- *   block holds (`cols` follows the fullest bucket, which a wallet does not know).
+ * - **Records of a name.** `commitments`, `nullifiers` and `first-coins`: `entries`, by key (a nullifier's key is its
+ *   entry's position in `file/nullifiers`). A group table (`paths`, `generation-paths`): the groups of its tree,
+ *   ⌈tree size / 256⌉, the tree size being the shielded `commitments.entries`, the Dust `paths.leaves` or
+ *   `first-coins.entries`.
  * - **Masks.** At a sync a wallet downloads the masks of every block holding records, in every table of every name it
  *   queries at a sync. The list depends on the manifest alone, never on a key: asking only for the blocks its records
- *   are in would tell the server where they are. The nullifier table is not queried at a sync (the two-part file tells
- *   a spend); a wallet that shows where a coin was spent downloads then the masks of every block it serves.
+ *   are in would tell the server where they are. The nullifier table is not queried at a sync (the 7-byte file tells
+ *   a spend); a wallet that shows where a coin was spent downloads then the masks of every block holding records of
+ *   its tables.
  * - **Halves of a group.** A group's 8,192-byte record spans two column blocks, its halves side by side: leaves 0 to
  *   127 in the first, 128 to 255 in the second. A new leaf at position p changes cells of one block, the first when
  *   p mod 256 < 128 and the second otherwise, so leaves added to a group table change, per table, only the halves
  *   they fall in. Reading a record still takes both blocks: the lower path needs every leaf of the group.
  * - **Files.** Entry i of a file of fixed-size entries is bytes [i × `fileBytes`, (i + 1) × `fileBytes`). A group-roots
- *   file holds the full groups, ⌊tree size / 256⌋; the group still filling has its root in `openRoot`.
- *   `nullifiers-next` has one entry per entry of `nullifiers`, read over the same entries. The Dust spend file is read
- *   by chunk, from its start in `spends-chunks` (8 bytes, little-endian, per chunk).
- * - **A nullifier's record.** 36 bytes: bytes 4 to 31 of the nullifier, the height it was spent at and the
- *   transaction's index in that block, both u32 little-endian. The answer is its whole bucket; the wallet finds its
- *   record there by those 28 bytes.
+ *   file holds the full groups, ⌊tree size / 256⌋; the group still filling has its root in `openRoot`. The Dust
+ *   spend file is read by chunk, from its start in `spends-chunks` (8 bytes, little-endian, per chunk).
+ * - **A nullifier's entry and record.** Entry i of `file/nullifiers` is the nullifier's bytes 0 to 6; record i of its
+ *   table, 33 bytes, is its bytes 7 to 31, the height it was spent at and the transaction's index in that block, both
+ *   u32 little-endian. A wallet whose coin's nullifier matched entry i reads record i and checks its 25 bytes.
  * - **Date map.** Pointer j is the sum of the pairs 0 to j, j = ⌊(date − T0) / 86,400⌋ kept within 0 and
  *   `entries` − 1, less a step back in days the wallet draws at each first sync (never below 0); a map with no pair
  *   gives the start, positions 0 and 0.
@@ -74,14 +74,14 @@ export function treeSize(manifest: Manifest, name: string): number {
 export interface NameTables extends Shape {
   readonly name: string;
   readonly recordBytes: number;
-  readonly layout: "records" | "groups" | "buckets";
+  readonly layout: "records" | "groups";
   /** N. */
   readonly tables: number;
   readonly geometry: RecordGeometry;
   /** P: the records of one unit of S column blocks. */
   readonly recordsPerBlock: number;
-  /** The records by key in all tables (`entries`, or the tree's groups); `undefined` for the nullifier buckets. */
-  readonly records: number | undefined;
+  /** The records by key in all tables: `entries`, or the tree's groups. */
+  readonly records: number;
 }
 
 /** The tables of `name`; throws for a name with no table. */
@@ -90,7 +90,7 @@ export function tablesOf(manifest: Manifest, name: string): NameTables {
   const table = tableOfName(description);
   if (table === undefined) throw new RangeError(`${name} has no table`);
   const geometry = recordGeometry(manifest.profile, table.recordBytes);
-  const records = table.layout === "records" ? entry.entries! : table.layout === "groups" ? groupCount(treeSize(manifest, name)) : undefined;
+  const records = table.layout === "groups" ? groupCount(treeSize(manifest, name)) : entry.entries!;
   return {
     name,
     recordBytes: table.recordBytes,
@@ -108,22 +108,17 @@ function checkTable(t: NameTables, table: number): void {
   if (!Number.isSafeInteger(table) || table < 0 || table >= t.tables) throw new RangeError(`${t.name} has no table ${table} of ${t.tables}`);
 }
 
-/** Records in table k: ⌈(records − k) / N⌉. A nullifier table's count follows the prefixes, which no wallet holds. */
+/** Records in table k: ⌈(records − k) / N⌉. */
 export function recordsIn(manifest: Manifest, name: string, table: number): number {
   const t = tablesOf(manifest, name);
   checkTable(t, table);
-  if (t.records === undefined) throw new RangeError(`${name} is a bucket table: its records per table follow the prefixes`);
   return recordsInTable(t.records, t.tables, table);
 }
 
-/**
- * The column blocks holding records in table k: ⌈records / P⌉ × S, at most `cols` / `ring`. For the nullifier table,
- * every served block (`cols` / `ring`) once it has any nullifier.
- */
+/** The column blocks holding records in table k: ⌈records / P⌉ × S, at most `cols` / `ring`. */
 export function blocksHolding(manifest: Manifest, name: string, table: number): number {
   const t = tablesOf(manifest, name);
   checkTable(t, table);
-  if (t.records === undefined) return manifest.names[name]!.entries! === 0 ? 0 : t.cols / manifest.profile.ring;
   return blocksHoldingRecords(manifest.profile, t.recordBytes, t, recordsInTable(t.records, t.tables, table));
 }
 
@@ -179,8 +174,8 @@ export function masksToDownload(manifest: Manifest, names: readonly string[] = s
 
 /**
  * The masks a wallet downloads to read where a coin was spent, at the height of the manifest it reads: every block
- * every nullifier table serves (none while there is no nullifier). It takes no nullifier, so it tells nothing of
- * which one the wallet reads.
+ * holding records of every nullifier table (none while there is no nullifier). It takes no nullifier, so it tells
+ * nothing of which one the wallet reads.
  */
 export function nullifierReadMasks(manifest: Manifest): MaskPart[] {
   return masksOf(manifest, "nullifiers");
@@ -189,7 +184,6 @@ export function nullifierReadMasks(manifest: Manifest): MaskPart[] {
 /** Where the record of `key` lies in `name`'s tables; for `nullifiers` the key is the entry's position in its file. */
 export function placeKey(manifest: Manifest, name: string, key: number): RecordPlace {
   const t = tablesOf(manifest, name);
-  if (t.records === undefined) throw new RangeError(`${name} is a bucket table: place a nullifier by its prefix`);
   checkCount(key, "a key");
   if (key >= t.records) throw new RangeError(`${name} has ${t.records} records at height ${manifest.height}, no key ${key}`);
   return placeRecord(manifest.profile, t.recordBytes, t, key);
@@ -338,14 +332,10 @@ export function pathOf(manifest: Manifest, name: string, position: number): Path
   };
 }
 
-/**
- * The entries of `file/<name>`: `entries`, the full groups for a group-roots file, or for `nullifiers-next` the
- * entries of `nullifiers`.
- */
+/** The entries of `file/<name>`: `entries`, or the full groups for a group-roots file. */
 export function fileEntries(manifest: Manifest, name: string): number {
   const { description, entry } = entryOf(manifest, name);
   if (description.tree !== undefined) return fullGroups(treeSize(manifest, name));
-  if (description.entriesOf !== undefined) return entryOf(manifest, description.entriesOf).entry.entries!;
   return entry.entries!;
 }
 
@@ -369,46 +359,25 @@ export function entryRange(manifest: Manifest, name: string, i: number): Range {
   return [i * size, (i + 1) * size];
 }
 
-/** What a wallet reads of the nullifier file from one entry on: both parts, over the same entries. */
-export interface NullifierFileRead {
-  /** Entries [from, `nullifiers.entries`). */
-  readonly entries: Range;
-  /** Their bytes in `file/nullifiers` (4 an entry). */
-  readonly nullifiers: Range;
-  /** Their bytes in `file/nullifiers-next` (3 an entry). */
-  readonly next: Range;
-}
-
-/**
- * The nullifier file from entry `from` (a date mark's position, or the count a wallet holds) to the end: the same
- * entries of both parts. A wallet never reads single entries of `nullifiers-next`, which would show the server which
- * nullifiers are its own.
- */
-export function nullifierFileFrom(manifest: Manifest, from: number): NullifierFileRead {
-  const end = fileEntries(manifest, "nullifiers");
-  checkCount(from, "an entry");
-  if (from > end) throw new RangeError(`file/nullifiers has ${end} entries at height ${manifest.height}, none from ${from}`);
-  const first = fixedSize(manifest, "nullifiers");
-  const next = fixedSize(manifest, "nullifiers-next");
-  return { entries: [from, end], nullifiers: [from * first, end * first], next: [from * next, end * next] };
-}
-
 /** Bytes of a nullifier. */
 export const NULLIFIER_BYTES = 32;
 
-/** Where a nullifier record's fields lie, as byte ranges of its 36 bytes. */
+/** Bytes of an entry of `file/nullifiers`: a nullifier's first 7. */
+export const NULLIFIER_ENTRY_BYTES = 7;
+
+/** Where a nullifier record's fields lie, as byte ranges of its 33 bytes. */
 export const NULLIFIER_RECORD = Object.freeze({
-  /** Bytes 4 to 31 of the nullifier: its first 4 are in `file/nullifiers`, its first bits are the bucket. */
-  nullifier: [0, 28] as Range,
+  /** Bytes 7 to 31 of the nullifier: its first 7 are its entry of `file/nullifiers`. */
+  nullifier: [0, 25] as Range,
   /** The height it was spent at, u32 little-endian. */
-  height: [28, 32] as Range,
+  height: [25, 29] as Range,
   /** The transaction's index in that block, u32 little-endian. */
-  transactionIndex: [32, 36] as Range,
-  bytes: 36,
+  transactionIndex: [29, 33] as Range,
+  bytes: 33,
 });
 
-/** The nullifier's bytes a record keeps: 4 to 31. */
-const NULLIFIER_KEPT: Range = [4, NULLIFIER_BYTES];
+/** The nullifier's bytes a record keeps: 7 to 31. */
+const NULLIFIER_KEPT: Range = [NULLIFIER_ENTRY_BYTES, NULLIFIER_BYTES];
 
 function checkNullifier(nullifier: Uint8Array): void {
   if (nullifier.length !== NULLIFIER_BYTES) throw new RangeError(`a nullifier is ${NULLIFIER_BYTES} bytes, got ${nullifier.length}`);
@@ -418,7 +387,13 @@ function checkU32(value: number, what: string): void {
   if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff) throw new RangeError(`${what} is a 32-bit unsigned integer, got ${value}`);
 }
 
-/** The 36-byte record of a nullifier spent at `height`, in transaction `transactionIndex` of that block. */
+/** The entry of `file/nullifiers` of a nullifier: its first 7 bytes, which a wallet compares with its coins'. */
+export function nullifierEntry(nullifier: Uint8Array): Uint8Array {
+  checkNullifier(nullifier);
+  return nullifier.slice(0, NULLIFIER_ENTRY_BYTES);
+}
+
+/** The 33-byte record of a nullifier spent at `height`, in transaction `transactionIndex` of that block. */
 export function nullifierRecord(nullifier: Uint8Array, height: number, transactionIndex: number): Uint8Array {
   checkNullifier(nullifier);
   checkU32(height, "a height");
@@ -433,31 +408,24 @@ export function nullifierRecord(nullifier: Uint8Array, height: number, transacti
 
 /** Where a nullifier was spent, from its record. */
 export interface NullifierSpend {
-  /** The record's place s in its bucket (`bucketSlot` gives its columns). */
-  readonly index: number;
   readonly height: number;
   readonly transactionIndex: number;
 }
 
 /**
- * Finds the record of `nullifier` in its bucket: `bucket` is the bucket's records in order, 36 bytes each, as the
- * answer's row gives them. The record is the one whose first 28 bytes are bytes 4 to 31 of the nullifier; a record of
- * zeros is padding. `undefined` when no record matches.
+ * Where `nullifier` was spent, from `record`, the 33 bytes of the record a wallet read at the position of the entry its
+ * nullifier matched; `undefined` when the record's first 25 bytes are not bytes 7 to 31 of the nullifier (the entry
+ * matched another nullifier's first 7 bytes).
  */
-export function findNullifierRecord(bucket: Uint8Array, nullifier: Uint8Array): NullifierSpend | undefined {
+export function readNullifierRecord(record: Uint8Array, nullifier: Uint8Array): NullifierSpend | undefined {
   checkNullifier(nullifier);
   const size = NULLIFIER_RECORD.bytes;
-  if (bucket.length % size !== 0) throw new RangeError(`a bucket is whole records of ${size} bytes, got ${bucket.length} bytes`);
+  if (record.length !== size) throw new RangeError(`a nullifier record is ${size} bytes, got ${record.length}`);
   const kept = nullifier.subarray(...NULLIFIER_KEPT);
   const [first, end] = NULLIFIER_RECORD.nullifier;
-  for (let index = 0; index < bucket.length / size; index++) {
-    const record = bucket.subarray(index * size, (index + 1) * size);
-    if (record.every((b) => b === 0)) continue;
-    if (!record.subarray(first, end).every((b, i) => b === kept[i])) continue;
-    const view = new DataView(record.buffer, record.byteOffset, size);
-    return { index, height: view.getUint32(NULLIFIER_RECORD.height[0], true), transactionIndex: view.getUint32(NULLIFIER_RECORD.transactionIndex[0], true) };
-  }
-  return undefined;
+  if (!record.subarray(first, end).every((b, i) => b === kept[i])) return undefined;
+  const view = new DataView(record.buffer, record.byteOffset, size);
+  return { height: view.getUint32(NULLIFIER_RECORD.height[0], true), transactionIndex: view.getUint32(NULLIFIER_RECORD.transactionIndex[0], true) };
 }
 
 /** The Dust spend file's chunks and its index, `spends-chunks`. */
@@ -506,7 +474,7 @@ export function spendEntry(manifest: Manifest, e: number): SpendEntry {
 export interface DateStart {
   /** The day it starts from: its date's day, less the step back, never below 0. */
   readonly day: number;
-  /** The sum of the pairs 0 to `day`: shielded, the commitments file and the nullifier prefixes; Dust, the spend file and the first-coins map. */
+  /** The sum of the pairs 0 to `day`: shielded, the commitments file and the nullifier file; Dust, the spend file and the first-coins map. */
   readonly positions: readonly [number, number];
 }
 

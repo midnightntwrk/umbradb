@@ -2,8 +2,8 @@
  * What changed since a wallet's copy: from the manifest it read last and the one it reads now, what it downloads
  * again. It depends on the two manifests alone, never on which records are the wallet's.
  *
- * - **Files.** From the count it holds to `entries` (a group-roots file: to the full groups; `nullifiers-next`: the
- *   same entries as `nullifiers`). The Dust spend file from the start of the chunk holding its next entry. The date
+ * - **Files.** From the count it holds to `entries` (a group-roots file: to the full groups). The Dust spend file from
+ *   the start of the chunk holding its next entry. The date
  *   map, whose entries vary in size, whole when its `etag` changed. `generation-paths`, whose roots change in place,
  *   also gives back the roots of each changed unit: entries u × P × N to (u + 1) × P × N − 1, every table's records
  *   of unit u, cut at the full groups.
@@ -132,13 +132,13 @@ function blocksOfKeys(now: Manifest, name: string, [first, end]: Range): MaskPar
  * block of a unit holding records, both halves of a group unit included, whichever of them a record wrote.
  */
 function blocksOfNewUnits(copy: Manifest, now: Manifest, name: string): MaskPart[] {
-  const before = tablesOf(copy, name).records!;
+  const before = tablesOf(copy, name).records;
   const t = tablesOf(now, name);
   const s = t.geometry.blocksPerRecord;
   const parts: MaskPart[] = [];
   for (let k = 0; k < t.tables; k++) {
     const u0 = Math.ceil(recordsInTable(before, t.tables, k) / t.recordsPerBlock);
-    const u1 = Math.ceil(recordsInTable(t.records!, t.tables, k) / t.recordsPerBlock);
+    const u1 = Math.ceil(recordsInTable(t.records, t.tables, k) / t.recordsPerBlock);
     for (let b = u0 * s; b < u1 * s; b++) parts.push({ name, table: k, block: b, route: maskRoute(now.height, name, k, b) });
   }
   return parts;

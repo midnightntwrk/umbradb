@@ -1,5 +1,5 @@
 {
-  "description": "The worked examples of the derivation rules, as recorded by the design's derivation script. Each names a manifest of this folder, the key or position a wallet holds, and what it derives. Ranges are [first, end): the end is not in them; `columns` and `blocks` are inclusive, as in the table-layout vectors. Example 3's bucket is the 36-byte nullifier record's: 21 blocks of 113 records, where the script recorded 2,346 for a 40-byte record. A group table is at most 8 column blocks wide: example 2's paths are two tables of 24,576 × 16,384 and example 4's Dust paths 12,288 rows, where the script recorded one table of 16,384 × 49,152 and 6,144 rows.",
+  "description": "The worked examples of the derivation rules, as recorded by the design's derivation script. Each names a manifest of this folder, the key or position a wallet holds, and what it derives. Ranges are [first, end): the end is not in them; `columns` and `blocks` are inclusive, as in the table-layout vectors. Example 3 is the specification's, the nullifier table read by the entry's position (33-byte records), where the script recorded an earlier layout of that table. A group table is at most 8 column blocks wide: example 2's paths are two tables of 24,576 × 16,384 and example 4's Dust paths 12,288 rows, where the script recorded one table of 16,384 × 49,152 and 6,144 rows.",
   "examples": [
     {
       "name": "Mainnet, one table: a shielded output at position 30,000",
@@ -88,16 +88,24 @@
       }
     },
     {
-      "name": "50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7",
+      "name": "50 million outputs, one table: where the nullifier at entry 49,999,999 was spent",
       "module": "mod-shielded",
       "manifest": "shielded-50-million.json",
       "nullifiers": {
-        "prefixHex": "9c3a51e7",
+        "position": 49999999,
         "expect": {
-          "table": 1,
-          "row": 9998,
-          "bucketRecords": 2373,
-          "requestsPerTable": 16
+          "entryBytes": [349999993, 350000000],
+          "tables": 1,
+          "rows": 18432,
+          "table": 0,
+          "index": 49999999,
+          "unit": 22,
+          "row": 11162,
+          "slot": 79,
+          "columns": [46399, 46415],
+          "blocks": [22, 22],
+          "blocksHoldingRecords": 23,
+          "requestsPerTable": 32
         }
       }
     },

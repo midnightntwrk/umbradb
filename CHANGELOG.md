@@ -129,12 +129,12 @@ adheres to [Semantic Versioning](https://semver.org/).
   ranges, the Dust spend file's chunks, where a wallet of a known date starts, a step back in days it draws included);
   and what a returning wallet reads again since its copy, a group table only in the half of each group that gained
   leaves (a group's record is two column blocks, leaves 0 to 127 in the first and 128 to 255 in the second), and every
-  block of a unit new to it, so that it ends with the masks a fresh wallet downloads. The public nullifier file is in
-  two parts, `nullifiers` and `nullifiers-next` (7 bytes a nullifier, a match being a spend), and the 36-byte
-  nullifier record is found in its bucket by bytes 4 to 31 of the nullifier; the nullifier table is read only for a
-  wallet's history, so a sync downloads none of its masks. The client document `docs/private-sync/common/manifest.md`
-  is written from the code and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
-  `test/private-sync/vectors/manifest/`.
+  block of a unit new to it, so that it ends with the masks a fresh wallet downloads. The public nullifier file,
+  `nullifiers`, holds 7 bytes a nullifier in chain order (a match being a spend), and the 33-byte nullifier record
+  (bytes 7 to 31 of the nullifier, the height and the transaction's index) is read by its entry's position; the
+  nullifier table is read only for a wallet's history, so a sync downloads none of its masks. The client document
+  `docs/private-sync/common/manifest.md` is written from the code and the vectors by
+  `scripts/private-sync/manifest-document.ts`, with its vectors in `test/private-sync/vectors/manifest/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

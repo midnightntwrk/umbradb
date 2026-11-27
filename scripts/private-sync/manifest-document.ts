@@ -32,8 +32,8 @@ import {
   masksToDownload,
   NAME_FIELDS,
   namedTable,
+  NULLIFIER_ENTRY_BYTES,
   NULLIFIER_RECORD,
-  nullifierFileFrom,
   nullifierReadMasks,
   parseManifest,
   pathOf,
@@ -93,7 +93,7 @@ const FIELDS: readonly (readonly [string, string])[] = [
   ["`<name>.fileBytes`", "The size of one entry of `file/<name>`; absent when its entries vary in size or it has no file"],
   ["`<name>.chunkEntries`", "Only for the Dust spend file: entries per chunk"],
   ["`<name>.tableBytes`", "The size of one record of `query/<name>`; absent when the name has no table"],
-  ["`<name>.entries`", "The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size, and for `nullifiers-next`, which has one entry per entry of `nullifiers`"],
+  ["`<name>.entries`", "The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size"],
   ["`<name>.leaves`", "Only for the Dust `paths`: the Dust commitment tree's size"],
   ["`<name>.tables`", "N: how many balanced tables the name is split into; at most `callRequests`, so that a call has a request for each"],
   ["`<name>.rows`, `<name>.cols`", `The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records. Each server's own: its shapes follow its build history. A group table is at most ${GROUP_TABLE_MAX_BLOCKS} column blocks wide (${n(GROUP_TABLE_MAX_BLOCKS * IPIR_SP_1.ring)} columns, 4 groups a row)`],
@@ -115,7 +115,7 @@ function namesSection(): string {
         t === undefined ? "no table" : `${n(t.recordBytes)} (${t.layout})`,
         d.key ?? "",
         d.readAt === undefined ? "" : d.readAt === "sync" ? "At a sync" : "For a wallet's history",
-        d.tree !== undefined ? `${code(`${d.tree.name}.${d.tree.field}`)} (tree size)` : d.entriesOf !== undefined ? code(`${d.entriesOf}.entries`) : "",
+        d.tree !== undefined ? `${code(`${d.tree.name}.${d.tree.field}`)} (tree size)` : "",
       ];
     });
     parts.push(
@@ -125,9 +125,9 @@ function namesSection(): string {
   const changed = MANIFEST_NAMES.filter((d) => d.fields.includes("changed")).map((d) => `${code(d.module)} ${code(d.name)}`);
   parts.push(
     [
-      `- Names carrying \`changed\`: ${changed.join(" and ")}, whose records change in place. Every other table only appends records, the nullifier table each in its bucket. \`changed\` counts an appended record as a change of its block, so a block that only gained records has the height of the last one, and a wallet reads it again by \`changed\` alone.`,
-      "- `nullifiers-next` has no `entries`: it has one entry per entry of `nullifiers`, and the two parts come together (a manifest with one and not the other is refused). A wallet compares 7 bytes, the first 4 from `nullifiers` and the next 3 from `nullifiers-next`, with each of its coins' nullifiers: a match is a spend, with no PIR read. It reads both parts over the same range, never single entries of the second, which would show the server which nullifiers are its own.",
-      "- The nullifier table says where a coin was spent (its height and transaction), for a wallet that shows its history. It is not queried at a sync: a wallet reads it at a time of its own, when the history is opened rather than when the spend arrives, after downloading the masks of every block the table serves at that height.",
+      `- Names carrying \`changed\`: ${changed.join(" and ")}, whose records change in place. Every other table only appends records. \`changed\` counts an appended record as a change of its block, so a block that only gained records has the height of the last one, and a wallet reads it again by \`changed\` alone.`,
+      `- \`nullifiers\` holds each nullifier's first ${NULLIFIER_ENTRY_BYTES} bytes, one entry per nullifier in chain order. A wallet compares them with each of its coins' nullifiers: a match is a spend, with no PIR read. It reads the file from the count it holds (or its date's pointer) to the end, never single entries.`,
+      "- The nullifier table says where a coin was spent (its height and transaction), for a wallet that shows its history: record i belongs to entry i of the file, so it is a table of records by key, the key being the entry's position. It is not queried at a sync: a wallet reads it at a time of its own, when the history is opened rather than when the spend arrives, after downloading the masks of every block holding records of its tables at that height.",
       "- `spends-chunks` has no entry: its length is ⌈`spends.entries` / 4,096⌉ × 8 bytes, and the bytes written to it never change, so it has no `etag`; the `If-Match` on the `spends` read catches a new era.",
       "- A name whose submodule did not start is not in the manifest, and its routes answer 404. A group table needs the name that gives its tree's size: a manifest with `paths` and no `commitments`, or `generation-paths` and no `first-coins`, is refused.",
     ].join("\n"),
@@ -177,23 +177,23 @@ function rulesSection(s: Manifest, d: Manifest, f: Manifest): string {
     ["Records per row of a block", "⌊`ring` / E⌋ when S = 1; one per S blocks otherwise", "`tablesOf(…).geometry`", `\`commitments\`: ${c.geometry.recordsPerRow}`],
     ["Records per block, P", "`rows` × records per row (per unit of S blocks)", "`tablesOf(…).recordsPerBlock`", `\`commitments\`: ${n(c.recordsPerBlock)}; \`paths\`: ${n(p.recordsPerBlock)}`],
     ["Tree size", "Shielded: `commitments.entries`. Dust commitments: `paths.leaves`. Generations: `first-coins.entries`", "`treeSize`", `${n(treeSize(s, "paths"))}; ${n(treeSize(d, "paths"))}; ${n(treeSize(d, "generation-paths"))}`],
-    ["Records of a name", "`entries`; for a group table ⌈tree size / 256⌉ groups; the nullifier buckets have no count a wallet knows", "`tablesOf(…).records`", `\`commitments\`: ${n(c.records!)}; \`paths\`: ${n(p.records!)}`],
-    ["Key of a record", "`commitments`: the tree position. `paths`, `generation-paths`: the group, ⌊position / 256⌋. `first-coins`: the map index. `nullifiers`: the 4-byte prefix", "`placeKey`, `pathOf`", "Position 30,000: group 117"],
-    ["Its table k, its index l", "k = key mod N; l = ⌊key / N⌋. Nullifiers: prefix mod N", "`placeKey`, `placeNullifierIn`", `Position 30,000: k ${placeKey(s, "commitments", 30000).table}, l ${n(placeKey(s, "commitments", 30000).index)}`],
+    ["Records of a name", "`entries`; for a group table ⌈tree size / 256⌉ groups", "`tablesOf(…).records`", `\`commitments\`: ${n(c.records)}; \`nullifiers\`: ${n(tablesOf(s, "nullifiers").records)}; \`paths\`: ${n(p.records)}`],
+    ["Key of a record", "`commitments`: the tree position. `paths`, `generation-paths`: the group, ⌊position / 256⌋. `first-coins`: the map index. `nullifiers`: the entry's position in `file/nullifiers`", "`placeKey`, `pathOf`", "Position 30,000: group 117"],
+    ["Its table k, its index l", "k = key mod N; l = ⌊key / N⌋", "`placeKey`", `Position 30,000: k ${placeKey(s, "commitments", 30000).table}, l ${n(placeKey(s, "commitments", 30000).index)}`],
     ["Its unit b, row and slot", "b = ⌊l / P⌋; r = l mod P; row = ⌊r / records per row⌋; slot = r mod records per row", "`placeKey`", `Position 30,000: unit ${placeKey(s, "commitments", 30000).unit}, row ${placeKey(s, "commitments", 30000).row}, slot ${placeKey(s, "commitments", 30000).slot}`],
     ["Its columns and blocks", "From b × S × `ring` + slot × E, E of them; blocks b × S to b × S + S − 1", "`placeKey`", `Position 30,000: columns ${n(placeKey(s, "commitments", 30000).firstColumn)} to ${n(placeKey(s, "commitments", 30000).lastColumn)}`],
-    ["A nullifier's record", `${NULLIFIER_RECORD.bytes} bytes: bytes 4 to 31 of the nullifier, then the height it was spent at and the transaction's index in that block, each u32 little-endian. The wallet's record is the one whose first 28 bytes are its nullifier's bytes 4 to 31; zero records are padding`, "`nullifierRecord`, `findNullifierRecord`", nullifierRecordExample(s)],
+    ["A nullifier's entry", `Its first ${NULLIFIER_ENTRY_BYTES} bytes: entry i of \`file/nullifiers\` for the i-th nullifier in chain order`, "`nullifierEntry`, `entryRange`", `Entry 38,052: bytes ${range(entryRange(s, "nullifiers", 38052))}`],
+    ["A nullifier's record", `${NULLIFIER_RECORD.bytes} bytes: bytes ${NULLIFIER_ENTRY_BYTES} to 31 of the nullifier, then the height it was spent at and the transaction's index in that block, each u32 little-endian. Record i is the record of key i: a wallet whose coin's nullifier matched entry i reads it, and takes it as its own when its first ${NULLIFIER_RECORD.nullifier[1]} bytes are its nullifier's bytes ${NULLIFIER_ENTRY_BYTES} to 31`, "`nullifierRecord`, `readNullifierRecord`, `placeKey`", nullifierRecordExample(s)],
     ["Records in table k", "⌈(records − k) / N⌉", "`recordsIn`", `50 million, N = 3: ${[0, 1, 2].map((k) => n(recordsIn(f, "commitments", k))).join(", ")}`],
-    ["Blocks holding records in table k", "⌈records in table k / P⌉ × S, at most `cols` / `ring`. Nullifiers: every served block once a nullifier is in", "`blocksHolding`", `\`paths\`: ${masksOf(s, "paths").length}`],
+    ["Blocks holding records in table k", "⌈records in table k / P⌉ × S, at most `cols` / `ring`", "`blocksHolding`", `\`paths\`: ${masksOf(s, "paths").length}`],
     ["Masks a wallet downloads", "Every block holding records, in every table of every name it queries at a sync, by `GET …/<height>/masks/<name>/<k>/<b>`; never only the blocks its records are in. `nullifiers` is not queried at a sync", "`masksToDownload`, `syncNames`", `Shielded: ${masksToDownload(s).length} blocks, ${n(masksToDownload(s).length * blockMasksBytes(s.profile))} bytes; Dust: ${masksToDownload(d).length} blocks`],
-    ["Masks of a nullifier read", "Every block every nullifier table serves at the height read, downloaded when the wallet reads where a coin was spent", "`nullifierReadMasks`", `${nullifierReadMasks(s).length} block; at 50 million, ${nullifierReadMasks(f).length}`],
+    ["Masks of a nullifier read", "Every block holding records of every nullifier table at the height read, downloaded when the wallet reads where a coin was spent", "`nullifierReadMasks`", `${nullifierReadMasks(s).length} block; at 50 million, ${nullifierReadMasks(f).length}`],
     ["Requests per table in a call", "⌈`callRequests` / N⌉", "`callOf`", `N = 1: ${callOf(s, "commitments").requestsPerTable}; N = 3: ${callOf(f, "commitments").requestsPerTable}`],
     ["Setup of table k", "The profile, `rows`, a seed and a snapshot of 32 zero bytes each (the setup without the column count); the identifier is the IPIR+SP library's", "`setupInputs`", `\`commitments\`: rows ${n(setupInputs(s, "commitments", 0).rows)}`],
     ["A leaf's block in its group's record", "Leaves 0 to 127 of a group are in its record's first block, 128 to 255 in its second (`ring` × `cellBytes` / 32 = 128 leaves a block). A read takes both blocks' masks: the lower path needs every leaf", "`pathOf`, `leavesPerBlock`", `Position 30,000: offset ${pathOf(s, "paths", 30000).offset}, block ${pathOf(s, "paths", 30000).leafBlock}; position 38,052: block ${pathOf(s, "paths", 38052).leafBlock}`],
     ["Blocks that new leaves change", "Leaves [a, b) of a group table's tree: per table, for each group holding some of them, only the half or halves they fall in", "`blocksOfLeaves`", `Leaves ${range(newLeaves)}: \`paths\` ${blocksOfLeaves(s, "paths", newLeaves).map((p) => `${p.table}/${p.block}`).join(", ")}`],
     ["Groups, and the group-roots file", "⌈tree size / 256⌉ groups in the table; the file holds the full ones, ⌊tree size / 256⌋; the group still filling has its root in `openRoot`", "`groupsOf`", `Shielded: ${n(sg.groups)} groups, ${n(sg.fullGroups)} in the file, group ${n(sg.openGroup!)} open`],
     ["Entry i of a file", "Bytes [i × `fileBytes`, (i + 1) × `fileBytes`)", "`entryRange`, `fileEntries`, `fileLength`", `\`commitments\` 30,000: ${range(entryRange(s, "commitments", 30000))}; the file: ${n(fileLength(s, "commitments"))} bytes`],
-    ["The nullifier file from entry e", "Both parts over entries [e, `nullifiers.entries`): bytes [4e, 4 × entries) of `nullifiers` and [3e, 3 × entries) of `nullifiers-next`", "`nullifierFileFrom`", nullifierFromExample(s)],
     ["Entry e of the Dust spend file", "Chunk k = ⌊e / `chunkEntries`⌋; its start is index entry k, bytes [8k, 8k + 8) of `spends-chunks`; skip e − k × `chunkEntries` entries of it", "`spendEntry`, `spendChunks`", `${n(chunks.entries)} spends: ${n(chunks.chunks)} chunks, ${n(chunks.openEntries)} in the open one, an index of ${n(chunks.indexBytes)} bytes; the last entry is chunk ${n(spend.chunk)}, index bytes ${range(spend.indexBytes)}`],
     ["Where a wallet starts", `Download the whole date map; T0 is its first 8 bytes; its date's day d = ⌊(date − T0) / 86,400⌋ kept within 0 and \`entries\` − 1; j = d − s, at least 0, s being a step back in days the wallet draws (below); pointer j is the sum of the pairs 0 to j; a map with no pair gives positions 0 and 0`, "`dateStart`", `${pointerExample()}`],
     ["What changed since the wallet's copy", "Below", "`changesSince`", ""],
@@ -211,11 +211,6 @@ function nullifierRecordExample(s: Manifest): string {
   const t = tablesOf(s, "nullifiers");
   const at = placeKey(s, "nullifiers", 38052);
   return `E = ${t.geometry.cellsPerRecord}, ${t.geometry.recordsPerRow} a row of a block; record 38,052: row ${n(at.row)}, slot ${at.slot}, columns ${n(at.firstColumn)} to ${n(at.lastColumn)}`;
-}
-
-function nullifierFromExample(s: Manifest): string {
-  const r = nullifierFileFrom(s, 30000);
-  return `From 30,000: ${range(r.nullifiers)} and ${range(r.next)}`;
 }
 
 function pointerExample(): string {
@@ -254,11 +249,25 @@ function examplesSection(): string {
     const pt = tablesOf(m, "paths");
     out.push(
       [
-        `2. **50 million outputs, three tables: the output at position ${n(e.commitments.position)}** (\`${e.manifest}\`). One table would need ${n(t.records! * t.geometry.cellsPerRecord)} cells; the manifest gives N = ${t.tables} at ${n(t.rows)} × ${n(t.cols)}, ${t.cols / m.profile.ring} blocks each.`,
+        `2. **50 million outputs, three tables: the output at position ${n(e.commitments.position)}** (\`${e.manifest}\`). One table would need ${n(t.records * t.geometry.cellsPerRecord)} cells; the manifest gives N = ${t.tables} at ${n(t.rows)} × ${n(t.cols)}, ${t.cols / m.profile.ring} blocks each.`,
         `   - The match is \`commitments\` file bytes ${range(entryRange(m, "commitments", e.commitments.position))}.`,
         `   - Its record: k = ${at.table}, l = ${n(at.index)}, P = ${n(t.recordsPerBlock)}: block ${at.unit}, row ${n(at.row)}, slot ${at.slot}, columns ${n(at.firstColumn)} to ${n(at.lastColumn)} of table ${at.table}.`,
         `   - The call: ${call.requestsPerTable} requests to each table, ${call.requests} in all. Masks: ${masksOf(m, "commitments").length} blocks.`,
-        `   - Its path: group ${n(path.group)} is ${path.open ? "still filling, so its root is `openRoot`, not a file entry" : "full"}. \`paths\` has ${n(pt.records!)} groups, more than one table of at most ${GROUP_TABLE_MAX_BLOCKS} blocks holds: N = ${pt.tables} at ${n(pt.rows)} × ${n(pt.cols)}. k = ${path.place.table}, l = ${n(path.place.index)}: unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock} of table ${path.place.table}.`,
+        `   - Its path: group ${n(path.group)} is ${path.open ? "still filling, so its root is `openRoot`, not a file entry" : "full"}. \`paths\` has ${n(pt.records)} groups, more than one table of at most ${GROUP_TABLE_MAX_BLOCKS} blocks holds: N = ${pt.tables} at ${n(pt.rows)} × ${n(pt.cols)}. k = ${path.place.table}, l = ${n(path.place.index)}: unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock} of table ${path.place.table}.`,
+      ].join("\n"),
+    );
+  }
+  {
+    const e = examples[2];
+    const m = manifest(e.module, e.manifest);
+    const at = placeKey(m, "nullifiers", e.nullifiers.position);
+    const t = tablesOf(m, "nullifiers");
+    const call = callOf(m, "nullifiers");
+    out.push(
+      [
+        `3. **50 million outputs, ${t.tables === 1 ? "one table" : `${t.tables} tables`}: where the nullifier at entry ${n(e.nullifiers.position)} was spent** (\`${e.manifest}\`). Its ${NULLIFIER_ENTRY_BYTES} bytes are \`nullifiers\` file bytes ${range(entryRange(m, "nullifiers", e.nullifiers.position))}, and they matched a coin of the wallet. \`nullifiers\` has N = ${t.tables} at ${n(t.rows)} × ${n(t.cols)}.`,
+        `   - Its record: E = ${t.geometry.cellsPerRecord}, ${t.geometry.recordsPerRow} per row, P = ${n(t.recordsPerBlock)}. Table ${at.table}, l = ${n(at.index)}, block ${at.unit}, row ${n(at.row)}, slot ${at.slot}: columns ${n(at.firstColumn)} to ${n(at.lastColumn)}; the wallet takes it as its own when its first ${NULLIFIER_RECORD.nullifier[1]} bytes are its nullifier's bytes ${NULLIFIER_ENTRY_BYTES} to 31.`,
+        `   - The call: ${call.requestsPerTable} requests to ${t.tables === 1 ? "the one table" : "each table"}, after the masks of every block holding records (${nullifierReadMasks(m).length}). A wallet makes this read only to show where its coin was spent; the file already told it the coin is spent.`,
       ].join("\n"),
     );
   }
@@ -274,7 +283,7 @@ function examplesSection(): string {
       [
         `4. **Dust on Mainnet: a first coin at map index ${n(e["first-coins"].key)}** (\`${e.manifest}\`).`,
         `   - Its \`first-coins\` record: E = ${t.geometry.cellsPerRecord}, ${t.geometry.recordsPerRow} per row, P = ${n(t.recordsPerBlock)}: block ${at.unit}, row ${n(at.row)}, slot ${at.slot}, columns ${n(at.firstColumn)} to ${n(at.lastColumn)}. It gives the coin's commitment position, say ${n(e.paths.position)}.`,
-        `   - The check and its path in one read: commitment group ${n(path.group)}, slot ${path.offset}. Dust \`paths\` serves ${n(pt.rows)} × ${n(pt.cols)} (the rows of its allocation, the columns that hold its ${n(pt.records!)} groups): unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}; the commitment is bytes ${range(path.leafBytes)} of the 8 KB record, in its ${path.leafBlock === path.place.firstBlock ? "first" : "second"} half (block ${path.leafBlock}), and the other 255 give its lower siblings.`,
+        `   - The check and its path in one read: commitment group ${n(path.group)}, slot ${path.offset}. Dust \`paths\` serves ${n(pt.rows)} × ${n(pt.cols)} (the rows of its allocation, the columns that hold its ${n(pt.records)} groups): unit ${path.place.unit}, row ${n(path.place.row)}, blocks ${path.place.firstBlock} and ${path.place.lastBlock}; the commitment is bytes ${range(path.leafBytes)} of the 8 KB record, in its ${path.leafBlock === path.place.firstBlock ? "first" : "second"} half (block ${path.leafBlock}), and the other 255 give its lower siblings.`,
         `   - Its generation group ${n(gen.group)} is \`generation-paths\` row ${n(gen.place.row)}, blocks ${gen.place.firstBlock} and ${gen.place.lastBlock}, whose masks the wallet downloads again only when \`changed\` passes its copy.`,
       ].join("\n"),
     );
@@ -312,11 +321,11 @@ function changesSection(): string {
   return [
     "A returning wallet holds the manifest it last read. With the one it reads now it works out what to download, from the two manifests alone:",
     "",
-    "- **Files**: from the count it holds to `entries` (a group-roots file: to the full groups; `nullifiers-next`: the same entries as `nullifiers`), with `If-Match` the new `etag`. The Dust spend file from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag` changed; a returning wallet needs it only to start again from a date.",
+    "- **Files**: from the count it holds to `entries` (a group-roots file: to the full groups), with `If-Match` the new `etag`. The Dust spend file from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag` changed; a returning wallet needs it only to start again from a date.",
     "- **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the records that changed. For `commitments` those are the new records. For a group table, the halves of the groups holding new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128 to 255 in the second, so a group already in the copy is read again only in the half or halves that gained leaves. A block that was full and stayed so is not read again.",
     "- **Masks of a table carrying `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose `changed` is above the copy's height, appended records included. For `generation-paths` the group roots of each changed unit u are read again too: entries u × P × N to (u + 1) × P × N − 1, every table's records of that unit, cut at the full groups.",
     "- **Every block of a unit new to the wallet**, in every table it keeps masks of: per table, the units that hold records now and held none in the copy, from ⌈records of table k in the copy / P⌉ to ⌈records of table k now / P⌉ − 1, all S blocks of each. A record may have written only one of them (a new group unit's second half has no leaf until its group passes 128), but a fresh wallet downloads every block holding records, and so the returning wallet ends with the same masks.",
-    "- **No masks of `nullifiers`**: the nullifier table is not read at a sync, whatever changed in it (new nullifiers, a rebuild, a split). A wallet that shows where a coin was spent downloads its masks then, every block it serves at that height (`nullifierReadMasks`).",
+    "- **No masks of `nullifiers`**: the nullifier table is not read at a sync, whatever changed in it (new nullifiers, a rebuild, a split). A wallet that shows where a coin was spent downloads its masks then, every block holding records at that height (`nullifierReadMasks`).",
     "- **Every mask of a name** when its `rows`, `tables` or the profile changed: a rebuild or a split moves every record. A new block within the same rows changes nothing else.",
     "- **Everything** when `genesis` changed (a new chain; its heights start again) or, for Dust, `eraFirstHeight` (a new ledger era): the wallet drops its files and reads every name from the start. A name the copy did not have is read whole; a name gone from the manifest is dropped.",
     "",
@@ -331,9 +340,9 @@ function vectorsSection(): string {
     ["File", "Holds"],
     [
       ["`shielded-mainnet.json`, `dust-mainnet.json`", "The two Mainnet manifests above, in the canonical form"],
-      ["`shielded-50-million.json`", "A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2"],
+      ["`shielded-50-million.json`", "A shielded manifest at 50 million outputs: `commitments` in 3 tables, `paths` in 2, `nullifiers` in 1"],
       ["`examples.json`", "The four worked examples: inputs and expected values"],
-      ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier records' bytes, written by hand"],
+      ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, spend-file entries, date-map pointers, nullifier entries and records and what a record read at a position says, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier entries' and records' bytes, written by hand"],
       ["`changes.json`", "What changed since a copy: pairs of manifests and what a wallet reads again. Recorded from the library; each case is also checked against a fresh wallet's masks at the new height"],
       ["`refusals.json`", "Manifests a client refuses, each with the field at fault"],
     ],

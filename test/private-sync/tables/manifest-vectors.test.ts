@@ -10,15 +10,15 @@ import {
   entryRange,
   fileEntries,
   fileLength,
-  findNullifierRecord,
   groupsOf,
   ManifestError,
   masksToDownload,
-  nullifierFileFrom,
+  nullifierEntry,
   nullifierReadMasks,
   nullifierRecord,
   parseManifest,
   pathOf,
+  readNullifierRecord,
   recordsIn,
   setupInputs,
   spendChunks,
@@ -57,12 +57,12 @@ describe("the manifest vectors", () => {
           tables: t.tables,
           rows: t.rows,
           cols: t.cols,
-          records: t.records ?? null,
+          records: t.records,
           cellsPerRecord: t.geometry.cellsPerRecord,
           blocksPerRecord: t.geometry.blocksPerRecord,
           recordsPerRow: t.geometry.recordsPerRow,
           recordsPerBlock: t.recordsPerBlock,
-          recordsPerTable: t.records === undefined ? null : ks.map((k) => recordsIn(m, n.name, k)),
+          recordsPerTable: ks.map((k) => recordsIn(m, n.name, k)),
           blocksHoldingRecords: ks.map((k) => blocksHolding(m, n.name, k)),
           call: callOf(m, n.name),
           setup: { profile: s.profile.name, rows: s.rows, seedHex: hex(s.seed), snapshotHex: hex(s.snapshot) },
@@ -78,8 +78,6 @@ describe("the manifest vectors", () => {
     const v = vectorJson("derived.json");
     const modules: Record<string, "mod-shielded" | "mod-dust"> = { "shielded-mainnet.json": "mod-shielded", "dust-mainnet.json": "mod-dust" };
     for (const r of v.entryRanges) expect(entryRange(vectorManifest(modules[r.manifest]!, r.manifest), r.name, r.entry)).toEqual(r.bytes);
-    const shielded = vectorManifest("mod-shielded", v.nullifierFile.manifest);
-    for (const r of v.nullifierFile.reads) expect({ from: r.from, ...nullifierFileFrom(shielded, r.from) }).toEqual(r);
     const dust = vectorManifest("mod-dust", v.spendEntries.manifest);
     for (const e of v.spendEntries.entries) expect(spendEntry(dust, e.entry)).toEqual(e);
     const { t0, pairs, cases, empty } = v.datePointers;
@@ -105,12 +103,15 @@ describe("the manifest vectors", () => {
     }
   });
 
-  it("derived.json: nullifier records, and the record found in a bucket by bytes 4 to 31 of the nullifier", () => {
-    const { records, bucketHex, finds } = vectorJson("derived.json").nullifierRecords;
+  it("derived.json: nullifier entries and records, and what a record read at a position says of a wallet's nullifier", () => {
+    const { records, reads } = vectorJson("derived.json").nullifierRecords;
     const bytes = (h: string): Uint8Array => Uint8Array.from(Buffer.from(h, "hex"));
-    for (const r of records) expect(hex(nullifierRecord(bytes(r.nullifierHex), r.height, r.transactionIndex))).toBe(r.recordHex);
-    expect(bucketHex.length / 2 % 36).toBe(0);
-    for (const f of finds) expect(findNullifierRecord(bytes(bucketHex), bytes(f.nullifierHex)) ?? null).toEqual(f.found);
+    for (const r of records) {
+      expect(hex(nullifierEntry(bytes(r.nullifierHex)))).toBe(r.entryHex);
+      expect(hex(nullifierRecord(bytes(r.nullifierHex), r.height, r.transactionIndex))).toBe(r.recordHex);
+    }
+    expect(reads.some((r: any) => r.found === null)).toBe(true);
+    for (const r of reads) expect(readNullifierRecord(bytes(r.recordHex), bytes(r.nullifierHex)) ?? null).toEqual(r.found);
   });
 
   it("changes.json: what a wallet reads again, from its copy's manifest and the one it reads now", () => {

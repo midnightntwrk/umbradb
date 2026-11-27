@@ -20,8 +20,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
   "globalTtl": 3600,
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
   "commitments": { "fileBytes": 36, "tableBytes": 98, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "37a1f600…" },
-  "nullifiers": { "fileBytes": 4, "tableBytes": 36, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "9ec4a7bc…" },
-  "nullifiers-next": { "fileBytes": 3, "etag": "861313ff…" },
+  "nullifiers": { "fileBytes": 7, "tableBytes": 33, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "9ec4a7bc…" },
   "paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "b0397771…", "openRoot": "2d574b78…", "etag": "b018697f…" },
   "date-map": { "entries": 250, "etag": "19e9d9c5…" }
 }
@@ -50,7 +49,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 ```
 
 - `cols` is the columns served. The Dust `paths` table is allocated 12,288 × 16,384 at a start (its 3,647 groups plus a chunk of 38,000, at most 8 column blocks wide), and 4,096 columns hold its groups: the server answers only those, and a wallet decodes an answer by `cols`, so the manifest gives 4,096. A reader accepts a `cols` larger than the records need, never a smaller one, nor a group table wider than 16,384 columns.
-- On Mainnet a manifest is about 1.5 KB (these: 1,228 and 1,713 bytes); as the chain grows only `changed` grows, by one height a served block.
+- On Mainnet a manifest is about 1.5 KB (these: 1,120 and 1,713 bytes); as the chain grows only `changed` grows, by one height a served block.
 
 ## Fields
 
@@ -67,7 +66,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 | `<name>.fileBytes` | The size of one entry of `file/<name>`; absent when its entries vary in size or it has no file |
 | `<name>.chunkEntries` | Only for the Dust spend file: entries per chunk |
 | `<name>.tableBytes` | The size of one record of `query/<name>`; absent when the name has no table |
-| `<name>.entries` | The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size, and for `nullifiers-next`, which has one entry per entry of `nullifiers` |
+| `<name>.entries` | The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size |
 | `<name>.leaves` | Only for the Dust `paths`: the Dust commitment tree's size |
 | `<name>.tables` | N: how many balanced tables the name is split into; at most `callRequests`, so that a call has a request for each |
 | `<name>.rows`, `<name>.cols` | The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks that hold records. Each server's own: its shapes follow its build history. A group table is at most 8 column blocks wide (16,384 columns, 4 groups a row) |
@@ -86,8 +85,7 @@ Each name is a file and its table sharing one index: entry i of `file/<name>` an
 | Name | Fields | `file/<name>` holds | Entry bytes | Record bytes | Key | Queried | Count from |
 |---|---|---|---|---|---|---|---|
 | `commitments` | `fileBytes`, `tableBytes`, `entries`, `tables`, `rows`, `cols`, `etag` | One entry per shielded output, in tree order: the ciphertext's point and 4 bytes of element 0 | 36 | 98 (records) | The tree position | At a sync |  |
-| `nullifiers` | `fileBytes`, `tableBytes`, `entries`, `tables`, `rows`, `cols`, `etag` | The first 4 bytes of each shielded nullifier, in chain order (its next 3 are `nullifiers-next`) | 4 | 36 (buckets) | The 4-byte prefix (a bucket table) | For a wallet's history |  |
-| `nullifiers-next` | `fileBytes`, `etag` | Bytes 4 to 6 of each shielded nullifier, one entry per entry of `nullifiers`, in the same order | 3 | no table |  |  | `nullifiers.entries` |
+| `nullifiers` | `fileBytes`, `tableBytes`, `entries`, `tables`, `rows`, `cols`, `etag` | The first 7 bytes of each shielded nullifier, in chain order | 7 | 33 (records) | The entry's position in `file/nullifiers` | For a wallet's history |  |
 | `paths` | `fileBytes`, `tableBytes`, `tables`, `rows`, `cols`, `root`, `openRoot`, `etag` | The root of each full group of 256 commitments of the shielded tree | 32 | 8,192 (groups) | The group, ⌊position / 256⌋ | At a sync | `commitments.entries` (tree size) |
 | `date-map` | `entries`, `etag` | The date map: a start time and one pair of positions a day | varies | no table |  |  |  |
 
@@ -102,9 +100,9 @@ Each name is a file and its table sharing one index: entry i of `file/<name>` an
 | `generation-paths` | `fileBytes`, `tableBytes`, `tables`, `rows`, `cols`, `root`, `openRoot`, `changed`, `etag` | The root of each full group of 256 leaves of the generation tree (changed in place) | 32 | 8,192 (groups) | The group of the generation index | At a sync | `first-coins.entries` (tree size) |
 | `date-map` | `entries`, `etag` | The date map: a start time and one pair of positions a day | varies | no table |  |  |  |
 
-- Names carrying `changed`: `mod-dust` `first-coins` and `mod-dust` `generation-paths`, whose records change in place. Every other table only appends records, the nullifier table each in its bucket. `changed` counts an appended record as a change of its block, so a block that only gained records has the height of the last one, and a wallet reads it again by `changed` alone.
-- `nullifiers-next` has no `entries`: it has one entry per entry of `nullifiers`, and the two parts come together (a manifest with one and not the other is refused). A wallet compares 7 bytes, the first 4 from `nullifiers` and the next 3 from `nullifiers-next`, with each of its coins' nullifiers: a match is a spend, with no PIR read. It reads both parts over the same range, never single entries of the second, which would show the server which nullifiers are its own.
-- The nullifier table says where a coin was spent (its height and transaction), for a wallet that shows its history. It is not queried at a sync: a wallet reads it at a time of its own, when the history is opened rather than when the spend arrives, after downloading the masks of every block the table serves at that height.
+- Names carrying `changed`: `mod-dust` `first-coins` and `mod-dust` `generation-paths`, whose records change in place. Every other table only appends records. `changed` counts an appended record as a change of its block, so a block that only gained records has the height of the last one, and a wallet reads it again by `changed` alone.
+- `nullifiers` holds each nullifier's first 7 bytes, one entry per nullifier in chain order. A wallet compares them with each of its coins' nullifiers: a match is a spend, with no PIR read. It reads the file from the count it holds (or its date's pointer) to the end, never single entries.
+- The nullifier table says where a coin was spent (its height and transaction), for a wallet that shows its history: record i belongs to entry i of the file, so it is a table of records by key, the key being the entry's position. It is not queried at a sync: a wallet reads it at a time of its own, when the history is opened rather than when the spend arrives, after downloading the masks of every block holding records of its tables at that height.
 - `spends-chunks` has no entry: its length is ⌈`spends.entries` / 4,096⌉ × 8 bytes, and the bytes written to it never change, so it has no `etag`; the `If-Match` on the `spends` read catches a new era.
 - A name whose submodule did not start is not in the manifest, and its routes answer 404. A group table needs the name that gives its tree's size: a manifest with `paths` and no `commitments`, or `generation-paths` and no `first-coins`, is refused.
 
@@ -114,7 +112,7 @@ The writer is canonical for given values: one set of values has one writing, in 
 
 The writer:
 
-- orders the keys: the top level as `format`, `genesis`, `height`, `blockHash`, `blockTime`, `oldestHeight`, `globalTtl`, `eraFirstHeight`, `parameters`, `profile`; then the names in the module's order (`commitments`, `nullifiers`, `nullifiers-next`, `paths`, `date-map`; `spends`, `paths`, `first-coins`, `first-coins-changes`, `generation-paths`, `date-map`); in each name `fileBytes`, `chunkEntries`, `tableBytes`, `entries`, `leaves`, `tables`, `rows`, `cols`, `root`, `openRoot`, `changed`, `etag`; in `profile` `name, ring, cellBytes, maxRows, maxCells, callRequests`; in `parameters` `nightDustRatio, generationDecayRate, dustGracePeriodSeconds`;
+- orders the keys: the top level as `format`, `genesis`, `height`, `blockHash`, `blockTime`, `oldestHeight`, `globalTtl`, `eraFirstHeight`, `parameters`, `profile`; then the names in the module's order (`commitments`, `nullifiers`, `paths`, `date-map`; `spends`, `paths`, `first-coins`, `first-coins-changes`, `generation-paths`, `date-map`); in each name `fileBytes`, `chunkEntries`, `tableBytes`, `entries`, `leaves`, `tables`, `rows`, `cols`, `root`, `openRoot`, `changed`, `etag`; in `profile` `name, ring, cellBytes, maxRows, maxCells, callRequests`; in `parameters` `nightDustRatio, generationDecayRate, dustGracePeriodSeconds`;
 - writes compact JSON: no space or newline outside strings, and no final newline;
 - writes counts as JSON integers (each below 2^53), hashes, roots and etags as 64 lower-case hex digits without `0x`, `blockTime` as `YYYY-MM-DDTHH:MM:SSZ` in whole seconds, and the Dust parameters as decimal strings (they are 64-bit);
 - leaves out a field that does not apply to a name, and a name that is absent: never `null`.
@@ -146,11 +144,9 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 - columns too few for the records (`commitments.cols`);
 - a group table's columns not whole units of two blocks (`paths.cols`);
 - a group table wider than 8 column blocks (`paths.cols`);
-- nullifier rows not a power of two (`nullifiers.rows`);
-- more nullifiers than the buckets hold (`nullifiers`);
-- a count of the nullifier file's second part (`nullifiers-next`);
-- the nullifier file's first part without its second (`nullifiers`);
-- the nullifier file's second part without its first (`nullifiers-next`);
+- more nullifiers than the columns hold (`nullifiers.cols`);
+- a nullifier file entry size other than the format's (`nullifiers.fileBytes`);
+- a nullifier record size other than the format's (`nullifiers.tableBytes`);
 - `changed` with a list per table missing (`first-coins.changed`);
 - `changed` with a height per block missing (`generation-paths.changed`);
 - `changed` above the height (`first-coins.changed`);
@@ -174,24 +170,23 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 | Records per row of a block | ⌊`ring` / E⌋ when S = 1; one per S blocks otherwise | `tablesOf(…).geometry` | `commitments`: 41 |
 | Records per block, P | `rows` × records per row (per unit of S blocks) | `tablesOf(…).recordsPerBlock` | `commitments`: 83,968; `paths`: 2,048 |
 | Tree size | Shielded: `commitments.entries`. Dust commitments: `paths.leaves`. Generations: `first-coins.entries` | `treeSize` | 38,053; 933,567; 10,410 |
-| Records of a name | `entries`; for a group table ⌈tree size / 256⌉ groups; the nullifier buckets have no count a wallet knows | `tablesOf(…).records` | `commitments`: 38,053; `paths`: 149 |
-| Key of a record | `commitments`: the tree position. `paths`, `generation-paths`: the group, ⌊position / 256⌋. `first-coins`: the map index. `nullifiers`: the 4-byte prefix | `placeKey`, `pathOf` | Position 30,000: group 117 |
-| Its table k, its index l | k = key mod N; l = ⌊key / N⌋. Nullifiers: prefix mod N | `placeKey`, `placeNullifierIn` | Position 30,000: k 0, l 30,000 |
+| Records of a name | `entries`; for a group table ⌈tree size / 256⌉ groups | `tablesOf(…).records` | `commitments`: 38,053; `nullifiers`: 38,053; `paths`: 149 |
+| Key of a record | `commitments`: the tree position. `paths`, `generation-paths`: the group, ⌊position / 256⌋. `first-coins`: the map index. `nullifiers`: the entry's position in `file/nullifiers` | `placeKey`, `pathOf` | Position 30,000: group 117 |
+| Its table k, its index l | k = key mod N; l = ⌊key / N⌋ | `placeKey` | Position 30,000: k 0, l 30,000 |
 | Its unit b, row and slot | b = ⌊l / P⌋; r = l mod P; row = ⌊r / records per row⌋; slot = r mod records per row | `placeKey` | Position 30,000: unit 0, row 731, slot 29 |
 | Its columns and blocks | From b × S × `ring` + slot × E, E of them; blocks b × S to b × S + S − 1 | `placeKey` | Position 30,000: columns 1,421 to 1,469 |
-| A nullifier's row | bits = log2(`rows`); row = prefix >> (32 − bits). The answer is the whole bucket; the wallet looks for bytes 4 to 31 of its nullifier in it | `placeNullifierIn` | 0x9C3A51E7: row 1,249 of 2,048 |
-| A nullifier's record | 36 bytes: bytes 4 to 31 of the nullifier, then the height it was spent at and the transaction's index in that block, each u32 little-endian. The wallet's record is the one whose first 28 bytes are its nullifier's bytes 4 to 31; zero records are padding | `nullifierRecord`, `findNullifierRecord` | E = 18, 113 a row of a block; a bucket of up to 113 records |
+| A nullifier's entry | Its first 7 bytes: entry i of `file/nullifiers` for the i-th nullifier in chain order | `nullifierEntry`, `entryRange` | Entry 38,052: bytes [266,364, 266,371) |
+| A nullifier's record | 33 bytes: bytes 7 to 31 of the nullifier, then the height it was spent at and the transaction's index in that block, each u32 little-endian. Record i is the record of key i: a wallet whose coin's nullifier matched entry i reads it, and takes it as its own when its first 25 bytes are its nullifier's bytes 7 to 31 | `nullifierRecord`, `readNullifierRecord`, `placeKey` | E = 17, 120 a row of a block; record 38,052: row 317, slot 12, columns 204 to 220 |
 | Records in table k | ⌈(records − k) / N⌉ | `recordsIn` | 50 million, N = 3: 16,666,667, 16,666,667, 16,666,666 |
-| Blocks holding records in table k | ⌈records in table k / P⌉ × S, at most `cols` / `ring`. Nullifiers: every served block once a nullifier is in | `blocksHolding` | `paths`: 2 |
+| Blocks holding records in table k | ⌈records in table k / P⌉ × S, at most `cols` / `ring` | `blocksHolding` | `paths`: 2 |
 | Masks a wallet downloads | Every block holding records, in every table of every name it queries at a sync, by `GET …/<height>/masks/<name>/<k>/<b>`; never only the blocks its records are in. `nullifiers` is not queried at a sync | `masksToDownload`, `syncNames` | Shielded: 3 blocks, 44,544 bytes; Dust: 5 blocks |
-| Masks of a nullifier read | Every block every nullifier table serves at the height read, downloaded when the wallet reads where a coin was spent | `nullifierReadMasks` | 1 block; at 50 million, 42 |
+| Masks of a nullifier read | Every block holding records of every nullifier table at the height read, downloaded when the wallet reads where a coin was spent | `nullifierReadMasks` | 1 block; at 50 million, 23 |
 | Requests per table in a call | ⌈`callRequests` / N⌉ | `callOf` | N = 1: 32; N = 3: 11 |
 | Setup of table k | The profile, `rows`, a seed and a snapshot of 32 zero bytes each (the setup without the column count); the identifier is the IPIR+SP library's | `setupInputs` | `commitments`: rows 2,048 |
 | A leaf's block in its group's record | Leaves 0 to 127 of a group are in its record's first block, 128 to 255 in its second (`ring` × `cellBytes` / 32 = 128 leaves a block). A read takes both blocks' masks: the lower path needs every leaf | `pathOf`, `leavesPerBlock` | Position 30,000: offset 48, block 0; position 38,052: block 1 |
 | Blocks that new leaves change | Leaves [a, b) of a group table's tree: per table, for each group holding some of them, only the half or halves they fall in | `blocksOfLeaves` | Leaves [38,020, 38,053): `paths` 0/1 |
 | Groups, and the group-roots file | ⌈tree size / 256⌉ groups in the table; the file holds the full ones, ⌊tree size / 256⌋; the group still filling has its root in `openRoot` | `groupsOf` | Shielded: 149 groups, 148 in the file, group 148 open |
 | Entry i of a file | Bytes [i × `fileBytes`, (i + 1) × `fileBytes`) | `entryRange`, `fileEntries`, `fileLength` | `commitments` 30,000: [1,080,000, 1,080,036); the file: 1,369,908 bytes |
-| The nullifier file from entry e | Both parts over entries [e, `nullifiers.entries`): bytes [4e, 4 × entries) of `nullifiers` and [3e, 3 × entries) of `nullifiers-next` | `nullifierFileFrom` | From 30,000: [120,000, 152,212) and [90,000, 114,159) |
 | Entry e of the Dust spend file | Chunk k = ⌊e / `chunkEntries`⌋; its start is index entry k, bytes [8k, 8k + 8) of `spends-chunks`; skip e − k × `chunkEntries` entries of it | `spendEntry`, `spendChunks` | 923,157 spends: 226 chunks, 1,557 in the open one, an index of 1,808 bytes; the last entry is chunk 225, index bytes [1,800, 1,808) |
 | Where a wallet starts | Download the whole date map; T0 is its first 8 bytes; its date's day d = ⌊(date − T0) / 86,400⌋ kept within 0 and `entries` − 1; j = d − s, at least 0, s being a step back in days the wallet draws (below); pointer j is the sum of the pairs 0 to j; a map with no pair gives positions 0 and 0 | `dateStart` | T0 + 259,207 s is day 3; 2 days back: day 1, positions 52,000 and 610 |
 | What changed since the wallet's copy | Below | `changesSince` |  |
@@ -211,7 +206,9 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
    - Its record: k = 1, l = 16,666,666, P = 839,680: block 19, row 17,384, slot 2, columns 39,010 to 39,058 of table 1.
    - The call: 11 requests to each table, 33 in all. Masks: 60 blocks.
    - Its path: group 195,312 is still filling, so its root is `openRoot`, not a file entry. `paths` has 195,313 groups, more than one table of at most 8 blocks holds: N = 2 at 24,576 × 16,384. k = 0, l = 97,656: unit 3, row 23,928, blocks 6 and 7 of table 0.
-3. **50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7** (`shielded-50-million.json`). `nullifiers` has N = 2 at 16,384 × 43,008 (14 bucket bits). k = prefix mod 2 = 1; row = prefix >> 18 = 9,998. The answer is the whole bucket, up to 2,373 records of 36 bytes (21 blocks of 113); the wallet finds its record by bytes 4 to 31 of its nullifier. The call: 16 requests to each table, after the masks of every block both tables serve (42). A wallet makes this read only to show where its coin was spent; the two-part file already told it the coin is spent.
+3. **50 million outputs, one table: where the nullifier at entry 49,999,999 was spent** (`shielded-50-million.json`). Its 7 bytes are `nullifiers` file bytes [349,999,993, 350,000,000), and they matched a coin of the wallet. `nullifiers` has N = 1 at 18,432 × 47,104.
+   - Its record: E = 17, 120 per row, P = 2,211,840. Table 0, l = 49,999,999, block 22, row 11,162, slot 79: columns 46,399 to 46,415; the wallet takes it as its own when its first 25 bytes are its nullifier's bytes 7 to 31.
+   - The call: 32 requests to the one table, after the masks of every block holding records (23). A wallet makes this read only to show where its coin was spent; the file already told it the coin is spent.
 4. **Dust on Mainnet: a first coin at map index 9,876** (`dust-mainnet.json`).
    - Its `first-coins` record: E = 32, 64 per row, P = 131,072: block 0, row 154, slot 20, columns 640 to 671. It gives the coin's commitment position, say 700,123.
    - The check and its path in one read: commitment group 2,734, slot 219. Dust `paths` serves 12,288 × 4,096 (the rows of its allocation, the columns that hold its 3,647 groups): unit 0, row 2,734, blocks 0 and 1; the commitment is bytes [7,008, 7,040) of the 8 KB record, in its second half (block 1), and the other 255 give its lower siblings.
@@ -221,11 +218,11 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 
 A returning wallet holds the manifest it last read. With the one it reads now it works out what to download, from the two manifests alone:
 
-- **Files**: from the count it holds to `entries` (a group-roots file: to the full groups; `nullifiers-next`: the same entries as `nullifiers`), with `If-Match` the new `etag`. The Dust spend file from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag` changed; a returning wallet needs it only to start again from a date.
+- **Files**: from the count it holds to `entries` (a group-roots file: to the full groups), with `If-Match` the new `etag`. The Dust spend file from the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag` changed; a returning wallet needs it only to start again from a date.
 - **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the records that changed. For `commitments` those are the new records. For a group table, the halves of the groups holding new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128 to 255 in the second, so a group already in the copy is read again only in the half or halves that gained leaves. A block that was full and stayed so is not read again.
 - **Masks of a table carrying `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose `changed` is above the copy's height, appended records included. For `generation-paths` the group roots of each changed unit u are read again too: entries u × P × N to (u + 1) × P × N − 1, every table's records of that unit, cut at the full groups.
 - **Every block of a unit new to the wallet**, in every table it keeps masks of: per table, the units that hold records now and held none in the copy, from ⌈records of table k in the copy / P⌉ to ⌈records of table k now / P⌉ − 1, all S blocks of each. A record may have written only one of them (a new group unit's second half has no leaf until its group passes 128), but a fresh wallet downloads every block holding records, and so the returning wallet ends with the same masks.
-- **No masks of `nullifiers`**: the nullifier table is not read at a sync, whatever changed in it (new nullifiers, a rebuild, a split). A wallet that shows where a coin was spent downloads its masks then, every block it serves at that height (`nullifierReadMasks`).
+- **No masks of `nullifiers`**: the nullifier table is not read at a sync, whatever changed in it (new nullifiers, a rebuild, a split). A wallet that shows where a coin was spent downloads its masks then, every block holding records at that height (`nullifierReadMasks`).
 - **Every mask of a name** when its `rows`, `tables` or the profile changed: a rebuild or a split moves every record. A new block within the same rows changes nothing else.
 - **Everything** when `genesis` changed (a new chain; its heights start again) or, for Dust, `eraFirstHeight` (a new ledger era): the wallet drops its files and reads every name from the start. A name the copy did not have is read whole; a name gone from the manifest is dropped.
 
@@ -234,7 +231,7 @@ The cases of `test/private-sync/vectors/manifest/changes.json`, each a copy and 
 | Case | Restart or drop | Files to read | Masks to download |
 |---|---|---|---|
 | Nothing grew |  | none | none |
-| Entries appended within a block; the open group gained leaves |  | `commitments` entries [38,053, 38,060); `nullifiers` entries [38,053, 38,060); `nullifiers-next` entries [38,053, 38,060) | `commitments` 0/0; `paths` 0/1 |
+| Entries appended within a block; the open group gained leaves |  | `commitments` entries [38,053, 38,060); `nullifiers` entries [38,053, 38,060) | `commitments` 0/0; `paths` 0/1 |
 | Entries across a block boundary; a group became full |  | `commitments` entries [83,960, 83,980); `paths` entries [327, 328) | `commitments` 0/0, 0/1; `paths` 0/0, 0/1 |
 | A new column block after a full one |  | `commitments` entries [83,968, 83,975) | `commitments` 0/1; `paths` 0/0 |
 | A group unit that was full: the next unit read whole |  | `commitments` entries [524,288, 524,300) | `commitments` 0/6; `paths` 0/2, 0/3 |
@@ -246,14 +243,14 @@ The cases of `test/private-sync/vectors/manifest/changes.json`, each a copy and 
 | `changed` newer on one block |  | `first-coins-changes` entries [1,240, 1,241) | `first-coins` 0/0 |
 | A changed generation unit: its masks and its group roots |  | `generation-paths` entries [0, 40) | `generation-paths` 0/0, 0/1 |
 | A changed generation unit in two tables: the unit's roots across both |  | `generation-paths` entries [4,096, 7,812) | `generation-paths` 1/2, 1/3 |
-| New nullifiers: both parts of the file, no masks |  | `nullifiers` entries [50,000,000, 50,000,003); `nullifiers-next` entries [50,000,000, 50,000,003) | none |
-| A split nullifier table: no masks at a sync |  | `nullifiers` entries [38,053, 38,060); `nullifiers-next` entries [38,053, 38,060) | none |
+| New nullifiers: the file from the count held, no masks at a sync |  | `nullifiers` entries [50,000,000, 50,000,003) | none |
+| A split nullifier table: no masks at a sync |  | `nullifiers` entries [38,053, 38,060) | none |
 | A rebuild: the rows changed |  | `commitments` entries [100,000, 100,001) | `commitments` 0/0 (rebuilt); `paths` 0/1 |
 | A split: the tables changed |  | `commitments` entries [38,053, 38,054) | `commitments` 0/0, 1/0 (rebuilt); `paths` 0/1 |
 | A new ledger era | new era: drop every file | `spends` from chunk 0 (index bytes [0, 8)), skipping 0; `first-coins` entries [0, 3); `date-map` whole | `paths` 0/0, 0/1; `first-coins` 0/0; `generation-paths` 0/0, 0/1 |
-| A new genesis | new genesis: drop every file | `commitments` entries [0, 5); `nullifiers` entries [0, 2); `nullifiers-next` entries [0, 2); `date-map` whole | `commitments` 0/0; `paths` 0/0, 0/1 |
+| A new genesis | new genesis: drop every file | `commitments` entries [0, 5); `nullifiers` entries [0, 2); `date-map` whole | `commitments` 0/0; `paths` 0/0, 0/1 |
 | A name appeared |  | `paths` entries [0, 148) | `paths` 0/0, 0/1 (new) |
-| A name disappeared | drop `nullifiers`, `nullifiers-next` | none | none |
+| A name disappeared | drop `nullifiers` | none | none |
 | The spend file and the date map |  | `spends` from chunk 225 (index bytes [1,800, 1,808)), skipping 1,557; `date-map` whole | none |
 
 ## Test vectors
@@ -263,8 +260,8 @@ In `test/private-sync/vectors/manifest/`; `test/private-sync/tables/manifest-vec
 | File | Holds |
 |---|---|
 | `shielded-mainnet.json`, `dust-mainnet.json` | The two Mainnet manifests above, in the canonical form |
-| `shielded-50-million.json` | A shielded manifest at 50 million outputs: `commitments` in 3 tables, `nullifiers` and `paths` in 2 |
+| `shielded-50-million.json` | A shielded manifest at 50 million outputs: `commitments` in 3 tables, `paths` in 2, `nullifiers` in 1 |
 | `examples.json` | The four worked examples: inputs and expected values |
-| `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, both parts of the nullifier file from an entry, spend-file entries, date-map pointers, nullifier records found in a bucket, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier records' bytes, written by hand |
+| `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, spend-file entries, date-map pointers, nullifier entries and records and what a record read at a position says, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier entries' and records' bytes, written by hand |
 | `changes.json` | What changed since a copy: pairs of manifests and what a wallet reads again. Recorded from the library; each case is also checked against a fresh wallet's masks at the new height |
 | `refusals.json` | Manifests a client refuses, each with the field at fault |

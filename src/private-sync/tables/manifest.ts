@@ -21,10 +21,9 @@
  *   compute with exactly or at all: more tables than a call has requests (`profile.callRequests`: each table gets at
  *   least one), and a file longer than 2^53 − 1 bytes. A text with a key written twice in one object is refused too:
  *   JSON parsers differ on which value it holds. White space and key order are free.
- * - **The nullifier file in two parts.** `nullifiers` holds each nullifier's first 4 bytes and `nullifiers-next` its
- *   next 3, one entry per entry of `nullifiers`; the second part has no `entries` of its own. A wallet compares the 7
- *   bytes with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a
- *   wallet shows where a coin was spent.
+ * - **The nullifier file.** `nullifiers` holds each nullifier's first 7 bytes, in chain order. A wallet compares them
+ *   with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a wallet
+ *   shows where a coin was spent, record i for entry i.
  */
 
 import { z } from "zod";
@@ -77,14 +76,9 @@ export interface NameDescription {
   /** For a group table: the name and field that give its tree's size. */
   readonly tree?: { readonly name: string; readonly field: "entries" | "leaves" };
   /**
-   * For a file with no `entries` of its own: the name whose `entries` it shares, one entry per entry of that name's
-   * file. The two names come together.
-   */
-  readonly entriesOf?: string;
-  /**
    * For a name with a table, when a wallet queries it: `sync`, at a sync, so it keeps the masks of the blocks holding
-   * records current; `history`, only to show where a coin was spent, downloading then the masks of every block the
-   * name serves at the height it reads, never at a sync.
+   * records current; `history`, only to show where a coin was spent, downloading then the masks of every block holding
+   * records at the height it reads, never at a sync.
    */
   readonly readAt?: "sync" | "history";
   /** What `file/<name>` holds, for the client document. */
@@ -116,19 +110,11 @@ export const MANIFEST_NAMES: readonly NameDescription[] = Object.freeze([
     module: "mod-shielded",
     name: "nullifiers",
     fields: [...RECORD_TABLE, "etag"],
-    fileBytes: 4,
-    tableBytes: 36,
+    fileBytes: 7,
+    tableBytes: 33,
     readAt: "history",
-    file: "The first 4 bytes of each shielded nullifier, in chain order (its next 3 are `nullifiers-next`)",
-    key: "The 4-byte prefix (a bucket table)",
-  },
-  {
-    module: "mod-shielded",
-    name: "nullifiers-next",
-    fields: ["fileBytes", "etag"],
-    fileBytes: 3,
-    entriesOf: "nullifiers",
-    file: "Bytes 4 to 6 of each shielded nullifier, one entry per entry of `nullifiers`, in the same order",
+    file: "The first 7 bytes of each shielded nullifier, in chain order",
+    key: "The entry's position in `file/nullifiers`",
   },
   {
     module: "mod-shielded",
@@ -363,17 +349,10 @@ function valueProblems(module: SyncModule, json: Record<string, any>, profile: P
     problems.push(`eraFirstHeight: ${json.eraFirstHeight} is above height ${json.height}`);
   }
   for (const d of manifestNames(module)) {
-    if (d.entriesOf === undefined) continue;
-    const here = json[d.name] !== undefined;
-    const there = json[d.entriesOf] !== undefined;
-    if (here && !there) problems.push(`${d.name}: its entries are ${d.entriesOf}.entries, which the manifest does not have`);
-    if (there && !here) problems.push(`${d.entriesOf}: its file's other part, ${d.name}, is not in the manifest`);
-  }
-  for (const d of manifestNames(module)) {
     const e = json[d.name];
     if (e === undefined || d.fileBytes === undefined) continue;
     // Every byte of a file is addressed exactly: its length must be a safe integer.
-    const entries = d.tree !== undefined ? fullGroupsIn(json, d) : d.entriesOf !== undefined ? json[d.entriesOf]?.entries : e.entries;
+    const entries = d.tree !== undefined ? fullGroupsIn(json, d) : e.entries;
     if (entries !== undefined && !Number.isSafeInteger(entries * d.fileBytes)) {
       problems.push(`${d.name}: ${entries} entries of ${d.fileBytes} bytes pass 2^53 − 1 bytes`);
     }
