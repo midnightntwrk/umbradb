@@ -728,6 +728,16 @@ export const modules = [MOD_DUST /* , and each of its submodules enabled */];
 MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
 ```
 
+- **Its submodules** are modules of their own, each enabled with an entry beside it. `mod-dust-spends` writes the
+  Dust spend file and its index in the era folder's `mod-dust-spends/` (about 8.4 MB and 1.8 KB for Mainnet's 923,157
+  spends); it has no settings and needs `core-dust-spends`. A name is published only when every submodule that gives a
+  part of it runs: `date-map` needs `spends` and `first-coins`.
+
+  ```ts
+  CORE_DUST_SPENDS.entry({ start: 0, config: {} }),
+  MOD_DUST_SPENDS.entry({ start: 0, config: {} }),
+  ```
+
 - **It serves the current ledger era only** ([private-sync/dust/era.md](private-sync/dust/era.md)): from the first
   block of ledger 9 (Mainnet 3,346,139, Preprod 3,348,434, Preview 1,572; an undeployed 2.x chain from its genesis).
   Its files, tree positions and date map count from that block, whatever height it starts at.
