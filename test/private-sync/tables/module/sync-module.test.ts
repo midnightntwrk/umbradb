@@ -309,6 +309,15 @@ describe("absent names", () => {
     expect(nullifiers.closed).toBe(1);
     expect(nullifiers.blocks).toEqual([11, 12, 13, 14]);
     expect(core.report().submodules["nullifier-files"]!.reason).toMatch(/^dropped at block 14: nullifier-files fails at block 14 on purpose/);
+    // The tables no longer follow it, and hold it until 13, the last height that published it, leaves the window.
+    expect(core.follower!.names).toEqual(["commitments", "paths"]);
+    await follow(core, 17, 32);
+    expect(core.follower!.oldest).toBe(13);
+    expect(core.follower!.memory().names.nullifiers!.tables.length).toBeGreaterThan(0);
+    expect(Buffer.from(await core.answerer.answer({ name: "nullifiers", table: 0, height: 13 }, callOf(before, "nullifiers"))).equals(Buffer.from(answered))).toBe(true);
+    await follow(core, 33, 33);
+    expect(core.follower!.memory().names.nullifiers).toBeUndefined();
+    expect(core.follower!.window().names.nullifiers).toBeUndefined();
     await core.close();
   });
 
@@ -327,6 +336,24 @@ describe("absent names", () => {
     expect(Buffer.from(await bytesOf(core.published().file("commitments"))).equals(Buffer.from(model.fileBytes("commitments", 14)))).toBe(true);
     expect(core.report().names[0]).toMatchObject({ name: "commitments", present: true, table: false });
     expect(core.report().names[0]!.reason).toMatch(/^its table is not served: commitments stopped following at height 10/);
+    await core.close();
+  });
+
+  it("keeps following a name whose table stopped when another submodule is dropped", async () => {
+    const model = new ChainModel("stopped and dropped");
+    const outputs = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
+    const nullifiers = new ModelSubmodule(model, { id: "nullifier-files", names: { nullifiers: ["file", "table"] }, failAt: 12 });
+    const { core } = makeCore({ model, submodules: [outputs, nullifiers], folder: folder(), maxTables: 1, chunks: { commitments: 40_000, nullifiers: 2000, paths: 8 } });
+    core.head(20, 10);
+    await core.idle();
+    await follow(core, 11, 14);
+    // nullifiers is dropped and left; commitments, its table stopped, is still followed and its file served.
+    expect(core.follower!.names).toEqual(["commitments", "paths"]);
+    expect(core.follower!.view("commitments").stopped?.height).toBe(10);
+    const m = core.published().latest!.manifest;
+    expect(Object.keys(m.names)).toEqual(["commitments", "paths"]);
+    expect(Object.keys(m.names.commitments!)).toEqual(["fileBytes", "entries", "etag"]);
+    expect(core.report().lastFailure).toBeUndefined();
     await core.close();
   });
 });

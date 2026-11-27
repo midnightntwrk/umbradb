@@ -648,7 +648,8 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   which height it serves. Serve it from PostgreSQL: on PGlite a read holds the database's one queue, so the indexer
   and every route wait while the module reads a block.
 - **A failure.** A submodule that fails at its start, or at a block, is left out with the names that depend on it
-  until the process restarts; the other names go on. Any other failure publishes nothing for the height, and the
+  until the process restarts; the other names go on. The tables of those names answer the heights of the window
+  that published them, and are released once the last of them leaves (19 heights later). Any other failure publishes nothing for the height, and the
   height is tried again at the next block. A failure of the tables while serving builds them again (routes answer
   `503 not-ready` meanwhile).
 - **What it logs** (to the console, as the module API gives a module no logger): a line when its state changes

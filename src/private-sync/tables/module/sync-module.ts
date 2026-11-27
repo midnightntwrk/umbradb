@@ -17,7 +17,8 @@
  *   the first manifest published: a window of one height. Until then every route answers `503 not-ready`.
  * - **A height h**. In a read of the module's own: block h's hash and time and `globalTtl`; every running submodule's
  *   `block` in registration order (one that throws, or gives what it does not own, is dropped with the names that
- *   depend on it, and h is published without them); the date map's step. Then the tables' preparation of h, and in one
+ *   depend on it, and h is published without them; the tables keep those names for the window's heights that published
+ *   them, then release them); the date map's step. Then the tables' preparation of h, and in one
  *   synchronous turn,
  *   the tables serve h and a new frozen state replaces the old one: the window's manifests with their bytes, each
  *   present file's snapshot at h. A request that took the state before the turn is answered from it whole, one that
@@ -663,6 +664,13 @@ export class SyncModuleCore {
     this.#dropped.add(id);
     this.#toClose.push(running.registration);
     this.#log(`${this.module}: ${id} is dropped ${reason}, with the names that depend on it`);
+    // The tables of the names it leaves absent: the follower releases them once the last height that published them
+    // leaves the window. Called between heights, never while the tables prepare one.
+    const follower = this.#follower;
+    if (follower !== undefined) {
+      const present = new Set(this.#presence().flatMap((p) => (p.present ? [p.name] : [])));
+      for (const name of follower.names) if (!present.has(name)) follower.drop(name);
+    }
   }
 
   /** Closes the builders dropped, once the state that served their files is replaced. */
