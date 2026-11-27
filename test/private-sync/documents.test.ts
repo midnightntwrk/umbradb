@@ -642,7 +642,7 @@ const AFTER_FAILURE = /\bfail(?:s|ed|ing|ure)?\b|\brefus(?:e|es|ed)\b|\bwrong\b/
 
 /** The sentences that use a phrase of `CALL_PHRASES` and are not such a call, by page and line, with why. */
 const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
-  ["README.md", 178, "at once: the requests of one call, together"],
+  ["README.md", 180, "at once: the requests of one call, together"],
   ["common/binary-routes.md", 56, "at once: one answer's bytes"],
   ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
   ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
@@ -651,7 +651,7 @@ const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: s
   ["common/manifest.md", 238, "the halves of a group read again by a returning wallet: the same list for every wallet with that copy"],
   ["common/manifest.md", 239, "group roots of a changed unit read again: the same list for every wallet with that copy"],
   ["common/manifest.md", 283, "the vectors of what a returning wallet reads again"],
-  ["common/merkle-path.md", 112, "a group's record read again must equal the one held: a check of what a read gave"],
+  ["common/merkle-path.md", 116, "a group's record read again must equal the one held: a check of what a read gave"],
   ["common/public-files.md", 46, "at once: one answer's bytes"],
   ["common/public-files.md", 59, "the manifest read again after a 412: a public route"],
   ["dust/commitment-path.md", 134, "at once: the chains a call holds together"],
