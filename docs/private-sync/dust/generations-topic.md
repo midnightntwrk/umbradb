@@ -13,10 +13,11 @@ manifest; its bytes are what the height added, in the form its line gives.
 - A connected wallet decodes the `spends` chunk and keeps its entries in its own form, following its chains as it does
   from the file; it appends the map's entries to its copy of `file/first-coins` and the changes to its copy of
   `file/first-coins-changes`, compares the new map entries with its keys (every matching entry is a candidate,
-  [../common/manifest.md](../common/manifest.md)), and applies the changes of its own indexes. It reads a candidate's
-  record by PIR in its next sync, on the schedule that does not depend on what it found
-  ([../common/generations-topic.md](../common/generations-topic.md#what-a-wallet-does)), never because a message
-  brought a match.
+  [../common/manifest.md](../common/manifest.md)), and applies the changes of its own indexes. Recommended: it reads a
+  candidate's record by PIR in its next sync, on a schedule that does not depend on what it found; a read at once,
+  when the message arrives, shows the server that one of the few first coins that height added is the wallet's (when
+  the height added one, its generation index and so its Night)
+  ([../common/generations-topic.md](../common/generations-topic.md#what-a-wallet-does)).
 - The group roots of `paths` and `generation-paths` are not in the message: a wallet reads them from the manifest and
   the files when it needs them.
 - A message of a height below a new `eraFirstHeight` never comes after the manifest that names it: at a new era the
