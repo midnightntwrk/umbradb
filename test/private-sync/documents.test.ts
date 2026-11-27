@@ -33,6 +33,7 @@ import {
   glossary,
   INDEX,
   linkProblems,
+  masksWithTag,
   nullifierLeftovers,
   busyAnswers,
   pageLinks,
@@ -375,6 +376,16 @@ describe("network rules", () => {
       ),
     );
     expect(wrong).toEqual([]);
+  });
+
+  it("no page has a wallet fetch masks with a tag: the masks route has none, and answers If-Match naming one with 412", () => {
+    expect(ALL.flatMap((p) => masksWithTag(p, page(p)))).toEqual([]);
+    // Negative controls: the sentence and the code comment a page held, each found; the refusal's row and "no" are not.
+    expect(masksWithTag("x", "Decode with the masks of that height: fetch the masks with the\n  manifest's `etag` and pair them.")).toEqual(["x:1"]);
+    expect(masksWithTag("x", "```ts\n// Its masks fetched with that\n// manifest's etag.\n```")).toEqual(["x:2"]);
+    expect(masksWithTag("x", "| 412 | `precondition-failed` | The masks route with an `If-Match` naming a tag |")).toEqual([]);
+    expect(masksWithTag("x", "Fetch each block's masks at the height, with no `If-Match`.")).toEqual([]);
+    expect(masksWithTag("x", "The file's byte ranges with `If-Match`, and the masks of the changed blocks.")).toEqual([]);
   });
 
   it("a client page gives Retry-After only with a refusal that carries it", () => {

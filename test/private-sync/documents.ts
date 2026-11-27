@@ -197,6 +197,22 @@ export function nullifierLeftovers(file: string, body: string): string[] {
   return out;
 }
 
+/**
+ * Where a text, code blocks included, has a wallet fetch masks with a tag (`etag`, `If-Match`): the masks route has no
+ * `ETag` and answers an `If-Match` naming a tag with 412. A line that names 412 or `precondition-failed` describes
+ * that refusal and is not counted.
+ */
+export function masksWithTag(file: string, body: string): string[] {
+  const lines = body.split("\n");
+  const out: string[] = [];
+  for (const m of body.matchAll(/\bmasks\b[^.;]*?\bwith\s+(?!no\b)[^.;]*?(?:\betags?\b|If-Match)/gi)) {
+    const first = body.slice(0, m.index).split("\n").length;
+    const span = lines.slice(first - 1, first + m[0].split("\n").length - 1).join("\n");
+    if (!/\b412\b|precondition-failed/.test(span)) out.push(`${file}:${first}`);
+  }
+  return out;
+}
+
 /** Where a text says a route answers the add-on's `busy` with 503 or `Retry-After`: no route does. */
 export function busyAnswers(file: string, body: string): string[] {
   return sentences(body)
