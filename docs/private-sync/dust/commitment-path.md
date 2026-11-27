@@ -65,13 +65,14 @@ At the height h of a manifest the wallet holds:
    ⌊position / 256⌋, its table k = group mod N, its row, its two column blocks and its first column. On Mainnet's
    figures, position 700,123 is group 2,734, slot 219: row 2,734 of table 0, blocks 0 and 1, its commitment bytes 7,008
    to 7,039 of the record.
-2. **The masks.** The masks of every block of `paths` holding records, in every table, at height h
-   (`masksToDownload(manifest, ["paths"])`, `GET /mod-dust/<h>/masks/paths/<k>/<b>`): never only the blocks of the
-   groups it reads, which would tell the server where its coins are. A returning wallet downloads again only the blocks
-   that changed ([../common/masks.md](../common/masks.md)). The client's masks file of a table is put together from its
-   blocks' masks as [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md) gives it: the header, every
-   block's first mask in block order, then every block's second mask. A group table is two blocks wide at least, so
-   the blocks' masks laid one after another do not decode.
+2. **The masks.** The masks of every block of `paths` the route serves, blocks 0 to `cols` / `ring` − 1 of every
+   table, at height h (`masksToDownload(manifest, ["paths"])`, `GET /mod-dust/<h>/masks/paths/<k>/<b>`): never only the
+   blocks of the groups it reads, which would tell the server where its coins are. A returning wallet downloads again
+   only the blocks that changed and those served since ([../common/masks.md](../common/masks.md)). The client's masks
+   file of a table is put together from its blocks' masks as
+   [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md) gives it: the header, every block's first mask
+   in block order, then every block's second mask. A group table is two blocks wide at least, so the blocks' masks
+   laid one after another do not decode.
 3. **The call.** One request for each group's row, all the wallet's groups in one padded call to
    `POST /mod-dust/<h>/query/paths` ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉
    to each table). A wallet sends this one call at every sync, whatever it has to read; with nothing to read it sends
@@ -197,7 +198,7 @@ its chains did: whether they moved, by one spend or by several, and whether a ma
 the number of calls nor their timing tells the server how many Dust spends a wallet made, or which entries of the
 spend file were false matches; and since every sync reads each chain's last coin, a read does not announce a fee. A
 wallet keeps to the rules: one call at every sync, padded as [../common/calls.md](../common/calls.md) says, never a
-second one at the same sync, and the masks of every block of `paths` holding records, never only its own groups'.
+second one at the same sync, and the masks of every block of `paths` served, never only its own groups'.
 
 ## On the server
 
