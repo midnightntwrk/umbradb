@@ -57,8 +57,8 @@ wallet that uses both does each part.
    [shielded/nullifier-file.md](shielded/nullifier-file.md#reading-it)) and scan the commitments
    ([shielded/scan.md](shielded/scan.md)). Dust: download `spends` and `first-coins` from the pointer
    ([dust/spend-file.md](dust/spend-file.md#reading-it), [dust/first-coins.md](dust/first-coins.md#the-map)).
-4. Download the masks of every name it queries at a sync
-   ([common/masks.md](common/masks.md#which-blocks-a-wallet-downloads)).
+4. Download the masks of every name it queries at a sync, and of the shielded `paths`, which it reads at a time of its
+   own ([common/masks.md](common/masks.md#which-blocks-a-wallet-downloads)).
 5. With nothing to read, send one full call to each name it queries (full calls are recommended at a sync), or, with
    short calls, none, which the server sees ([common/calls.md](common/calls.md#how-many-calls-and-the-dummies)).
 6. Subscribe to both topics to stay current ([common/generations-topic.md](common/generations-topic.md#subscribing)).
