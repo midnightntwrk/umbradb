@@ -47,7 +47,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - `native/ipir-sp/patches/`: patch 0005 answers with a chosen packing state per column block (`pack_blocks`, and on
   `NativeServer` `pack_response_with` and `respond_earlier`, the whole answer at an earlier state), and writes a block's
   packing state to bytes and reads it back (`packing_state_to_bytes`, `packing_state_from_bytes`: 33.6 MB a block,
-  refused with the reason when it belongs to another table); `replace_block` hands back the state it replaces. From a
+  under a label that names its table, block and height, refused with the reason when it belongs elsewhere); the table's
+  own state is refused for a block that changed since; `replace_block` hands back the state it replaces. From a
   table followed block by block, the answers at earlier heights equal those of tables built whole at those heights.
   The client document `docs/private-sync/ipir-sp/answer-at-a-height.md` says what a wallet may assume of such an
   answer, with test vectors in `test/private-sync/vectors/answer-at-a-height/`.

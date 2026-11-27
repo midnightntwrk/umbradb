@@ -19,7 +19,7 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 | 0002 | `reinspiring`: `LiftContext::prepare_public_dot`, `public_dot` and the two-prime reconstruction, `LiftContext::prepare_decode_masks` (the client's: it takes its transforms from the prepared public dot; public data, the same words), `decompose`, `tau_coeffs`, `aggregate_masks`, `compile_fast`, the ring FFT of compilation, two statements of `NativePreprocessed::build_internal_screened` (a chain step's auxiliary primes dotted in parallel; each limb's digit polynomials moved to its compile), `NativeMatrix::from_blocks`; the new module `lazy_ntt`. `ipir-sp`: its manifest | A faster CPU compile of a column block (hints and packing state) with every output word the same, behind the Cargo feature `fast-block-compile`, off by default. With the feature, the benchmark's code; without it, upstream's, kept in the tree. Adds one hidden read-only accessor, `NativePreprocessed::matrix()`, in both builds (the server's add-on reads a block's compiled matrix through it). | The compile of a changed column block runs at every chain block; the NVIDIA benchmark measured it about 3 times faster with this change (1.16 s to 0.41 s for a 2,048-row block on a Ryzen 7 2700X); on an Apple M4 Max, 329 to 93 ms at 2,048 rows and 608 to 188 ms at 32,768 (2026-11-26, `../checks/time-block-compile.sh`). | Applied. Upstream's tests pass in both builds, the benchmark's new tests with the feature; the output digests of both builds equal the committed ones (`../checks/`). |
 | 0003 | `ipir-sp`, `NativeServer` | Compiles one column block alone and puts separately compiled blocks into a table: `NativeServerBlock`, `NativeServer::block_hints`, `compile_block`, `from_blocks`, `replace_block`, `push_block`. Upstream's whole build is unchanged. | A chain block recompiles only the column blocks it touched, and a table gains a column block without compiling the others again. | Applied. Its test passes in both builds of 0002; tables put together from blocks compiled alone equal whole builds (`../checks/`). |
 | 0004 | `ipir-sp`, `NativeServer` | Cuts `respond` into its stages, `read_request`, `first_pass` and `pack_response`, which give the same bytes, and adds `take_back`: cells named with their earlier values are taken back from a first pass, which is then the first pass of the table as it was. `NativeServerRequest`, `NativeCellChange`. | To answer at an earlier height from the current cells: the first pass runs over the table as it is, and the part of it that cells written since contribute is taken back, one multiply-add a cell, never a pass over the table. | Applied. Its test passes in both builds of 0002, in both scan layouts and both storages; from tables with records appended and changed in place, the cells taken back give the earlier table's first pass word for word; `respond` gives the answers it gave before (`../checks/`). |
-| 0005 | `ipir-sp`, `native`: `pack_blocks`, `packing_state_to_bytes`, `packing_state_from_bytes`, `NativeServerRequest::read`; `NativeServer::pack_response_with`, `respond_earlier`, `packing_state`, `replace_block`; its manifest | Packs each column block of an answer with the packing state chosen for it (a table's own, one taken out of it when its block was compiled again, or one read back from bytes), for as many blocks as asked; the whole answer at an earlier state; a block's packing state written to bytes and read back, refused with the reason when it belongs to another table. `pack_response` is `pack_blocks` over the table's own states, with the same bytes. `replace_block` hands back the state it replaces. The packing, the request's reading and the stored form need no `NativeServer`. | To answer at an earlier height: the blocks that changed since are packed with their packing states of then, kept on disk; the others with the current ones; only the blocks the table had then are answered. | Applied. Its test passes in both builds of 0002, in a two-mask and a one-mask profile; from a table followed block by block, the answers at earlier states equal whole builds of those states byte for byte, with the states as kept and as read back from bytes (`../checks/`). |
+| 0005 | `ipir-sp`, `native`: `pack_blocks`, `packing_state_to_bytes`, `packing_state_from_bytes`, `NativeServerRequest::read`; `NativeServer::pack_response_with`, `respond_earlier`, `packing_state`, `replace_block`; its manifest | Packs each column block of an answer with the packing state chosen for it (a table's own, one taken out of it when its block was compiled again, or one read back from bytes), for as many blocks as asked; the whole answer at an earlier state, which refuses the table's own state for a block that changed; a block's packing state written to bytes under a label the caller gives (its table, block and height) and read back, refused with the reason when it belongs elsewhere. `pack_response` is `pack_blocks` over the table's own states, with the same bytes. `replace_block` hands back the state it replaces. The packing, the request's reading and the stored form need no `NativeServer`. | To answer at an earlier height: the blocks that changed since are packed with their packing states of then, kept on disk; the others with the current ones; only the blocks the table had then are answered. | Applied. Its test passes in both builds of 0002, in a two-mask and a one-mask profile; from a table followed block by block, the answers at earlier states equal whole builds of those states byte for byte, with the states as kept and as read back from bytes (`../checks/`). |
 
 The design's first list numbered "compile one block", "take records back" and "answer with a chosen matrix" 0002 to
 0004; taking the benchmark's patch as 0002 moved them to 0003 to 0005.
@@ -229,18 +229,38 @@ written since taken back (0004). The patch adds:
 - `NativeServerRequest::read(setup, bytes)`: 0004's `read_request` without the table, and `query()` and
   `prepared_query()`, the request's query as the first pass and taking back use it.
 - On `NativeServer`, built on those: `pack_response` (the same bytes, `pack_blocks` over its own states);
-  `pack_response_with(request, first_pass, chosen)`, where `chosen[i]` is block `i`'s state or `None` for the table's
-  own; `respond_earlier(bytes, changes, chosen)`, the whole answer at an earlier state (read, first pass, 0004's taking
-  back, the chosen states); `packing_state(index)`; and `replace_block` now hands back the state it replaces.
-- `packing_state_to_bytes(setup, state)` and `packing_state_from_bytes(setup, bytes)`: a block's state stored apart
-  from the table. The bytes are a header, then `reinspiring::prepared_native::write` of the one block (upstream's
-  format for a separate packing service: the packing setup's identifier, both masks, the matrix as signed 32- or 64-bit
-  words whatever the host stores, and a one-mask profile's leftover). The header gives `IPSPBLK1`, the public setup
-  identifier, the rows, the masks a column, the packing parameters' encoding, and the payload's length and SHA-256, so a
-  state is refused with the reason when it belongs to another table: another profile, another row count, another setup
-  identifier, cut short, with bytes after it, or damaged. Upstream's reader then checks its own magic, the packing
-  setup's identifier and the masks; it takes a memory mapping, which `ipir-sp` (no `unsafe`) makes anonymous and fills
-  with the payload, one copy. At the production profile a block's state is 33,587,456 bytes (a 200-byte header).
+  `pack_response_with(request, first_pass, changes, chosen)`, where `chosen[i]` is block `i`'s state or `None` for the
+  table's own and `changes` are the cells taken back from the first pass; `respond_earlier(bytes, changes, chosen)`,
+  the whole answer at an earlier state (read, first pass, 0004's taking back, the chosen states); `packing_state(index)`;
+  and `replace_block` now hands back the state it replaces.
+- **`None` is refused for a block that changed.** Both `pack_response_with` and `respond_earlier` refuse the table's
+  own state for an answered block that has a change whose earlier value is not the cell's value now, naming the block
+  and the cell: its cells are not those of then, so neither is its packing state, and an answer packed with the current
+  one decodes to other cells with nothing to show it. A cell named at its value now does not count, a block given a
+  state is not read, and a block the earlier state did not have is not answered. `pack_blocks` takes every block's
+  state as given and checks none of this.
+- `packing_state_to_bytes(setup, state, label)` and `packing_state_from_bytes(setup, bytes, label)`: a block's state
+  stored apart from the table. The bytes are a header, then `reinspiring::prepared_native::write` of the one block
+  (upstream's format for a separate packing service: the packing setup's identifier, both masks, the matrix as signed
+  32- or 64-bit words whatever the host stores, and a one-mask profile's leftover). The header gives `IPSPBLK1`, the
+  public setup identifier, the SHA-256 of the label, the rows, the masks a column, the packing parameters' encoding
+  (then zeros to a multiple of 8 bytes), the payload's length, and the SHA-256 of all the header before it and of the
+  payload. A state is refused with the reason when it belongs elsewhere: another profile, another row count, another
+  setup identifier, another label, cut short, with bytes after it, a padding byte that is not zero, or damaged. The
+  stored form is canonical: one state and one label give one sequence of bytes. Upstream's reader then checks its own
+  magic, the packing setup's identifier and the masks; it takes a memory mapping, which `ipir-sp` (no `unsafe`) makes
+  anonymous and fills with the payload, one copy. At the production profile a block's state is 33,587,488 bytes (a
+  232-byte header).
+
+**What ties a stored state to its block: the label.** Every table has the same seeds (32 zero bytes), and 0001 leaves
+the column count out of the setup identifier, so the identifier and the packing setup are functions of the profile and
+the row count alone: five of the six starting tables have 2,048 rows and share one. Without the label, the header tells
+apart profiles and row counts, and nothing else: a state of another block, of another table of the same rows, or of
+the same block at another height is read without error, and the answer it packs decodes to other cells. The label is
+what tells them apart. The table layer gives the table's name, the block's index and the height the state belongs to
+(or a digest of them), and reads each state back under the label it expects; an empty label is refused. The check
+holds as far as the table layer names states rightly; a seed per table would give every table its own identifier
+again, and is not done.
 
 **Why the states of several heights mix in one answer.** The request's packing keys are prepared once, on the first
 block's state, and used for every block, as upstream does with block 0's. `NativePreprocessed::prepare_keys` reads

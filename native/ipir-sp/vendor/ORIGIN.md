@@ -97,8 +97,8 @@ changes and why in `../patches/README.md`:
   first pass.
 - `0005-answer-chosen-matrix.patch`: `ipir-sp` gains `pack_blocks`, which packs each column block of an answer with the
   packing state chosen for it, `NativeServer::respond_earlier`, the answer at an earlier state, and
-  `packing_state_to_bytes` / `packing_state_from_bytes`, a block's packing state written to bytes and read back; it
-  adds `memmap2` (already in the lock, through `reinspiring`) to `ipir-sp`'s dependencies.
+  `packing_state_to_bytes` / `packing_state_from_bytes`, a block's packing state written to bytes under a label and
+  read back; it adds `memmap2` (already in the lock, through `reinspiring`) to `ipir-sp`'s dependencies.
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.

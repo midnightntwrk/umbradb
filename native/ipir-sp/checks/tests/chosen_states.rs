@@ -107,10 +107,11 @@ impl Cells {
     }
 }
 
-/// A packing state written to bytes and read back for a table of `rows` rows.
-fn stored(rows: usize, state: &NativePreprocessed) -> NativePreprocessed {
+/// A packing state written to bytes under `label` and read back for a table of `rows` rows.
+fn stored(rows: usize, state: &NativePreprocessed, label: &[u8]) -> NativePreprocessed {
     let one = setup(rows, RING);
-    packing_state_from_bytes(&one, &packing_state_to_bytes(&one, state).unwrap()).unwrap()
+    let bytes = packing_state_to_bytes(&one, state, label).unwrap();
+    packing_state_from_bytes(&one, &bytes, label).unwrap()
 }
 
 /// States A, B and C of one table, followed block by block from A, and the packing states its compiles replaced.
@@ -192,7 +193,8 @@ fn follow(rows: usize) -> Followed {
 /// From the table at C, the answers at A (block 0's state kept at B, block 1's kept at C: two generations mixed) and
 /// at B (block 0's current state, block 1's kept at C) equal the whole builds' answers, with the kept states as they
 /// are and written to bytes and read back, and decode to the state's cells. The answer at A has A's two blocks while
-/// the table has four. Packing block 0 at A with its current state gives another answer (the negative control).
+/// the table has four. At A the table's own state is refused for block 0, which changed since; packed with that state
+/// all the same, block 0's part of the answer decodes to other cells (the negative control).
 fn earlier_states_are_answered(rows: usize) {
     let f = follow(rows);
     let narrow = setup(rows, 2 * RING);
@@ -213,7 +215,10 @@ fn earlier_states_are_answered(rows: usize) {
                 .0,
         "the followed table answers at C as a whole build of C"
     );
-    let read_back = [stored(rows, &f.kept_at_b), stored(rows, &f.kept_at_c)];
+    let read_back = [
+        stored(rows, &f.kept_at_b, b"table t, block 0, state A"),
+        stored(rows, &f.kept_at_c, b"table t, block 1, state B"),
+    ];
     for (kept_b, kept_c, how) in [
         (&f.kept_at_b, &f.kept_at_c, "kept"),
         (&read_back[0], &read_back[1], "read back from bytes"),
@@ -269,11 +274,23 @@ fn earlier_states_are_answered(rows: usize) {
                 );
 
                 if name == "A" && how == "kept" {
-                    // Negative control: block 0 changed since A, so its current state answers otherwise.
-                    let (other, _) = f
+                    // Block 0 changed since A: the table's own state is refused for it, by the whole answer and by
+                    // the packing step.
+                    let wrong = [None, Some(kept_c)];
+                    let refused = f
                         .table
-                        .respond_earlier(asked.bytes(), &changes, &[None, Some(kept_c)])
-                        .unwrap();
+                        .respond_earlier(asked.bytes(), &changes, &wrong)
+                        .err()
+                        .expect("the table's own state refused for a changed block")
+                        .to_string();
+                    assert!(refused.contains("column block 0 changed"), "{refused}");
+                    assert!(f
+                        .table
+                        .pack_response_with(&read, &pass, &changes, &wrong)
+                        .is_err());
+                    // Negative control: packed with that state all the same, it answers otherwise.
+                    let current = [f.table.packing_state(0).unwrap(), kept_c];
+                    let (other, _) = pack_blocks(&narrow, &read, &pass[..2 * RING], &current).unwrap();
                     assert!(other != want);
                     assert!(
                         other[68..68 + RING * RESPONSE_BITS / 8]
@@ -301,11 +318,13 @@ fn earlier_states_are_answered_at_8192_rows() {
     earlier_states_are_answered(8192);
 }
 
-/// A column block's stored packing state: its size, a round trip to the same masks and matrix words (and the same
-/// bytes written again), readable for a table of any width; refused for another row count, another setup, another
-/// profile, cut short, with bytes after it, or damaged.
+/// A column block's stored packing state: its size and header, a round trip to the same masks and matrix words (and
+/// the same bytes written again), readable for a table of any width under the label it was written with; refused for
+/// another label, another row count, another setup, another profile, cut short, with bytes after it, a padding byte
+/// set, or damaged.
 #[test]
 fn stored_packing_states_round_trip_and_are_refused_where_they_do_not_belong() {
+    const LABEL: &[u8] = b"table t, block 0, height 1000";
     let rows = 2048;
     let one = setup(rows, RING);
     let mut rng = ChaCha20Rng::seed_from_u64(0x0905_1000);
@@ -313,34 +332,67 @@ fn stored_packing_states_round_trip_and_are_refused_where_they_do_not_belong() {
     cells.fill(0, 0..30, 1, &mut rng);
     let block = NativeServer::compile_block(&one, cells.block(0)).unwrap();
     let state = block.preprocessed();
-    let bytes = packing_state_to_bytes(&one, state).unwrap();
-    // A 200-byte header, then upstream's payload: 56 bytes, both masks (2 × 2,048 words) and 2,048 × 4,096 matrix
+    let bytes = packing_state_to_bytes(&one, state, LABEL).unwrap();
+    // A 232-byte header, then upstream's payload: 56 bytes, both masks (2 × 2,048 words) and 2,048 × 4,096 matrix
     // words of 32 bits.
-    assert_eq!(bytes.len(), 200 + 56 + 2 * RING * 8 + RING * 2 * RING * 4);
-    assert_eq!(bytes.len(), 33_587_456);
+    let head = 232;
+    assert_eq!(bytes.len(), head + 56 + 2 * RING * 8 + RING * 2 * RING * 4);
+    assert_eq!(bytes.len(), 33_587_488);
     assert_eq!(&bytes[..8], PACKING_STATE_MAGIC);
     assert_eq!(bytes[8..40], one.id());
-    assert_eq!(bytes[40..48], (rows as u64).to_le_bytes());
-    assert_eq!(
-        &bytes[64..64 + packing_encoding().len()],
-        &packing_encoding()[..]
-    );
-    assert_eq!(bytes[200 - 32..200], Sha256::digest(&bytes[200..])[..]);
-    assert_eq!(&bytes[200..208], b"RNMAP002");
+    assert_eq!(bytes[40..72], Sha256::digest(LABEL)[..]);
+    assert_eq!(bytes[72..80], (rows as u64).to_le_bytes());
+    let encoding = packing_encoding();
+    assert_eq!(&bytes[96..96 + encoding.len()], &encoding[..]);
+    assert!(bytes[96 + encoding.len()..head - 40].iter().all(|&x| x == 0));
+    let mut digest = Sha256::new();
+    digest.update(&bytes[..head - 32]);
+    digest.update(&bytes[head..]);
+    assert_eq!(bytes[head - 32..head], digest.finalize()[..]);
+    assert_eq!(&bytes[head..head + 8], b"RNMAP002");
 
-    let back = packing_state_from_bytes(&setup(rows, 5 * RING), &bytes).unwrap();
+    let back = packing_state_from_bytes(&setup(rows, 5 * RING), &bytes, LABEL).unwrap();
     assert_eq!(back.mask(), state.mask());
     assert_eq!(back.other_mask(), state.other_mask());
     assert!(back.matrix().to_compiled().data == state.matrix().to_compiled().data);
-    assert!(packing_state_to_bytes(&one, &back).unwrap() == bytes);
+    assert!(packing_state_to_bytes(&one, &back, LABEL).unwrap() == bytes);
 
-    let refused = |setup: &NativePublicSetup, bytes: &[u8], why: &str| {
-        let e = packing_state_from_bytes(setup, bytes)
+    let refused_as = |setup: &NativePublicSetup, bytes: &[u8], label: &[u8], why: &str| {
+        let e = packing_state_from_bytes(setup, bytes, label)
             .err()
             .expect("refused")
             .to_string();
         assert!(e.contains(why), "{why}: {e}");
     };
+    let refused =
+        |setup: &NativePublicSetup, bytes: &[u8], why: &str| refused_as(setup, bytes, LABEL, why);
+
+    // Every table has zero seeds and every block of 2,048 rows the same setup identifier, so the header tells apart
+    // none of these; the label does. Another block of the table, a block of another table with the same rows and
+    // seeds, the same block compiled from other cells at another height: each is read under its own label and refused
+    // where block 0 at height 1,000 is asked for.
+    let mut other = cells.clone();
+    for row in (0..rows).step_by(3) {
+        other.write(row, 30 * RECORD, RECORD, &mut rng);
+    }
+    let mut block_1 = Cells::empty(rows, 1);
+    block_1.fill(0, 0..10, 2, &mut rng);
+    let mut table_u = Cells::empty(rows, 1);
+    table_u.fill(0, 0..30, 1, &mut rng);
+    for (label, block_cells) in [
+        (&b"table t, block 1, height 1000"[..], &block_1),
+        (&b"table u, block 0, height 1000"[..], &table_u),
+        (&b"table t, block 0, height 1001"[..], &other),
+    ] {
+        let state = NativeServer::compile_block(&one, block_cells.block(0)).unwrap();
+        let elsewhere = packing_state_to_bytes(&one, state.preprocessed(), label).unwrap();
+        assert!(packing_state_from_bytes(&one, &elsewhere, label).is_ok());
+        refused(&one, &elsewhere, "another label");
+        refused_as(&one, &bytes, label, "another label");
+    }
+    assert!(packing_state_to_bytes(&one, state, b"").is_err());
+    refused_as(&one, &bytes, b"", "label");
+
     refused(
         &setup(2 * rows, RING),
         &bytes,
@@ -363,18 +415,21 @@ fn stored_packing_states_round_trip_and_are_refused_where_they_do_not_belong() {
         ZERO,
     );
     refused(&one_mask, &bytes, "another profile");
-    for len in [0, 63, 199, 200, 100_000, bytes.len() - 1] {
+    for len in [0, 95, head - 1, head, 100_000, bytes.len() - 1] {
         refused(&one, &bytes[..len], "cut short");
     }
     let mut longer = bytes.clone();
     longer.extend_from_slice(&[0; 8]);
     refused(&one, &longer, "bytes after it");
+    let mut padded = bytes.clone();
+    padded[head - 41] = 1;
+    refused(&one, &padded, "padding");
     let mut damaged = bytes.clone();
     damaged[bytes.len() - 4 * 1000] ^= 0x10;
     refused(&one, &damaged, "SHA-256");
     // A state is written only for the setup it was compiled for.
-    assert!(packing_state_to_bytes(&setup(2 * rows, RING), state).is_err());
-    assert!(packing_state_to_bytes(&one_mask, state).is_err());
+    assert!(packing_state_to_bytes(&setup(2 * rows, RING), state, LABEL).is_err());
+    assert!(packing_state_to_bytes(&one_mask, state, LABEL).is_err());
 }
 
 /// The answer's steps composed with no state chosen, and with the table's own states given as chosen ones, give the
@@ -414,7 +469,7 @@ fn the_composed_steps_give_the_committed_answers() {
         let pass = table.first_pass(&read).unwrap();
         for answer in [
             table.respond_earlier(asked.bytes(), &[], &none).unwrap().0,
-            table.pack_response_with(&read, &pass, &given).unwrap().0,
+            table.pack_response_with(&read, &pass, &[], &given).unwrap().0,
             pack_blocks(table.setup(), &read, &pass, &own).unwrap().0,
         ] {
             assert_eq!(hex(&Sha256::digest(&answer)), want, "row {row}");

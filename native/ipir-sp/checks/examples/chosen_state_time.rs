@@ -206,11 +206,12 @@ fn main() {
     // One block's packing state to bytes, to a file, and back.
     let one = setup(rows, RING);
     let state = table.packing_state(0).unwrap();
-    let stored = packing_state_to_bytes(&one, state).unwrap();
+    let label = b"timed table, block 0";
+    let stored = packing_state_to_bytes(&one, state, label).unwrap();
     let to_bytes: Vec<f64> = (0..runs)
         .map(|_| {
             let t = Instant::now();
-            let x = packing_state_to_bytes(&one, state).unwrap();
+            let x = packing_state_to_bytes(&one, state, label).unwrap();
             let elapsed = ms(t);
             assert!(x == stored);
             elapsed
@@ -242,7 +243,7 @@ fn main() {
     );
     let parse = |bytes: &[u8]| {
         let t = Instant::now();
-        let back = packing_state_from_bytes(&one, bytes).unwrap();
+        let back = packing_state_from_bytes(&one, bytes, label).unwrap();
         let elapsed = ms(t);
         assert!(back.mask() == state.mask());
         elapsed
@@ -279,17 +280,20 @@ fn main() {
     let digest: Vec<f64> = (0..runs)
         .map(|_| {
             let t = Instant::now();
-            let d = Sha256::digest(&stored[200..]);
+            let mut d = Sha256::new();
+            d.update(&stored[..200]);
+            d.update(&stored[232..]);
+            let d = d.finalize();
             let elapsed = ms(t);
-            assert_eq!(d[..], stored[168..200]);
+            assert_eq!(d[..], stored[200..232]);
             elapsed
         })
         .collect();
     let (median, low, high) = summary(digest);
     println!(
-        "{{\"step\": \"sha256_of_payload\", \"bytes\": {}, \"runs\": {runs}, \"medianMs\": {median:.3}, \
+        "{{\"step\": \"sha256_of_state\", \"bytes\": {}, \"runs\": {runs}, \"medianMs\": {median:.3}, \
          \"lowMs\": {low:.3}, \"highMs\": {high:.3}}}",
-        stored.len() - 200
+        stored.len() - 32
     );
     for path in &paths {
         std::fs::remove_file(path).unwrap();

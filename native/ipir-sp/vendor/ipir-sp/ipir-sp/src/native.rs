@@ -448,41 +448,43 @@ impl NativeServer {
     /// packed by the state chosen for it: `chosen[i]` for block `i`, or the table's own state of that block where it
     /// is `None`. `chosen.len()` blocks are answered, one at least and at most the table's: fewer when the table has
     /// gained blocks since the state answered for. `intermediate` is a first pass of this table (one word a column of
-    /// its current width); only the answered blocks' words are read.
+    /// its current width) with `changes` taken back ([`NativeServer::take_back`]); only the answered blocks' words are
+    /// read.
+    ///
+    /// `None` is refused for an answered block that has a change whose earlier value differs from the cell's value
+    /// now: that block's cells are not those of the state answered for, so neither are its hints nor its packing state,
+    /// and the table's own state would pack it into an answer that decodes to other cells, with nothing to show it.
+    /// Such a block takes the state it had then, kept when it was compiled again.
     pub fn pack_response_with(
         &self,
         request: &NativeServerRequest,
         intermediate: &[u64],
+        changes: &[NativeCellChange],
         chosen: &[Option<&NativePreprocessed>],
     ) -> Result<(Vec<u8>, NativeTiming), ReinspiringError> {
         self.check_request(request)?;
         if intermediate.len() != self.setup.profile().cols() {
             return Err(err("first pass of another width"));
         }
-        let blocks = self.chosen_blocks(chosen)?;
-        let d = self.setup.profile().packing().d();
-        pack_blocks(
-            &self.setup,
-            request,
-            &intermediate[..blocks.len() * d],
-            &blocks,
-        )
+        self.check_chosen(changes, chosen)?;
+        self.pack_chosen(request, intermediate, chosen)
     }
 
     /// The whole answer to `bytes` as the table was before `changes`: [`NativeServer::read_request`],
     /// [`NativeServer::first_pass`] over the current cells, [`NativeServer::take_back`] of `changes` (each changed cell
     /// once, with its value at that state), and [`NativeServer::pack_response_with`] with `chosen` (for each block
-    /// answered, its packing state at that state, or `None` where it is the table's own). With the packing states and
-    /// the changes of an earlier state, the bytes are those a table built whole at that state gives to the same
-    /// request: the header carries the setup identifier, which a setup without the column count keeps at every width,
-    /// and the request's SHA-256. The timing holds the four stages; the first pass's includes the taking back.
+    /// answered, its packing state at that state, or `None` where it is the table's own, refused for a block that
+    /// changed). With the packing states and the changes of an earlier state, the bytes are those a table built whole
+    /// at that state gives to the same request: the header carries the setup identifier, which a setup without the
+    /// column count keeps at every width, and the request's SHA-256. The timing holds the four stages; the first
+    /// pass's includes the taking back.
     pub fn respond_earlier(
         &self,
         bytes: &[u8],
         changes: &[NativeCellChange],
         chosen: &[Option<&NativePreprocessed>],
     ) -> Result<(Vec<u8>, NativeTiming), ReinspiringError> {
-        self.chosen_blocks(chosen)?;
+        self.check_chosen(changes, chosen)?;
         let start = Instant::now();
         let request = self.read_request(bytes)?;
         let deserialize = start.elapsed();
@@ -490,7 +492,7 @@ impl NativeServer {
         let mut intermediate = self.first_pass(&request)?;
         self.take_back(&request, &mut intermediate, changes)?;
         let matrix_vector = t.elapsed();
-        let (out, timing) = self.pack_response_with(&request, &intermediate, chosen)?;
+        let (out, timing) = self.pack_chosen(&request, &intermediate, chosen)?;
         Ok((
             out,
             NativeTiming {
@@ -507,21 +509,61 @@ impl NativeServer {
         self.pre.get(index)
     }
 
-    // For each block answered, the state chosen for it or the table's own.
-    fn chosen_blocks<'a>(
-        &'a self,
-        chosen: &[Option<&'a NativePreprocessed>],
-    ) -> Result<Vec<&'a NativePreprocessed>, ReinspiringError> {
+    // The blocks answered are one at least and at most the table's, and none answered with the table's own state has
+    // changed since the state answered for: a change in it whose earlier value is not the cell's value now. A change
+    // outside the table is refused as `take_back` refuses it; one in a block not answered, or in a block given its
+    // state, is not read.
+    fn check_chosen(
+        &self,
+        changes: &[NativeCellChange],
+        chosen: &[Option<&NativePreprocessed>],
+    ) -> Result<(), ReinspiringError> {
         if chosen.is_empty() || chosen.len() > self.pre.len() {
             return Err(err(
                 "the column blocks answered must be one at least and at most the table's",
             ));
         }
-        Ok(chosen
+        let p = self.setup.profile();
+        let (rows, cols, d) = (p.rows(), p.cols(), p.packing().d());
+        for change in changes {
+            let (row, col) = (change.row as usize, change.col as usize);
+            if row >= rows || col >= cols {
+                return Err(err(
+                    "cell change outside the table's shape or plaintext range",
+                ));
+            }
+            let block = col / d;
+            if matches!(chosen.get(block), Some(None))
+                && self.stored_cell(row, col) != u64::from(change.before)
+            {
+                return Err(err(&format!(
+                    "column block {block} changed since the state answered for (the cell at row {row}, column \
+                     {col}), so it is packed with its packing state of then, not the table's own"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    // Packs the blocks answered, each with the state chosen for it or the table's own, after `check_chosen`.
+    fn pack_chosen(
+        &self,
+        request: &NativeServerRequest,
+        intermediate: &[u64],
+        chosen: &[Option<&NativePreprocessed>],
+    ) -> Result<(Vec<u8>, NativeTiming), ReinspiringError> {
+        let blocks: Vec<&NativePreprocessed> = chosen
             .iter()
             .zip(&self.pre)
             .map(|(given, own)| given.unwrap_or(own))
-            .collect())
+            .collect();
+        let d = self.setup.profile().packing().d();
+        pack_blocks(
+            &self.setup,
+            request,
+            &intermediate[..blocks.len() * d],
+            &blocks,
+        )
     }
 }
 
@@ -595,33 +637,49 @@ pub fn pack_blocks(
 pub const PACKING_STATE_MAGIC: &[u8; 8] = b"IPSPBLK1";
 
 // The stored packing state's header before the packing parameters' encoding: the magic, the setup identifier, the
-// rows, the masks a column and the encoding's length.
-const PACKING_STATE_FIXED: usize = 64;
+// label's SHA-256, the rows, the masks a column and the encoding's length.
+const PACKING_STATE_FIXED: usize = 96;
 
 /// UmbraDB patch 0005: one column block's packing state written to bytes, to be kept (on disk, by a table that answers
 /// at earlier heights) and read back by [`packing_state_from_bytes`]. `state` must have been compiled for `setup`'s
 /// packing setup (its identifier hashes the public setup's, so the rows and the profile too); a state of another setup
-/// is refused. All integers are little-endian:
+/// is refused. `label` names the state's place, which the setup cannot: the table layer gives the table's name, the
+/// block's index and the height the state belongs to (or a digest of them), and reads it back under the label it
+/// expects. It is not empty. All integers are little-endian:
 ///
 /// | Bytes | What |
 /// |---|---|
 /// | 8 | [`PACKING_STATE_MAGIC`], `IPSPBLK1` |
 /// | 32 | the public setup identifier ([`NativePublicSetup::id`]) |
+/// | 32 | the label's SHA-256 |
 /// | 8 | the rows |
 /// | 8 | the masks a column: 2 for a two-mask profile, 1 for one |
 /// | 8 | E, the length of the packing parameters' encoding (`NativeParams::encoding`) |
 /// | E, then zeros to a multiple of 8 | that encoding |
 /// | 8 | N, the payload's length |
-/// | 32 | the payload's SHA-256 |
+/// | 32 | the SHA-256 of every byte before it and of the payload |
 /// | N | the payload: upstream's `reinspiring::prepared_native::write` of the one block (`RNMAP002` or `RNMAP001`, the block count 1, the packing setup identifier, both masks, the compiled matrix as signed 32- or 64-bit words, and a one-mask profile's leftover) |
 ///
 /// At the production profile (d 2,048, two masks of 2,048 words, a matrix of 2,048 × 4,096 words of 32 bits) the
-/// header is 200 bytes and the payload 33,587,256: 33,587,456 bytes a block. The words do not depend on how the host
-/// stores the matrix (bit-packed on AVX-512 VBMI hosts), so a state written on one host is read on any other.
+/// header is 232 bytes and the payload 33,587,256: 33,587,488 bytes a block. The words do not depend on how the host
+/// stores the matrix (bit-packed on AVX-512 VBMI hosts), so a state written on one host is read on any other, and one
+/// state and label give one sequence of bytes.
+///
+/// What the header tells apart without the label: the profile and the row count, and nothing else. Every table has
+/// the same seeds, and the setup without the column count ([`NativePublicSetup::new_without_columns`]) leaves the
+/// width out of the identifier, so every block of every table of one row count, at every height, has the same setup
+/// identifier and the same packing setup, and its state is accepted by every such table. The label is what ties a
+/// state to its table, block and height.
 pub fn packing_state_to_bytes(
     setup: &NativePublicSetup,
     state: &NativePreprocessed,
+    label: &[u8],
 ) -> Result<Vec<u8>, ReinspiringError> {
+    if label.is_empty() {
+        return Err(err(
+            "a packing state's label names its table, block and height; it is empty",
+        ));
+    }
     let p = setup.profile();
     let encoding = p.packing().encoding();
     let head = PACKING_STATE_FIXED + encoding.len().next_multiple_of(8) + 40;
@@ -629,11 +687,12 @@ pub fn packing_state_to_bytes(
     let mut out = Vec::with_capacity(head + 56 + 16 * d + 4 * d * d * ell);
     out.extend_from_slice(PACKING_STATE_MAGIC);
     out.extend_from_slice(&setup.id());
+    out.extend_from_slice(&Sha256::digest(label));
     out.extend_from_slice(&(p.rows() as u64).to_le_bytes());
     out.extend_from_slice(&packing_state_masks(p).to_le_bytes());
     out.extend_from_slice(&(encoding.len() as u64).to_le_bytes());
     out.extend_from_slice(&encoding);
-    out.resize(head, 0); // the encoding's padding, then the payload's length and digest, written below
+    out.resize(head, 0); // the encoding's padding, then the payload's length and the digest, written below
     prepared_native::write(&mut out, std::slice::from_ref(state))
         .map_err(|e| err(&format!("packing state not written: {e}")))?;
     let payload = &out[head..];
@@ -649,49 +708,70 @@ pub fn packing_state_to_bytes(
         return Err(err("packing state compiled for another setup"));
     }
     let length = (payload.len() as u64).to_le_bytes();
-    let digest: [u8; 32] = Sha256::digest(payload).into();
     out[head - 40..head - 32].copy_from_slice(&length);
+    let digest = packing_state_digest(&out, head);
     out[head - 32..head].copy_from_slice(&digest);
     Ok(out)
 }
 
-/// UmbraDB patch 0005: a packing state written by [`packing_state_to_bytes`], read back for a table of `setup`. The
-/// header is checked against the setup first, so a state that does not belong is refused with what differs: the
-/// profile (the packing parameters or the masks a column), the row count, or the setup identifier (a table of other
-/// seeds, or a setup that hashes the column count). Then the payload's length (a truncated state, or bytes after it)
-/// and its SHA-256 (a damaged one), and upstream's reader (`reinspiring::prepared_native::read`), which checks the
-/// payload's own magic, the packing setup's identifier, every mask word and the matrix's shape. The words are copied
-/// once, into an anonymous read-only mapping the state keeps; the state packs as the one written did, word for word.
+/// UmbraDB patch 0005: a packing state written by [`packing_state_to_bytes`], read back for a table of `setup` under
+/// the `label` it was written with. The header is checked first, so a state that does not belong is refused with what
+/// differs: the profile (the packing parameters or the masks a column), the row count, the setup identifier (a table
+/// of other seeds, or a setup that hashes the column count), the encoding's padding (which is zeros), or the label (a
+/// state of another block, another table or another height). Then the payload's length (a truncated state, or bytes
+/// after it) and the SHA-256 of the header and the payload (a damaged one), and upstream's reader
+/// (`reinspiring::prepared_native::read`), which checks the payload's own magic, the packing setup's identifier,
+/// every mask word and the matrix's shape. The words are copied once, into an anonymous read-only mapping the state
+/// keeps; the state packs as the one written did, word for word.
 pub fn packing_state_from_bytes(
     setup: &NativePublicSetup,
     bytes: &[u8],
+    label: &[u8],
 ) -> Result<NativePreprocessed, ReinspiringError> {
+    if label.is_empty() {
+        return Err(err(
+            "a packing state's label names its table, block and height; it is empty",
+        ));
+    }
     let p = setup.profile();
     let word = |at: usize| -> u64 { u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) };
     if bytes.len() < PACKING_STATE_FIXED || bytes[..8] != PACKING_STATE_MAGIC[..] {
         return Err(err("not a stored packing state, or one cut short"));
     }
-    let encoding_len = usize::try_from(word(56)).unwrap_or(usize::MAX);
+    let encoding_len = usize::try_from(word(88)).unwrap_or(usize::MAX);
     let head = encoding_len
         .checked_next_multiple_of(8)
         .and_then(|x| x.checked_add(PACKING_STATE_FIXED + 40))
         .filter(|&head| head <= bytes.len())
         .ok_or_else(|| err("stored packing state cut short in its header"))?;
     let encoding = &bytes[PACKING_STATE_FIXED..PACKING_STATE_FIXED + encoding_len];
-    if encoding != p.packing().encoding() || word(48) != packing_state_masks(p) {
+    if encoding != p.packing().encoding() || word(80) != packing_state_masks(p) {
         return Err(err(
             "stored packing state of another profile (packing parameters or masks a column)",
         ));
     }
-    if word(40) != p.rows() as u64 {
+    if word(72) != p.rows() as u64 {
         return Err(err(&format!(
             "stored packing state of another row count: {} rows, the table has {}",
-            word(40),
+            word(72),
             p.rows()
         )));
     }
     if bytes[8..40] != setup.id() {
         return Err(err("stored packing state of another setup identifier"));
+    }
+    if bytes[PACKING_STATE_FIXED + encoding_len..head - 40]
+        .iter()
+        .any(|&x| x != 0)
+    {
+        return Err(err(
+            "stored packing state malformed: the padding after its packing parameters is not zeros",
+        ));
+    }
+    if bytes[40..72] != Sha256::digest(label)[..] {
+        return Err(err(
+            "stored packing state of another label: written for another table, block or height",
+        ));
     }
     let payload = &bytes[head..];
     if payload.is_empty() || word(head - 40) != payload.len() as u64 {
@@ -701,7 +781,7 @@ pub fn packing_state_from_bytes(
             word(head - 40)
         )));
     }
-    if Sha256::digest(payload)[..] != bytes[head - 32..head] {
+    if packing_state_digest(bytes, head)[..] != bytes[head - 32..head] {
         return Err(err(
             "stored packing state damaged: its SHA-256 does not match",
         ));
@@ -715,6 +795,15 @@ pub fn packing_state_from_bytes(
     let mut states = prepared_native::read(map, 0, setup.packing_setup(), 1)
         .map_err(|e| err(&format!("stored packing state refused by its reader: {e}")))?;
     Ok(states.pop().expect("one state read"))
+}
+
+// The stored digest: the SHA-256 of the header up to the digest and of the payload after it, `head` the header's
+// length.
+fn packing_state_digest(bytes: &[u8], head: usize) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(&bytes[..head - 32]);
+    digest.update(&bytes[head..]);
+    digest.finalize().into()
 }
 
 // The masks a column of a profile's answer, as a stored packing state names them.
@@ -1894,8 +1983,13 @@ mod chosen_state_tests {
         NativeRequest::generate_with_rng(&setup(blocks, two_mask), row, &mut rng).unwrap()
     }
 
-    fn round_trip(setup: &NativePublicSetup, state: &NativePreprocessed) -> NativePreprocessed {
-        packing_state_from_bytes(setup, &packing_state_to_bytes(setup, state).unwrap()).unwrap()
+    fn round_trip(
+        setup: &NativePublicSetup,
+        state: &NativePreprocessed,
+        label: &[u8],
+    ) -> NativePreprocessed {
+        let bytes = packing_state_to_bytes(setup, state, label).unwrap();
+        packing_state_from_bytes(setup, &bytes, label).unwrap()
     }
 
     // States A (two blocks), B (block 0 changed in place and appended to), C (a cell of block 1 changed in place, a
@@ -1942,7 +2036,10 @@ mod chosen_state_tests {
                 )
                 .unwrap();
         }
-        let stored = [round_trip(&one, &kept_at_b), round_trip(&one, &kept_at_c)];
+        let stored = [
+            round_trip(&one, &kept_at_b, b"table t, block 0, state A"),
+            round_trip(&one, &kept_at_c, b"table t, block 1, state B"),
+        ];
 
         // The table at C answers at C as a whole build of C's cells.
         let now = request(4, two_mask, 9, 1);
@@ -2005,12 +2102,25 @@ mod chosen_state_tests {
                             == want
                     );
 
-                    // Negative control: block 0 changed since A, so at A its current state gives another answer.
+                    // Block 0 changed since A, so at A the table's own state is refused for it, by the whole answer
+                    // and by the packing step. Packed with that state all the same, block 0's part of the answer
+                    // decodes to other cells, without an error: what the refusal keeps from a wallet.
                     if name == "A" {
                         let wrong = [None, Some(kept_c)];
-                        let (other, _) = table
+                        let refused = table
                             .respond_earlier(asked.bytes(), &changes, &wrong)
-                            .unwrap();
+                            .err()
+                            .expect("the table's own state refused for a changed block")
+                            .to_string();
+                        assert!(refused.contains("column block 0 changed"), "{refused}");
+                        let mut taken_back = table.first_pass(&read).unwrap();
+                        table.take_back(&read, &mut taken_back, &changes).unwrap();
+                        assert!(table
+                            .pack_response_with(&read, &taken_back, &changes, &wrong)
+                            .is_err());
+                        let current = [table.packing_state(0).unwrap(), kept_c];
+                        let (other, _) =
+                            pack_blocks(&narrow, &read, &pass[..2 * D], &current).unwrap();
                         assert!(other != want);
                         let decoded = asked.decode(&whole.published(), &other).unwrap();
                         assert!(decoded[..D] != state.row(row)[..D]);
@@ -2033,30 +2143,66 @@ mod chosen_state_tests {
 
     #[test]
     fn packing_states_of_another_table_are_refused() {
+        const LABEL: &[u8] = b"table t, block 0, height 7";
         for two_mask in [true, false] {
             let mut rng = ChaCha20Rng::seed_from_u64(0x0906);
             let one = setup(1, two_mask);
             let block = NativeServer::compile_block(&one, Cells::new(1, D, &mut rng).0).unwrap();
             let state = block.preprocessed();
-            let bytes = packing_state_to_bytes(&one, state).unwrap();
+            let bytes = packing_state_to_bytes(&one, state, LABEL).unwrap();
             assert_eq!(&bytes[..8], PACKING_STATE_MAGIC);
             // Read back for a table of any width: the same masks and words, and the same bytes written again.
-            let back = packing_state_from_bytes(&setup(3, two_mask), &bytes).unwrap();
+            let back = packing_state_from_bytes(&setup(3, two_mask), &bytes, LABEL).unwrap();
             assert_eq!(back.mask(), state.mask());
             assert_eq!(back.other_mask(), state.other_mask());
             assert_eq!(
                 back.matrix().to_compiled().data,
                 state.matrix().to_compiled().data
             );
-            assert_eq!(packing_state_to_bytes(&one, &back).unwrap(), bytes);
+            assert_eq!(packing_state_to_bytes(&one, &back, LABEL).unwrap(), bytes);
 
-            let refused = |setup: &NativePublicSetup, bytes: &[u8], why: &str| {
-                let e = packing_state_from_bytes(setup, bytes)
+            let refused_as = |setup: &NativePublicSetup, bytes: &[u8], label: &[u8], why: &str| {
+                let e = packing_state_from_bytes(setup, bytes, label)
                     .err()
                     .expect("refused")
                     .to_string();
                 assert!(e.contains(why), "{why}: {e}");
             };
+            let refused = |setup: &NativePublicSetup, bytes: &[u8], why: &str| {
+                refused_as(setup, bytes, LABEL, why)
+            };
+
+            // The label ties a state to its place. With the seeds and the row count shared, the setup tells apart no
+            // two blocks, tables or heights: a state of other cells under the same label is read (the limit of the
+            // header without it), and under its own label it is refused where another is asked.
+            let other_cells = Cells::new(1, D - 3, &mut rng).0;
+            let other = NativeServer::compile_block(&one, other_cells).unwrap();
+            let unlabelled_limit = packing_state_to_bytes(&one, other.preprocessed(), LABEL).unwrap();
+            assert!(packing_state_from_bytes(&one, &unlabelled_limit, LABEL).is_ok());
+            for (label, place) in [
+                (&b"table t, block 1, height 7"[..], "another block of the table"),
+                (&b"table u, block 0, height 7"[..], "a block of another table"),
+                (&b"table t, block 0, height 8"[..], "the block at another height"),
+            ] {
+                let elsewhere = packing_state_to_bytes(&one, other.preprocessed(), label).unwrap();
+                assert!(packing_state_from_bytes(&one, &elsewhere, label).is_ok(), "{place}");
+                refused(&one, &elsewhere, "another label");
+                refused_as(&one, &bytes, label, "another label");
+            }
+            assert!(packing_state_to_bytes(&one, state, b"").is_err());
+            refused_as(&one, &bytes, b"", "label");
+            // The digest covers the header too, and the header's padding is zeros.
+            let encoding = one.profile().packing().encoding().len();
+            assert!(encoding % 8 != 0, "the encoding is followed by padding");
+            let head = 96 + encoding.next_multiple_of(8) + 40;
+            assert_eq!(bytes[40..72], Sha256::digest(LABEL)[..]);
+            let mut digest = Sha256::new();
+            digest.update(&bytes[..head - 32]);
+            digest.update(&bytes[head..]);
+            assert_eq!(bytes[head - 32..head], digest.finalize()[..]);
+            let mut padded = bytes.clone();
+            padded[96 + encoding] = 1;
+            refused(&one, &padded, "padding");
             refused(
                 &setup_of(2 * ROWS, D, 16, two_mask, 3),
                 &bytes,
@@ -2075,7 +2221,7 @@ mod chosen_state_tests {
                 &bytes,
                 "another profile",
             );
-            for len in [0, 7, 8, 63, 64, 100, bytes.len() / 2, bytes.len() - 1] {
+            for len in [0, 7, 8, 95, 96, 100, head - 1, head, bytes.len() / 2, bytes.len() - 1] {
                 refused(&one, &bytes[..len], "cut short");
             }
             let mut longer = bytes.clone();
@@ -2088,11 +2234,16 @@ mod chosen_state_tests {
             magic[0] ^= 1;
             refused(&one, &magic, "not a stored packing state");
             let mut rows = bytes.clone();
-            rows[40] ^= 1;
+            rows[72] ^= 1;
             refused(&one, &rows, "another row count");
+            let mut label = bytes.clone();
+            label[40] ^= 1;
+            refused(&one, &label, "another label");
             // A state is written only for the setup it was compiled for.
-            assert!(packing_state_to_bytes(&setup_of(ROWS, D, 16, two_mask, 4), state).is_err());
-            assert!(packing_state_to_bytes(&setup(1, !two_mask), state).is_err());
+            assert!(
+                packing_state_to_bytes(&setup_of(ROWS, D, 16, two_mask, 4), state, LABEL).is_err()
+            );
+            assert!(packing_state_to_bytes(&setup(1, !two_mask), state, LABEL).is_err());
         }
     }
 
@@ -2115,7 +2266,7 @@ mod chosen_state_tests {
         assert!(table.pack_response(&read, &pass).unwrap().0 == want);
         assert!(
             table
-                .pack_response_with(&read, &pass, &none[..3])
+                .pack_response_with(&read, &pass, &[], &none[..3])
                 .unwrap()
                 .0
                 == want
@@ -2132,23 +2283,23 @@ mod chosen_state_tests {
         assert!(table.packing_state(3).is_none());
         assert!(pack_blocks(table.setup(), &free, &pass, &own).unwrap().0 == want);
         let given: Vec<Option<&NativePreprocessed>> = own.iter().map(|&x| Some(x)).collect();
-        assert!(table.pack_response_with(&read, &pass, &given).unwrap().0 == want);
+        assert!(table.pack_response_with(&read, &pass, &[], &given).unwrap().0 == want);
         // The first two blocks alone: the answer of the table of those two.
         let narrower = Cells(cells.0[..2 * D * ROWS].to_vec()).table(true);
         assert!(
             table
-                .pack_response_with(&read, &pass, &none[..2])
+                .pack_response_with(&read, &pass, &[], &none[..2])
                 .unwrap()
                 .0
                 == narrower.respond(asked.bytes()).unwrap().0
         );
 
         // No block, more blocks than the table has, a first pass of another width.
-        assert!(table.pack_response_with(&read, &pass, &[]).is_err());
-        assert!(table.pack_response_with(&read, &pass, &none).is_err());
+        assert!(table.pack_response_with(&read, &pass, &[], &[]).is_err());
+        assert!(table.pack_response_with(&read, &pass, &[], &none).is_err());
         assert!(table.respond_earlier(asked.bytes(), &[], &none).is_err());
         assert!(table
-            .pack_response_with(&read, &pass[..2 * D], &none[..2])
+            .pack_response_with(&read, &pass[..2 * D], &[], &none[..2])
             .is_err());
         assert!(pack_blocks(table.setup(), &read, &pass[..2 * D], &own).is_err());
         assert!(pack_blocks(table.setup(), &read, &[], &[]).is_err());
@@ -2156,10 +2307,10 @@ mod chosen_state_tests {
         let other = setup_of(ROWS, D, 16, true, 4);
         let stranger = NativeServer::compile_block(&other, cells.block(0)).unwrap();
         assert!(table
-            .pack_response_with(&read, &pass, &[Some(stranger.preprocessed())])
+            .pack_response_with(&read, &pass, &[], &[Some(stranger.preprocessed())])
             .is_err());
         assert!(table
-            .pack_response_with(&read, &pass, &[None, Some(stranger.preprocessed())])
+            .pack_response_with(&read, &pass, &[], &[None, Some(stranger.preprocessed())])
             .is_err());
         assert!(NativeServerRequest::read(&other, asked.bytes()).is_err());
         let mut rng = ChaCha20Rng::from_seed([9; 32]);
@@ -2167,7 +2318,46 @@ mod chosen_state_tests {
         let foreign = NativeServerRequest::read(&other, foreign.bytes()).unwrap();
         assert!(pack_blocks(table.setup(), &foreign, &pass, &own).is_err());
         assert!(table
-            .pack_response_with(&foreign, &pass, &none[..3])
+            .pack_response_with(&foreign, &pass, &[], &none[..3])
             .is_err());
+
+        // The table's own state is refused for an answered block whose cell differs from its value then, and only
+        // there: a cell named at its value now changes nothing, a block given a state is not read, and a block not
+        // answered is left out. A change outside the table is refused.
+        let (row, col) = (5usize, D + 3);
+        let now = cells.0[col * ROWS + row];
+        let at = |before: u16| NativeCellChange {
+            row: row as u32,
+            col: col as u32,
+            before,
+        };
+        let unchanged = [at(now)];
+        assert!(table.respond_earlier(asked.bytes(), &unchanged, &none[..3]).unwrap().0 == want);
+        let changed = [at(now ^ 1)];
+        for (refused, whole) in [
+            (
+                table.respond_earlier(asked.bytes(), &changed, &none[..3]),
+                "the whole answer",
+            ),
+            (
+                table.pack_response_with(&read, &pass, &changed, &none[..3]),
+                "the packing step",
+            ),
+        ] {
+            let e = refused.err().expect(whole).to_string();
+            assert!(e.contains("column block 1 changed"), "{whole}: {e}");
+            assert!(e.contains(&format!("row {row}, column {col}")), "{whole}: {e}");
+        }
+        let given_1 = [None, Some(own[1]), None];
+        assert!(table.respond_earlier(asked.bytes(), &changed, &given_1).is_ok());
+        assert!(table.pack_response_with(&read, &pass, &changed, &given_1).is_ok());
+        assert!(table.respond_earlier(asked.bytes(), &changed, &none[..1]).is_ok());
+        let outside = NativeCellChange {
+            row: ROWS as u32,
+            col: 0,
+            before: 0,
+        };
+        assert!(table.respond_earlier(asked.bytes(), &[outside], &none[..3]).is_err());
+        assert!(table.pack_response_with(&read, &pass, &[outside], &none[..3]).is_err());
     }
 }
