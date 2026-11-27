@@ -219,8 +219,8 @@ core stored: each first coin's (`core_dust_generations.first_coins`) and each sp
   group once from the stored commitments, about 12 ms a group, and writes their roots in pieces that end at a block's
   end, so a stop continues from the file: about 44 s on Mainnet's era today (3,646 groups), during which the module
   answers `503 not-ready`. The tree's root must then be the stored root, or the start fails and `paths` is absent.
-- **Memory**: the full groups' roots and the open group; each group a block closes keeps its 8 KB record until the next
-  restart (about 1.7 MB a day on Mainnet).
+- **Memory**: the full groups' roots (32 bytes a group) and the open group's 8 KB record; a group's record is dropped
+  when the group fills, so the tree does not grow with the time the process runs.
 
 ## Vectors
 

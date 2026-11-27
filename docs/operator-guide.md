@@ -776,9 +776,9 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   Mainnet's era today, which grows by about 54,000 commitments a day). A restart restores its tree from that file; a
   first start in an era hashes every full group once on the main thread, about 12 ms a group on an Apple M4 Max (about
   44 s on Mainnet's era today), and the module answers `503 not-ready` meanwhile; a stop continues from the roots
-  written. Each group a block closes keeps its 8 KB record in memory until the next restart (about 1.7 MB a day on
-  Mainnet). It loads the vendored `v9` ledger package on the main thread once for both path submodules (about 70 MB of
-  memory). A file or a block whose root is not the stored one leaves `paths` out until a restart.
+  written. Its tree in memory holds 32 bytes a full group and the open group's 8 KB, so it does not grow with the time
+  the process runs. It loads the vendored `v9` ledger package on the main thread once for both path submodules (about
+  70 MB of memory). A file or a block whose root is not the stored one leaves `paths` out until a restart.
 
 ### `mod-dust-first-coins`: the first coins
 
