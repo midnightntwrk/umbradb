@@ -59,13 +59,14 @@ At the height h of a manifest the wallet holds:
 1. **Its place.** `pathOf(manifest, "paths", position)` (`src/private-sync/tables/derive.ts`) gives the group, its table
    k = group mod N, its row, its two column blocks and its first column. On Mainnet's figures, position 30,000 is group
    117, row 117 of table 0, blocks 0 and 1.
-2. **The masks.** The masks of every block of `paths` holding records, in every table, at height h
-   (`masksToDownload(manifest, ["paths"])`, `GET /mod-shielded/<h>/masks/paths/<k>/<b>`): never only the two blocks of
-   its group, which would tell the server where its coin is. A returning wallet downloads again only the blocks that
-   changed ([../common/masks.md](../common/masks.md)). The client's masks file of a table is put together from its
-   blocks' masks as [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md) gives it: the header, every
-   block's first mask in block order, then every block's second mask. A group table is two blocks wide at least, so
-   the blocks' masks laid one after another do not decode.
+2. **The masks.** The masks of every block of `paths` the route serves, blocks 0 to `cols` / `ring` − 1 of every
+   table, at height h (`masksToDownload(manifest, ["paths"])`, `GET /mod-shielded/<h>/masks/paths/<k>/<b>`): never
+   only the two blocks of its group, which would tell the server where its coin is. A returning wallet downloads again
+   only the blocks that changed and those served since ([../common/masks.md](../common/masks.md)). The client's masks
+   file of a table is put together from its blocks' masks as
+   [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md) gives it: the header, every block's first mask
+   in block order, then every block's second mask. A group table is two blocks wide at least, so the blocks' masks
+   laid one after another do not decode.
 3. **The call.** One request for its group's row, in a padded call to `POST /mod-shielded/<h>/query/paths`
    ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉ to each table), or a short one.
 4. **The record.** The decoded row's cells, from the record's first column, 4,096 cells, give its 8,192 bytes
@@ -91,8 +92,10 @@ chain after h, from the next block on.
   node, a second server) can compare the root before it proves.
 - **A memo of upper nodes** (`UpperMemo`, made for this tree of this chain) keeps only nodes from a path that led to the
   expected root.
-- **A wallet cannot make a server give it a right path.** A server that answers wrong denies the spend; the wallet sees
-  its check fail and can read again, at a newer height or from another server.
+- **A wallet cannot make a server give it a right path.** A server that answers wrong denies the spend: the wallet's
+  check fails and it holds no path for the coin. It sends no call because the check failed (a call made after a
+  failure would show the server that it failed): its next read of `paths`, made when it reads anyway, reads the
+  coin's group again.
 
 ## How long a path stays valid, and refreshing it
 
@@ -118,7 +121,7 @@ A group read shows its height and that a wallet read `paths` then; never which g
 any group, and the masks downloaded are every block's. A refresh sends the same requests whatever the wallet holds:
 the manifest, the file's new entries, the masks, and one padded call. A wallet that wants its read apart from its
 spend reads earlier inside the root's window, or on a schedule of its own, and keeps the masks of every block of
-`paths` holding records current at each sync, never only its own group's.
+`paths` served current at each sync, never only its own group's.
 
 ## On the server
 
