@@ -10,7 +10,8 @@
  *   told again, or below the last published, does nothing. So the module works the same whether the engine commits one
  *   block at a time or several, and whether a height's after-commit callback comes before the next height's work.
  * - **The start**, once a committed height is within `startWithin` heights of the last head told (none before a head
- *   is told), at that height c. In a read of the module's own: the folder checked against the chain (`./record.ts`),
+ *   is told), at that height c. In a read of the module's own: the folder checked against the chain (`./record.ts`;
+ *   what the module owns emptied for another chain, the start refused for a folder that is not its own),
  *   every registered submodule's start (one that fails is absent, its reason logged), the date map brought to c. Then,
  *   the read ended (the sources open reads of their own), every present name's tables built from its source at c, and
  *   the first manifest published: a window of one height. Until then every route answers `503 not-ready`.
@@ -52,8 +53,8 @@ import { windowFolder } from "../window-folder.js";
 import type { BuilderBlockResult, BuilderStarted, NameFields, ReadSource, RowRead } from "./builder.js";
 import { ModuleDateMap } from "./date-map.js";
 import { DATE_MAP_COLUMNS, DATE_MAP_NAME, type NamePresence, namePresence } from "./names.js";
-import { emptyFolder, untrustedFolder, WINDOW_FOLDER, writeModuleRecord } from "./record.js";
-import type { SubmoduleRegistration, SubmoduleRegistry } from "./registry.js";
+import { checkFolder, emptyOwned, ownedEntries, WINDOW_FOLDER, writeModuleRecord } from "./record.js";
+import { MODULE_OWN_NAMES, type SubmoduleRegistration, type SubmoduleRegistry } from "./registry.js";
 import { type GenerationsMessage, generationsMessage } from "./topic.js";
 import { FOLLOWER_WINDOW, type TablesWindow } from "./window.js";
 
@@ -82,7 +83,10 @@ export interface SyncModuleOptions {
   readonly module: SyncModule;
   /** The chain's genesis hash, 64 lower-case hex digits. */
   readonly genesis: string;
-  /** The module's folder: its record, its date map, a folder per submodule, and the window's (`window/`). */
+  /**
+   * The module's folder, its own: its record, its date map, a folder per submodule, and the window's (`window/`). A
+   * start removes only those, and refuses a folder that holds another module's record, or no record and anything else.
+   */
   readonly folder: string;
   readonly engine: TableEngine;
   readonly registry: SubmoduleRegistry;
@@ -420,10 +424,12 @@ export class SyncModuleCore {
       // In the module's read: the folder, the submodules' starts, the date map and the chain's facts. The tables are
       // built after it ends: their sources open reads of their own.
       const { facts, extra } = await options.reads.read(async (read) => {
-        const why = await untrustedFolder(this.folder, this.module, this.genesis, height, async (h) => (await options.chain.block(h, read)).hash);
-        if (why !== undefined) {
-          this.#log(`${this.module}: the folder ${this.folder} is emptied: ${why}`);
-          await emptyFolder(this.folder);
+        const owned = ownedEntries(MODULE_OWN_NAMES, options.registry.registrations.map((r) => r.id));
+        const found = await checkFolder(this.folder, this.module, this.genesis, height, async (h) => (await options.chain.block(h, read)).hash, owned);
+        if (found.kind === "refuse") throw new Error(`${this.module} does not start on the folder ${this.folder}, which is not its own: ${found.why}`);
+        if (found.kind === "empty") {
+          this.#log(`${this.module}: the folder ${this.folder} is emptied of what ${this.module} owns: ${found.why}`);
+          await emptyOwned(this.folder, owned);
         }
         await mkdir(this.folder, { recursive: true });
         for (const registration of options.registry.registrations) {

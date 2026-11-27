@@ -225,7 +225,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   manifest with the bytes it was published with, and its calls and masks answered as the tables were then, the
   follower's past blocks in the folder's `window/`. A submodule that fails is dropped with the names that depend on it;
   any other failure publishes nothing and the height is tried again. The module's record in its folder (`module.json`)
-  empties a folder of another chain at a start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
+  empties what the module owns there (its record, `date-map/`, `window/`, its submodules' folders) when the folder is
+  of another chain at a start, and nothing else; a folder that holds another module's record, or no record and
+  anything the module does not own, refuses the start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
   (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published. The
   client documents `docs/private-sync/common/generations.md` and `generations-topic.md`, with their vectors in
   `test/private-sync/vectors/generations/`.

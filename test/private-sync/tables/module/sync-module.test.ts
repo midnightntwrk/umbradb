@@ -1,9 +1,9 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { HeightLeft, namedTable, parseManifest, placeRecord, queryNames, requestsPerTable, tablesOf } from "../../../../src/private-sync/tables/index.js";
-import { blockTimeText, lastHeights, MODULE_RECORD, readModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
+import { blockTimeText, lastHeights, MODULE_RECORD, readModuleRecord, writeModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
 import { deferred } from "../follow/harness.js";
 import { standInRequest } from "../stand-in.js";
 import { bytesOf, ChainModel, expectedDateMap, follow, makeCore, sha256, tempFolder } from "./harness.js";
@@ -391,17 +391,22 @@ describe("the module's record and a restart", () => {
     await second.core.close();
   });
 
-  it("empties a folder of another genesis, or one published above the start", async () => {
+  it("empties what it owns in a folder of another genesis, or one published above the start, and nothing else", async () => {
     const model = new ChainModel("other folder");
     const path = folder();
     mkdirSync(join(path, "all"), { recursive: true });
     writeFileSync(join(path, "all", "commitments"), "not this chain's");
+    mkdirSync(join(path, "window"), { recursive: true });
+    writeFileSync(join(path, "window", "old.past"), "x");
+    writeFileSync(join(path, "notes.txt"), "the operator's");
     writeFileSync(join(path, MODULE_RECORD), JSON.stringify({ format: 1, module: "mod-shielded", genesis: "ab".repeat(32), height: 5, hash: "cd".repeat(32) }));
     const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
     a.core.head(20, 10);
     await a.core.idle();
-    expect(a.logs.some((l) => l.includes("is emptied: the folder's files are of another genesis"))).toBe(true);
+    expect(a.logs.some((l) => l.includes("is emptied of what mod-shielded owns: the folder's files are of another genesis"))).toBe(true);
     await expectGeneration(a.core, model, 10);
+    expect(readdirSync(join(path, "window"))).toEqual([]);
+    expect(readFileSync(join(path, "notes.txt"), "utf8")).toBe("the operator's");
     await follow(a.core, 11, 15);
     await a.core.close();
     const b = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
@@ -409,7 +414,75 @@ describe("the module's record and a restart", () => {
     await b.core.idle();
     expect(b.logs.some((l) => l.includes("published at height 15, above the start at 12"))).toBe(true);
     await expectGeneration(b.core, model, 12);
+    expect(readFileSync(join(path, "notes.txt"), "utf8")).toBe("the operator's");
     await b.core.close();
+  });
+
+  it("refuses to start on a folder with no record that holds what it does not own, deletes nothing, and starts once it is gone", async () => {
+    const model = new ChainModel("foreign folder");
+    const path = folder();
+    // An operator points the module at a data folder that holds a database and a backup.
+    mkdirSync(join(path, "pgdata"), { recursive: true });
+    writeFileSync(join(path, "pgdata", "PG_VERSION"), "17\n");
+    writeFileSync(join(path, "backup-2026-11-26.dump"), "precious");
+    const { core, logs } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    core.head(20, 10);
+    await core.idle();
+    expect(core.published().latest).toBeUndefined();
+    expect(readdirSync(path).sort()).toEqual(["backup-2026-11-26.dump", "pgdata"]);
+    expect(readFileSync(join(path, "pgdata", "PG_VERSION"), "utf8")).toBe("17\n");
+    const refused = core.report().lastFailure!.message;
+    expect(refused).toContain(path);
+    expect(refused).toContain("backup-2026-11-26.dump");
+    expect(refused).toContain("pgdata");
+    expect(logs.some((l) => l.includes("emptied"))).toBe(false);
+    // Refused again at the next height told, still deleting nothing; once the operator moves them away, it starts.
+    core.tell(11);
+    await core.idle();
+    expect(core.published().latest).toBeUndefined();
+    expect(existsSync(join(path, "pgdata", "PG_VERSION"))).toBe(true);
+    rmSync(join(path, "pgdata"), { recursive: true });
+    rmSync(join(path, "backup-2026-11-26.dump"));
+    core.tell(12);
+    await core.idle();
+    await expectGeneration(core, model, 12);
+    await core.close();
+  });
+
+  it("refuses to start on a folder that holds another module's record, and leaves that module's files", async () => {
+    const model = new ChainModel("two modules");
+    const path = folder();
+    // mod-dust's folder: its record and a submodule's file.
+    await writeModuleRecord(path, { module: "mod-dust", genesis: model.genesis, height: 9, hash: "cd".repeat(32) });
+    mkdirSync(join(path, "spends"), { recursive: true });
+    writeFileSync(join(path, "spends", "spends"), "mod-dust's");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    core.head(20, 10);
+    await core.idle();
+    expect(core.published().latest).toBeUndefined();
+    expect(core.report().lastFailure!.message).toMatch(/mod-dust's record/);
+    expect(core.report().lastFailure!.message).toContain(path);
+    expect(readdirSync(path).sort()).toEqual([MODULE_RECORD, "spends"]);
+    expect(await readModuleRecord(path)).toMatchObject({ module: "mod-dust", height: 9 });
+    expect(readFileSync(join(path, "spends", "spends"), "utf8")).toBe("mod-dust's");
+    await core.close();
+  });
+
+  it("empties a folder with no record that holds only what it owns: a first start cut short", async () => {
+    const model = new ChainModel("cut short");
+    const path = folder();
+    for (const own of ["all", "date-map", "window"]) {
+      mkdirSync(join(path, own), { recursive: true });
+      writeFileSync(join(path, own, "left"), "from a start cut short");
+    }
+    writeFileSync(join(path, `${MODULE_RECORD}.tmp`), "{");
+    const { core, logs } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    core.head(20, 10);
+    await core.idle();
+    expect(logs.some((l) => l.includes("is emptied of what mod-shielded owns: the folder holds no record of mod-shielded that can be read"))).toBe(true);
+    await expectGeneration(core, model, 10);
+    for (const own of ["all", "date-map", "window"]) expect(existsSync(join(path, own, "left"))).toBe(false);
+    await core.close();
   });
 });
 

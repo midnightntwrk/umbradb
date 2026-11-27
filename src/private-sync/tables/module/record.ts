@@ -7,10 +7,17 @@
  * {"format":1,"module":"mod-shielded","genesis":"…","height":3605000,"hash":"…"}
  * ```
  *
- * At a start at height c, the folder is emptied when its record is of another module or genesis, names a height above
- * c (a database restored from an earlier backup), or a hash that is not the stored block's at its height (another
- * chain). A folder with no record (never published) is emptied too: nothing in it can be trusted. The public files'
- * own records then decide how far each file is from c.
+ * The folder is the module's own, but a module removes only what it owns in it ({@link ownedEntries}): its record, the
+ * window's folder, the folders of the names it writes itself and each registered submodule's folder. At a start at
+ * height c ({@link checkFolder}):
+ *
+ * - what it owns is emptied when its record is of another genesis, names a height above c (a database restored from an
+ *   earlier backup), or a hash that is not the stored block's at its height (another chain), or when the folder holds
+ *   no record that can be read and nothing but what the module owns (a first start cut short);
+ * - the start is refused, and nothing is removed, when the folder holds another module's record, or no record that
+ *   can be read and anything the module does not own: an operator's data, or another program's.
+ *
+ * The public files' own records then decide how far each file is from c.
  */
 
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -22,6 +29,17 @@ export const MODULE_RECORD = "module.json";
 
 /** The folder of the follower's window (its past blocks' files) in the module's folder. */
 export const WINDOW_FOLDER = "window";
+
+/** The temporary file the record is written to, then renamed over it. */
+const RECORD_TEMPORARY = `${MODULE_RECORD}.tmp`;
+
+/**
+ * What a sync module owns in its folder: its record and the record's temporary file, the window's folder, the folders
+ * of the names it writes itself (`own`, the date map's), and each registered submodule's folder, named by its id.
+ */
+export function ownedEntries(own: Iterable<string>, submodules: Iterable<string>): ReadonlySet<string> {
+  return new Set([MODULE_RECORD, RECORD_TEMPORARY, WINDOW_FOLDER, ...own, ...submodules]);
+}
 
 /** The record's format, written in it. */
 export const MODULE_RECORD_FORMAT = 1;
@@ -68,41 +86,59 @@ export async function readModuleRecord(folder: string): Promise<ModuleRecord | u
 /** Writes the record, durably enough for a start to trust: a temporary file renamed over it. */
 export async function writeModuleRecord(folder: string, record: Omit<ModuleRecord, "format">): Promise<void> {
   const full: ModuleRecord = { format: MODULE_RECORD_FORMAT, module: record.module, genesis: record.genesis, height: record.height, hash: record.hash };
-  const path = join(folder, MODULE_RECORD);
-  await writeFile(`${path}.tmp`, JSON.stringify(full));
-  await rename(`${path}.tmp`, path);
+  await writeFile(join(folder, RECORD_TEMPORARY), JSON.stringify(full));
+  await rename(join(folder, RECORD_TEMPORARY), join(folder, MODULE_RECORD));
 }
 
-/** Removes everything in `folder` (created when missing), the folder itself kept. */
-export async function emptyFolder(folder: string): Promise<void> {
+/** Removes what the module owns in `folder` (`owned`, {@link ownedEntries}), and nothing else; the folder is kept. */
+export async function emptyOwned(folder: string, owned: ReadonlySet<string>): Promise<void> {
   await mkdir(folder, { recursive: true });
-  for (const name of await readdir(folder)) await rm(join(folder, name), { recursive: true, force: true });
+  for (const name of await readdir(folder)) if (owned.has(name)) await rm(join(folder, name), { recursive: true, force: true });
 }
 
 /**
- * Why the folder's content cannot be trusted at a start at `height` on the chain `genesis`, or undefined when it can.
- * `hashAt` gives the stored block's hash at a height at or below `height`.
+ * What a start finds in its folder: content it keeps (`keep`), what it owns to empty first (`empty`, with why), or a
+ * folder it must not touch (`refuse`, with why).
  */
-export async function untrustedFolder(
+export type FolderCheck =
+  | { readonly kind: "keep" }
+  | { readonly kind: "empty"; readonly why: string }
+  | { readonly kind: "refuse"; readonly why: string };
+
+/** The most entries a refusal names. */
+const NAMED = 5;
+
+/**
+ * Checks the module's folder at a start at `height` on the chain `genesis` (see the module comment). `owned` is what
+ * the module owns in it ({@link ownedEntries}); `hashAt` gives the stored block's hash at a height at or below
+ * `height`. An absent or empty folder is kept.
+ */
+export async function checkFolder(
   folder: string,
   module: SyncModule,
   genesis: string,
   height: number,
   hashAt: (height: number) => Promise<string>,
-): Promise<string | undefined> {
+  owned: ReadonlySet<string>,
+): Promise<FolderCheck> {
   let names: string[];
   try {
     names = await readdir(folder);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "keep" };
     throw error;
   }
-  if (names.length === 0) return undefined;
+  if (names.length === 0) return { kind: "keep" };
   const record = await readModuleRecord(folder);
-  if (record === undefined) return `the folder holds no record of ${module} that can be read`;
-  if (record.module !== module) return `the folder is ${record.module}'s`;
-  if (record.genesis !== genesis) return "the folder's files are of another genesis";
-  if (record.height > height) return `the folder's files were published at height ${record.height}, above the start at ${height}`;
-  if ((await hashAt(record.height)) !== record.hash) return `the folder's files were published at height ${record.height} of another chain`;
-  return undefined;
+  if (record === undefined) {
+    const others = names.filter((name) => !owned.has(name)).sort();
+    if (others.length === 0) return { kind: "empty", why: `the folder holds no record of ${module} that can be read` };
+    const listed = others.slice(0, NAMED).join(", ") + (others.length > NAMED ? ` and ${others.length - NAMED} more` : "");
+    return { kind: "refuse", why: `it holds no record of ${module} that can be read, and holds what ${module} does not own: ${listed}` };
+  }
+  if (record.module !== module) return { kind: "refuse", why: `it holds ${record.module}'s record: each sync module needs a folder of its own` };
+  if (record.genesis !== genesis) return { kind: "empty", why: "the folder's files are of another genesis" };
+  if (record.height > height) return { kind: "empty", why: `the folder's files were published at height ${record.height}, above the start at ${height}` };
+  if ((await hashAt(record.height)) !== record.hash) return { kind: "empty", why: `the folder's files were published at height ${record.height} of another chain` };
+  return { kind: "keep" };
 }

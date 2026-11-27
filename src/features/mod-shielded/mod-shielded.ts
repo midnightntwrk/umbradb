@@ -64,8 +64,10 @@ const perTable = z
 
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
- * - `folder`: where its files, its record and its window's files (`window/`) live (required). Sized at about 360 MB
- *   for 10 million outputs, and up to about 2 GB more for the window's files.
+ * - `folder`: where its files, its record and its window's files (`window/`) live (required), the module's own: a start
+ *   removes only what the module owns there, and is refused on a folder that holds another module's record, or no
+ *   record and anything else. Sized at about 360 MB for 10 million outputs, and up to about 2 GB more for the window's
+ *   files.
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
  *   manifests are kept, and each public file keeps their states.

@@ -623,8 +623,11 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   - `folder` (required): its public files, the date map, its record, and its window's files (`window/`, the window of
     past heights above). The public files grow with the chain: 36 bytes a shielded output and 7 a nullifier, so about
     430 MB at 10 million outputs and nullifiers, plus a few bytes a day for the date map. The window's files come and
-    go with the window: up to about 2 GB for the three tables when every block changes a block of each. Give each
-    process its own folder.
+    go with the window: up to about 2 GB for the three tables when every block changes a block of each. The folder is
+    the module's own: give each module, and each process, a folder of its own that holds nothing else. A start removes
+    only what the module owns there (`module.json`, `date-map/`, `window/` and a folder per submodule), and refuses to
+    start (logged, its routes answering `503 not-ready`, tried again at each block) when the folder holds another
+    module's record, or no record and anything it does not own; move that away, or name another folder.
   - `startWithin` (100): how many heights behind the chain's head it starts. During a long sync it does nothing, and
     its routes answer `503 not-ready`; once within the distance it builds its tables and follows every block. The
     default is a first value.
@@ -634,7 +637,7 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
     under which the next layout is built (the tables, above). The defaults are about 6 months of Mainnet's growth.
 - **A start** (at the first committed height within the distance, or after a restart once the node announced the
   head): its folder is checked against the chain (its record `module.json`: another genesis, a height above the
-  database's, or another block's hash at that height empty it), each submodule brings its files from their records to
+  database's, or another block's hash at that height empty what the module owns there), each submodule brings its files from their records to
   the height, the date map is brought to it, and every table is built from the database, on the main pool. The
   window then holds one height and grows to `windowHeights`; a restart starts it again, and a height from before it
   answers `410 height-gone`. A restart continues the files from their records and builds every table again; the
@@ -650,7 +653,8 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   `503 not-ready` meanwhile).
 - **What it logs** (to the console, as the module API gives a module no logger): a line when its state changes
   (waiting, starting, serving), when a name leaves or a table is not served (with why), when a submodule is dropped,
-  when a height is not published (with the failure), when its folder is emptied, and the tables' build failures.
+  when a height is not published (with the failure, a folder refused at the start among them), when it empties what
+  it owns in its folder, and the tables' build failures.
 - **Every route holds a read of the database** for its whole time, though none reads it: each call, masks read,
   manifest or file read takes one of the core's 10 read sessions. Calls in progress are bounded by that pool.
 - **Not yet**: an admin route to rebuild a dropped submodule (a restart does it).
