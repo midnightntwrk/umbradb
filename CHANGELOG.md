@@ -265,6 +265,14 @@ adheres to [Semantic Versioning](https://semver.org/).
   no table, setting or route of its own. In the table layer, `nullifierMatches` gives every entry of a range that a
   coin's nullifier matches (two nullifiers can share 7 bytes) and `settleNullifier` settles the coin from the records
   of all of them. The client documents `docs/private-sync/shielded/nullifier-file.md` and `nullifier-record.md`.
+- `mod-shielded-paths` (`MOD_SHIELDED_PATHS`), shielded Merkle path PIR, a submodule of `mod-shielded`, off by
+  default: both parts of the name `paths`, the file of the full groups' roots (32 bytes a group of 256 commitments)
+  and the PIR table of groups (a group's 256 commitments, 8,192 bytes, in one row as two column blocks), with the
+  tree's `root` and the open group's `openRoot` in each manifest; `paths` is published only beside `commitments`. It
+  holds the tree in memory with the ledger's hash (the vendored `v9` package, loaded on the main thread), reads the
+  shielded outputs and roots `core-ledger-state` stored, refuses a block or a start whose root is not the stored one
+  (`paths` then leaves the manifest), and keeps no table. The client document is
+  `docs/private-sync/shielded/path.md`, with its vectors in `test/private-sync/vectors/shielded-path/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

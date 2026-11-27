@@ -1,6 +1,7 @@
 /**
  * The builder `mod-shielded-paths` registers with `mod-shielded`: both parts of the name `paths`, the public file of
- * the full groups' roots and the PIR table of groups of 256 commitments (layout C′, `docs/private-sync/shielded/path.md`).
+ * the full groups' roots and the PIR table of groups of 256 commitments (layout C′,
+ * `docs/private-sync/shielded/path.md`).
  *
  * - **The tree.** A `GroupedTree` with the ledger's hash, append-only, held while the builder is started. It keeps the
  *   full groups' roots and the open group's values; the full groups' records are not kept (the table holds them, and
@@ -8,12 +9,12 @@
  * - **The file** `paths`: 32 bytes a full group, entry g the root of group g, appended when a block closes a group. A
  *   block that closes none is given to it all the same, and writes nothing to disk.
  * - **A start** at height h opens the file and reads the tree's size N and root at h. The file holds F roots and
- *   ⌊N / 256⌋ full groups are needed: F more is a file that is not this chain's (the start fails); F fewer is a first
- *   start, or a file behind, and the missing groups are hashed one at a time from the stored rows, their roots appended
- *   in pieces that end at a block's end, at the height of that block, yielding to the event loop after each group (a
- *   stop continues from the file). The tree is then restored from the file's roots and the open group's commitments,
- *   and its root must be the stored root at h: that is what ties the file to the chain; a difference fails the start,
- *   naming both roots.
+ *   ⌊N / 256⌋ full groups are needed: F more is a file that is not this chain's (the start fails); F fewer is a
+ *   first start, or a file behind, and the missing groups are hashed one at a time from the stored rows, their roots
+ *   appended in pieces that end at a block's end, at the height of that block, yielding to the event loop after each
+ *   group (a stop continues from the file). The tree is then restored from the file's roots and the open group's
+ *   commitments, and its root must be the stored root at h: that is what ties the file to the chain; a difference
+ *   fails the start, naming both roots.
  * - **A block** at height h: its shielded outputs, in chain order, each at the tree's next position, appended; the
  *   changes hashed; the tree's size and root must be those stored for h; the roots of the groups the block closed
  *   appended to the file. It gives the follower the block's commitments as leaves, and `root` and `openRoot`. A root

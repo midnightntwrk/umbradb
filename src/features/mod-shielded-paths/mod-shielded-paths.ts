@@ -1,13 +1,13 @@
 /**
- * The `mod-shielded-paths` module: shielded Merkle path PIR (layout C′), a submodule of `mod-shielded`. A public module,
- * off by default: a configuration enables it with `MOD_SHIELDED_PATHS.entry(...)` beside `mod-shielded`.
+ * The `mod-shielded-paths` module: shielded Merkle path PIR (layout C′), a submodule of `mod-shielded`. A public
+ * module, off by default: a configuration enables it with `MOD_SHIELDED_PATHS.entry(...)` beside `mod-shielded`.
  *
  * - **What it gives**: both parts of `mod-shielded`'s name `paths`: the public file of the full groups' roots
- *   (`file/paths`, 32 bytes a group of 256 commitments) and the PIR table of groups, each group's 256 commitments in one
- *   8,192-byte record; and, at each height, the tree's `root` and the open group's `openRoot` for the manifest. A
+ *   (`file/paths`, 32 bytes a group of 256 commitments) and the PIR table of groups, each group's 256 commitments in
+ *   one 8,192-byte record; and, at each height, the tree's `root` and the open group's `openRoot` for the manifest. A
  *   wallet reads its coin's group by one PIR request, the group roots by byte range and the root from the manifest
- *   (`docs/private-sync/shielded/path.md`). `paths` is published only while `commitments`, whose `entries` is the tree's
- *   size, is published too.
+ *   (`docs/private-sync/shielded/path.md`). `paths` is published only while `commitments`, whose `entries` is the
+ *   tree's size, is published too.
  * - **Nothing of its own is served or stored**: no route, no topic, no table, no migration. It registers its builder
  *   (`./builder.ts`) with `mod-shielded`'s registry from `on-start-api`; `mod-shielded` calls it and serves what it
  *   gives. Its state is its file in `mod-shielded`'s folder and the tree in memory, restored at each start.

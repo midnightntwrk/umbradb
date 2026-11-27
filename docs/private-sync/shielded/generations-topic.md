@@ -15,5 +15,5 @@ manifest; its bytes are what the height added to its file.
   its next sync, on the schedule that does not depend on what it found
   ([../common/generations-topic.md](../common/generations-topic.md#what-a-wallet-does)), never because a message
   brought a match. The group roots of `paths` are not in the message: a
-  wallet reads them when it spends.
+  wallet reads them when it spends ([path.md](path.md)).
 - Each file's own document gives its entries' form; this one gives which names a message carries.
