@@ -494,9 +494,12 @@ export interface NullifierSpendAt extends NullifierSpend {
  * matching entry is another nullifier's, and the file does not show the coin spent (no match at all gives the same).
  *
  * Cells that are no record (the 34th byte not zero: a stale or mixed answer, or masks of another height) count as a
- * record that does not complete the nullifier, and their position is given to `unread`: a wallet reads it again before
- * it takes a coin that nothing completed as unspent. Throws when two records complete the nullifier, which the ledger
- * never writes (a nullifier is spent once), for a position given twice, and for a record of another length.
+ * record that does not complete the nullifier, and their position is given to `unread`: when nothing completes the
+ * nullifier and a position was given, the coin is not settled by this read and stays as the file shows it, spent. A
+ * wallet sends no call because of it (a call made after a failed read shows the server that it failed); its next read
+ * of the table, made when it reads anyway, reads every matching position again. Throws when two records complete the
+ * nullifier, which the ledger never writes (a nullifier is spent once), for a position given twice, and for a record
+ * of another length.
  */
 export function settleNullifier(
   nullifier: Uint8Array,
