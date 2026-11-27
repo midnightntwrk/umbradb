@@ -351,7 +351,7 @@
     },
     {
       "folder": "dust-commitment-path",
-      "about": "A Dust chain's commitment groups at two heights with the paths they give, and a wallet's check of its chains' last coins",
+      "about": "A Dust chain's commitment groups at two heights with the paths they give, and the one call of a wallet's sync that reads every coin its walk reached",
       "items": [
         7
       ],
@@ -371,8 +371,8 @@
       "files": [
         {
           "path": "check.json",
-          "bytes": 5854,
-          "sha256": "48539256707440f22680cac92dffeb7d2ad941247c2e1432fc3bc787c17c5232"
+          "bytes": 6473,
+          "sha256": "a374eca30368c01253c69e0f06dc5fcca19d3f0afaa4cb7e8fa23b672809e902"
         },
         {
           "path": "groups.json",
@@ -381,8 +381,8 @@
         },
         {
           "path": "write-vectors.ts",
-          "bytes": 10677,
-          "sha256": "1f5c1cad40fbd496be2103472b359671464000a30f948e55da0be185d186f001"
+          "bytes": 10883,
+          "sha256": "c2fa886d177080ced05e397c6e21246c1e6fc4548605eed93c75f8404c288e1c"
         }
       ]
     },
@@ -476,7 +476,7 @@
     },
     {
       "folder": "dust-spends",
-      "about": "Spend-file chunks with their entries, the file and its index at each height of a test chain, and a wallet's walk through it",
+      "about": "Spend-file chunks with their entries, the file and its index at each height of a test chain, a wallet's walk through it, and the file read from a chunk's start as a decoder takes or refuses it",
       "items": [
         3,
         6
@@ -496,9 +496,13 @@
         {
           "kind": "write-mode",
           "by": "UMBRADB_WRITE_VECTORS=1 npx vitest run test/features/mod-dust-spends/vectors.test.ts (file.json, walk.json)"
+        },
+        {
+          "kind": "write-mode",
+          "by": "UMBRADB_WRITE_VECTORS=1 npx vitest run test/private-sync/tables/dust-spends.test.ts (ranges.json)"
         }
       ],
-      "checked": "Every chunk is encoded again by the code and compared byte for byte; the file and the walk are given again by the builder and the walk",
+      "checked": "Every chunk is encoded again by the code and compared byte for byte; the file and the walk are given again by the builder and the walk; the ranges are written again and compared, and each is decoded or refused again",
       "files": [
         {
           "path": "chunks.json",
@@ -509,6 +513,11 @@
           "path": "file.json",
           "bytes": 6269,
           "sha256": "8989464cca009163a56f7898d2568a42f88b75f08aa0795df634d64d0343621b"
+        },
+        {
+          "path": "ranges.json",
+          "bytes": 2015,
+          "sha256": "1b7d3fc185332771374f9ec5fe79e84d3c5978df5e38371dd193219ad052c150"
         },
         {
           "path": "walk.json",
@@ -1030,7 +1039,7 @@
     },
     {
       "folder": "shielded-path",
-      "about": "A ledger chain's shielded groups at two heights, with the path of a position in a full group and of one in the open group",
+      "about": "A ledger chain's shielded groups at two heights, with the path of a position in a full group and of one in the open group, and both groups read again at the later height as a refresh reads them",
       "items": [
         7
       ],
@@ -1050,13 +1059,13 @@
       "files": [
         {
           "path": "groups.json",
-          "bytes": 63433,
-          "sha256": "7bec30e32b63b19d5a08a6d4babf500290389a9499429f0f201837f80abb780e"
+          "bytes": 83592,
+          "sha256": "4b898b4740beaaa79f81299629340848c0f410eea60e426e7171ad3e68cc222c"
         },
         {
           "path": "write-vectors.ts",
-          "bytes": 5684,
-          "sha256": "8d7625644cd907d3229eac33f6ebc48c4e1ed2da8d250337eba4a42b02ab19bd"
+          "bytes": 5902,
+          "sha256": "1b238109e5b604d67fa25bc1d549b8976e6ae607b01f6380550ca52b5367dc91"
         }
       ]
     },

@@ -125,7 +125,7 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
   },
   {
     folder: "dust-commitment-path",
-    about: "A Dust chain's commitment groups at two heights with the paths they give, and a wallet's check of its chains' last coins",
+    about: "A Dust chain's commitment groups at two heights with the paths they give, and the one call of a wallet's sync that reads every coin its walk reached",
     items: [7],
     documents: [`${DOCS}/dust/commitment-path.md#vectors`],
     readers: ["test/features/mod-dust-paths/vectors.test.ts"],
@@ -161,15 +161,16 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
   },
   {
     folder: "dust-spends",
-    about: "Spend-file chunks with their entries, the file and its index at each height of a test chain, and a wallet's walk through it",
+    about: "Spend-file chunks with their entries, the file and its index at each height of a test chain, a wallet's walk through it, and the file read from a chunk's start as a decoder takes or refuses it",
     items: [3, 6],
     documents: [`${DOCS}/dust/spend-file.md#test-vectors`],
     readers: ["test/private-sync/tables/dust-spends.test.ts", "test/features/mod-dust-spends/vectors.test.ts"],
     writers: [
       { kind: "recorded", by: "chunks.json: the proof of concept's own encoder, named in its source field" },
       { kind: "write-mode", by: `${WRITE("test/features/mod-dust-spends/vectors.test.ts")} (file.json, walk.json)` },
+      { kind: "write-mode", by: `${WRITE("test/private-sync/tables/dust-spends.test.ts")} (ranges.json)` },
     ],
-    checked: "Every chunk is encoded again by the code and compared byte for byte; the file and the walk are given again by the builder and the walk",
+    checked: "Every chunk is encoded again by the code and compared byte for byte; the file and the walk are given again by the builder and the walk; the ranges are written again and compared, and each is decoded or refused again",
   },
   {
     folder: "first-coins",
@@ -278,7 +279,7 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
   },
   {
     folder: "shielded-path",
-    about: "A ledger chain's shielded groups at two heights, with the path of a position in a full group and of one in the open group",
+    about: "A ledger chain's shielded groups at two heights, with the path of a position in a full group and of one in the open group, and both groups read again at the later height as a refresh reads them",
     items: [7],
     documents: [`${DOCS}/shielded/path.md#vectors`],
     readers: ["test/features/mod-shielded-paths/vectors.test.ts"],
