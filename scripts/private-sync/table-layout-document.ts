@@ -190,7 +190,8 @@ side by side in one row: leaves 0 to ${half - 1} (bytes 0 to ${n(half * LEAF_BYT
 changes cells of one block only, the first when its offset is below ${half} and the second otherwise.
 
 **Records in each table.** Table k holds ⌈(\`entries\` − k) / N⌉ records, so the tables differ by one at most, table 0
-being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most \`cols\` / \`ring\`.
+being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most \`cols\` / \`ring\`; every table serves
+table 0's, \`cols\` / \`ring\` of them, a block its own records have not reached holding zeros.
 
 ### The nullifier table
 
@@ -257,7 +258,7 @@ function capacitySection(): string {
   six months of growth; a server option per table) and allocates the shape the rule gives for that capacity.
 - Inside the allocation the table grows by column blocks: the manifest's \`cols\` is the blocks holding records in
   table 0, at least one unit, one block (unit) more when the records reach it. A new block changes nothing else: the
-  public setup depends on the rows only. The wallet downloads the masks of the new block.
+  public setup depends on the rows only. The wallet downloads the masks of the new block, in every table.
 - When the records fill the allocation, the name is **rebuilt** with a new chunk, usually with more rows. A change of
   rows changes every block's public data: the wallet downloads every block's masks again at the first height of the
   new shape. When no shape holds the new capacity (past 2^${log2(p.maxCells)} cells, or for a group table past ${n(p.maxRows)} rows of ${GROUP_TABLE_MAX_BLOCKS}
@@ -275,8 +276,8 @@ function sizesSection(): string {
 
 - A call of ${p.callRequests} requests to one table of \`rows × cols\`: ${p.callRequests} × (request + answer) bytes; to N tables,
   N × ⌈${p.callRequests} / N⌉ × (request + answer).
-- A wallet downloads the masks of every block holding records, in every table of every name it queries: ${n(blockMasksBytes(p))}
-  bytes each.
+- A wallet downloads the masks of every block served, \`cols\` / \`ring\` in every table of every name it queries that holds
+  records: ${n(blockMasksBytes(p))} bytes each.
 - The server holds each table's cells (${p.cellBytes} × \`rows\` × \`cols\` bytes) and the packing of each column block (about
   ${(p.packingBytes / 1e6).toFixed(1)} MB each).`;
 }

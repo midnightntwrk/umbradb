@@ -86,7 +86,8 @@ side by side in one row: leaves 0 to 127 (bytes 0 to 4,095) in its first block, 
 changes cells of one block only, the first when its offset is below 128 and the second otherwise.
 
 **Records in each table.** Table k holds ⌈(`entries` − k) / N⌉ records, so the tables differ by one at most, table 0
-being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most `cols` / `ring`.
+being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most `cols` / `ring`; every table serves
+table 0's, `cols` / `ring` of them, a block its own records have not reached holding zeros.
 
 ### The nullifier table
 
@@ -133,7 +134,7 @@ leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384
   six months of growth; a server option per table) and allocates the shape the rule gives for that capacity.
 - Inside the allocation the table grows by column blocks: the manifest's `cols` is the blocks holding records in
   table 0, at least one unit, one block (unit) more when the records reach it. A new block changes nothing else: the
-  public setup depends on the rows only. The wallet downloads the masks of the new block.
+  public setup depends on the rows only. The wallet downloads the masks of the new block, in every table.
 - When the records fill the allocation, the name is **rebuilt** with a new chunk, usually with more rows. A change of
   rows changes every block's public data: the wallet downloads every block's masks again at the first height of the
   new shape. When no shape holds the new capacity (past 2^30 cells, or for a group table past 32,768 rows of 8
@@ -149,8 +150,8 @@ leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384
 
 - A call of 32 requests to one table of `rows × cols`: 32 × (request + answer) bytes; to N tables,
   N × ⌈32 / N⌉ × (request + answer).
-- A wallet downloads the masks of every block holding records, in every table of every name it queries: 14,848
-  bytes each.
+- A wallet downloads the masks of every block served, `cols` / `ring` in every table of every name it queries that holds
+  records: 14,848 bytes each.
 - The server holds each table's cells (2 × `rows` × `cols` bytes) and the packing of each column block (about
   33.6 MB each).
 
