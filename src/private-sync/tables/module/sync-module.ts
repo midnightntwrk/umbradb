@@ -10,13 +10,14 @@
  *   told again, or below the last published, does nothing. So the module works the same whether the engine commits one
  *   block at a time or several, and whether a height's after-commit callback comes before the next height's work.
  * - **The start**, once a committed height is within `startWithin` heights of the last head told (none before a head
- *   is told), at that height c, in one read: the folder checked against the chain (`./record.ts`), every registered
- *   submodule's start (one that fails is absent, its reason logged), the date map brought to c, every present name's
- *   tables built from its source at c, and the first manifest published: a window of one height. Until then every
- *   route answers `503 not-ready`.
- * - **A height h**, in one read: block h's hash and time and `globalTtl`; every running submodule's `block` in
- *   registration order (one that throws, or gives what it does not own, is dropped with the names that depend on it,
- *   and h is published without them); the date map's step; the tables' preparation of h; then, in one synchronous turn,
+ *   is told), at that height c. In a read of the module's own: the folder checked against the chain (`./record.ts`),
+ *   every registered submodule's start (one that fails is absent, its reason logged), the date map brought to c. Then,
+ *   the read ended (the sources open reads of their own), every present name's tables built from its source at c, and
+ *   the first manifest published: a window of one height. Until then every route answers `503 not-ready`.
+ * - **A height h**. In a read of the module's own: block h's hash and time and `globalTtl`; every running submodule's
+ *   `block` in registration order (one that throws, or gives what it does not own, is dropped with the names that
+ *   depend on it, and h is published without them); the date map's step. Then the tables' preparation of h, and in one
+ *   synchronous turn,
  *   the tables serve h and a new frozen state replaces the old one: the window's manifests with their bytes, each
  *   present file's snapshot at h. A request that took the state before the turn is answered from it whole, one that
  *   took it after from the new one. The manifest of a height that left the window is dropped; a manifest's bytes are
@@ -361,6 +362,8 @@ export class SyncModuleCore {
   }
 
   async #work(): Promise<void> {
+    // The callback that told the height ends first: a read opened inside its own (on PGlite) would be refused.
+    await new Promise((resolve) => setImmediate(resolve));
     for (;;) {
       if (this.#phase === "closed" || this.#target === undefined) return;
       if (this.#restart) {
@@ -399,7 +402,9 @@ export class SyncModuleCore {
     options.registry.close();
     this.#logChange();
     try {
-      await options.reads.read(async (read) => {
+      // In the module's read: the folder, the submodules' starts, the date map and the chain's facts. The tables are
+      // built after it ends: their sources open reads of their own.
+      const { facts, extra } = await options.reads.read(async (read) => {
         const why = await untrustedFolder(this.folder, this.module, this.genesis, height, async (h) => (await options.chain.block(h, read)).hash);
         if (why !== undefined) {
           this.#log(`${this.module}: the folder ${this.folder} is emptied: ${why}`);
@@ -410,32 +415,31 @@ export class SyncModuleCore {
           if (this.#dropped.has(registration.id)) continue;
           await this.#startSubmodule(registration, height, read);
         }
-        let presence = this.#presence();
-        if (isPresent(presence, DATE_MAP_NAME)) {
+        if (isPresent(this.#presence(), DATE_MAP_NAME)) {
           this.#dateMap = await ModuleDateMap.open(join(this.folder, DATE_MAP_NAME), { windowHeights: this.#windowHeights });
           await this.#dateMap.catchUp(height, this.#dateMapSources(), read);
         }
-        const names = presence.filter((p) => p.table).map((p) => this.#nameOptions(p.name));
-        this.#follower = await ModuleFollower.start(
-          {
-            engine: options.engine,
-            names,
-            profile: this.profile,
-            pool: options.pool ?? "main",
-            maxTables: this.#maxTables,
-            onBuildError: (name, error) => this.#log(`${this.module}: the tables of ${name}: ${messageOf(error)}`),
-          },
-          height,
-        );
-        this.#checkCounts(presence, height, {});
-        presence = this.#presence();
-        const facts = await options.chain.block(height, read);
-        const extra = await this.#topFields(height, read);
-        this.#first = height;
-        this.#install(height, facts, extra, presence);
-        this.#publishedAt = new Date().toISOString();
-        await this.#writeRecord(height, facts.hash);
+        return { facts: await options.chain.block(height, read), extra: await this.#topFields(height, read) };
       });
+      const names = this.#presence()
+        .filter((p) => p.table)
+        .map((p) => this.#nameOptions(p.name));
+      this.#follower = await ModuleFollower.start(
+        {
+          engine: options.engine,
+          names,
+          profile: this.profile,
+          pool: options.pool ?? "main",
+          maxTables: this.#maxTables,
+          onBuildError: (name, error) => this.#log(`${this.module}: the tables of ${name}: ${messageOf(error)}`),
+        },
+        height,
+      );
+      this.#checkCounts(this.#presence(), height, {});
+      this.#first = height;
+      this.#install(height, facts, extra, this.#presence());
+      this.#publishedAt = new Date().toISOString();
+      await this.#writeRecord(height, facts.hash);
     } catch (error) {
       await this.#stopAll();
       this.#phase = "waiting";
@@ -493,7 +497,9 @@ export class SyncModuleCore {
     const follower = this.#follower!;
     this.#attempt = height;
     const started = now();
-    await options.reads.read(async (read) => {
+    // In the module's read: the chain's facts, the submodules' blocks and the date map's step. The tables prepare after
+    // it ends: a build a block waits for reads its sources with reads of their own.
+    const done = await options.reads.read(async (read) => {
       const facts = await options.chain.block(height, read);
       const extra = await this.#topFields(height, read);
       const results = new Map<string, BuilderBlockResult>();
@@ -536,43 +542,44 @@ export class SyncModuleCore {
           throw error;
         }
       }
-      const dateMapMs = now() - d;
-      const p = now();
-      const prepared = await follower.prepare(height, changes);
-      const prepareMs = now() - p;
-      // The synchronous turn: the tables serve the height, and the state is replaced, with no await between.
-      const s = now();
-      try {
-        follower.publish(prepared);
-      } catch (error) {
-        if (isFollowError(error, "stale")) throw error;
-        this.#restart = true;
-        throw error;
-      }
-      try {
-        this.#install(height, facts, extra, presence);
-      } catch (error) {
-        // The tables serve a height the module cannot publish: they are built again.
-        this.#restart = true;
-        throw error;
-      }
-      const serveMs = now() - s;
-      this.#publishedAt = new Date().toISOString();
-      const added: Record<string, Uint8Array> = {};
-      for (const name of presence.filter((q) => q.present).map((q) => q.name)) {
-        const holder = options.registry.holder(name, "file");
-        const bytes = holder === undefined ? undefined : results.get(holder)?.message?.[name];
-        if (bytes !== undefined) added[name] = bytes;
-      }
-      this.#messages.push(generationsMessage(height, added));
-      this.#timings = Object.freeze({ height, submodules: Object.freeze(submodules), dateMapMs, prepareMs, serveMs, totalMs: now() - started });
-      await this.#closeDropped();
-      try {
-        await this.#writeRecord(height, facts.hash);
-      } catch (error) {
-        this.#log(`${this.module}: its record of height ${height} was not written: ${messageOf(error)}`);
-      }
+      return { facts, extra, results, submodules, changes, presence, dateMapMs: now() - d };
     });
+    const { facts, extra, results, submodules, changes, presence, dateMapMs } = done;
+    const p = now();
+    const prepared = await follower.prepare(height, changes);
+    const prepareMs = now() - p;
+    // The synchronous turn: the tables serve the height, and the state is replaced, with no await between.
+    const s = now();
+    try {
+      follower.publish(prepared);
+    } catch (error) {
+      if (isFollowError(error, "stale")) throw error;
+      this.#restart = true;
+      throw error;
+    }
+    try {
+      this.#install(height, facts, extra, presence);
+    } catch (error) {
+      // The tables serve a height the module cannot publish: they are built again.
+      this.#restart = true;
+      throw error;
+    }
+    const serveMs = now() - s;
+    this.#publishedAt = new Date().toISOString();
+    const added: Record<string, Uint8Array> = {};
+    for (const name of presence.filter((q) => q.present).map((q) => q.name)) {
+      const holder = options.registry.holder(name, "file");
+      const bytes = holder === undefined ? undefined : results.get(holder)?.message?.[name];
+      if (bytes !== undefined) added[name] = bytes;
+    }
+    this.#messages.push(generationsMessage(height, added));
+    this.#timings = Object.freeze({ height, submodules: Object.freeze(submodules), dateMapMs, prepareMs, serveMs, totalMs: now() - started });
+    await this.#closeDropped();
+    try {
+      await this.#writeRecord(height, facts.hash);
+    } catch (error) {
+      this.#log(`${this.module}: its record of height ${height} was not written: ${messageOf(error)}`);
+    }
     this.#logChange();
   }
 

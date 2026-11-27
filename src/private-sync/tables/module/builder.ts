@@ -7,8 +7,10 @@
  * height and returns; the sync module works behind it, one height at a time. For a start, and for each height, it opens
  * one read of the database ({@link ReadSource}, the core's `db` item matched by shape) and calls every started builder
  * inside it, so the read a builder is given is live until the call it was given to settles. A builder keeps no read:
- * one kept and used later fails. A {@link RecordSource} of the tables (read by a start, and by a background rebuild
- * outside every block) reads through {@link BuilderStart.reads}, each read short.
+ * one kept and used later fails. Inside `start` and `block`, it reads with the read it is given, never through
+ * `reads` (on PGlite a read opened inside another is refused). A {@link RecordSource} of the tables reads through
+ * {@link BuilderStart.reads}, each read short: the tables are built and prepared after the module's read ended, and a
+ * background rebuild reads outside every block.
  *
  * **Given again.** A height whose publication failed after the builders wrote their files is given again: `block`
  * writes nothing to a file that holds the height already and returns the same changes, fields and message, so they
