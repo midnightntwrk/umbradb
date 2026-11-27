@@ -58,11 +58,12 @@ package gives it to JavaScript (`LedgerParameters.feePrices`), and `parameters` 
 
 A shielded spend proves its coin against a root of the zswap commitment tree, and the ledger accepts the root while it
 is among the roots of the last `shieldedRootTtl` seconds: at the end of each block it keeps the roots whose block time
-is within that window of the block's time. So a path taken at height h, with h's root, can be spent until a block more
-than `shieldedRootTtl` seconds after h's block time ends. A wallet whose path is older needs a newer one to spend:
-recommended, from the refresh it makes on a schedule of its own
-([../shielded/path.md](../shielded/path.md#when-a-wallet-reads-its-group)); a read made right before the spend is
-allowed, and shows the server the spend that follows.
+is within that window of the block's time. So a path that leads to h's root can be spent until a block more than
+`shieldedRootTtl` seconds after h's block time ends. A wallet whose path leads to an older root assembles it again
+against a root still accepted: from public data and, when its coin's group was full at its read, the record it holds,
+with no call; recommended, the root of its most recent sync
+([../shielded/path.md](../shielded/path.md#the-root-a-spend-states)). A read made right before the spend is allowed,
+and shows the server the spend that follows.
 
 The ledger parameter `global_ttl` (`globalTtl`) is how long the ledger keeps the Dust trees' past roots, and bounds an
 intent's time to live (at most its block's time plus `global_ttl`), under every ledger. A Dust spend is checked
