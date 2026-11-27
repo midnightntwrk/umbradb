@@ -75,16 +75,18 @@ the published masks (`request-and-answer.md`).
   is not whole requests, or holds more, is refused with kind `refused` before it is copied or queued.
 - **Answers in flight are bounded per process**: 64 by default, `load({ maxAnswersInFlight })` to change it (the
   bound is the process's, for the calls made after). Above it a call is refused at once with an `IpirSpError` of
-  kind `busy`, nothing copied, queued or answered; the same call may be made again later. A route answers it with 503
-  and `Retry-After`. `busy` is neither `refused` (the scheme refused the request: the client's mistake, 400) nor
-  `failed` (the code failed).
+  kind `busy`, nothing copied, queued or answered; the same call may be made again later. The sync modules' query
+  routes have no refusal of their own for it: such a call reaches the client as UmbraDB's failure of the server,
+  `500` with the code `internal-error`. `busy` is neither `refused` (the scheme refused the request: the client's
+  mistake, 400) nor `failed` (the code failed).
 
 ## Errors and warnings
 
 - **Every error is an `IpirSpError` with a kind**: `not-built` (the add-on is absent, does not load, or is of
   another interface or lacks a function the layer calls), `refused` (the scheme refused the call: 400), `busy`
-  (answers in flight at their bound: 503), `invalid` (a use the table does not allow, or an argument of the wrong
-  type), `released` (a table used after `release()`), `failed` (the add-on's code failed, or panicked).
+  (answers in flight at their bound; a query route answers it 500), `invalid` (a use the table does not allow, or an
+  argument of the wrong type), `released` (a table used after `release()`), `failed` (the add-on's code failed, or
+  panicked).
 - **A method that returns a promise never throws**: a bad argument rejects its promise, so `.catch()` sees it.
 - **Warnings** (a backend that failed, the CPU answering) are in the results that carry them and are passed to
   `load({ onWarning })`; a handler that throws loses that warning, not the call's result.
