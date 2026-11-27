@@ -23,6 +23,7 @@ inside `../vendor/ipir-sp/`, so the vendored tree stays upstream plus the patche
 | `examples/answer_at_a_height_vectors.rs` | Writes the client's test vectors, `test/private-sync/vectors/answer-at-a-height/answers.json` |
 | `examples/chosen_state_time.rs` | Times an answer at an earlier state against one at the current state, and a block's packing state stored and read back (below) |
 | `run-all.sh` | Runs every check, the full-size ones included |
+| `respond-stages.sh` | Prints upstream's `respond` beside the patched steps that replace it (the checks of 0004) |
 
 The crate turns on patch 0002's feature `fast-block-compile` by default (`[features]` in `Cargo.toml`), as the server's
 build does; `--no-default-features` builds upstream's compile. Every check passes in both builds.
@@ -122,6 +123,16 @@ takes appended and changed cells back in each; and the refusals, with a value ou
 cargo run --locked --release -p ipir-sp-checks --no-default-features --example respond_digests -- \
   checks/expected/respond-digests.json
 ```
+
+A file written again by the patched code would pass the same test, so the claim that the steps are upstream's
+`respond` is also shown by reading them. `checks/respond-stages.sh` (from `native/ipir-sp/`) takes upstream's
+`ipir-sp/src/native.rs` back from the committed one by reversing patches 0005, 0004 and 0003, the only ones that change
+it, and prints `diff -u -w` of upstream's `respond` against the patched `NativeServerRequest::read`,
+`NativeServer::first_pass` and `pack_blocks` put end to end. The only differences are these: the timing fields (each
+step's caller times it), `setup` for `self.setup`, the request's fields (`request.keys`, and `request.digest`, the
+SHA-256 taken when the request is read, for `Sha256::digest(bytes)`), `blocks` and `blocks[0]` for `self.pre` and
+`self.pre[0]`, the checks `first_pass` and `pack_blocks` add (a request read for another setup, no block, a first pass
+of another width), and each step's own signature and return.
 
 ## The checks of 0005, answer with a chosen matrix
 
