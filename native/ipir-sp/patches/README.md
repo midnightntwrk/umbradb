@@ -42,8 +42,16 @@ The patch must not weaken what the server learns.
 - Domain separation stays where it protects something: the query polynomials stay apart from the packing masks
   (upstream's test `verify_query_masks_distinct_from_key_masks`), and the patch's own tag keeps its identifiers apart
   from those of `new`.
-- Correctness, not privacy, depends on the shape: upstream certifies decoding below 2^-128 up to 32,768 rows, a bound
-  on the rows that columns added later do not change (check 4).
+- Correctness, not privacy, depends on the shape and on the cells, and what is shown is narrower than a bound for
+  every table up to 32,768 rows (check 4). Upstream's certificate script bounds decoding failure below 2^-128 at the
+  eleven recorded tables (random or all-`0xFFFF` cells, 2,048 to 32,768 rows, 1 to 16 column blocks; 172 to 295 bits).
+  Of its terms, the query transport is bounded for any cells of those shapes by the worst-case screen (every cell at
+  its largest value; 160 to 295 bits, `../checks/expected/setup-without-columns.json`). The other terms, the key-error
+  and secret-residue weights, come from each table's masks and compiled packing, so they are bounded for the recorded
+  tables only. Upstream says the same: every served snapshot needs its own certificate. A wide table's first block has
+  the one-block table's noise, so columns added later do not change a block's bound.
+- **The project's position.** Tables as served rely on the recorded margin: at the recorded tables, at least 32 bits
+  past 2^-128 in the query term and 44 bits in the whole bound.
 
 The checks, in `../checks/` (its `README.md` says how to run them):
 
@@ -53,8 +61,10 @@ The checks, in `../checks/` (its `README.md` says how to run them):
    first 2,048 columns hold the same cells; both answers decode to the true cells, and the wide table's first block
    has the same masks and answer bytes as the narrow table.
 3. A request's bytes are identical at 2,048, 4,096, 8,192 and 16,384 columns, at 2,048 and 8,192 rows.
-4. Upstream's noise report and certificate script, at every recorded shape from 2,048 × 2,048 to 32,768 × 32,768,
-   certify decoding failure below 2^-128, with the bounds recorded on 2026-11-24.
+4. Upstream's noise report and certificate script, at the eleven recorded tables from 2,048 × 2,048 to 32,768 ×
+   32,768, certify decoding failure below 2^-128 for those tables, with the bounds recorded on 2026-11-24; the
+   worst-case screen bounds the query term for any cells of those shapes. Neither is a certificate for a table with
+   other cells.
 5. An independent cryptographic review, and the question put to upstream's maintainers: open. Until both answer, the
    setup without the column count is UmbraDB's assumption, stated here.
 

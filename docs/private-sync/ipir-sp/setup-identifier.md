@@ -97,17 +97,21 @@ The setup without the column count must not let the server learn more than upstr
   a table serves every request of its life under one setup.
 - The query polynomials stay apart from the packing masks (upstream's domain separation), and the patch's tag keeps
   its identifiers apart from upstream's.
-- Correctness depends on the shape, not privacy: upstream's certificate bounds decoding failure below 2^-128 up to
-  32,768 rows, a bound that columns added later do not change.
+- Correctness depends on the shape and the cells, not privacy. Upstream's certificate bounds decoding failure below
+  2^-128 at the eleven tables the repository recorded (2,048 to 32,768 rows, random or all-`0xFFFF` cells). Of its
+  terms, the query's is bounded for any cells of those shapes (the worst-case screen, 160 bits or more); the others
+  come from each table's masks and compiled packing and are bounded for the recorded tables only. Columns added later
+  do not change a block's bound. The server's tables, which change at every block, rely on the recorded margin; a
+  block compiled as the chain follows is not analysed on its own, and an analysed compile is an open item.
 
 What this rests on, beside upstream's own analysis (`ipir-sp/SECURITY_ANALYSIS.md` and
 `reinspiring/SECURITY.upstream.md` in the copy): four checks, run as the tests of `native/ipir-sp/checks/`. (1)
 Identifiers equal across widths and different across row counts and from upstream's. (2) One request answered and
 decoded exactly by tables of 2,048 and 4,096 columns with the same rows, the wider table's first block equal to the
 narrower table. (3) Request bytes equal at 2,048 to 16,384 columns. (4) Upstream's noise report and certificate below
-2^-128 at every shape from 2,048 × 2,048 to 32,768 × 32,768. A fifth, an independent cryptographic review and the
-question put to upstream's maintainers, is open: until both answer, the setup without the column count is UmbraDB's
-assumption.
+2^-128 at the eleven recorded tables from 2,048 × 2,048 to 32,768 × 32,768, and the worst-case screen of the query term
+at those shapes. A fifth, an independent cryptographic review and the question put to upstream's maintainers, is open:
+until both answer, the setup without the column count is UmbraDB's assumption.
 
 ## Test vectors
 
