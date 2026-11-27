@@ -74,9 +74,10 @@ At the height h of a manifest the wallet holds:
    in block order, then every block's second mask. A group table is two blocks wide at least, so the blocks' masks
    laid one after another do not decode.
 3. **The call.** One request for each group's row, all the wallet's groups in one padded call to
-   `POST /mod-dust/<h>/query/paths` ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉
-   to each table). A wallet sends this one call at every sync, whatever it has to read; with nothing to read it sends
-   a call of the same size.
+   `POST /mod-dust/<h>/query/paths` ([../common/calls.md](../common/calls.md)): recommended, a full call of 32 requests
+   (⌈32 / N⌉ to each table), sent at every sync whatever the wallet has to read, and with nothing to read a call of the
+   same size. A short call, or a second call at the same sync, is the wallet's choice; what each shows is in "What a
+   read shows the server", below.
 4. **The records.** Each decoded row's cells, from the record's first column, 4,096 cells, give its 8,192 bytes
    (`recordOfRow`): slot s is bytes 32·s to 32·s + 31, the commitment stored at position 256·g + s, and zeros past
    `leaves`.
@@ -99,10 +100,11 @@ its chains did:
 3. **Where each chain ends.** From the coin it started from, the chain goes on to the coin derived from it that passed,
    and from that one the same way; it ends at a coin from which no coin passed. That is the chain's last coin, and its
    group's record, read in the same call, gives its lower siblings to pay a fee.
-4. **What does not fit waits for the next sync.** A coin at or past `leaves` is not in the tree at h, and is not read.
-   The groups beyond the call's requests (⌈32 / N⌉ to each table) are left out, the chains that waited taken first at
-   the next sync. A chain whose next coins were not read ends, for this sync, at the last coin that passed; the next
-   sync walks on from there.
+4. **What does not fit waits for the next sync** (recommended). A coin at or past `leaves` is not in the tree at h,
+   and is not read. The groups beyond the call's requests (⌈32 / N⌉ to each table) are left out, the chains that
+   waited taken first at the next sync. A chain whose next coins were not read ends, for this sync, at the last coin
+   that passed; the next sync walks on from there. A wallet may read them in a second call at the same sync instead;
+   what that shows is below.
 5. **A coin that fails is dropped.** It is another owner's coin, or the cells are wrong (a forged or stale answer,
    masks of another height). It is not read again at this sync: the next sync's walk, starting where its chain ended,
    derives it again and checks it in that sync's own call.
@@ -153,7 +155,9 @@ which that height's roots are in force:
 4. **The declared time.** The ledger checks a Dust spend against each tree's root in force at the time the spend
    declares, which may be up to `dustGracePeriodSeconds` (the manifest's `parameters`) before the block that holds it.
    A spend built from height h declares a time at or after h's `blockTime` and before the next height that changed a
-   root; past the grace period it is read again at a newer height.
+   root. Past the grace period the wallet needs the paths of a newer height: recommended, those its next sync reads,
+   as every sync does; a sync made for the spend is allowed, and shows the server, by its time, that a Dust spend
+   follows.
 
 A coin made in the last block of h is in the group still filling: its record holds the commitments up to `leaves` and
 zeros after them, its group's root is `openRoot`. A coin made in h's own block is worth nothing at h's block time: it
@@ -193,12 +197,20 @@ the newer `root`. The siblings left of the path are full groups' roots and never
 ## What a read shows the server
 
 A group read shows its height and that a wallet read `paths` then; never which group: the call's size is the same for
-any groups and for none, and the masks downloaded are every block's. A wallet sends one call at every sync, whatever
-its chains did: whether they moved, by one spend or by several, and whether a match was another owner's. So neither
-the number of calls nor their timing tells the server how many Dust spends a wallet made, or which entries of the
-spend file were false matches; and since every sync reads each chain's last coin, a read does not announce a fee. A
-wallet keeps to the rules: one call at every sync, padded as [../common/calls.md](../common/calls.md) says, never a
-second one at the same sync, and the masks of every block of `paths` served, never only its own groups'.
+any groups and for none, and the masks downloaded are every block's, never only its own groups'. The server requires
+no call at any time; how a wallet reads is its choice.
+
+- **Recommended: full calls, one a sync**, padded as [../common/calls.md](../common/calls.md) says, whatever the
+  chains did: whether they moved, by one spend or by several, and whether a match was another owner's; what does not
+  fit waits for the next sync. With full calls, one a sync, neither the number of calls nor their timing tells the
+  server how many Dust spends a wallet made, or which entries of the spend file were false matches; and since every
+  sync reads each chain's last coin, a read does not announce a fee.
+- **A short call** shows the server how many groups the wallet reads in each table: about one for each chain that did
+  not move, and one more for each fee paid since its last sync and for each false match.
+- **A second call at the same sync** shows that the wallet reads more groups in one table than a call holds, so that
+  its chains moved more since its last sync than one call carries.
+- **A call made only to pay a fee**, outside the wallet's syncs, shows the server, by its time, that a Dust spend
+  follows.
 
 ## On the server
 
