@@ -40,6 +40,9 @@ const folders: string[] = [];
 afterAll(() => {
   for (const f of folders.splice(0)) rmSync(f, { recursive: true, force: true });
 });
+
+/** What each backend served at the head, by its name, for the backends' comparison. */
+const SERVED = new Map<string, Record<string, string>>();
 const folder = (): string => {
   const f = mkdtempSync(join(tmpdir(), "umbradb-dust-spends-core-"));
   folders.push(f);
@@ -284,13 +287,18 @@ describe.each(BACKENDS)("mod-dust-spends in mod-dust's core on $name", (backend)
     }
   }, 180_000);
 
-  it("serves the same bytes on both backends", () => {
-    const first = (globalThis as Record<string, unknown>).__dustSpendsServed as Record<string, string> | undefined;
-    if (first === undefined) {
-      (globalThis as Record<string, unknown>).__dustSpendsServed = { ...served };
-      return;
-    }
-    expect(served).toEqual(first);
+  afterAll(() => {
+    // Kept for the backends' comparison, once the backend's tests have served it.
+    if (Object.keys(served).length > 0) SERVED.set(backend.name, { ...served });
+  });
+});
+
+describe("the two backends", () => {
+  it("served the same bytes", (context) => {
+    const runs = [...SERVED.values()];
+    // With one backend run (a filter) nothing is compared: reported as skipped.
+    if (runs.length < 2) context.skip(`${runs.length} backend ran; the comparison needs two`);
+    expect(runs[1]).toEqual(runs[0]);
   });
 });
 
