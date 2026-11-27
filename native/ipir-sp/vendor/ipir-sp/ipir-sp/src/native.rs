@@ -934,8 +934,12 @@ mod compile_one_block_tests {
         let (d, rows) = (16, 32);
         let one = NativePublicSetup::new_without_columns(profile(d), [3; 32], [5; 32]);
         let request = |blocks: usize| {
-            let setup = NativePublicSetup::new_without_columns(profile(blocks * d), [3; 32], [5; 32]);
-            let mut rng = <rand_chacha::ChaCha20Rng as rand_chacha::rand_core::SeedableRng>::from_seed([7; 32]);
+            let setup =
+                NativePublicSetup::new_without_columns(profile(blocks * d), [3; 32], [5; 32]);
+            let mut rng =
+                <rand_chacha::ChaCha20Rng as rand_chacha::rand_core::SeedableRng>::from_seed(
+                    [7; 32],
+                );
             NativeRequest::generate_with_rng(&setup, 9, &mut rng).unwrap()
         };
         for tiles in [false, true] {
@@ -972,7 +976,10 @@ mod compile_one_block_tests {
             let extra = cells(d, 25);
             let wider = NativePublicSetup::new_without_columns(profile(4 * d), [3; 32], [5; 32]);
             table
-                .push_block(wider, NativeServer::compile_block(&one, extra.clone()).unwrap())
+                .push_block(
+                    wider,
+                    NativeServer::compile_block(&one, extra.clone()).unwrap(),
+                )
                 .unwrap();
             all.extend_from_slice(&extra);
             let whole = whole_in_layout(4, &all, tiles);

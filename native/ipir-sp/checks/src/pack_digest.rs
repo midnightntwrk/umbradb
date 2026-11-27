@@ -289,7 +289,11 @@ pub fn case_digest(case: &DigestCase) -> (CaseDigest, BlockCompile) {
     let truth: Vec<u64> = (0..RING)
         .map(|col| u64::from(cells[col * case.rows + row]))
         .collect();
-    assert_eq!(asked.decode(&published, &answer).unwrap(), truth, "{case:?}");
+    assert_eq!(
+        asked.decode(&published, &answer).unwrap(),
+        truth,
+        "{case:?}"
+    );
     let prepared = published.prepare(&setup).unwrap();
     asked.prepare_decode(&prepared).unwrap();
     assert_eq!(
