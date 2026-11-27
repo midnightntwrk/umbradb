@@ -69,8 +69,10 @@ since its copy. An empty table (0 entries) has no block holding records: the wal
 4. Plan the calls (`planCalls`, [../common/calls.md](../common/calls.md)): one row a request, however many of the
    wallet's records lie in it. **A full call** holds 32 requests (⌈32 / N⌉ to each of N tables), the wallet's rows
    then dummies, the same size for every wallet; **a short call** holds the wallet's rows alone and shows the server how
-   many it reads, never which. A wallet with more candidates than a call carries in one table sends more calls; at one
-   table that is more than 32 rows.
+   many it reads, never which. Recommended: a full call at a sync, where the wallet reads all its candidates, and a
+   short call when it needs one record. A wallet with more candidates than a call carries in one table sends more
+   calls (at one table, more than 32 rows); a second call shows the server that it reads more rows of one table than a
+   call holds.
 5. Send each call to `POST /mod-shielded/<h>/query/commitments?genesis=<hex>` (and `&counts=` for a short call), decode
    each of its own rows with its request's secret, and cut each candidate's record from its row's columns
    (`recordOfRow`).
