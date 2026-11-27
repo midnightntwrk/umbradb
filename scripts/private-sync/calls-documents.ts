@@ -15,12 +15,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   answerBytes,
   blockMasksBytes,
+  blocksHolding,
+  blocksToDownload,
   callLayout,
   callLimits,
   DEFAULT_RETRY_AFTER,
   IPIR_SP_1,
   type Manifest,
   MAX_CALL_TABLES,
+  masksToDownload,
   nullifierReadMasks,
   parseManifest,
   queryNames,
@@ -226,6 +229,7 @@ function callsDocument(): string {
 function masksDocument(): string {
   const masks: any[] = vector("masks.json").masks;
   const fifty = manifest("mod-shielded", "shielded-50-million.json");
+  const ahead = manifest("mod-shielded", "shielded-table-0-ahead.json");
   const rows = masks.map((entry: any, i: number) => [
     MANIFESTS[i]![0],
     `${n(entry.sync.length)} (${n(entry.sync.length * entry.blockBytes)} bytes)`,
@@ -248,16 +252,16 @@ function masksDocument(): string {
     "",
     "## Which blocks a wallet downloads",
     "",
-    "- **At a sync**: every block holding records, in every table of every name it queries at a sync (`masksToDownload`). Never only the blocks its own records are in, which would tell the server where they are: the list depends on the manifest alone.",
-    "- **When it returns**: the blocks that changed since the manifest of its copy and every block of a unit new to it, as [manifest.md](manifest.md#what-changed-since-the-wallets-copy) gives them (`changesSince`), so that it ends with the masks a fresh wallet downloads; after a rebuild or a split, every block of that name.",
-    "- **The nullifier table only to read where a coin was spent.** A wallet learns that a coin is spent from the nullifier file's 7 bytes, so a sync downloads none of the nullifier table's masks. A wallet that shows where a coin was spent reads the table at a time of its own, when its history is opened, not when the spend arrives (a read the moment a spend arrives would show the server that this wallet had a coin spent just then). It downloads then the masks of every block holding records of the nullifier tables at the height it reads (`nullifierReadMasks`), never only the block of its record, and keeps none of them after the read: a block's masks change when a record is written to it, and a returning wallet's list (`changesSince`) has none of this table's, so each read downloads them again at its own height.",
+    "- **At a sync**: every block the route serves, 0 to `cols` / `ring` − 1, in every table of every name it queries at a sync that holds records (`masksToDownload`, `blocksToDownload`). Every table of a name serves the blocks of its fullest table, table 0, and every answer is `cols` wide, so a table whose records stop a block short of table 0's still needs that block's masks (it holds zeros): the client takes a table's masks file only whole. Never only the blocks its own records are in, which would tell the server where they are: the list depends on the manifest alone.",
+    "- **When it returns**: the blocks that changed since the manifest of its copy and every block served since, as [manifest.md](manifest.md#what-changed-since-the-wallets-copy) gives them (`changesSince`), so that it ends with the masks a fresh wallet downloads; after a rebuild or a split, every block of that name.",
+    "- **The nullifier table only to read where a coin was spent.** A wallet learns that a coin is spent from the nullifier file's 7 bytes, so a sync downloads none of the nullifier table's masks. A wallet that shows where a coin was spent reads the table at a time of its own, when its history is opened, not when the spend arrives (a read the moment a spend arrives would show the server that this wallet had a coin spent just then). It downloads then the masks of every block the route serves of the nullifier tables at the height it reads (`nullifierReadMasks`), never only the block of its record, and keeps none of them after the read: a block's masks change when a record is written to it, and a returning wallet's list (`changesSince`) has none of this table's, so each read downloads them again at its own height.",
     `- **An empty table** lists no block: what a wallet sends it is in [calls.md](calls.md#a-call-is-built-for-the-height-its-route-names). The route still serves every block below \`cols\` / \`ring\`.`,
     "",
     `At the vector manifests (${vectorLink("masks.json")} lists every route):`,
     "",
     table(["Manifest", "Blocks at a sync", "Blocks to read where a coin was spent"], rows),
     "",
-    `For example, at Mainnet's height ${n(shielded.height)} a shielded wallet downloads ${shielded.sync.map(code).join(", ")} after the module's prefix, each with its \`genesis\` parameter; at 50 million outputs a nullifier read downloads ${n(nullifierReadMasks(fifty).length)} blocks, every block holding records of the ${fifty.names.nullifiers!.tables === 1 ? "one nullifier table" : `${fifty.names.nullifiers!.tables} nullifier tables`}.`,
+    `For example, at Mainnet's height ${n(shielded.height)} a shielded wallet downloads ${shielded.sync.map(code).join(", ")} after the module's prefix, each with its \`genesis\` parameter; at 50 million outputs a nullifier read downloads ${n(nullifierReadMasks(fifty).length)} blocks, every block of the ${fifty.names.nullifiers!.tables === 1 ? "one nullifier table" : `${fifty.names.nullifiers!.tables} nullifier tables`}. At ${n(ahead.names.commitments!.entries!)} outputs (\`shielded-table-0-ahead.json\` in the manifest vectors) table 0 of \`commitments\` holds records in ${blocksHolding(ahead, "commitments", 0)} blocks and tables 1 and 2 in ${blocksHolding(ahead, "commitments", 1)}; a wallet downloads ${blocksToDownload(ahead, "commitments")} of each, ${masksToDownload(ahead, ["commitments"]).length} in all.`,
     "",
     "## Test vectors",
     "",
