@@ -192,8 +192,30 @@ describe("settleNullifier", () => {
     const cells = new Uint8Array(NULLIFIER_RECORD.cellsBytes);
     cells.set(nullifierRecord(mine, 7, 1));
     expect(settleNullifier(mine, [{ position: 2, record: cells }])).toEqual({ position: 2, height: 7, transactionIndex: 1 });
-    cells[33] = 1;
-    expect(() => settleNullifier(mine, [{ position: 2, record: cells }])).toThrow(/last cell/);
+  });
+
+  it("counts cells that are no record as not completing the nullifier, gives their positions, and keeps the record that does", () => {
+    const right = new Uint8Array(NULLIFIER_RECORD.cellsBytes);
+    right.set(nullifierRecord(mine, 500, 2));
+    // A wrong row's cells at another matching position: a stale or mixed answer, or masks of another height.
+    const wrong = new Uint8Array(NULLIFIER_RECORD.cellsBytes).map((_, i) => (i * 37 + 5) & 0xff);
+    const own = new Uint8Array(NULLIFIER_RECORD.cellsBytes);
+    own.set(nullifierRecord(mine, 500, 2));
+    own[33] = 1;
+    const unread: number[] = [];
+    const records = [
+      { position: 3, record: right },
+      { position: 9, record: wrong },
+    ];
+    expect(settleNullifier(mine, records, (position) => unread.push(position))).toEqual({ position: 3, height: 500, transactionIndex: 2 });
+    expect(unread).toEqual([9]);
+    expect(settleNullifier(mine, [...records].reverse())).toEqual({ position: 3, height: 500, transactionIndex: 2 });
+    // None completes it, one could not be read: the wallet reads that one again before taking the coin as unspent.
+    unread.length = 0;
+    expect(settleNullifier(mine, [{ position: 4, record: nullifierRecord(other, 10, 0) }, { position: 9, record: own }], (p) => unread.push(p))).toBeUndefined();
+    expect(unread).toEqual([9]);
+    // A record of another length is the caller's error, not an answer's.
+    expect(() => settleNullifier(mine, [{ position: 0, record: new Uint8Array(35) }], (p) => unread.push(p))).toThrow(/got 35/);
   });
 
   it("refuses two records that both complete the nullifier, and a position given twice", () => {

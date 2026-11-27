@@ -492,10 +492,17 @@ export interface NullifierSpendAt extends NullifierSpend {
  * A coin settled from the records at every position its nullifier's 7 bytes matched ({@link nullifierMatches}): the
  * one record whose 25 bytes complete the nullifier gives where it was spent. `undefined` when none does: every
  * matching entry is another nullifier's, and the file does not show the coin spent (no match at all gives the same).
- * Throws when two records complete the nullifier, which the ledger never writes (a nullifier is spent once), and for a
- * position given twice or a record the format never writes ({@link readNullifierRecord}).
+ *
+ * Cells that are no record (the 34th byte not zero: a stale or mixed answer, or masks of another height) count as a
+ * record that does not complete the nullifier, and their position is given to `unread`: a wallet reads it again before
+ * it takes a coin that nothing completed as unspent. Throws when two records complete the nullifier, which the ledger
+ * never writes (a nullifier is spent once), for a position given twice, and for a record of another length.
  */
-export function settleNullifier(nullifier: Uint8Array, records: readonly NullifierRecordAt[]): NullifierSpendAt | undefined {
+export function settleNullifier(
+  nullifier: Uint8Array,
+  records: readonly NullifierRecordAt[],
+  unread?: (position: number) => void,
+): NullifierSpendAt | undefined {
   checkNullifier(nullifier);
   const seen = new Set<number>();
   let spent: NullifierSpendAt | undefined;
@@ -503,6 +510,10 @@ export function settleNullifier(nullifier: Uint8Array, records: readonly Nullifi
     checkCount(position, "a position");
     if (seen.has(position)) throw new RangeError(`the record at position ${position} is given twice`);
     seen.add(position);
+    if (record.length === NULLIFIER_RECORD.cellsBytes && record.subarray(NULLIFIER_RECORD.bytes).some((b) => b !== 0)) {
+      unread?.(position);
+      continue;
+    }
     const spend = readNullifierRecord(record, nullifier);
     if (spend === undefined) continue;
     if (spent !== undefined) {

@@ -29,10 +29,14 @@ file already tells a spend. A wallet that keeps no history downloads none of its
    call shows the server only that the wallet read `nullifiers` then; a short call shows how many records.
 4. **Settling**: the wallet reads the records at **all** the positions its coin's nullifier matched in the file
    (`nullifierMatches`), decodes each from its row's cells, and settles the coin from all of them:
-   `settleNullifier(nullifier, records)` keeps the one record whose 25 bytes are the nullifier's bytes 7 to 31, and
-   gives its position, height and transaction index. When none does, every matching entry was another nullifier's
-   with the same first 7 bytes, and the file does not show the coin spent. Two records that both complete it are
-   refused: the ledger spends a nullifier once, so the answer is wrong, and the wallet reads again at another height.
+   `settleNullifier(nullifier, records, unread)` keeps the one record whose 25 bytes are the nullifier's bytes 7 to
+   31, and gives its position, height and transaction index. Cells that are no record (the last of their 34 bytes is
+   not zero, which only a wrong answer gives) count as a record that does not complete the nullifier, and their
+   position is given to `unread`. When a record completes the nullifier, the coin is settled all the same. When none
+   does and a position was given to `unread`, the wallet reads that position again, in another call, before it
+   decides. When none does and none was unread, every matching entry was another nullifier's with the same first 7
+   bytes, and the file does not show the coin spent. Two records that both complete it are refused: the ledger spends
+   a nullifier once, so the answer is wrong, and the wallet reads again at another height.
 
 ## What a wallet can rely on
 
