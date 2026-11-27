@@ -83,9 +83,11 @@ and cuts columns 640 to 671 (`recordOfRow`).
 - **A call** to `POST /mod-dust/<height>/query/first-coins` carries ⌈32 / N⌉ requests to each of the N tables
   ([../common/calls.md](../common/calls.md)): a full call holds the wallet's rows padded with dummies to that count, a
   short call its rows alone (`counts` names how many a table). A full call is the same size for every wallet at a
-  height; a short call shows how many records the wallet reads.
+  height; a short call shows how many records the wallet reads. Recommended: a full call at a sync, a short call when
+  the wallet needs one record.
 - **More first coins than a call carries**: a wallet with more than R candidates in one table sends several calls
-  (`planCalls` plans them), each the full size.
+  (`planCalls` plans them), each the full size; a second call shows the server that it reads more than R records of
+  one table.
 - **What a read shows the server**: the height, that a wallet read `first-coins` then, and, for a short call, how many
   rows of each table; never which index. A route takes no key, owner, nonce or index.
 
