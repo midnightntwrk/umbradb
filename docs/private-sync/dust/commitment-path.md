@@ -1,0 +1,203 @@
+# A Dust coin's check and its commitment path: `paths`
+
+A wallet follows each of its Dust chains from the chain's first coin through the public spend file. The coin a chain
+ends at must be confirmed: the spend file holds 4 bytes of each spent coin's nullifier, so an entry can be another
+owner's that shares them. And to pay a fee, the wallet proves that its coin's commitment is a leaf of the ledger's Dust
+commitment tree. `mod-dust` serves both under one name, `paths`, given by its submodule `mod-dust-paths`, without
+learning which coin the wallet checks or spends: the group of 256 commitments that holds the coin, read by PIR, is the
+check, and the same record gives the coin's lower siblings. How a tree is cut into groups, how a group's levels are
+hashed and how the 32 siblings are assembled is common to the three ledger trees and is in
+[../common/merkle-path.md](../common/merkle-path.md); this page uses its terms (group, closed root, open root, lower
+and upper siblings).
+
+## The Dust commitment and its leaf
+
+A Dust coin's commitment is one field element, 32 bytes little-endian: the ledger's `dustCommitment` of the coin (its
+initial value, owner, nonce and creation time). The wallet computes it from its coin and its own key.
+
+- **The record keeps all 32 bytes.** Slot s of a group's record is the commitment stored at position 256·g + s, whole,
+  so a check compares all 32 bytes.
+- **The tree's leaf drops byte 31.** The ledger stores `upgrade_from_transient` of the commitment, its bytes 0 to 30, so
+  the leaf a wallet hashes is the commitment with byte 31 set to 0. Byte 31 is usually not 0; the stored roots of
+  Mainnet and Preprod match only that way.
+- **The tree starts empty at the ledger era's first block** (`eraFirstHeight`, [era.md](era.md)): position 0 is the
+  era's first commitment. Positions are filled in chain order by first coins and by spends' new coins.
+
+## The manifest
+
+`paths` stands alone in a `mod-dust` manifest: it carries the tree's size itself, `leaves`, since no Dust name has a
+file or table of single commitments.
+
+```jsonc
+"paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 12288, "cols": 4096,
+           "root": "…", "openRoot": "…", "etag": "…" }
+```
+
+- `leaves`: the tree's size after the height's block, its first free position. A position at or past it is not in the
+  tree at that height.
+- `root`: the tree's root after the height's block, 64 lower-case hex digits of its 32 little-endian bytes. It is the
+  root `core-ledger-state` stored for that height (`dust_commitment_root`): the server refuses to publish a `paths`
+  whose tree does not reach it.
+- `openRoot`: the root of the group still filling, group ⌊`leaves` / 256⌋; 64 zero digits when `leaves` is a multiple
+  of 256.
+- `tables`, `rows`, `cols`: the group table's shape at the height ([../common/table-layout.md](../common/table-layout.md)).
+  A group record is 8,192 bytes, 4,096 cells: two column blocks of `ipir-sp-1`, stored side by side in one row, slots 0
+  to 127 in the record's first block and 128 to 255 in its second. A group table is at most 8 column blocks wide. On
+  Mainnet today it is 12,288 × 16,384 and serves 4,096 columns.
+- `etag`: the SHA-256 of `file/paths` at the height.
+
+## `file/paths`: the closed roots
+
+Entry g of `file/paths` (bytes 32·g to 32·g + 31) is the root of full group g. The file holds ⌊`leaves` / 256⌋ entries
+at a height and only grows: a full group's root never changes in an era, so a wallet downloads each entry once.
+
+- **At a first sync** in an era, the whole file: about 114 KB on Mainnet at 933,567 leaves (3,646 entries).
+- **After that**, from the count it holds: `Range: bytes=<32 × held>-<32 × full − 1>`, where `full` comes from the
+  newer manifest.
+- **At a new era** the wallet drops the file with the rest of its Dust files ([era.md](era.md)).
+- The new entries are not in the `generations` topic's message ([generations-topic.md](generations-topic.md)).
+
+## Reading groups
+
+At the height h of a manifest the wallet holds:
+
+1. **Each place.** `pathOf(manifest, "paths", position)` (`src/private-sync/tables/derive.ts`) gives the group
+   ⌊position / 256⌋, its table k = group mod N, its row, its two column blocks and its first column. On Mainnet's
+   figures, position 700,123 is group 2,734, slot 219: row 2,734 of table 0, blocks 0 and 1, its commitment bytes 7,008
+   to 7,039 of the record.
+2. **The masks.** The masks of every block of `paths` holding records, in every table, at height h
+   (`masksToDownload(manifest, ["paths"])`, `GET /mod-dust/<h>/masks/paths/<k>/<b>`): never only the blocks of the
+   groups it reads, which would tell the server where its coins are. A returning wallet downloads again only the blocks
+   that changed ([../common/masks.md](../common/masks.md)). The client's masks file of a table is put together from its
+   blocks' masks as [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md) gives it: the header, every
+   block's first mask in block order, then every block's second mask. A group table is two blocks wide at least, so
+   the blocks' masks laid one after another do not decode.
+3. **The call.** One request for each group's row, all the wallet's groups in one padded call to
+   `POST /mod-dust/<h>/query/paths` ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉
+   to each table). A wallet with nothing to read at a sync sends a call of the same size.
+4. **The records.** Each decoded row's cells, from the record's first column, 4,096 cells, give its 8,192 bytes
+   (`recordOfRow`): slot s is bytes 32·s to 32·s + 31, the commitment stored at position 256·g + s, and zeros past
+   `leaves`.
+
+## The check of a chain's last coin
+
+At every sync that walked a chain, the wallet checks the coins its walk ended at:
+
+1. **Every match is a candidate.** In the spend file, every entry after the current coin's position whose 4 bytes are
+   the coin's nullifier's is a candidate, never only the first ([../common/manifest.md](../common/manifest.md)). From
+   each, the wallet derives the coin that spend would have made (the ledger's `successorDustUtxo` with the entry's
+   declared time, fee and position) and computes its commitment.
+2. **One call for all.** The groups of every candidate of every chain go in one call at the height h of the manifest
+   whose spend file it walked (above).
+3. **The outcome of each candidate:**
+   - **Its slot holds its commitment** (slot p mod 256, all 32 bytes): the candidate is the chain's next coin; the walk
+     goes on from it, its matches the next round's candidates.
+   - **Its slot holds another value**: the entry is another owner's, sharing the 4 bytes, or the cells are wrong (a
+     forged or stale answer, masks of another height). The wallet reads the group once more at the latest height, with
+     that height's manifest and masks; a second failure drops the candidate. A chain whose candidates are all dropped
+     ends at its current coin.
+   - **Its position is at or past `leaves`**: the coin is not in the tree at h, so not checkable yet; the wallet checks
+     it at a later height.
+4. **A chain with no match** ends at its current coin: the first coin, or the last candidate kept.
+
+Two candidates of one chain both passing would mean two spends of one coin, which the ledger refuses: it does not
+happen on a served chain, and a wallet that sees it reads again at the latest height.
+
+## Paying a fee with the path
+
+A Dust spend needs the coin's path in the commitment tree and its Night's generation record's path in the generation
+tree (`generation-paths`, its own document). Both come from one height of `mod-dust`, and the spend declares a time at
+which that height's roots are in force:
+
+1. **The lower siblings** are hashed from the coin's group, read as above (the check's read gives them).
+2. **The path**: check that slot p mod 256 holds the coin's commitment, then assemble the path with the closed roots
+   held, the manifest's `openRoot` and `leaves`, requiring it to lead to the manifest's `root`
+   (`merklePath(hash, { size: leaves, closedRoots, openRoot }, position, record, { expectedRoot: root })`,
+   `src/private-sync/merkle/path.ts`, the steps of [../common/merkle-path.md](../common/merkle-path.md)).
+3. **The wallet's local state.** A one-use `DustLocalState` holding the coin is built from the path alone: one collapsed
+   update over the positions left of the coin whose hashes are the path's left siblings, the coin inserted at its
+   position, one single-hash update per non-empty right sibling; and the generation tree from the generation records.
+   Its commitment root must then be the manifest's `root`, and its generation root the manifest's
+   `generation-paths.root`.
+4. **The declared time.** The ledger checks a Dust spend against each tree's root in force at the time the spend
+   declares, which may be up to `dustGracePeriodSeconds` (the manifest's `parameters`) before the block that holds it.
+   A spend built from height h declares a time at or after h's `blockTime` and before the next height that changed a
+   root; past the grace period it is read again at a newer height.
+
+A coin made in the last block of h is in the group still filling: its record holds the commitments up to `leaves` and
+zeros after them, its group's root is `openRoot`. A coin made in h's own block is worth nothing at h's block time: it
+gains value as time passes.
+
+## A memo of upper nodes
+
+A wallet that reads paths often may keep the roots of subtrees of full groups between reads (`UpperMemo`): they never
+change in an era. A memo is made for this tree of this chain and era (named, for example,
+`mainnet/era-3346139/dust-commitments`), is refused by a call for any other tree, and keeps only nodes of a path that
+led to the expected root. At a new era it is dropped with the Dust files: the tree starts again from empty.
+
+## Refreshing
+
+A path read at h1 no longer leads to the root of a later height h2 once leaves were added. The wallet reads the newest
+manifest, the new entries of `file/paths` from the count held, and its coin's group again if it was still filling at
+h1 (its record and root changed since); a group that was full keeps its record. It assembles the path again against
+the newer `root`. The siblings left of the path are full groups' roots and never change (a memo keeps them).
+
+## What authenticates the check and the path
+
+- **The decoded record is not authenticated by its decoding.** A forged or stale answer, or masks of another height,
+  decode with no error to other cells. What authenticates a record is the wallet's own data: the slot must hold the
+  commitment the wallet computed with its own key; and for a path, the record must hash to its group's closed root (or
+  to `openRoot`) and the 32 siblings must lead to the manifest's `root`. A wrong record, wrong closed roots, masks of
+  another height or a stale answer fail one of these.
+- **A failed check** means a false match in the spend file or the first-coins map, or wrong cells. The wallet reads once
+  more at the latest height before it drops the match and resumes its walk.
+- **A check that passes shows the coin is in the tree** of that height. It does not show the coin is unspent: a server
+  that leaves a spend out of the spend file leaves the wallet at a spent coin, and the ledger refuses a spend of it.
+- **The manifest's `root` is the server's word.** The ledger checks a Dust spend's roots while it verifies the spend's
+  proof, against its own root history at the declared time; a wrong root makes the spend fail and spends nothing. A
+  wallet with another view of the chain can compare the root before it proves. A wallet cannot make a server give it a
+  right path: a server that answers wrong denies the spend, and the wallet sees its check fail.
+
+## What a read shows the server
+
+A group read shows its height and that a wallet read `paths` then; never which group: the call's size is the same for
+any groups and for none, and the masks downloaded are every block's. Since every sync that walked a chain reads
+`paths` to check its last coin, a read does not announce a fee. A wallet keeps to the rules: a call at every sync that
+walked a chain, padded as [../common/calls.md](../common/calls.md) says, and the masks of every block of `paths` holding
+records, never only its own groups'.
+
+## On the server
+
+`mod-dust-paths` (`src/features/mod-dust-paths/`) holds the tree in memory with the ledger's own hash (the vendored
+`v9` package, loaded once on the main thread and shared with `mod-shielded-paths`) and reads the Dust commitments the
+core stored: each first coin's (`core_dust_generations.first_coins`) and each spend's new coin's
+(`core_dust_spends.spends`), merged in position order, and the tree's size and root after each block
+(`core_ledger_state.states`). It keeps no table in the database. The rest is the module library's path builder
+(`src/private-sync/tables/module/paths/`), started at the era's first block, which reads no row below it.
+
+- **A block**: its commitments are appended at the tree's next positions, the tree's size and root must equal those
+  stored for the height, the roots of the groups it closed are appended to `file/paths`, and its commitments go to the
+  group table. A root that differs, or a position missing or held twice, drops the submodule: `paths` leaves the
+  manifest and its routes answer 404; a wrong path is never published. At Mainnet's rate (about 4 commitments a block)
+  a block costs some 40 node hashes, about 2 ms at 46 µs a hash on an Apple M4 Max; a block of 1,200 commitments about
+  1,230 hashes, under 60 ms.
+- **A start** opens `file/paths` in the era's folder and checks it against the chain. A restart restores the tree from
+  the file's roots and the open group's commitments. A first start in an era, or a file behind, hashes each missing full
+  group once from the stored commitments, about 12 ms a group, and writes their roots in pieces that end at a block's
+  end, so a stop continues from the file: about 44 s on Mainnet's era today (3,646 groups), during which the module
+  answers `503 not-ready`. The tree's root must then be the stored root, or the start fails and `paths` is absent.
+- **Memory**: the full groups' roots and the open group; each group a block closes keeps its 8 KB record until the next
+  restart (about 1.7 MB a day on Mainnet).
+
+## Vectors
+
+[`test/private-sync/vectors/dust-commitment-path/`](../../../test/private-sync/vectors/dust-commitment-path/), from the
+tests' Dust chain (first coins and spends made with the vendored ledger package, its roots the ledger's), read by
+[`vectors.test.ts`](../../../test/features/mod-dust-paths/vectors.test.ts):
+
+- `groups.json`: at two heights, the manifest's `paths` entry and `file/paths`; for a position in a full group and one
+  in the open group, its place, the record cut from the row, the 32 siblings with their directions and the root; a
+  commitment whose byte 31 is not 0.
+- `check.json`: the wallet's chains at the head: each chain's last coin, its commitment, group and slot, and the
+  outcome; the candidates of another owner sharing a coin's 4 bytes, and theirs; a coin past `leaves` at an earlier
+  height.

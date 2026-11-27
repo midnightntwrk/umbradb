@@ -312,6 +312,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   from the rows of `core-dust-generations`. A stored value the record cannot hold drops it with its names. The formats
   are the table layer's (`dust-first-coins.ts`); the client document `docs/private-sync/dust/first-coins.md`, with the
   vectors under `test/private-sync/vectors/first-coins/`. Operator guide "Private Dust sync".
+- `mod-dust-paths` (`MOD_DUST_PATHS`), Dust commitment PIR, a submodule of `mod-dust`, off by default: both parts of
+  the name `paths`, the file of the Dust commitment tree's full groups' roots and the PIR table of its groups of 256
+  commitments, with the tree's size (`leaves`), `root` and `openRoot` in each manifest. A wallet reads its chains' last
+  coins' groups at every sync to check them (the slot holds the commitment it computes, all 32 bytes) and takes the
+  same record's lower siblings to pay a fee. It reads the first coins' and spends' commitments and the roots the core
+  stored (it requires `core-dust-generations`, `core-dust-spends` and `core-ledger-state`), starts its tree empty at
+  the ledger era's first block, refuses a block or a start whose root is not the stored one, and keeps no table. The
+  module library's path builder now takes the era's first block (no row below it is read), gives `leaves` when asked,
+  and exports its parts for a second builder (`src/private-sync/tables/module/paths/parts.ts`); the ledger's tree hash
+  is loaded once for both path modules (`src/ledger/tree-hash.ts`). The client document is
+  `docs/private-sync/dust/commitment-path.md`, with its vectors in `test/private-sync/vectors/dust-commitment-path/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
