@@ -20,7 +20,7 @@ import { type Asked, PathWallet, serve, STAND_IN_SCHEME } from "./wallet.js";
  * The acceptance of `mod-shielded-paths` in the default run: `mod-shielded`'s core with this submodule's builder and the
  * stand-in of `commitments`, over a ledger chain's rows in `core-ledger-state`'s own tables on each backend, the
  * stand-in engine at `ipir-sp-1`, served by UmbraDB's own listener. A wallet reads the manifest, `file/paths` from the
- * count it holds, the masks of every block of `paths` holding records, and its coin's group in a padded call; cuts the
+ * count it holds, the masks of every block of `paths` served, and its coin's group in a padded call; cuts the
  * record from the decoded row, checks its slot, assembles the path against the manifest's `root`; and the chain state
  * takes the spend built from that path alone. At every height of the window, for a coin in a full group and one in the
  * group still filling; refreshed at a newer height; a coin received in the last block; the roots and the file at every
