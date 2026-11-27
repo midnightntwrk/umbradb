@@ -12,18 +12,20 @@ import { MOD_DUST_SPENDS } from "../../../src/features/mod-dust-spends/mod-dust-
 import { defineModule, type ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { GROUP_SIZE, GroupedTree, NODE_BYTES } from "../../../src/private-sync/merkle/index.js";
 import { DAY_SECONDS, decodeDateMap } from "../../../src/private-sync/tables/files/index.js";
+import { firstCoinChangesOf } from "../../../src/private-sync/tables/index.js";
 import type { StoredOutput, StoredTree, TreeRows } from "../../../src/private-sync/tables/module/index.js";
 import { InMemoryBlockSource } from "../../../src/runner/in-memory-source.js";
 import type { ProcessHandle } from "../../../src/runner/process.js";
+import * as ledger from "../../../vendor/ledger/v9/pkg/midnight_ledger_wasm_v9_fs.js";
 import { sha256 } from "../../private-sync/tables/module/harness.js";
 import { dustFolder } from "../../private-sync/tables/module/dust-model.js";
 import { PROCESS_BACKENDS, type ProcessDatabase } from "../../runner/process-backends.js";
 import { core, entryOf, startProcess, testBuild } from "../../runner/process-build.js";
-import type { FirstCoinChain } from "../mod-dust-first-coins/chain.js";
+import { FirstCoinChain } from "../mod-dust-first-coins/chain.js";
 import { GenerationChain } from "../mod-dust-generation-paths/generation-chain.js";
 import { ledgerHash } from "../mod-dust-paths/dust-chain.js";
-import { dustWorld, WORLD_FIRST, WORLD_HEAD } from "../mod-dust-spends/fixture-world.js";
-import { filesAfter, type StoredDust } from "../mod-dust-spends/stored-spends.js";
+import { type DustWorld, dustWorld, fieldBytes, type NightSpent, SpendFile, WORLD_FIRST, WORLD_HEAD, walkChain, worldCheck } from "../mod-dust-spends/fixture-world.js";
+import { blockTime, filesAfter, type StoredDust } from "../mod-dust-spends/stored-spends.js";
 import { GENESIS_MS, hex, parametersProvider, standInDust } from "./harness.js";
 
 /**
@@ -39,6 +41,12 @@ import { GENESIS_MS, hex, parametersProvider, standInDust } from "./harness.js";
  * root, `generation-paths` the chain's generation root, its tree's size the first coins' entries; the three tables
  * answer their masks; and the date map's pointers carry both columns, the spends and the first coins before each day's
  * first block.
+ *
+ * The second test walks the wallet's chains of a world in which chain A's Night is spent between its two Dust spends,
+ * as a wallet does: from the spend file served, with each chain's generation record given the spent time the served
+ * first-coins change log holds for its index. The spend before the Night's is derived the same with that time or
+ * without it; the spend after it only with it, so the walk ends at A's last coin, and a walk with the record as created
+ * stops one coin short.
  */
 
 /** Block spacing: three blocks a day. */
@@ -180,16 +188,29 @@ interface Run {
   get(path: string): Promise<{ readonly status: number; readonly bytes: Uint8Array; readonly json: any }>;
 }
 
-function start(db: ProcessDatabase, path: string, generations: GenerationChain, commitments: TreeRows): Run {
-  const parts = [ledgerStateStandIn(world), dustSpendsOfWorld(world)];
+/** What a run's submodules read: the spend file's world, the first coins, and the two path submodules' rows when they run. */
+interface Served {
+  readonly world: DustWorld;
+  readonly firstCoins: FirstCoinChain;
+  readonly paths?: { readonly generations: GenerationChain; readonly commitments: TreeRows };
+}
+
+function start(db: ProcessDatabase, path: string, served: Served): Run {
+  const parts = [ledgerStateStandIn(served.world), dustSpendsOfWorld(served.world)];
+  const paths =
+    served.paths === undefined
+      ? []
+      : [
+          modDustPaths({ hash: () => ledgerHash, rows: served.paths.commitments }) as ModuleDeclaration,
+          modDustGenerationPaths({ hash: () => ledgerHash, rows: served.paths.generations }) as ModuleDeclaration,
+        ];
   const user = [
     parametersProvider(),
     generationsProvider(),
     standInDust(),
     MOD_DUST_SPENDS as ModuleDeclaration,
-    modDustFirstCoins({ rows: generations.coins }) as ModuleDeclaration,
-    modDustPaths({ hash: () => ledgerHash, rows: commitments }) as ModuleDeclaration,
-    modDustGenerationPaths({ hash: () => ledgerHash, rows: generations }) as ModuleDeclaration,
+    modDustFirstCoins({ rows: served.firstCoins }) as ModuleDeclaration,
+    ...paths,
   ];
   const settings = (id: string) =>
     id === "mod-dust" ? { folder: path, startWithin: 1000, windowHeights: 3, chunks: { "first-coins": 2000, paths: 8, "generation-paths": 8 } } : {};
@@ -248,6 +269,34 @@ function expectedPointers(chain: FirstCoinChain, height: number): [number, numbe
 
 const NAMES = ["spends", "paths", "first-coins", "first-coins-changes", "generation-paths", "date-map"];
 
+/** Chain A's Night, spent at block 9: between A's Dust spends at blocks 7 and 10, in time as in height. */
+const A_NIGHT: NightSpent = { height: 9, time: blockTime(9) };
+
+/** Each chain's first coin's generation index: the era's first coins, at block 5, are A, another owner's, B and C. */
+const INDEX_OF = new Map<string, number>([
+  ["A", 0],
+  ["B", 2],
+  ["C", 3],
+]);
+
+/** First coins in the spend file world's block times (an hour a block), so a Night's spent time falls among its spends. */
+class WorldTimedFirstCoins extends FirstCoinChain {
+  override readonly timeOf = (height: number): bigint => BigInt(blockTime(height));
+}
+
+/** The first coins of `spent`'s era, as many a block as its generation tree grows, chain A's Night spent at its block. */
+function firstCoinsOf(spent: DustWorld): FirstCoinChain {
+  const chain = new WorldTimedFirstCoins("dust walk", WORLD_FIRST);
+  for (let h = WORLD_FIRST; h <= WORLD_HEAD; h++) {
+    const before = h === WORLD_FIRST ? 0 : spent.countsAt(h - 1)!.generationFirstFree;
+    chain.add({ coins: spent.countsAt(h)!.generationFirstFree - before, spends: h === A_NIGHT.height ? [INDEX_OF.get("A")!] : [] });
+  }
+  return chain;
+}
+
+/** A coin's commitment as the spend file's world stores it, in hex. */
+const commitmentOf = (coin: ledger.QualifiedDustOutput): string => hex(fieldBytes(ledger.dustCommitment(coin)));
+
 describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on $name", (backend) => {
   beforeAll(() => backend.start(), 120_000);
   afterAll(() => backend.stop(), 60_000);
@@ -257,7 +306,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on
     const generations = generationsOfWorld();
     const chain = generations.coins;
     const commitments = commitmentsOfWorld();
-    const run = start(await backend.database(), folder.path, generations, commitments);
+    const run = start(await backend.database(), folder.path, { world, firstCoins: chain, paths: { generations, commitments } });
     try {
       for (let h = WORLD_FIRST; h <= WORLD_HEAD; h++) {
         if (h > WORLD_FIRST) run.source.finalize(BigInt(h));
@@ -318,6 +367,54 @@ describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on
         [11, 6],
       ]);
       expect(chain.changesAt(WORLD_HEAD).length / 8).toBe(3);
+      expect(run.handle.status().ended ?? null).toBeNull();
+    } finally {
+      await run.handle.stop();
+      folder.done();
+    }
+  }, 180_000);
+
+  it("walks a chain whose Night is spent between two of its Dust spends with the spent time the served change log gives", async () => {
+    const folder = dustFolder();
+    const spent = dustWorld({ nightsSpent: new Map([["A", A_NIGHT]]) });
+    const [A, B] = spent.chains;
+    // The world as the ledger makes it: A's spend before its Night's makes the same coin as with the Night unspent,
+    // the one after it another (its value decays from the Night's spent time on).
+    expect(commitmentOf(A!.spends[0]!.coin)).toBe(commitmentOf(world.chains[0]!.spends[0]!.coin));
+    expect(commitmentOf(A!.spends[1]!.coin)).not.toBe(commitmentOf(world.chains[0]!.spends[1]!.coin));
+    expect(B!.spends.map((s) => commitmentOf(s.coin))).toEqual(world.chains[1]!.spends.map((s) => commitmentOf(s.coin)));
+    const check = worldCheck(spent);
+    const run = start(await backend.database(), folder.path, { world: spent, firstCoins: firstCoinsOf(spent) });
+    try {
+      let file: SpendFile | undefined;
+      let record: ledger.DustGenerationInfo | undefined;
+      for (let h = WORLD_FIRST; h <= WORLD_HEAD; h++) {
+        if (h > WORLD_FIRST) run.source.finalize(BigInt(h));
+        await manifestAt(run, h);
+        const spends = await run.get("/mod-dust/file/spends");
+        const changes = await run.get("/mod-dust/file/first-coins-changes");
+        expect([spends.status, changes.status], `the files at ${h}`).toEqual([200, 200]);
+        file = new SpendFile(spends.bytes);
+        for (const chain of spent.chains) {
+          // The record's dtime: the last entry of the chain's index in the change log; none while its Night is unspent.
+          const time = firstCoinChangesOf(changes.bytes, [INDEX_OF.get(chain.name)!]).at(-1)?.spentTime;
+          const night = chain.nightSpent;
+          expect(time, `${chain.name}'s spent time at ${h}`).toBe(night !== undefined && h >= night.height ? BigInt(night.time) : undefined);
+          const generation = time === undefined ? chain.generation : { ...chain.generation, dtime: new Date(Number(time) * 1000) };
+          if (chain === A) record = generation;
+          const walked = walkChain(spent, file, { coin: chain.coin, generation }, check);
+          const made = chain.spends.filter((s) => s.height <= h);
+          expect(walked.steps.map((s) => commitmentOf(s.coin)), `chain ${chain.name} walked at ${h}`).toEqual(made.map((s) => commitmentOf(s.coin)));
+        }
+      }
+      // At the head, with the record as created (no dtime), the coin of A's spend after its Night's is derived wrong:
+      // the check refuses it, and the walk ends at A1, a coin already spent.
+      const right = walkChain(spent, file!, { coin: A!.coin, generation: record! }, check);
+      const stale = walkChain(spent, file!, A!, check);
+      expect(A!.generation.dtime).toBeUndefined();
+      expect(right.steps.map((s) => commitmentOf(s.coin))).toEqual(A!.spends.map((s) => commitmentOf(s.coin)));
+      expect(stale.steps.map((s) => s.entry)).toEqual([right.steps[0]!.entry]);
+      expect(stale.dropped).toContain(right.steps[1]!.entry);
       expect(run.handle.status().ended ?? null).toBeNull();
     } finally {
       await run.handle.stop();

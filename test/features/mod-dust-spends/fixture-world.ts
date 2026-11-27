@@ -31,6 +31,11 @@ import { blockTime, type DustCounts, type SpendRow, type StoredDust } from "./st
  * So the file holds 12 entries (4 the wallet's), the chains end at A2 (two spends), B2 (two spends) and C (none), and
  * the wallet meets three false matches: two entries share A's first 4 bytes (one its own), one shares C's (none its
  * own), one shares A2's. Below the era the states hold an earlier era's counts.
+ *
+ * No Night is spent by default: every spend derives its new coin with the chain's generation record as created
+ * (`dtime` unset). `nightsSpent` spends a chain's Night at a block, with its time: a spend of that chain at a later
+ * block derives its new coin with the record's `dtime` set to that time, as the ledger does once the record is
+ * rewritten; the coins it makes (and an entry sharing their 4 bytes) change with it.
  */
 
 /** The era's first block. */
@@ -45,9 +50,24 @@ type Generation = ledger.DustGenerationInfo;
 export interface WorldChain {
   readonly name: "A" | "B" | "C";
   readonly coin: Coin;
+  /** The generation record as created, its Night unspent (`dtime` unset). */
   readonly generation: Generation;
   /** The coins each spend made, in order, with the block of the spend. */
   readonly spends: readonly { readonly height: number; readonly coin: Coin }[];
+  /** When its Night was spent: the block and its time (seconds since 1970); absent while unspent. */
+  readonly nightSpent?: NightSpent;
+}
+
+/** A Night spent: the block, and its time in seconds since 1970 (the record's new `dtime`). */
+export interface NightSpent {
+  readonly height: number;
+  readonly time: number;
+}
+
+/** How the world is made (see the module comment). */
+export interface DustWorldOptions {
+  /** The chains whose Night is spent, and when; none by default. */
+  readonly nightsSpent?: ReadonlyMap<WorldChain["name"], NightSpent>;
 }
 
 /** The world (see the module comment). */
@@ -72,7 +92,7 @@ export function fieldBytes(value: bigint): Uint8Array {
 const drawn = (label: string): Uint8Array => Uint8Array.from(createHash("sha256").update(`dust world/${label}`).digest());
 
 /** The world, made from the ledger package's functions (see the module comment). */
-export function dustWorld(): DustWorld {
+export function dustWorld(options: DustWorldOptions = {}): DustWorld {
   const secretKey = ledger.DustSecretKey.fromSeed(new Uint8Array(32).fill(9));
   const owner = secretKey.publicKey;
   const parameters = new ledger.DustParameters(5_000_000_000n, 8_267n, 10_800n);
@@ -84,6 +104,15 @@ export function dustWorld(): DustWorld {
     };
   };
   const prefixOf = (coin: Coin): Uint8Array => spendPrefixOfElement(ledger.dustNullifier(coin, secretKey));
+  const nightOf = (name: WorldChain["name"]): { nightSpent?: NightSpent } => {
+    const spent = options.nightsSpent?.get(name);
+    return spent === undefined ? {} : { nightSpent: spent };
+  };
+  /** Chain `name`'s generation record as a spend at `height` reads it: its `dtime` set once its Night was spent. */
+  const recordAt = (name: WorldChain["name"], generation: Generation, height: number): Generation => {
+    const spent = options.nightsSpent?.get(name);
+    return spent !== undefined && spent.height < height ? { ...generation, dtime: new Date(spent.time * 1000) } : generation;
+  };
 
   const rows = new Map<number, SpendRow[]>();
   const commitments = new Map<number, Uint8Array>();
@@ -139,14 +168,14 @@ export function dustWorld(): DustWorld {
 
   other(6, "6/0", prefixOf(A.coin), "A");
   other(6, "6/1");
-  const A1 = own(7, A.coin, A.generation);
+  const A1 = own(7, A.coin, recordAt("A", A.generation, 7));
   other(7, "7/1");
   other(8, "8/0", prefixOf(C.coin), "C");
-  const B1 = own(8, B.coin, B.generation);
-  const A2 = own(10, A1, A.generation);
+  const B1 = own(8, B.coin, recordAt("B", B.generation, 8));
+  const A2 = own(10, A1, recordAt("A", A.generation, 10));
   firstCoinAt(10, drawn("coin/other-10"));
   other(10, "10/1");
-  const B2 = own(11, B1, B.generation);
+  const B2 = own(11, B1, recordAt("B", B.generation, 11));
   other(11, "11/1", prefixOf(A2), "A2");
   firstCoinAt(12, drawn("coin/other-12"));
   other(12, "12/0");
@@ -171,9 +200,9 @@ export function dustWorld(): DustWorld {
     secretKey,
     parameters,
     chains: [
-      { name: "A", ...A, spends: [{ height: 7, coin: A1 }, { height: 10, coin: A2 }] },
-      { name: "B", ...B, spends: [{ height: 8, coin: B1 }, { height: 11, coin: B2 }] },
-      { name: "C", ...C, spends: [] },
+      { name: "A", ...A, spends: [{ height: 7, coin: A1 }, { height: 10, coin: A2 }], ...nightOf("A") },
+      { name: "B", ...B, spends: [{ height: 8, coin: B1 }, { height: 11, coin: B2 }], ...nightOf("B") },
+      { name: "C", ...C, spends: [], ...nightOf("C") },
     ],
     falseMatches,
     commitmentAt: (p) => commitments.get(p),
