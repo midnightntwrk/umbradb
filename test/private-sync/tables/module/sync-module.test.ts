@@ -272,7 +272,12 @@ describe("a generation at every height", () => {
 describe("the state replaced in one turn", () => {
   it("answers from the height before, whole, while a height's tables are prepared", async () => {
     const model = new ChainModel("one turn");
-    const hold = { gate: undefined as ReturnType<typeof deferred<void>> | undefined };
+    const hold = {
+      gate: undefined as ReturnType<typeof deferred<void>> | undefined,
+      /** Resolved by a compile held once the submodule has written block `height`. */
+      reached: undefined as ReturnType<typeof deferred<void>> | undefined,
+      height: -1,
+    };
     const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
     const { core } = makeCore({
       model,
@@ -280,7 +285,10 @@ describe("the state replaced in one turn", () => {
       folder: folder(),
       engineOptions: {
         compileHook: async () => {
-          await hold.gate?.promise;
+          const gate = hold.gate;
+          if (gate === undefined) return;
+          if (sub.blocks.at(-1) === hold.height) hold.reached?.resolve();
+          await gate.promise;
         },
       },
     });
@@ -292,11 +300,12 @@ describe("the state replaced in one turn", () => {
     await follow(core, 21, h - 1);
     const before = core.published();
     const beforeBytes = await bytesOf(before.file("commitments"));
+    hold.height = h;
+    hold.reached = deferred<void>();
     hold.gate = deferred<void>();
     core.tell(h);
-    // Block h is written to the files, and its tables compile: the state is still h − 1's, whole.
-    while (sub.blocks.at(-1) !== h) await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Block h is written to the files, and its tables compile, held: the state is still h − 1's, whole.
+    await hold.reached.promise;
     const during = core.published();
     expect(during).toBe(before);
     expect(during.latest!.manifest.height).toBe(h - 1);
