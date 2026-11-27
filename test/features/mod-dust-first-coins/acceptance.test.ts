@@ -17,7 +17,7 @@ import { FirstCoinWallet, serve, standInDecode } from "./wallet.js";
  * PGlite and PostgreSQL 18, read by the submodule's SQL, served by `mod-dust`'s core (the stand-in engine, the small
  * profile) through UmbraDB's module API listener, and the test wallets over HTTP:
  * - **a wallet finds its first coins** at every height: the map from the count it held, every matching entry (its own
- *   and the false match sharing its 4 bytes), the masks of every block holding records, the records in a full call and
+ *   and the false match sharing its 4 bytes), the masks of every block served, the records in a full call and
  *   in a short call, each settled by the commitment it computes with its key against the tree's at the record's
  *   position: its own pass, the false match fails; a wallet with no first coin finds none and still sends a full call;
  * - **it applies its changes**: synced at one height and away while two of its Nights and others are spent, it reads

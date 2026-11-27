@@ -41,7 +41,7 @@ import { coinCommitment, elementBytes, elementOf } from "./ledger.js";
 /**
  * The test wallet's half of `mod-dust`'s first coins, over HTTP through UmbraDB's own listener: the manifest of a
  * height; the map read from the count held (a byte range, `If-Match` its `etag`), every entry matching one of its keys
- * collected (a candidate each, never only the first); the masks of every block of `first-coins` holding records; the
+ * collected (a candidate each, never only the first); the masks of every block of `first-coins` served; the
  * records of its candidates in full or short calls, cut from the decoded rows; each candidate settled by the commitment
  * it computes from the record with its own key against the commitment the Dust tree holds at the record's position
  * (the check `paths` gives a wallet); and the change log read from the count held, its own indexes' spent times applied
@@ -149,7 +149,7 @@ export class FirstCoinWallet {
     return firstCoinMatches(this.map, this.keys);
   }
 
-  /** The masks of every block of `first-coins` holding records at the manifest's height, in the list's order. */
+  /** The masks of every block of `first-coins` served at the manifest's height, in the list's order. */
   async downloadMasks(manifest: Manifest): Promise<Uint8Array[]> {
     const masks: Uint8Array[] = [];
     for (const part of masksToDownload(manifest, ["first-coins"])) masks.push(await this.#bytes(`${part.route}?genesis=${manifest.genesis}`));
