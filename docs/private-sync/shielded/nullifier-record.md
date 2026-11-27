@@ -24,9 +24,13 @@ file already tells a spend. A wallet that keeps no history downloads none of its
 2. **The masks**: at the height it reads, every block holding records of every nullifier table
    (`nullifierReadMasks(manifest)`), never only those of its records' blocks. It keeps none after the read: a block's
    masks change when a record is written to it ([../common/masks.md](../common/masks.md)).
-3. **The call**: one request for the row of each matching position, in a call to `nullifiers` built from the manifest
-   of the height it names ([../common/calls.md](../common/calls.md), [../common/window.md](../common/window.md)). A full
-   call shows the server only that the wallet read `nullifiers` then; a short call shows how many records.
+3. **The call**: one request for the row of each matching position, in a full call to `nullifiers` (padded with
+   dummies), built from the manifest of the height it names ([../common/calls.md](../common/calls.md),
+   [../common/window.md](../common/window.md)); never a short call. A full call shows the server that the wallet read
+   `nullifiers` then, and how many calls it sent
+   ([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)). A short call would also show how
+   many records the wallet reads, which is how many entries its coins matched in the file: about how many of its coins
+   were spent.
 4. **Settling**: the wallet reads the records at **all** the positions its coin's nullifier matched in the file
    (`nullifierMatches`), decodes each from its row's cells, and settles the coin from all of them:
    `settleNullifier(nullifier, records, unread)` keeps the one record whose 25 bytes are the nullifier's bytes 7 to
