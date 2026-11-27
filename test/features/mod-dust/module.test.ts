@@ -364,10 +364,11 @@ describe.each(PROCESS_BACKENDS)("mod-dust on $name", (backend) => {
 });
 
 describe("the two backends", () => {
-  it("served byte-equal files, date map and manifests at the last height", () => {
+  it("served byte-equal files, date map and manifests at the last height", (context) => {
     const kept = (globalThis as { modDustServed?: Record<string, Record<string, Uint8Array>> }).modDustServed ?? {};
     const runs = Object.values(kept);
-    if (runs.length < 2) return;
+    // With one backend run (`UMBRADB_PROCESS_BACKENDS`, or a filter) nothing is compared: reported as skipped.
+    if (runs.length < 2) context.skip(`${runs.length} backend ran; the comparison needs two`);
     for (const name of [...FILES, "date-map", "manifest"]) expect(hex(runs[1]![name]!), name).toBe(hex(runs[0]![name]!));
   });
 });
