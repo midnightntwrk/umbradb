@@ -41,7 +41,7 @@ import {
   recordsInTable,
   requestsPerTable,
 } from "./placement.js";
-import { checkCount, type Profile, type Shape } from "./profile.js";
+import { checkCount, IPIR_SP_1, type Profile, type Shape } from "./profile.js";
 import { type RecordGeometry, recordGeometry, recordsPerBlock } from "./shape.js";
 
 /** Bytes of the seed and of the snapshot of every table: 32 zero bytes each. */
@@ -376,6 +376,8 @@ export const NULLIFIER_RECORD = Object.freeze({
   /** The transaction's index in that block, u32 little-endian. */
   transactionIndex: [29, 33] as Range,
   bytes: 33,
+  /** The bytes its cells hold under `ipir-sp-1`: 17 cells of 2 bytes, the 33 then a zero, the last cell's unused half. */
+  cellsBytes: recordGeometry(IPIR_SP_1, 33).cellsPerRecord * IPIR_SP_1.cellBytes,
 });
 
 /** The nullifier's bytes a record keeps: 7 to 31. */
@@ -415,14 +417,19 @@ export interface NullifierSpend {
 }
 
 /**
- * Where `nullifier` was spent, from `record`, the 33 bytes of the record a wallet read at the position of the entry its
- * nullifier matched; `undefined` when the record's first 25 bytes are not bytes 7 to 31 of the nullifier (the entry
- * matched another nullifier's first 7 bytes).
+ * Where `nullifier` was spent, from `record`: the record a wallet read at the position of the entry its nullifier
+ * matched, as its 33 bytes or as the 34 bytes its 17 cells decode to, whose last byte is zero. `undefined` when the
+ * record's first 25 bytes are not bytes 7 to 31 of the nullifier: the entry matched another nullifier's first 7 bytes,
+ * and the record says nothing of this one (the wallet keeps the spend the file told it, details unknown). Throws for
+ * a record of another length, or whose 34th byte is not zero, which the format never writes.
  */
 export function readNullifierRecord(record: Uint8Array, nullifier: Uint8Array): NullifierSpend | undefined {
   checkNullifier(nullifier);
-  const size = NULLIFIER_RECORD.bytes;
-  if (record.length !== size) throw new RangeError(`a nullifier record is ${size} bytes, got ${record.length}`);
+  const { bytes: size, cellsBytes } = NULLIFIER_RECORD;
+  if (record.length !== size && record.length !== cellsBytes) {
+    throw new RangeError(`a nullifier record is ${size} bytes, or the ${cellsBytes} of its cells, got ${record.length}`);
+  }
+  if (record.subarray(size).some((b) => b !== 0)) throw new RangeError(`the bytes of a nullifier record's last cell past its ${size} are zero`);
   const kept = nullifier.subarray(...NULLIFIER_KEPT);
   const [first, end] = NULLIFIER_RECORD.nullifier;
   if (!record.subarray(first, end).every((b, i) => b === kept[i])) return undefined;

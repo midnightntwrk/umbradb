@@ -555,7 +555,7 @@
     }
   },
   "nullifierRecords": {
-    "description": "Three nullifiers, each one's entry of file/nullifiers (its first 7 bytes) and its 33-byte record; then records read at a position with the nullifier a wallet holds, and what the record says of its spend, or null when its 25 bytes are not the nullifier's bytes 7 to 31. The nullifiers are SHA-256 of labels.",
+    "description": "Three nullifiers, each one's entry of file/nullifiers (its first 7 bytes) and its 33-byte record; then records read at a position with the nullifier a wallet holds, and what the record says of its spend, or null when its 25 bytes are not the nullifier's bytes 7 to 31. A record may be read as the 34 bytes its 17 cells decode to, whose last byte is zero; refused is true when it is not, and the read must fail. The nullifiers are SHA-256 of labels.",
     "records": [
       {
         "nullifierHex": "0dbb1479d3883cd6fa2c03aa25e0658ee52dee387324908a37cbbacfd4303af1",
@@ -608,6 +608,19 @@
           "height": 3604990,
           "transactionIndex": 0
         }
+      },
+      {
+        "recordHex": "5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922060237000200000000",
+        "nullifierHex": "b7482a5744d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922",
+        "found": {
+          "height": 3604998,
+          "transactionIndex": 2
+        }
+      },
+      {
+        "recordHex": "5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922060237000200000001",
+        "nullifierHex": "b7482a5744d34f5e62bc91198204001d67c2bc4b2fe891a792e5663947a53922",
+        "refused": true
       }
     ]
   },

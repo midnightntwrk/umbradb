@@ -371,7 +371,7 @@ describe("a nullifier's entry and record", () => {
   });
 
   it("is 33 bytes in the table: bytes 7 to 31 of the nullifier, the height and the transaction's index", () => {
-    expect(NULLIFIER_RECORD).toEqual({ nullifier: [0, 25], height: [25, 29], transactionIndex: [29, 33], bytes: 33 });
+    expect(NULLIFIER_RECORD).toEqual({ nullifier: [0, 25], height: [25, 29], transactionIndex: [29, 33], bytes: 33, cellsBytes: 34 });
     expect(namedTable("mod-shielded", "nullifiers").recordBytes).toBe(NULLIFIER_RECORD.bytes);
     expect(describeName("mod-shielded", "nullifiers").tableBytes).toBe(NULLIFIER_RECORD.bytes);
     expect([...nullifierRecord(nullifier, 3_604_998, 2)]).toEqual(byHand(nullifier, 3_604_998, 2));
@@ -396,8 +396,27 @@ describe("a nullifier's entry and record", () => {
     // Another nullifier with the same first 7 bytes matched the entry: its record says nothing of this one.
     const sameEntry = Uint8Array.from(nullifier, (b, i) => (i === 31 ? b ^ 1 : b));
     expect(readNullifierRecord(record, sameEntry)).toBeUndefined();
-    expect(() => readNullifierRecord(record.subarray(1), nullifier)).toThrow(/a nullifier record is 33 bytes, got 32/);
+    expect(() => readNullifierRecord(record.subarray(1), nullifier)).toThrow(/a nullifier record is 33 bytes, or the 34 of its cells, got 32/);
+    expect(() => readNullifierRecord(Uint8Array.from([...record, 0, 0]), nullifier)).toThrow(/got 35/);
     expect(() => readNullifierRecord(record, nullifier.subarray(0, 8))).toThrow(/is 32 bytes/);
+  });
+
+  it("read from its 17 cells: the 34 bytes they decode to, the last cell's high byte zero, give the same spend; a 34th byte not zero is refused", () => {
+    const record = Uint8Array.from(byHand(nullifier, 3_604_998, 2));
+    // The cells a server writes: cell j is bytes 2j (its low 8 bits) and 2j + 1, the last one's high byte zero.
+    const cells = Array.from({ length: 17 }, (_, j) => record[2 * j]! | ((record[2 * j + 1] ?? 0) << 8));
+    expect(cells[16]! >>> 8).toBe(0);
+    // What a wallet gets back from the cells of its answer's row.
+    const decoded = Uint8Array.from(cells.flatMap((c) => [c & 0xff, c >>> 8]));
+    expect(decoded).toHaveLength(NULLIFIER_RECORD.cellsBytes);
+    expect([...decoded.subarray(0, 33)]).toEqual([...record]);
+    expect(readNullifierRecord(decoded, nullifier)).toEqual({ height: 3_604_998, transactionIndex: 2 });
+    const sameEntry = Uint8Array.from(nullifier, (b, i) => (i === 31 ? b ^ 1 : b));
+    expect(readNullifierRecord(decoded, sameEntry)).toBeUndefined();
+    const dirty = Uint8Array.from(decoded);
+    dirty[33] = 1;
+    expect(() => readNullifierRecord(dirty, nullifier)).toThrow(/past its 33 are zero/);
+    expect(() => readNullifierRecord(dirty, sameEntry)).toThrow(/past its 33 are zero/);
   });
 });
 

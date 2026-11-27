@@ -13,6 +13,7 @@ import {
   groupsOf,
   ManifestError,
   masksToDownload,
+  NULLIFIER_RECORD,
   nullifierEntry,
   nullifierReadMasks,
   nullifierRecord,
@@ -111,7 +112,12 @@ describe("the manifest vectors", () => {
       expect(hex(nullifierRecord(bytes(r.nullifierHex), r.height, r.transactionIndex))).toBe(r.recordHex);
     }
     expect(reads.some((r: any) => r.found === null)).toBe(true);
-    for (const r of reads) expect(readNullifierRecord(bytes(r.recordHex), bytes(r.nullifierHex)) ?? null).toEqual(r.found);
+    // A record read as the 34 bytes of its cells: the spend when the last byte is zero, refused when it is not.
+    expect(reads.filter((r: any) => r.recordHex.length === 2 * NULLIFIER_RECORD.cellsBytes).map((r: any) => r.refused === true)).toEqual([false, true]);
+    for (const r of reads) {
+      if (r.refused === true) expect(() => readNullifierRecord(bytes(r.recordHex), bytes(r.nullifierHex)), r.recordHex).toThrow(RangeError);
+      else expect(readNullifierRecord(bytes(r.recordHex), bytes(r.nullifierHex)) ?? null).toEqual(r.found);
+    }
   });
 
   it("changes.json: what a wallet reads again, from its copy's manifest and the one it reads now", () => {
