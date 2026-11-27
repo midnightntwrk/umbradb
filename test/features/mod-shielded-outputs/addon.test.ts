@@ -9,8 +9,10 @@ import type { IpirSpAddon } from "../../../src/private-sync/ipir-sp/index.js";
 import { instantiateIpirClient, type IpirRequest } from "../../../src/private-sync/ipir-sp/client/index.js";
 import {
   assembleCall,
+  blocksHolding,
   IPIR_SP_1,
   type Manifest,
+  masksToDownload,
   placeKey,
   planCalls,
   recordOfRow,
@@ -23,6 +25,7 @@ import { scriptedRandom, wasmBytes } from "../../private-sync/ipir-sp/client/vec
 import { follow, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { ChainModel } from "../../private-sync/tables/module/model.js";
 import { PROCESS_BACKENDS } from "../../runner/process-backends.js";
+import { patched, shieldedMainnet } from "../../private-sync/tables/manifests.js";
 import { type ChainRun, manifestAt, startChain } from "../mod-shielded-commitments/chain-harness.js";
 import { LEDGER_TABLES_SQL, readsOf } from "../mod-shielded-commitments/stored-rows.js";
 import { FIXTURE_HEAD, type FixtureChain, fixtureChain } from "../mod-shielded/fixture-chain.js";
@@ -212,4 +215,46 @@ describe.skipIf(addon === undefined)(`mod-shielded-outputs over the add-on${skip
       }
     }, 600_000);
   });
+});
+
+describe.skipIf(addon === undefined)(`the masks a wallet downloads, over the add-on${skip}`, () => {
+  it("decode each table of a name whose table 0 holds a block of records more than table 1: every block served, in every table", async () => {
+    // Two tables of 2,048 rows, 83,968 records a block: 167,937 records put 83,969 in table 0 (two blocks) and 83,968
+    // in table 1 (one). Every table serves the fullest table's two blocks, table 1's second holding zeros, as a server
+    // compiles a block newly served; every answer is 4,096 columns wide.
+    const rows = 2048;
+    const manifest = patched(shieldedMainnet(), { names: { commitments: { entries: 167_937, tables: 2, rows, cols: 4096 } } });
+    expect([0, 1].map((k) => blocksHolding(manifest, "commitments", k))).toEqual([2, 1]);
+    const listed = masksToDownload(manifest, ["commitments"]);
+    expect(listed.map((p) => `${p.table}/${p.block}`)).toEqual(["0/0", "0/1", "1/0", "1/1"]);
+    // Each table's cells, column-major: a pattern where records lie, zeros in table 1's second block.
+    const cellsOf = (k: number): Uint16Array => {
+      const cells = new Uint16Array(rows * 4096);
+      const filled = k === 0 ? cells.length : rows * 2048;
+      for (let i = 0; i < filled; i++) cells[i] = (Math.imul(i + 1, 2654435761 + k) >>> 16) & 0xffff;
+      return cells;
+    };
+    const ipir = await instantiateIpirClient(wasmBytes(), { random: scriptedRandom("two tables, table 0 a block ahead").source });
+    for (const k of [0, 1]) {
+      const cells = cellsOf(k);
+      const { table } = await addon!.build({ rows, capacity: 2, cells });
+      try {
+        const blocks = listed.filter((p) => p.table === k).map((p) => table.masks(p.block).bytes);
+        const client = ipir.client({ rows, cols: 4096, masks: await masksFile(addon!, rows, blocks) });
+        try {
+          for (const row of [0, 1234, rows - 1]) {
+            const request = client.request(row);
+            const answer = (await table.answer(request.bytes)).answers;
+            const decoded = client.decode(request.state, answer);
+            const want = Uint16Array.from({ length: 4096 }, (_, col) => cells[col * rows + row]!);
+            expect(Buffer.from(decoded.buffer, decoded.byteOffset, decoded.byteLength).equals(Buffer.from(want.buffer)), `table ${k}, row ${row}`).toBe(true);
+          }
+        } finally {
+          client.free();
+        }
+      } finally {
+        table.release();
+      }
+    }
+  }, 300_000);
 });

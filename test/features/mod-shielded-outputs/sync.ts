@@ -21,9 +21,9 @@ import { scan } from "../mod-shielded-commitments/scan.js";
 /**
  * A test wallet's sync of its shielded outputs through `mod-shielded`'s routes at one height, as
  * `docs/private-sync/shielded/read-record.md` gives it: the manifest of the height, `file/commitments` up to its
- * `entries`, the scan's matches (every candidate), the masks of every block of `commitments` holding records, and the
- * calls that read the matches' rows, full or short. What a wallet decodes from the answers depends on the engine, so the
- * caller cuts the records.
+ * `entries`, the scan's matches (every candidate), the masks of every block of `commitments` served, in every table,
+ * and the calls that read the matches' rows, full or short. What a wallet decodes from the answers depends on the
+ * engine, so the caller cuts the records.
  */
 
 /** What a wallet reads at a height before its calls. */
@@ -31,7 +31,7 @@ export interface HeightRead {
   readonly manifest: Manifest;
   /** `file/commitments` up to the height's `entries`. */
   readonly file: Uint8Array;
-  /** The masks of every block holding records, in `masksToDownload`'s order, and their parts. */
+  /** The masks of every block served, in every table, in `masksToDownload`'s order, and their parts. */
   readonly masks: readonly { readonly part: MaskPart; readonly bytes: Uint8Array }[];
   /** The positions whose entry matched the wallet's key. */
   readonly matches: readonly number[];
