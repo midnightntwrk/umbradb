@@ -1,20 +1,22 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { StandInEngine } from "./tables/follow/stand-in-engine.js";
 import { IPIR_SP_1 } from "../../src/private-sync/tables/index.js";
 import { tempFolder } from "./tables/module/harness.js";
 import { PROCESS_BACKENDS } from "../runner/process-backends.js";
-import { firstContact } from "./first-contact.js";
+import { FIRST_CONTACT_PAGE, firstContact, firstContactPage } from "./first-contact.js";
 import { type BothModules, startBothModules } from "./first-contact-listener.js";
 
 /**
  * The first contact of `docs/private-sync/reaching-a-server.md`, run against a test listener of both sync modules on
  * the stand-in engine, and against a server when `UMBRADB_PRIVATE_SYNC_SERVER` holds its base URL (skipped otherwise),
- * with Preprod's genesis and Dust era as the page states them. The add-on's run is `first-contact-addon.test.ts`.
+ * with Preprod's genesis and Dust era as the page states them. Every status, code and length checked is read from the
+ * page. The add-on's run is `first-contact-addon.test.ts`.
  */
 
 /** Preprod, as `reaching-a-server.md` states it. */
-const PREPROD = Object.freeze({ genesis: "df831b09a8baa92badf47762ce5ac439b7e47e3ed3d39600cfdd44fad552361b", eraFirstHeight: 3_348_434 });
+const PREPROD = firstContactPage().preprod;
 
 const backend = PROCESS_BACKENDS.find((b) => b.kind === "pglite") ?? PROCESS_BACKENDS[0]!;
 
@@ -40,6 +42,21 @@ describe("first contact with a test listener of both sync modules", () => {
   it("negative control: a client expecting another chain stops at the first step", async () => {
     const other = `${both.genesis.slice(0, 63)}${both.genesis[63] === "0" ? "1" : "0"}`;
     await expect(firstContact(both.origin, { genesis: other })).rejects.toThrow(/first contact, step 1: genesis/);
+  });
+
+  it("negative controls: a page whose numbers differ from the server's answers stops at the step that states them", async () => {
+    const page = readFileSync(new URL(`../../${FIRST_CONTACT_PAGE}`, import.meta.url), "utf8");
+    const edited = (from: string, to: string): string => {
+      expect(page).toContain(from);
+      return page.replace(from, to);
+    };
+    const run = (text: string) => firstContact(both.origin, { genesis: both.genesis }, firstContactPage(text));
+    await expect(run(edited("`200`, 14,848 bytes", "`200`, 14,849 bytes"))).rejects.toThrow(/step 6: the masks are 14848 bytes, not the page's 14849/);
+    await expect(run(edited("7. The same with another genesis: `410`", "7. The same with another genesis: `409`"))).rejects.toThrow(/step 7: .* answered 410, not 409/);
+    await expect(run(edited("9. The masks request of 6 without `genesis`: `400`", "9. The masks request of 6 without `genesis`: `404`"))).rejects.toThrow(/step 9: without genesis: 400, not 404/);
+    await expect(run(edited("`410`, `chain-changed`; the", "`410`, `height-gone`; the"))).rejects.toThrow(/step 8: the code is chain-changed, not height-gone/);
+    // The era is stated twice, and the two must agree.
+    expect(() => firstContactPage(edited("**3,348,434**", "**3,348,435**"))).toThrow(/gives Preprod's Dust era as 3,348,435 and, at step 2, 3,348,434/);
   });
 });
 
