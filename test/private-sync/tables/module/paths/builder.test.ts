@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GROUP_SIZE, groupRootOf, NODE_BYTES, type TreeHash } from "../../../../../src/private-sync/merkle/index.js";
+import { GROUP_SIZE, GroupedTree, groupRootOf, NODE_BYTES, type TreeHash } from "../../../../../src/private-sync/merkle/index.js";
 import { AppendOnlyFile } from "../../../../../src/private-sync/tables/files/index.js";
 import { type BuilderStarted, PathsBuilder, type PathsBuilderOptions } from "../../../../../src/private-sync/tables/module/index.js";
 import { fakeHash, hex, naiveRoot, ZERO } from "../../../merkle/fake-hash.js";
@@ -249,5 +249,38 @@ describe("the builder of paths: a block", () => {
     await expect(c.builder.block({ height: 4, read: NO_READ })).rejects.toThrow(/block 4 given after height 2/);
     await c.builder.close();
     await expect(c.builder.block({ height: 3, read: NO_READ })).rejects.toThrow(/not started/);
+  });
+});
+
+describe("the builder of paths: what its tree holds", () => {
+  it("keeps no full group's record: after 40 groups appended by blocks, and after a start again and 10 more, only the open group's", async () => {
+    // The tree a start restores is the one its blocks append to.
+    const restores = vi.spyOn(GroupedTree, "restore");
+    try {
+      const held = (tree: GroupedTree): number[] => Array.from({ length: tree.groups }, (_, g) => g).filter((g) => tree.hasRecord(g));
+      const rows = new StandInRows(fakeHash(), 7);
+      const early = rows.add(0, 10);
+      const middle = rows.growTo(40 * GROUP_SIZE + 10, 300);
+      const head = rows.growTo(50 * GROUP_SIZE + 10, 300);
+      const at = folder();
+      const first = await startAt(rows, at, early);
+      const tree = restores.mock.results.at(-1)!.value as GroupedTree;
+      for (let h = early + 1; h <= middle; h++) await first.builder.block({ height: h, read: NO_READ });
+      expect([tree.fullGroups, held(tree)]).toEqual([40, [40]]);
+      expect(first.started.fields!.paths).toEqual(expectedFields(rows, rows.sizes[early]!));
+      await first.builder.close();
+
+      const again = await startAt(rows, at, middle);
+      const restored = restores.mock.results.at(-1)!.value as GroupedTree;
+      expect(restored).not.toBe(tree);
+      let last;
+      for (let h = middle + 1; h <= head; h++) last = await again.builder.block({ height: h, read: NO_READ });
+      expect([restored.fullGroups, held(restored)]).toEqual([50, [50]]);
+      expect(last!.fields!.paths).toEqual(expectedFields(rows, rows.sizes[head]!));
+      expect(Buffer.from(await fileBytes(again.started)).equals(Buffer.from(expectedFile(rows, rows.sizes[head]!)))).toBe(true);
+      await again.builder.close();
+    } finally {
+      restores.mockRestore();
+    }
   });
 });

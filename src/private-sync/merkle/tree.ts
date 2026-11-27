@@ -11,9 +11,17 @@
  * above a changed position, each once, inside its group (at most 255 for a group recomputed whole, 8 for one leaf) and
  * above the groups (at most 24 a changed group; changed groups share the nodes above them).
  *
- * **Groups kept.** Every group keeps its record. A group's inner nodes (511 of them, 16 KB) are kept for the open group
- * and, in a tree whose leaves change in place (`inPlace`, the generation tree), for every group changed since the
- * tree was made; a full group of an append-only tree keeps only its root.
+ * **Groups kept.** Every group keeps its record (8 KB), unless the tree is made with `dropFullRecords`. A group's inner
+ * nodes (511 of them, 16 KB) are kept for the open group and, in a tree whose leaves change in place (`inPlace`, the
+ * generation tree), for every group changed since the tree was made; a full group of an append-only tree keeps only
+ * its root and its record.
+ *
+ * **Dropping the full groups' records.** An append-only tree made with `dropFullRecords` drops a group's record once
+ * the group is full and hashed: it then holds the full groups' roots (32 bytes a group) and the open group's record
+ * only, whatever its size. For a server whose records are kept elsewhere (a table's source reads them from the stored
+ * rows): without it a tree that grows while the process runs keeps 8 KB for every group it fills. A full group's
+ * record, its values and a state with records are refused by such a tree, and so are records given to its restore
+ * or loaded later.
  *
  * **Restoring without rehashing.** {@link GroupedTree.restore} takes the full groups' roots and the open group's
  * values ({@link GroupedTree.state} gives them). It hashes only the open group: at most 255 hashes plus the nodes above
@@ -44,6 +52,11 @@ import {
 export interface GroupedTreeOptions {
   /** Leaves are rewritten in place (the generation tree): every changed group keeps its inner nodes. */
   readonly inPlace?: boolean;
+  /**
+   * A full group's record is dropped once the group is hashed, so the tree holds the full groups' roots and the open
+   * group's record only. For an append-only tree; refused with `inPlace`.
+   */
+  readonly dropFullRecords?: boolean;
 }
 
 /** How a tree is restored. */
@@ -95,6 +108,7 @@ const heapNode = (nodes: Uint8Array, i: number): Uint8Array => nodes.subarray(i 
 export class GroupedTree {
   readonly #hash: TreeHash;
   readonly #inPlace: boolean;
+  readonly #dropFullRecords: boolean;
   readonly #groups: Group[] = [];
   /** `#upper[u][j]`: the node at level u above the groups (level 0 the groups' roots) covering groups j·2^u … */
   readonly #upper: Uint8Array[][] = Array.from({ length: UPPER_DEPTH + 1 }, () => []);
@@ -107,6 +121,8 @@ export class GroupedTree {
   constructor(hash: TreeHash, options: GroupedTreeOptions = {}) {
     this.#hash = hash;
     this.#inPlace = options.inPlace ?? false;
+    this.#dropFullRecords = options.dropFullRecords ?? false;
+    if (this.#inPlace && this.#dropFullRecords) throw new RangeError("a tree whose leaves change in place keeps its full groups' records");
   }
 
   /**
@@ -126,6 +142,7 @@ export class GroupedTree {
       throw new RangeError(`a tree of ${size} positions has ${open} open values, not ${state.openValues.length / NODE_BYTES}`);
     }
     const records = state.closedRecords;
+    if (records !== undefined && tree.#dropFullRecords) throw new Error("a tree that keeps no full group's record is restored without records");
     if (records !== undefined && records.length !== full * GROUP_RECORD_BYTES) {
       throw new RangeError(`a tree of ${size} positions has ${full} full groups' records, not ${records.length / GROUP_RECORD_BYTES}`);
     }
@@ -215,6 +232,7 @@ export class GroupedTree {
    * group is before one of its leaves changes.
    */
   loadRecord(group: number, record: Uint8Array): void {
+    if (this.#dropFullRecords) throw new Error("this tree keeps no full group's record");
     checkIndex("full group", group, this.fullGroups);
     if (record.length !== GROUP_RECORD_BYTES) throw new RangeError(`a group record has ${GROUP_RECORD_BYTES} bytes, not ${record.length}`);
     const g = this.#groups[group]!;
@@ -230,11 +248,14 @@ export class GroupedTree {
     const g = Math.floor(position / GROUP_SIZE);
     const slot = position % GROUP_SIZE;
     const values = this.#groups[g]!.values;
-    if (values === null) throw new Error(`group ${g}'s record was not restored`);
+    if (values === null) throw new Error(this.#notHeld(g));
     return values.slice(slot * NODE_BYTES, (slot + 1) * NODE_BYTES);
   }
 
-  /** Whether group `group`'s record is held (a full group restored without it is not, until `loadRecord`). */
+  /**
+   * Whether group `group`'s record is held (a full group restored without it is not, until `loadRecord`; nor is a full
+   * group of a tree made with `dropFullRecords`, once hashed).
+   */
   hasRecord(group: number): boolean {
     checkIndex("group", group, this.groups);
     return this.#groups[group]!.values !== null;
@@ -244,8 +265,13 @@ export class GroupedTree {
   record(group: number): Uint8Array {
     checkIndex("group", group, this.groups);
     const values = this.#groups[group]!.values;
-    if (values === null) throw new Error(`group ${group}'s record was not restored`);
+    if (values === null) throw new Error(this.#notHeld(group));
     return values.slice();
+  }
+
+  /** Why group `g`'s record is not held. */
+  #notHeld(g: number): string {
+    return this.#dropFullRecords ? `group ${g}'s record is not kept by this tree` : `group ${g}'s record was not restored`;
   }
 
   /** Group `group`'s root (the open group's is {@link openRoot}). */
@@ -362,8 +388,11 @@ export class GroupedTree {
     }
     group.root = heapNode(nodes, 1).slice();
     group.dirty = null;
-    // A full group of an append-only tree keeps only its root.
-    if (!this.#inPlace && filled === GROUP_SIZE) group.nodes = null;
+    // A full group of an append-only tree keeps only its root, and its record unless the tree drops it.
+    if (!this.#inPlace && filled === GROUP_SIZE) {
+      group.nodes = null;
+      if (this.#dropFullRecords) group.values = null;
+    }
   }
 
   /** Hashes the nodes above the groups `changed`, each once: each holds a filled position, so every node above it does. */

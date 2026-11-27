@@ -4,8 +4,10 @@
  * gives it the tree's hash, its stored rows ({@link TreeRows}), its own id and the name.
  *
  * - **The tree.** A `GroupedTree` with the hash given, append-only, held while the builder is started. It keeps the
- *   full groups' roots and the open group's values; the full groups' records are not kept (the table holds them, and
- *   its source reads them from the stored rows).
+ *   full groups' roots (32 bytes a group) and the open group's record (8 KB); a group's record is dropped when the group
+ *   fills and is hashed (`dropFullRecords`), so the tree does not grow by 8 KB for every group a block closes while the
+ *   process runs. Nothing reads a full group's record from the tree: the table holds it, and the table's source reads
+ *   it from the stored rows.
  * - **The file**: 32 bytes a full group, entry g the root of group g, appended when a block closes a group. A block
  *   that closes none is given to it all the same, and writes nothing to disk.
  * - **A start** at height h opens the file and reads the tree's size N and root at h. The file holds F roots and
@@ -149,7 +151,8 @@ export class PathsBuilder implements SubmoduleBuilder {
       const open = await commitmentsOf(this.#rows, read, { first: openFirst, end: stored.size, height }, this.#id);
       const openValues = new Uint8Array(open.commitments.length * NODE_BYTES);
       open.commitments.forEach((c, i) => openValues.set(c, i * NODE_BYTES));
-      const tree = GroupedTree.restore(hash, { size: stored.size, closedRoots: await file.read(0, full * NODE_BYTES), openValues });
+      const closedRoots = await file.read(0, full * NODE_BYTES);
+      const tree = GroupedTree.restore(hash, { size: stored.size, closedRoots, openValues }, { dropFullRecords: true });
       const root = tree.root();
       if (!equal(root, stored.root)) {
         throw new Error(`${this.#id}: the tree restored at height ${height} has the root ${hex(root)}, and the stored root is ${hex(stored.root)}`);

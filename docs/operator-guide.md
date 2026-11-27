@@ -696,6 +696,15 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 - **Its submodules**, each enabled by an entry beside it. `MOD_SHIELDED_NULLIFIERS.entry({ start: 0, config: {} })`
   gives `nullifiers`: the file of 7 bytes a nullifier and its table, written from the rows `core-ledger-state` stores.
   It has no setting (its table's chunk is `chunks.nullifiers`); without it `nullifiers` and `date-map` are absent.
+- **The submodule `mod-shielded-paths`** (`MOD_SHIELDED_PATHS.entry({ start: 0, config: {} })`, no setting) gives
+  `paths`, a shielded coin's Merkle path, beside the submodules that give `commitments`. Its file of group roots is 32
+  bytes a group of 256 outputs (1.25 MB at 10 million). A restart restores its tree from that file (under 2 s at 10
+  million outputs); a first start, with an empty folder, hashes every full group once on the main thread, about 12 ms
+  a group on an Apple M4 Max (about 2 s on Mainnet today, about 8 minutes at 10 million outputs), and the module answers
+  `503 not-ready` meanwhile; a stop continues from the roots written. It loads the vendored `v9` ledger package on the
+  main thread (about 70 MB of memory). Its tree in memory holds 32 bytes a full group and the open group's 8 KB, so it
+  does not grow with the time the process runs. A file or a block whose root is not the stored one leaves `paths` out
+  until a restart.
 - **Not yet**: an admin route to rebuild a dropped submodule (a restart does it).
 
 ## Backups
