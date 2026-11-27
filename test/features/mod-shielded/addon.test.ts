@@ -67,9 +67,8 @@ describe.skipIf(addon === undefined)(`mod-shielded over the add-on${skip}`, () =
         const manifest = parseManifest("mod-shielded", text);
         expect([manifest.height, manifest.oldestHeight]).toEqual([height, head]);
         const entry = manifest.names.commitments!;
-        // The masks of every block holding records at that height, as a wallet downloads them, then the masks file:
-        // its header (the profile's magic and the setup identifier, which a table of the same rows gives) and the
-        // blocks.
+        // The masks of every block served at that height, as a wallet downloads them, then the masks file: its header
+        // (the profile's magic and the setup identifier, which a table of the same rows gives) and the one block's.
         const blocks: Uint8Array[] = [];
         for (const part of masksToDownload(manifest, ["commitments"])) {
           const response = await fetch(`${origin}/mod-shielded/${part.route}?genesis=${manifest.genesis}`);
