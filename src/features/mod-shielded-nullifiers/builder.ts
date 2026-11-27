@@ -15,12 +15,16 @@
  *   failed) appends nothing and gives the same bytes, from the rows.
  * - **The date map's second column** is this file's entries before a day's first block (`entriesBefore`): from the
  *   file's states of the window, or from the marks (`./marks.ts`) and the rows' counts after them.
+ * - **The table, read by position**: record i of `nullifiers` is entry i's, 33 bytes (`nullifierRecord`: the
+ *   nullifier's bytes 7 to 31, the height, the transaction's index). A block gives its records as `appended`, made
+ *   from the same rows as its entries in the same call, so entry i and record i cannot part; the start gives the
+ *   table's source (`./source.ts`).
  *
  * A builder reads only with the read it is given, inside the call; it keeps none.
  */
 
 import { AppendOnlyFile } from "../../private-sync/tables/files/index.js";
-import { NULLIFIER_ENTRY_BYTES, nullifierEntry } from "../../private-sync/tables/index.js";
+import { NULLIFIER_ENTRY_BYTES, nullifierEntry, nullifierRecord } from "../../private-sync/tables/index.js";
 import type {
   BuilderBlock,
   BuilderBlockResult,
@@ -29,8 +33,9 @@ import type {
   RowRead,
   SubmoduleBuilder,
 } from "../../private-sync/tables/module/index.js";
-import { type Mark, NullifierMarks } from "./marks.js";
+import { NullifierMarks } from "./marks.js";
 import { type NullifierRow, nullifiersFrom, nullifiersOf, type Query } from "./rows.js";
+import { entriesBefore, type NullifierRun, nullifierSource } from "./source.js";
 
 /** The name whose file this builder writes. */
 export const NULLIFIERS = "nullifiers";
@@ -58,13 +63,8 @@ const concat = (parts: readonly Uint8Array[]): Uint8Array => {
 const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** What one start holds. */
-interface Run {
+interface Run extends NullifierRun {
   readonly file: AppendOnlyFile;
-  readonly marks: NullifierMarks;
-  /** The last height given: the start's, then each block's. */
-  at: number;
-  /** The entries after block `at`: the count before `at + 1`. */
-  tip: Mark;
 }
 
 /** The builder (see the module comment). */
@@ -89,9 +89,10 @@ export class NullifierBuilder implements SubmoduleBuilder {
       this.#run = run;
       return {
         files: { [NULLIFIERS]: file },
+        sources: { [NULLIFIERS]: nullifierSource(run, start.reads) },
         entriesBefore: async (name: string, height: number, read: RowRead): Promise<number> => {
           if (name !== NULLIFIERS) throw new RangeError(`mod-shielded-nullifiers has no file ${name}`);
-          return before(run, (sql, params) => read.query(sql, params), height);
+          return entriesBefore(run, (sql, params) => read.query(sql, params), height);
         },
       };
     } catch (error) {
@@ -119,7 +120,8 @@ export class NullifierBuilder implements SubmoduleBuilder {
       run.at = height;
       run.tip = { height: height + 1, before: before + rows.length };
     }
-    return { message: { [NULLIFIERS]: added } };
+    const appended = rows.map((row) => nullifierRecord(row.nullifier, row.height, row.transactionIndex));
+    return { changes: appended.length === 0 ? {} : { [NULLIFIERS]: { appended } }, message: { [NULLIFIERS]: added } };
   }
 
   async close(): Promise<void> {
@@ -180,13 +182,4 @@ async function catchUp(file: AppendOnlyFile, query: Query, height: number, entri
   }
   if (file.height !== height) await file.append(height, concat(pending));
   return count;
-}
-
-/** The entries before block `height`. */
-async function before(run: Run, query: Query, height: number): Promise<number> {
-  if (height === run.tip.height) return run.tip.before;
-  if (height > run.tip.height) throw new RangeError(`mod-shielded-nullifiers: the entries before block ${height}, which is not given yet`);
-  const state = height === 0 ? undefined : run.file.stateAt(height - 1);
-  if (state !== undefined) return state.size / NULLIFIER_ENTRY_BYTES;
-  return run.marks.before(query, height);
 }

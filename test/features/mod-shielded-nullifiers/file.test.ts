@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { NULLIFIERS, NullifierBuilder } from "../../../src/features/mod-shielded-nullifiers/builder.js";
 import { PAGE_ROWS } from "../../../src/features/mod-shielded-nullifiers/rows.js";
 import type { PublicFile } from "../../../src/private-sync/tables/files/index.js";
+import { nullifierRecord } from "../../../src/private-sync/tables/index.js";
 import type { BuilderStart, BuilderStarted } from "../../../src/private-sync/tables/module/index.js";
 import { sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { StoredRows } from "./stored-rows.js";
@@ -77,7 +78,10 @@ describe("the nullifier file of mod-shielded-nullifiers", () => {
       const result = await builder.block({ height: h, read: rows.read(h) });
       const added = rows.rows.filter((r) => r.height === h);
       expect(hex(result.message![NULLIFIERS]!), `message ${h}`).toBe(hex(Buffer.concat(added.map((r) => r.nullifier.subarray(0, 7)))));
-      expect(result.changes ?? {}).toEqual({});
+      // The table's records of the block, made from the same rows: none for a block without one.
+      expect((result.changes?.[NULLIFIERS]?.appended ?? []).map(hex), `records ${h}`).toEqual(
+        added.map((r) => hex(nullifierRecord(r.nullifier, r.height, r.transactionIndex))),
+      );
       expect(file.stateAt(h), `state ${h}`).toMatchObject({ size: before.size + 7 * added.length });
       if (added.length === 0) {
         empties++;
