@@ -86,7 +86,7 @@ export class GenerationWallet {
     return { ranges, masks: changes.masks.map((m) => m.route) };
   }
 
-  /** Downloads the masks of every block of `generation-paths` holding records, in their order. */
+  /** Downloads the masks of every block of `generation-paths` served, in every table, in their order. */
   downloadMasks(manifest: Manifest): Promise<Uint8Array[]> {
     return this.paths.downloadMasks(manifest);
   }
@@ -103,7 +103,7 @@ export class GenerationWallet {
 
   /**
    * A sync's read of `generation-paths` at `manifest`'s height, made at every sync in the same step as the `paths` check,
-   * whether or not a fee follows: the masks of every block holding records, and the groups of `indexes` (the generation
+   * whether or not a fee follows: the masks of every block served, and the groups of `indexes` (the generation
    * leaves of the Dust the wallet may spend) in one padded call, of the same size with none. A read made only to pay a
    * fee would tell the server, by its time, that a Dust spend follows.
    */
