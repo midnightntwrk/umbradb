@@ -19,8 +19,9 @@ import { recordLeaf } from "../mod-dust-first-coins/ledger.js";
  * The test wallet's half of a generation path, over HTTP through UmbraDB's own listener (the module library's path
  * wallet, for the name `generation-paths` of `mod-dust`): the group roots of `file/generation-paths` read whole, or, for
  * a returning wallet, only the changed units' entries `changesSince` lists, with `If-Match` the manifest's `etag`; its
- * first coins' groups in full padded calls; each slot checked against the leaf the wallet hashes from its own first-coin
- * record and key; the path assembled without a memo (the tree is named `inPlace`) against the manifest's `root`.
+ * first coins' groups in full padded calls, at every sync in one call whether or not a fee follows, a fee's path taken
+ * from that read; each slot checked against the leaf the wallet hashes from its own first-coin record and key; the path
+ * assembled without a memo (the tree is named `inPlace`) against the manifest's `root`.
  */
 
 /** How the wallet names the generation tree: changed in place, so it takes no memo. */
@@ -98,6 +99,34 @@ export class GenerationWallet {
     decode: (read: { place: PathPlace; plan: PlannedCall; request: R; answer: Uint8Array }) => Promise<Uint16Array> | Uint16Array,
   ): Promise<{ readonly groups: readonly GroupRead[]; readonly calls: number; readonly callBytes: number[] }> {
     return this.paths.readGroups(manifest, indexes, scheme, decode);
+  }
+
+  /**
+   * A sync's read of `generation-paths` at `manifest`'s height, made at every sync in the same step as the `paths` check,
+   * whether or not a fee follows: the masks of every block holding records, and the groups of `indexes` (the generation
+   * leaves of the Dust the wallet may spend) in one padded call, of the same size with none. A read made only to pay a
+   * fee would tell the server, by its time, that a Dust spend follows.
+   */
+  async sync<R extends BuiltRequest>(
+    manifest: Manifest,
+    indexes: readonly number[],
+    scheme: RequestScheme<R>,
+    decode: (read: { place: PathPlace; plan: PlannedCall; request: R; answer: Uint8Array }) => Promise<Uint16Array> | Uint16Array,
+  ): Promise<{ readonly manifest: Manifest; readonly groups: readonly GroupRead[] }> {
+    await this.downloadMasks(manifest);
+    const { groups, calls } = await this.readGroups(manifest, indexes, scheme, decode);
+    if (calls !== 1) throw new Error(`a sync's read of generation-paths took ${calls} calls`);
+    return { manifest, groups };
+  }
+
+  /**
+   * The generation path of first coin `index` to pay a fee, from the group the last sync read (`synced`): no request of
+   * its own. Refused when that sync did not read it.
+   */
+  feePath(synced: { readonly manifest: Manifest; readonly groups: readonly GroupRead[] }, index: number, firstCoinRecord: Uint8Array, owner: bigint): MerklePath {
+    const group = synced.groups.find((g) => g.position === index);
+    if (group === undefined) throw new Error(`the sync at ${synced.manifest.height} did not read the generation group of ${index}`);
+    return this.path(synced.manifest, index, group.record, firstCoinRecord, owner);
   }
 
   /**

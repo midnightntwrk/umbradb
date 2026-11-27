@@ -10,7 +10,7 @@ import type { ModuleApiServer } from "../../../src/runner/api-socket.js";
 import { hex, ZERO } from "../../private-sync/merkle/fake-hash.js";
 import { bytesOf, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { ROWS_BACKENDS, type RowsDatabase } from "../../private-sync/tables/module/paths/databases.js";
-import { STAND_IN_SCHEME, serve } from "../../private-sync/tables/module/paths/path-wallet.js";
+import { type Asked, STAND_IN_SCHEME, serve } from "../../private-sync/tables/module/paths/path-wallet.js";
 import { filler } from "../../private-sync/tables/stand-in.js";
 import { ledgerHash } from "../mod-dust-paths/dust-chain.js";
 import { follow, type GenerationCore, generationCore } from "./core.js";
@@ -236,6 +236,26 @@ describe.each(ROWS_BACKENDS)("mod-dust-generation-paths on $name: a generation p
     const at11 = await w.manifest(11);
     expect(pathOf(at11, NAME, 10).open).toBe(false);
     expect(await walletAt(11).readRoots(at11)).toBe(412);
+  });
+
+  it("reads its first coins' groups at every sync in one padded call, so a sync before a fee sends what any sync sends; the fee's generation path comes from that read", async () => {
+    const h = chain.head;
+    const own = OWN.filter((i) => i < chain.size(h));
+    const sent: Asked[][] = [];
+    for (const fee of [false, true]) {
+      const w = walletAt(h);
+      const manifest = await w.manifest(h);
+      const before = w.paths.asked.length;
+      const synced = await w.sync(manifest, own, STAND_IN_SCHEME, decodeAt(manifest));
+      if (fee) {
+        const i = own[2]!;
+        const path = w.feePath(synced, i, chain.coins.recordAt(i, h), chain.owner(i));
+        expect(hex(path.root)).toBe(hex(chain.roots[h]!));
+      }
+      sent.push(w.paths.asked.slice(before));
+    }
+    expect(sent[1], "the requests of a sync before a fee").toEqual(sent[0]);
+    expect(sent[0]!.filter((q) => q.method === "POST").map((q) => q.path.replace(/\?.*/, ""))).toEqual([`${h}/query/${NAME}`]);
   });
 });
 

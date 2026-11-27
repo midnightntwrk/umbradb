@@ -80,13 +80,18 @@ It never keeps an upper node between reads: with exactly these, every index's pa
 
 ## Reading a group and checking the wallet's slot
 
+A wallet reads `generation-paths` at every sync, in the same step as the check of its chains in `paths`
+([commitment-path.md](commitment-path.md), "The check of a chain's last coin") and at the same height: the groups of
+the generation leaves of the Dust it may spend (the first coins backing its chains), in one padded call, whether or not
+it will pay a fee. It never reads them only to pay a fee ("What a read shows the server", below).
+
 1. **Where the group lies**: `pathOf(manifest, "generation-paths", i)` gives group ⌊i / 256⌋, its table, row and two
    column blocks, and the slot i mod 256 ([../common/table-layout.md](../common/table-layout.md)).
 2. **The masks**: those of every block of `generation-paths` holding records. A client's masks file for a table two
    blocks wide or more is the header, then every block's first mask, then every block's second mask
    ([../common/masks.md](../common/masks.md)).
-3. **The call**: the group's row in a padded call to `POST /mod-dust/<height>/query/generation-paths`
-   ([../common/calls.md](../common/calls.md)), with the wallet's other reads of the name at that height.
+3. **The call**: the groups' rows in the sync's one padded call to `POST /mod-dust/<height>/query/generation-paths`
+   ([../common/calls.md](../common/calls.md)); a wallet with no group to read sends a call of the same size.
 4. **The record**: cut from the decoded row (`recordOfRow`): slot s is the leaf at index 256·g + s, zeros past the
    size.
 5. **The check**: slot i mod 256 must hold the leaf the wallet hashes from its own first-coin record of that height and
@@ -104,7 +109,7 @@ library cannot make a memo for it and refuses a call given one. A wallet assembl
 height ([../common/merkle-path.md](../common/merkle-path.md), "Refreshing a path").
 
 **One height for both Dust paths.** A spend takes its commitment path and its generation path from one height of
-`mod-dust` and declares a time at which that height's roots are in force; the ledger checks each tree's root at the
+`mod-dust`, the two groups read by one sync, and declares a time at which that height's roots are in force; the ledger checks each tree's root at the
 declared time, which may be up to `dustGracePeriodSeconds` old ([commitment-path.md](commitment-path.md), "Paying a fee
 with the path"). A wallet whose Night was spent after that height uses that height's record (its leaf then).
 
@@ -116,8 +121,9 @@ with the path"). A wallet whose Night was spent after that height uses that heig
   the result to be the manifest's `root`.
 - **That one check also authenticates bytes 52 to 63 of its first-coin record** and its change-log entries: a wrong or
   stale spent time, or a wrong Night value, gives another leaf.
-- **A failed check** means a stale record of the wallet's, group roots from before a change, or wrong cells. The wallet
-  reads the change log, the changed roots and its group once more at the latest height.
+- **A failed check** means a stale record of the wallet's, group roots from before a change, or wrong cells. At its
+  next sync the wallet reads the change log and the changed roots, as every sync does, and checks its group again in
+  that sync's call; it sends no request of its own for the failure.
 - **The manifest's `root` is the server's word.** The ledger accepts a Dust spend only against its own generation root
   at the declared time, so a wrong root makes the spend fail and spends nothing.
 
@@ -125,8 +131,13 @@ with the path"). A wallet whose Night was spent after that height uses that heig
 
 A read shows its height and that a wallet read `generation-paths` then, never which group: the call's size is the same
 for any groups and for none, and the masks downloaded are every block's (or every changed block's), never only its own.
-A wallet reads this name to pay a fee, so the time of a read can be linked to a spend that follows: a wallet that wants
-the two apart reads earlier inside the grace period, or reads on a schedule whether it spends or not.
+
+**When a wallet reads it: at every sync, never only before a fee.** Every Dust spend needs a generation path. A
+`generation-paths` call made only to pay a fee would tell the server, by its time, that a Dust spend follows: a call
+from one connection at height h, then a transaction whose Dust spend declares a time matching h, links the two, and the
+`paths` read at every sync does not hide it. So a wallet reads `generation-paths` at every sync, in the same step as
+`paths`, in a padded call, whether it then pays a fee or not; the fee's generation path comes from the last sync's
+read. A read then says nothing of a fee, at the cost of one more padded call per sync for every Dust wallet.
 
 ## On the server
 
