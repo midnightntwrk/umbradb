@@ -403,10 +403,10 @@ function collapsedUpdate(start: bigint, end: bigint, hashes: readonly bigint[]):
  * | 10 | A1 spent, A2 (523); B spent, B1 (524); 40 first coins |
  * | 11 | 5 others' spends, 200 first coins: group 2 closes (size 770) |
  * | 12 | nothing |
- * | 13 | a first coin, D (771, W), a first coin, another's spend sharing A2's 4 bytes (773) |
+ * | 13 | a first coin, D (771, W), a first coin, another's spend sharing A2's 4 bytes (773); B1 spent, B2 (774) |
  *
- * At the head the wallet's chains end at A2 (group 2, full), B1 (group 2), C (group 0) and D (group 3, still filling);
- * at height 10 A2 and B1 are in the group still filling.
+ * At the head the wallet's chains end at A2 (group 2, full), B2 (group 3, still filling), C (group 0) and D (group 3,
+ * made in the head's own block); at height 10 A2 and B1 are in the group still filling.
  */
 export function testChain(stream = "dust paths"): DustChain {
   const chain = new DustChain(stream, 3);
@@ -423,6 +423,6 @@ export function testChain(stream = "dust paths"): DustChain {
   chain.block({ kind: "spend", chain: "A" }, { kind: "spend", chain: "B" }, ...others(40));
   chain.block(...spends(5), ...others(200));
   chain.block();
-  chain.block(...others(1), wallet("D"), ...others(1), { kind: "other-spend", sharing: "A" });
+  chain.block(...others(1), wallet("D"), ...others(1), { kind: "other-spend", sharing: "A" }, { kind: "spend", chain: "B" });
   return chain;
 }
