@@ -258,6 +258,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   nothing. The record's codec (`readRecord`, `readRecordParts`, `rebuildElements`) is in the table layer's pure index.
   Client document `docs/private-sync/shielded/read-record.md`, with its vectors in
   `test/private-sync/vectors/read-record/`.
+- `mod-shielded-nullifiers` (`MOD_SHIELDED_NULLIFIERS`), a submodule of `mod-shielded` that gives its name
+  `nullifiers`: the public file of 7 bytes a shielded nullifier in chain order, which tells a wallet its spends with no
+  request, and the table whose record i (33 bytes: the nullifier's bytes 7 to 31, the height, the transaction's index)
+  is entry i's, read by PIR for where a coin was spent. Written from the `zswap-input` rows `core-ledger-state` stores;
+  no table, setting or route of its own. In the table layer, `nullifierMatches` gives every entry of a range that a
+  coin's nullifier matches (two nullifiers can share 7 bytes) and `settleNullifier` settles the coin from the records
+  of all of them. The client documents `docs/private-sync/shielded/nullifier-file.md` and `nullifier-record.md`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
