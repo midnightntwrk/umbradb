@@ -6,11 +6,11 @@ import { IPIR_SP_1, placeRecord, readRecord, recordOfRow } from "../../../src/pr
 import { StandInEngine, type StandInTable } from "../../private-sync/tables/follow/stand-in-engine.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
 import { standInScheme } from "../../private-sync/tables/stand-in.js";
-import { PROCESS_BACKENDS, type ProcessDatabase } from "../../runner/process-backends.js";
+import { PROCESS_BACKENDS } from "../../runner/process-backends.js";
 import { type ChainRun, manifestAt, startChain } from "../mod-shielded-commitments/chain-harness.js";
 import { standInShielded } from "../mod-shielded/harness.js";
 import { FIXTURE_COUNTS, FIXTURE_HEAD, type FixtureChain, fixtureChain } from "../mod-shielded/fixture-chain.js";
-import { readHeight, sendCalls } from "./sync.js";
+import { type FixtureOutput, fixtureOutputs, readHeight, sendCalls } from "./sync.js";
 import { type SettledCoin, settle } from "./wallet.js";
 
 /**
@@ -41,28 +41,6 @@ const folder = (): string => {
   folders.push(f);
   return f.path;
 };
-
-/** A stored output, as the wallets' expectations read it. */
-export interface FixtureOutput {
-  readonly height: number;
-  readonly position: number;
-  readonly commitment: string;
-  readonly ciphertext: Uint8Array | null;
-}
-
-/** The stored outputs, in tree order. */
-export async function fixtureOutputs(db: ProcessDatabase): Promise<FixtureOutput[]> {
-  const rows = await db.query(
-    `SELECT height::int AS height, tree_index::int AS position, commitment, ciphertext FROM core_ledger_state.events
-     WHERE kind = 'zswap-output' ORDER BY tree_index`,
-  );
-  return rows.map((row) => ({
-    height: Number(row.height),
-    position: Number(row.position),
-    commitment: hex(row.commitment as Uint8Array),
-    ciphertext: row.ciphertext === null ? null : Uint8Array.from(row.ciphertext as Uint8Array),
-  }));
-}
 
 /** The record of position `key` from the cells of the stand-in table the engine holds. */
 function engineRecord(engine: StandInEngine, rows: number, key: number): Uint8Array {

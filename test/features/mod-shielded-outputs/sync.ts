@@ -14,6 +14,7 @@ import {
   type RequestScheme,
   splitAnswers,
 } from "../../../src/private-sync/tables/index.js";
+import type { ProcessDatabase } from "../../runner/process-backends.js";
 import type { ChainRun } from "../mod-shielded-commitments/chain-harness.js";
 import { scan } from "../mod-shielded-commitments/scan.js";
 
@@ -90,4 +91,28 @@ export async function sendCalls<R extends BuiltRequest>(
     sent.push({ plan, requests: assembled.requests, answers: splitAnswers(plan, response.bytes), bodyBytes: assembled.body.length });
   }
   return sent;
+}
+
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+/** A stored output, as the wallets' expectations read it. */
+export interface FixtureOutput {
+  readonly height: number;
+  readonly position: number;
+  readonly commitment: string;
+  readonly ciphertext: Uint8Array | null;
+}
+
+/** The stored outputs, in tree order. */
+export async function fixtureOutputs(db: ProcessDatabase): Promise<FixtureOutput[]> {
+  const rows = await db.query(
+    `SELECT height::int AS height, tree_index::int AS position, commitment, ciphertext FROM core_ledger_state.events
+     WHERE kind = 'zswap-output' ORDER BY tree_index`,
+  );
+  return rows.map((row) => ({
+    height: Number(row.height),
+    position: Number(row.position),
+    commitment: hex(row.commitment as Uint8Array),
+    ciphertext: row.ciphertext === null ? null : Uint8Array.from(row.ciphertext as Uint8Array),
+  }));
 }
