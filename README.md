@@ -636,6 +636,9 @@ coreEntry({
 
 **Operating.** The [operator guide](docs/operator-guide.md) covers running UmbraDB.
 
+**Private sync clients.** The [client documents](docs/private-sync/README.md) of `mod-shielded` and `mod-dust` tell a
+wallet developer how to build a client from them and their test vectors alone.
+
 **Security.** Read the [threat model](docs/THREAT_MODEL.md) and the [security policy](SECURITY.md) before deploying:
 modules and configuration files are trusted code, the node is trusted for what it says is finalized, and a restore
 runs its file's SQL. Report vulnerabilities through GitHub's private vulnerability reporting, not public issues.
