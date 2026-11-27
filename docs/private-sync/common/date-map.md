@@ -51,10 +51,12 @@ era's start applies too: a date before T0 is day 0.
 
 The date map is read whole, so reading it tells nothing. A wallet that then downloaded from its exact pointer would
 tell the server its date to within a day. So a wallet **starts a random number of days before its day**: we suggest a
-whole number r drawn uniformly from 1 to 30, freshly at each first sync and never stored, and the start day
-max(0, j − r). Most wallets start at 0 (no date) or within the last few days (a returning wallet), so a start in
-between tells the server little, and a fresh r at each first sync keeps two of them from matching. It costs little:
-on Mainnet the 30 days up to height 3,610,536 added 5,714 commitments (206 KB) and 2,865 nullifiers (20 KB in the two parts of their file).
+whole number r drawn uniformly from 0 to 30 by a cryptographic source, freshly at each first sync and never stored,
+one r for every file of both modules (two independent draws would narrow the date to where both ranges meet), and
+the start day max(0, j − r). Most wallets start at 0 (no date) or within the last few days (a returning wallet), so a
+start in between tells the server little, and a fresh r at each first sync keeps two of them from matching. It costs
+little: on Mainnet the 30 days up to height 3,610,536 added 5,714 commitments (206 KB) and 2,865 nullifiers (20 KB of
+their file).
 
 ## A worked example
 
