@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { NULLIFIERS, NullifierBuilder } from "../../../src/features/mod-shielded-nullifiers/builder.js";
 import { PAGE_ROWS } from "../../../src/features/mod-shielded-nullifiers/rows.js";
-import type { PublicFile } from "../../../src/private-sync/tables/files/index.js";
+import { AppendOnlyFile, type PublicFile } from "../../../src/private-sync/tables/files/index.js";
 import { nullifierRecord } from "../../../src/private-sync/tables/index.js";
 import type { BuilderStart, BuilderStarted } from "../../../src/private-sync/tables/module/index.js";
 import { sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
@@ -13,7 +13,8 @@ import { StoredRows } from "./stored-rows.js";
 /**
  * The nullifier file of `mod-shielded-nullifiers`' builder over a stand-in read of the stored rows: a start on an empty
  * folder, on a file behind (in pieces) and on a file that is not the chain's; a block with nullifiers, without, and
- * given again; the date map's counts; and the file of a late start and of restarts equal to the one written in one run.
+ * given again; the date map's counts; the file of a late start and of restarts equal to the one written in one run; and
+ * restarts after a start at a block without nullifiers, and on a file whose record lies at such a block.
  */
 
 const folders: { done(): void }[] = [];
@@ -128,6 +129,44 @@ describe("the nullifier file of mod-shielded-nullifiers", () => {
     await run(rows, dir, 41, 41);
     await run(rows, dir, 140, 220);
     expect(hex(await run(rows, dir, 230, 300))).toBe(hex(one));
+  });
+
+  it("starts again after a start at a block without nullifiers, at that block and before the next nullifier", async () => {
+    // Two blocks in a row without nullifiers, after some that have them.
+    const empty = (h: number): boolean => !rows.rows.some((r) => r.height === h);
+    const c = Array.from({ length: 200 }, (_, i) => 50 + i).find((h) => empty(h) && empty(h + 1))!;
+    expect(rows.before(c)).toBeGreaterThan(0);
+    const dir = folder();
+    expect(hex(await run(rows, dir, c, c))).toBe(hex(rows.file(c)));
+    // The record lies at the last block with nullifiers, so a restart checks it by that block's entries, counting nothing.
+    const record = JSON.parse(readFileSync(join(dir, `${NULLIFIERS}.json`), "utf8")) as { height: number };
+    expect(record.height).toBe(rows.through(c).at(-1)!.height);
+    rows.taken();
+    expect(hex(await run(rows, dir, c, c))).toBe(hex(rows.file(c)));
+    expect(rows.taken().counts).toBe(0);
+    expect(hex(await run(rows, dir, c + 1, c + 1))).toBe(hex(rows.file(c + 1)));
+    expect(hex(await run(rows, dir, c + 1, 300))).toBe(hex(rows.file(300)));
+  });
+
+  it("starts again on a file whose record lies at a block without nullifiers when it holds every nullifier to it", async () => {
+    const empty = (h: number): boolean => !rows.rows.some((r) => r.height === h);
+    const c = Array.from({ length: 200 }, (_, i) => 50 + i).find(empty)!;
+    // The catch-up's last entries written at the start's height, a block that spent none.
+    const written = async (bytes: Uint8Array): Promise<string> => {
+      const dir = folder();
+      const file = await AppendOnlyFile.open(dir, NULLIFIERS, { windowHeights: 20 });
+      await file.append(c, bytes);
+      await file.close();
+      return dir;
+    };
+    const whole = await written(rows.file(c));
+    expect(hex(await run(rows, whole, c, c))).toBe(hex(rows.file(c)));
+    expect(hex(await run(rows, whole, c + 10, 300))).toBe(hex(rows.file(300)));
+    // One entry short of the nullifiers to that block: not the chain's.
+    const short = await written(rows.file(c).subarray(0, -7));
+    await expect(new NullifierBuilder().start(startOf(rows, short, c))).rejects.toThrow(
+      new RegExp(`holds ${rows.before(c) - 1} entries at height ${c}, a block without nullifiers, where the chain has ${rows.before(c)}`),
+    );
   });
 
   it("fails a start on a file that is not the chain's: its last entries, part entries, damaged bytes, above the start", async () => {

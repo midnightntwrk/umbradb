@@ -5,11 +5,13 @@
  *
  * - **A start** opens the file in the submodule's folder and checks it against the chain: whole entries, and, when a
  *   block changed it, its last entries are the nullifiers of the block at its height (one read by height; nothing
- *   stored counts the nullifiers to compare its size with). A file that fails the check, or whose bytes do not hash to
- *   its record, fails the start: the submodule is then absent, with `nullifiers` and `date-map`. It then brings the
- *   file to the start's height from the rows after the file's height, in chain order, in pieces: the entries of
- *   several blocks in one append at the height of the piece's last block, each piece ending at a block's end and of at
- *   most {@link PIECE_BYTES}, the last one (empty when nothing is left) at the start's height.
+ *   stored counts the nullifiers to compare its size with). Where that block spent none, the file holds every
+ *   nullifier to it instead, counted from the rows. A file that fails the check, or whose bytes do not hash to its
+ *   record, fails the start: the submodule is then absent, with `nullifiers` and `date-map`. It then brings the file
+ *   to the start's height from the rows after the file's height, in chain order, in pieces: the entries of several
+ *   blocks in one append at the height of the piece's last block, each piece ending at a block's end and of at most
+ *   {@link PIECE_BYTES}, the last one at the last block read; then an append of nothing at the start's height. The
+ *   file's record, which keeps the last height that added bytes, so lies at a block with nullifiers.
  * - **A block** reads its rows in order and appends 7 bytes a row, an empty append when it has none; it gives the
  *   bytes it appended for the `generations` topic. A block the file holds already (given again after a publication
  *   failed) appends nothing and gives the same bytes, from the rows.
@@ -144,7 +146,14 @@ async function checked(file: AppendOnlyFile, query: Query, height: number, marks
   if (at === undefined) return entries;
   if (at > height) throw new Error(`mod-shielded-nullifiers: the nullifier file is at height ${at}, above the start's ${height}`);
   const last = entriesOf(await nullifiersOf(query, at));
-  if (last.length === 0 || last.length > file.size || !equal(await file.read(file.size - last.length, file.size), last)) {
+  if (last.length === 0) {
+    // A block without nullifiers (a file whose catch-up's last entries were written at the start's height): the
+    // file is the chain's when it holds every nullifier to that block, counted from the rows.
+    const count = await marks.before(query, at + 1);
+    if (count !== entries) {
+      throw new Error(`mod-shielded-nullifiers: the nullifier file holds ${entries} entries at height ${at}, a block without nullifiers, where the chain has ${count}`);
+    }
+  } else if (last.length > file.size || !equal(await file.read(file.size - last.length, file.size), last)) {
     throw new Error(`mod-shielded-nullifiers: the nullifier file's last entries are not the nullifiers of block ${at}, its height`);
   }
   marks.add(at, entries - last.length / NULLIFIER_ENTRY_BYTES);
@@ -180,6 +189,8 @@ async function catchUp(file: AppendOnlyFile, query: Query, height: number, entri
       count++;
     }
   }
-  if (file.height !== height) await file.append(height, concat(pending));
+  // The rest at the last block read; then the start's height, adding nothing, when the file is not there yet.
+  if (pending.length > 0) await file.append(block, concat(pending));
+  if (file.height !== height) await file.append(height, new Uint8Array(0));
   return count;
 }

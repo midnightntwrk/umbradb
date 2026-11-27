@@ -15,7 +15,8 @@ import { StoredRows } from "./stored-rows.js";
 /**
  * `mod-shielded-nullifiers`' builder inside the sync module's core, over a stand-in read of the stored rows, with a
  * test submodule for `commitments` and `paths`: a generation per block with `nullifiers` in its manifest and message;
- * the date map's second column; a restart; the name and the date map absent when the start fails; and a table that
+ * the date map's second column; a restart, also after a start at a block without nullifiers; the name and the date map
+ * absent when the start fails; and a table that
  * no layout holds, stopped while its file is served.
  */
 
@@ -116,6 +117,29 @@ describe("mod-shielded-nullifiers in the sync module's core", () => {
     expect(hex(await bytesOf(state.file(NULLIFIERS)))).toBe(hex(rows.file(100)));
     expect(hex(await bytesOf(state.file("date-map")))).toBe(hex(await expectedDateMap(model, rows, 100)));
     expect(state.latest!.manifest.names.nullifiers!.entries).toBe(rows.through(100).length);
+    await second.close();
+  });
+
+  it("starts again after a start at a block without nullifiers and a restart before the next nullifier", async () => {
+    // Three blocks in a row without nullifiers, after some that have them.
+    const empty = (h: number): boolean => !rows.rows.some((r) => r.height === h);
+    const c = Array.from({ length: 80 }, (_, i) => 30 + i).find((h) => empty(h) && empty(h + 1) && empty(h + 2))!;
+    expect(rows.before(c)).toBeGreaterThan(0);
+    const dir = folder();
+    const first = coreOf(rows, model, dir).core;
+    first.head(c, c);
+    await first.idle();
+    expect(Object.keys(first.published().latest!.manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    await first.close();
+    const { core: second, logs } = coreOf(rows, model, dir);
+    second.head(c + 2, c + 2);
+    await second.idle();
+    await follow(second, c + 3, 100);
+    expect(logs.filter((l) => /its start failed/.test(l))).toEqual([]);
+    const state = second.published();
+    expect(Object.keys(state.latest!.manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    expect(hex(await bytesOf(state.file(NULLIFIERS)))).toBe(hex(rows.file(100)));
+    expect(hex(await bytesOf(state.file("date-map")))).toBe(hex(await expectedDateMap(model, rows, 100)));
     await second.close();
   });
 
