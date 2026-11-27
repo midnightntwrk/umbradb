@@ -467,7 +467,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
 
   /**
    * Releases every table, those of a height prepared and not published and those the window keeps included, and
-   * removes the window's files (a file still being written is left for the next start to remove).
+   * removes the window's files (a file still being written is removed when its store ends; `settled()` waits for it).
    */
   close(): void {
     if (this.#closed) return;

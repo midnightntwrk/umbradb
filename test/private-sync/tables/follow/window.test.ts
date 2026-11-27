@@ -369,6 +369,35 @@ describe("the window of past heights", () => {
     follower.close();
   });
 
+  it("removes the file of a store that ends after the follower closed: no past file outlives the close", async () => {
+    const chain = new TestChain("window/late-store", SHIELDED, 10).grow(4);
+    let hold: ReturnType<typeof deferred<void>> | undefined;
+    const held: unknown[] = [];
+    const engine = new StandInEngine({
+      profile: p,
+      storeHook: (block) => {
+        held.push(block);
+        return hold?.promise;
+      },
+    });
+    const dir = folder();
+    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path), heights: 4 } });
+    await follow(follower, chain, 11);
+    await follower.settled();
+    expect(dir.files().length).toBeGreaterThan(0);
+    hold = deferred();
+    const before = held.length;
+    await follow(follower, chain, 12);
+    expect(held.length).toBeGreaterThan(before);
+    // Closed while the stores of 12 wait: the close removes the files written so far.
+    follower.close();
+    expect(dir.files()).toEqual([]);
+    // The stores end and write their files after the close: each is removed.
+    hold.resolve();
+    await follower.settled();
+    expect(dir.files()).toEqual([]);
+  });
+
   it("finishes an answer whose height leaves while it runs, and refuses a call processed after it left", async () => {
     const chain = new TestChain("window/in-flight", SHIELDED, 10).grow(8);
     let hold: ReturnType<typeof deferred<void>> | undefined;

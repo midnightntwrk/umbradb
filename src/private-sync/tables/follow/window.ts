@@ -300,7 +300,8 @@ export class PastFiles {
       (written) => {
         block.storing = false;
         if (block.left || this.#closed) {
-          this.#remove(block);
+          // Ended after the close too: the file it wrote is removed, which the close's clearing could not see.
+          this.#remove(block, true);
           return;
         }
         try {
@@ -317,7 +318,7 @@ export class PastFiles {
       (error: unknown) => {
         // Not stored: the block stays whole in memory and answers from there; a file begun is removed.
         block.storing = false;
-        this.#remove(block);
+        this.#remove(block, true);
         if (!block.left && !this.#closed) this.#tell(error);
       },
     );
@@ -386,15 +387,22 @@ export class PastFiles {
     if (!block.storing) this.#remove(block);
   }
 
-  /** Removes a block's file, if it has one. */
-  #remove(block: ReplacedBlock): void {
+  /**
+   * Removes a block's file, if it has one. After the close, which removed the files written by then, only a file a
+   * store wrote after it (`late`) is removed; a failure to remove it is not told.
+   */
+  #remove(block: ReplacedBlock, late = false): void {
     const file = block.file;
     if (file === undefined) return;
     this.#files.delete(file);
     block.file = undefined;
     block.fileBytes = 0;
-    if (this.#closed) return;
-    this.#track(this.folder.remove(file).catch((error: unknown) => this.#tell(error)));
+    if (this.#closed && !late) return;
+    this.#track(
+      this.folder.remove(file).catch((error: unknown) => {
+        if (!this.#closed) this.#tell(error);
+      }),
+    );
   }
 
   /** The loaded states' bytes, and the files' count and bytes. */
@@ -404,7 +412,10 @@ export class PastFiles {
     return { loadedBytes: this.#loadedBytes, files: this.#files.size, fileBytes };
   }
 
-  /** Removes every file of the folder, now; a store still running leaves its file for the next start to remove. */
+  /**
+   * Removes every file of the folder, now; a store still running removes its file when it ends (`settled()` waits for
+   * that), so no file of this follower outlives it, even when a follower started in the same folder meanwhile.
+   */
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
