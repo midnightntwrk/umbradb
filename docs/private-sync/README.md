@@ -90,11 +90,12 @@ As task 2 from the first pointer: every file from entry 0, Dust from the era's f
 
 ### 4. A spend
 
-1. Shielded: the coin's path, assembled against the manifest's root from its group read by PIR
-   ([shielded/path.md](shielded/path.md#reading-the-coins-group),
-   [common/merkle-path.md](common/merkle-path.md#assembling-a-path)). Recommended: the group of the wallet's last
-   refresh, made on a schedule of its own; a read made for the spend shows the server the spend that follows
-   ([shielded/path.md](shielded/path.md#when-a-wallet-reads-its-group)).
+1. Shielded: the coin's path, assembled against a root the ledger still accepts from its group, read by PIR, and the
+   public group roots ([shielded/path.md](shielded/path.md#reading-the-coins-group),
+   [common/merkle-path.md](common/merkle-path.md#assembling-a-path)). Recommended: the root of the wallet's most recent
+   sync, and the group as read once it was full, so no call is made for the spend; a read made for the spend shows the
+   server the spend that follows ([shielded/path.md](shielded/path.md#the-root-a-spend-states),
+   [shielded/path.md](shielded/path.md#when-a-wallet-reads-its-group)).
 2. The fee in Dust: both Dust paths from one height of `mod-dust`, assembled from the groups the last sync read in its
    calls to `paths` and `generation-paths` (recommended: no read is made for a fee), and a declared time at which that
    height's roots are in force ([dust/commitment-path.md](dust/commitment-path.md#paying-a-fee-with-the-path),
@@ -107,9 +108,10 @@ As task 2 from the first pointer: every file from entry 0, Dust from the era's f
 
 1. How long each path stays valid ([common/parameters.md](common/parameters.md#what-shieldedrootttl-and-globalttl-mean-for-a-path),
    [dust/manifest-fields.md](dust/manifest-fields.md)).
-2. Refresh it at a newer height, the coin's group read in a padded call whether it was full or still filling: a
-   shielded path's on the wallet's own schedule (recommended), a Dust path's in the sync's own calls
-   ([shielded/path.md](shielded/path.md#how-long-a-path-stays-valid-and-refreshing-it),
+2. Assemble it at a newer height. A shielded path against any root still accepted, from the public group roots and
+   the record of its coin's group held since a read made when the group was full, with no call; a group still filling
+   at its last read is read on the wallet's own schedule (recommended). A Dust path from the groups its sync's own
+   calls read ([shielded/path.md](shielded/path.md#the-root-a-spend-states),
    [dust/commitment-path.md](dust/commitment-path.md#refreshing),
    [dust/generation-path.md](dust/generation-path.md#what-a-returning-wallet-downloads-again),
    [common/merkle-path.md](common/merkle-path.md#refreshing-a-path)).

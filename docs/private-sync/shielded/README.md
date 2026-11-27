@@ -15,7 +15,8 @@ common pages ([../common/README.md](../common/README.md)) hold the routes, the m
    spend of its coin with no request.
 6. [nullifier-record.md](nullifier-record.md): the table of `nullifiers`, 33-byte records by the entry's position,
    which says where a coin was spent. **Optional for a wallet**: never needed to sync or to spend.
-7. [path.md](path.md): `paths`, a coin's group of 256 commitments by PIR and the group roots, the path to the
-   manifest's root, when a wallet reads it (recommended on a schedule of its own, not for a spend), how long it stays
-   valid and how it is refreshed.
+7. [path.md](path.md): `paths`, a coin's group of 256 commitments by PIR and the group roots, the path to a
+   manifest's root, when a wallet reads it (recommended once the group is full, at a time of its own, not for a
+   spend), and the root a spend states: any root still accepted, the path assembled against it with no call once the
+   group was read full.
 8. [generations-topic.md](generations-topic.md): the names `mod-shielded`'s topic messages carry.
