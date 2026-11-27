@@ -771,6 +771,36 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   for the performance work: hashing alone takes 1.24 s when Nights are spent in about 100 different groups of the
   generation tree in one block, plus about 1.1 s once when those groups' records are loaded for the first time.
 
+### `mod-dust-first-coins`: the first coins
+
+`mod-dust-first-coins` gives `mod-dust` its first coins: the map `first-coins` (4 bytes a first coin), the table of
+64-byte first-coin records a wallet reads by PIR, and the change log `first-coins-changes` (8 bytes each time a
+Night is spent) ([private-sync/dust/first-coins.md](private-sync/dust/first-coins.md)). Enable it beside `mod-dust`
+and `core-dust-generations`, from which it reads the first coins and their updates:
+
+```ts
+MOD_DUST_FIRST_COINS.entry({ start: 0, config: {} }),
+```
+
+- **It has no setting**: its files are in `mod-dust`'s era folder (`mod-dust-first-coins/`), and the table's chunk
+  is `mod-dust`'s `chunks["first-coins"]` (110,000 records by default). It keeps no table in the database and no copy
+  of the first coins beyond its two files: at a start it checks both files against the stored rows and brings each
+  from its own height in pieces, then builds the table from the rows.
+- **Without it** (or once it is dropped), `first-coins`, `first-coins-changes`, `generation-paths` and `date-map` are
+  absent from the manifest and their routes answer `404`; `spends` and `paths` are served.
+- **It stops rather than serve a wrong record**: at a stored value its record cannot hold (an initial value of 2^96
+  specks or more, a Night value of 2^64 stars or more, a time before 2000-01-01 or past 2^32 − 2 seconds after it, a
+  position of 2^32 or more), a first coin out of order, an update of an index the era does not have, or a count that
+  is not the generation tree's, it is dropped with its names, and the log says which and where. A restart starts it
+  again.
+- **Its share of a block's budget**: a usual block appends to the open column block (one compile; two when a first
+  coin crosses into the next block); each Night spent rewrites 4 bytes of one record, one compile for each distinct
+  served block holding such a record. Mainnet today serves one block (10,410 records of 131,072), so the table's
+  work is one compile a block. At the 10-million shape (12 served blocks), Nights spent in one chain block whose records
+  lie in all 12 blocks cost 12 compiles one after another, about 1.7 s on the CPU with `generation-paths`' (measured
+  for the table layer, above): over the 1 s budget, left for the performance work (blocks built on the GPU, or a
+  table's blocks compiled in parallel); the height is published late and nothing is skipped.
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first
