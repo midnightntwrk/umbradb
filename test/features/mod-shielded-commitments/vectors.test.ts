@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { afterAll, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { CommitmentsBuilder } from "../../../src/features/mod-shielded-commitments/builder.js";
 import { MOD_SHIELDED_COMMITMENTS } from "../../../src/features/mod-shielded-commitments/mod-shielded-commitments.js";
-import { COMMITMENT_ENTRY_BYTES, commitmentEntryParts } from "../../../src/private-sync/tables/index.js";
+import { COMMITMENT_ENTRY_BYTES, commitmentEntry, commitmentEntryParts, OUTPUT_CIPHERTEXT_BYTES } from "../../../src/private-sync/tables/index.js";
+import type { RowRead } from "../../../src/private-sync/tables/module/index.js";
+import { BACKENDS } from "../../db/backends.js";
 import { littleEndian, littleEndianBytes } from "../../ledger/evidence-checks.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
 import { PROCESS_BACKENDS, type ProcessBackend } from "../../runner/process-backends.js";
@@ -11,6 +15,7 @@ import { standInShielded } from "../mod-shielded/harness.js";
 import { FIXTURE_HEAD, fixtureChain } from "../mod-shielded/fixture-chain.js";
 import { manifestAt, startChain, storedTablePart } from "./chain-harness.js";
 import { padZero, scan } from "./scan.js";
+import { LEDGER_TABLES_SQL, readsOf, type StoredOutputRow, writeBlock } from "./stored-rows.js";
 
 /**
  * The vectors of `docs/private-sync/shielded/commitments-file.md` and `scan.md`, from one run of the fixture chain
@@ -22,8 +27,10 @@ import { padZero, scan } from "./scan.js";
  *   entry forged with another output's point and the 4 bytes the wallet's pad gives for it, and another's entry.
  *
  * `UMBRADB_WRITE_VECTORS=1` replays the chain through the process and writes them again; otherwise each is checked: the
- * files grow by whole entries, their `etag`s and counters follow from their bytes, and the reference scan of the
- * vector's file with the vector's secrets gives its pads and positions.
+ * files grow by whole entries, their `etag`s and counters follow from their bytes, the reference scan of the vector's
+ * file with the vector's secrets gives its pads and positions, and the candidates settle as the vector says. On every
+ * run, on both backends, the builder over stored rows holding the vector's outputs writes the vector's file at each
+ * height and gives its counters.
  */
 
 const DIR = new URL("../../private-sync/vectors/commitments-file/", import.meta.url);
@@ -163,5 +170,101 @@ describe("the commitments file's fixture and scan vectors", () => {
     const candidates = fromHex(scanned.candidates.file);
     expect(scan(candidates, fromHex(scanned.wallets[0]!.secret))).toEqual([...scanned.candidates.matches]);
     expect(scanned.candidates.matches).toEqual([0, 1]);
+    // A match settles when the whole element 0 of the output whose point it holds is the wallet's pad 0 of that point.
+    const wallet = scanned.wallets.find((w) => w.name === scanned.candidates.wallet)!;
+    const points = Array.from({ length: last.length / COMMITMENT_ENTRY_BYTES }, (_, p) => hex(last.subarray(36 * p, 36 * p + 32)));
+    const settled = scanned.candidates.matches.filter((i) => {
+      const point = candidates.subarray(36 * i, 36 * i + 32);
+      const p = points.indexOf(hex(point));
+      return p >= 0 && hex(littleEndianBytes(padZero(point, fromHex(wallet.secret))!)) === scanned.element0[p];
+    });
+    expect(settled).toEqual([...scanned.candidates.settled]);
+    expect(scanned.candidates.settled).toEqual([0]);
   }, 600_000);
+});
+
+/**
+ * The vector's chain as stored rows: block h's outputs are the positions from its `entriesBefore` to its `entries`, each
+ * with a ciphertext of its entry's point, its whole element 0 (`scan.json`) and zeros; an output without element 0 has
+ * no ciphertext.
+ */
+function vectorBlocks(fixture: FixtureVector, scanned: ScanVector): { height: number; outputs: StoredOutputRow[]; size: number }[] {
+  const last = fromHex(fixture.heights.at(-1)!.file);
+  return fixture.heights.map((h) => {
+    const outputs: StoredOutputRow[] = [];
+    for (let p = h.entriesBefore; p < h.entries; p++) {
+      const element0 = scanned.element0[p];
+      let ciphertext: Uint8Array | null = null;
+      if (element0 !== null && element0 !== undefined) {
+        ciphertext = new Uint8Array(OUTPUT_CIPHERTEXT_BYTES);
+        ciphertext.set(last.subarray(36 * p, 36 * p + 32));
+        ciphertext.set(fromHex(element0), 32);
+      }
+      outputs.push({ height: h.height, position: p, ciphertext });
+    }
+    return { height: h.height, outputs, size: h.entries };
+  });
+}
+
+describe.each(BACKENDS)("the commitments file's vectors from the builder on $name", (backend) => {
+  beforeAll(() => backend.start(), 180_000);
+  afterAll(() => backend.stop(), 60_000);
+
+  it("writes the vector's file at each height, and its counters, from stored rows of the vector's outputs", async () => {
+    const fixture = JSON.parse(readFileSync(new URL("fixture-chain.json", DIR), "utf8")) as FixtureVector;
+    const scanned = JSON.parse(readFileSync(new URL("scan.json", DIR), "utf8")) as ScanVector;
+    const blocks = vectorBlocks(fixture, scanned);
+    // Each output's entry, by commitmentEntry, is the vector's.
+    const last = fromHex(fixture.heights.at(-1)!.file);
+    for (const o of blocks.flatMap((b) => b.outputs)) {
+      expect(hex(commitmentEntry(o.ciphertext)), `position ${o.position}`).toBe(hex(last.subarray(36 * o.position, 36 * o.position + 36)));
+    }
+    const database = await backend.database(LEDGER_TABLES_SQL);
+    const dirs = [tempFolder(), tempFolder()];
+    try {
+      await database.db.transaction(async (tx) => {
+        for (const b of blocks) await writeBlock(tx, "commitments vectors", b.height, b.outputs, b.size);
+      });
+      const startAt = async (dir: string, height: number) => {
+        const builder = new CommitmentsBuilder();
+        const started = await database.db.read((read) =>
+          builder.start({
+            module: "mod-shielded",
+            height,
+            genesis: "00".repeat(32),
+            read: read as unknown as RowRead,
+            reads: readsOf(database.db),
+            folder: join(dir, "mod-shielded-commitments"),
+            windowHeights: 20,
+          }),
+        );
+        return { builder, started, file: started.files.commitments! };
+      };
+      const expectAt = async (file: { stateAt(h: number): unknown; read(a: number, b: number): Promise<Uint8Array>; size: number }, h: (typeof fixture.heights)[number]) => {
+        expect(file.stateAt(h.height), `the state of ${h.height}`).toEqual({ height: h.height, size: h.entries * COMMITMENT_ENTRY_BYTES, etag: h.etag });
+        expect(hex(await file.read(0, h.entries * COMMITMENT_ENTRY_BYTES)), `the file at ${h.height}`).toBe(h.file);
+      };
+      // A start at a block without outputs, then every block after it.
+      const quiet = fixture.heights.find((h) => h.height > 0 && h.entries === h.entriesBefore)!;
+      const one = await startAt(dirs[0]!.path, quiet.height);
+      await expectAt(one.file, quiet);
+      for (const h of fixture.heights.filter((x) => x.height > quiet.height)) {
+        await database.db.read((read) => one.builder.block({ height: h.height, read: read as unknown as RowRead }));
+        await expectAt(one.file, h);
+      }
+      // The date map's first counter before each block.
+      for (const h of fixture.heights) {
+        const before = await database.db.read((read) => one.started.entriesBefore!("commitments", h.height, read as unknown as RowRead));
+        expect(before, `before ${h.height}`).toBe(h.entriesBefore);
+      }
+      await one.builder.close();
+      // A start at the head on an empty folder: the last file in one catch-up.
+      const head = await startAt(dirs[1]!.path, FIXTURE_HEAD);
+      await expectAt(head.file, fixture.heights.at(-1)!);
+      await head.builder.close();
+    } finally {
+      await database.db.close();
+      for (const d of dirs) d.done();
+    }
+  }, 120_000);
 });

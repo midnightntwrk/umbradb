@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { CORE_LEDGER_STATE_MIGRATIONS, EVENTS_TABLE, insertEvents, STATES_TABLE } from "../../../src/backbone/core-ledger-state/sql.js";
-import type { Database } from "../../../src/db/api.js";
+import type { Database, Transaction } from "../../../src/db/api.js";
 import type { LedgerEvent } from "../../../src/ledger/types.js";
 import { commitmentEntry } from "../../../src/private-sync/tables/index.js";
 import type { ReadSource, RowRead } from "../../../src/private-sync/tables/module/index.js";
@@ -78,31 +78,39 @@ export class StoredChain {
     await db.transaction(async (tx) => {
       for (let h = from; h <= to; h++) {
         const outputs = this.outputs(h).filter((o) => o.position !== damage.skip);
-        const events: LedgerEvent[] = outputs.map((o, i) => ({
-          transaction: i,
-          logicalSegment: 0,
-          physicalSegment: 0,
-          bytes: Uint8Array.of(h & 0xff, i),
-          nullifier: null,
-          commitment: drawn(`${this.model.stream}/commitment/${o.position}`, 32),
-          treeIndex: BigInt(o.position),
-          contractAddress: null,
-          dust: null,
-          kind: "zswap-output",
-          evidence: o.ciphertext === null ? "none" : "ciphertext",
-          ciphertext: o.ciphertext,
-        }));
-        if (events.length > 0) await insertEvents(tx, BigInt(h), events, events.map(() => 0n));
         const size = this.model.outputsBefore(h + 1) + (damage.wrongSize === h ? 1 : 0);
-        const key = drawn(`${this.model.stream}/state/${h}`, 32);
-        await tx.execute(
-          `INSERT INTO ${STATES_TABLE} (height, state_key, state_root, zswap_first_free, zswap_root, dust_commitment_first_free,
-             dust_commitment_root, dust_generation_first_free, dust_generation_root) VALUES ($1, $2, $2, $3, $2, 0, $2, 0, $2)`,
-          [BigInt(h), key, BigInt(size)],
-        );
+        await writeBlock(tx, this.model.stream, h, outputs, size);
       }
     });
   }
+}
+
+/**
+ * Writes block `height`'s `outputs` (evidence `none` for one with no ciphertext) and its state, the tree's size after
+ * it being `size`; the commitments and the state's keys are drawn from `stream`.
+ */
+export async function writeBlock(tx: Transaction, stream: string, height: number, outputs: readonly StoredOutputRow[], size: number): Promise<void> {
+  const events: LedgerEvent[] = outputs.map((o, i) => ({
+    transaction: i,
+    logicalSegment: 0,
+    physicalSegment: 0,
+    bytes: Uint8Array.of(height & 0xff, i),
+    nullifier: null,
+    commitment: drawn(`${stream}/commitment/${o.position}`, 32),
+    treeIndex: BigInt(o.position),
+    contractAddress: null,
+    dust: null,
+    kind: "zswap-output",
+    evidence: o.ciphertext === null ? "none" : "ciphertext",
+    ciphertext: o.ciphertext,
+  }));
+  if (events.length > 0) await insertEvents(tx, BigInt(height), events, events.map(() => 0n));
+  const key = drawn(`${stream}/state/${height}`, 32);
+  await tx.execute(
+    `INSERT INTO ${STATES_TABLE} (height, state_key, state_root, zswap_first_free, zswap_root, dust_commitment_first_free,
+       dust_commitment_root, dust_generation_first_free, dust_generation_root) VALUES ($1, $2, $2, $3, $2, 0, $2, 0, $2)`,
+    [BigInt(height), key, BigInt(size)],
+  );
 }
 
 /** A database's reads as the sync module's `ReadSource`. */
