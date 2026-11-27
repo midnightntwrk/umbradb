@@ -13,7 +13,8 @@
  *   `./rows.ts`) with `mod-shielded`'s registry from `on-start-api`; `mod-shielded` calls it and serves what it gives.
  *   Its state is its file in `mod-shielded`'s folder and the tree in memory, restored at each start.
  * - **The hash** is the ledger's, from the vendored `v9` package loaded on the main thread at its first start
- *   (`./hash.ts`). {@link modShieldedPaths} takes another, so a test passes a stand-in.
+ *   (`src/ledger/tree-hash.ts`, shared with `mod-dust-paths`). {@link modShieldedPaths} takes another, so a test
+ *   passes a stand-in.
  * - **Requires** `mod-shielded-registry` (so it runs only with `mod-shielded`), and the tables it reads:
  *   `core-ledger-state`'s `ledger-state` (`core_ledger_state.states`: the Zswap tree's size and root after each block)
  *   and `ledger-events` (`core_ledger_state.events`: each shielded output's commitment and tree position). It starts
@@ -24,11 +25,11 @@ import { z } from "zod";
 
 import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
 import { UMBRADB_VERSION } from "../../config/build.js";
+import { loadLedgerTreeHash } from "../../ledger/tree-hash.js";
 import { type DefinedModule, defineModule, type ModuleDeclaration } from "../../modules/declaration.js";
 import type { TreeHash } from "../../private-sync/merkle/index.js";
 import { PathsBuilder, type TreeRows } from "../../private-sync/tables/module/index.js";
 import { MOD_SHIELDED_REGISTRY_ITEM, shieldedRegistryOf } from "../mod-shielded/mod-shielded.js";
-import { shieldedTreeHash } from "./hash.js";
 import { STORED_ZSWAP_ROWS } from "./rows.js";
 
 /** The module's id. */
@@ -47,7 +48,7 @@ export interface ModShieldedPathsOptions {
 
 /** `mod-shielded-paths` with the hash and rows given (see the module comment). */
 export function modShieldedPaths(options: ModShieldedPathsOptions = {}): DefinedModule<ModuleDeclaration> {
-  const hash = options.hash ?? shieldedTreeHash;
+  const hash = options.hash ?? loadLedgerTreeHash;
   return defineModule({
     id: MOD_SHIELDED_PATHS_ID,
     version: UMBRADB_VERSION,
