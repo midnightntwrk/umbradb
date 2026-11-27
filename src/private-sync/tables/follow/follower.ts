@@ -35,6 +35,9 @@
  *   calls and masks reads are refused at every height with the table layer's `NoTable` (its routes answer them as for
  *   an absent name, 404), and the other names go on. Nothing throws after a height is served: what the publication's
  *   end finds is reported, not thrown.
+ * - **`drop(name)`**: a name its sync module no longer publishes (its submodule was dropped) takes no more heights and
+ *   leaves `names`; the heights of the window that published it go on answering it, and once the last of them leaves,
+ *   its tables and what the window keeps of it are released.
  * - `close()` releases every table.
  */
 
@@ -153,6 +156,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   #failure: unknown;
   #closed = false;
   readonly #onBuildError: ((name: string, error: unknown) => void) | undefined;
+  /** The names dropped and still held: the last height each was published at, until it leaves the window. */
+  readonly #dropped = new Map<string, number>();
 
   private constructor(
     profile: Profile,
@@ -220,9 +225,28 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     return windowOf(this.#first, this.#height, this.#heights).oldest;
   }
 
-  /** The names followed, in their order. */
+  /** The names followed, in their order: a dropped name is not, even while the window still answers it. */
   get names(): readonly string[] {
-    return [...this.#names.keys()];
+    return [...this.#names.keys()].filter((name) => !this.#dropped.has(name));
+  }
+
+  /**
+   * Stops following `name`, which its sync module no longer publishes: from the next height on it takes no change and
+   * is not in `names`, and a layout being built for it is released. The heights of the window that published it go
+   * on answering it as they did; a call or a masks read at a later height is refused with `NoTable`. Once the last
+   * height that published it leaves the window, its tables and what the window keeps of it are released and its files
+   * removed (at the next publication with a window of one height). Refused (`pending`) while a height is being
+   * prepared or waits to be published; a name not followed is a `RangeError`. Idempotent; nothing once closed.
+   */
+  drop(name: string): void {
+    if (this.#closed) return;
+    const followed = this.#name(name);
+    if (this.#dropped.has(name)) return;
+    if (this.#preparing || this.#waiting !== undefined) {
+      throw new FollowError("pending", `${name} cannot be dropped while a height is being prepared or waits to be published`);
+    }
+    this.#dropped.set(name, this.#height);
+    followed.dropBuild();
   }
 
   /**
@@ -265,11 +289,14 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       throw new FollowError("pending", `height ${height} cannot be prepared: height ${this.#waiting.height} is prepared and neither published nor discarded`);
     }
     if (!Number.isSafeInteger(height) || height <= this.#height) throw new RangeError(`height ${height} is not after the ${this.#height} served`);
-    for (const name of Object.keys(changes)) this.#name(name);
+    for (const name of Object.keys(changes)) {
+      this.#name(name);
+      if (this.#dropped.has(name)) throw new RangeError(`${name} was dropped: it takes no more changes`);
+    }
     this.#preparing = true;
     const startedAt = now();
-    // A name that stopped following takes no more changes.
-    const names = [...this.#names.values()].filter((n) => n.stopped === undefined);
+    // A name that stopped following, or was dropped, takes no more changes.
+    const names = [...this.#names.values()].filter((n) => n.stopped === undefined && !this.#dropped.has(n.name));
     let prepared: PreparedName[];
     try {
       // Placing may wait for a build a block needs; every name's placement ends before the preparation goes on or
@@ -335,7 +362,14 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     for (const name of this.#names.values()) {
       try {
         name.afterWindow(oldest, prepared.height);
-        name.afterPublish();
+        const last = this.#dropped.get(name.name);
+        if (last === undefined) name.afterPublish();
+        else if (last < oldest) {
+          // The last height that published it left: nothing answers it any more.
+          this.#dropped.delete(name.name);
+          this.#names.delete(name.name);
+          name.close();
+        }
       } catch (error) {
         if (this.#onBuildError === undefined) {
           console.warn(`private sync tables: ${name.name}: after height ${prepared.height} was published: ${error instanceof Error ? error.message : String(error)}`);
@@ -350,6 +384,12 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     }
     const left = Array.from({ length: Math.max(0, oldest - before) }, (_, i) => before + i);
     return { height: prepared.height, oldest, left, prepareMs: prepared.prepareMs, serveMs, totalMs: now() - prepared.startedAt, names: prepared.names };
+  }
+
+  /** `NoTable` for a dropped name asked at a height after the last that published it. */
+  #publishedAt(at: TableAt): void {
+    const last = this.#dropped.get(at.name);
+    if (last !== undefined && at.height > last) throw new NoTable(`${at.name} was dropped after height ${last}`);
   }
 
   /** `HeightLeft` unless `height` is in the window now. */
@@ -367,6 +407,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     this.#inWindow(at.height);
     const name = this.#names.get(at.name);
     if (name?.stopped !== undefined) throw notFollowing(name);
+    this.#publishedAt(at);
     if (name === undefined) throw new Error(`${at.name} has no table ${at.table} followed`);
     try {
       return await name.answerAt(at.table, at.height, requests);
@@ -385,6 +426,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     this.#inWindow(at.height);
     const name = this.#names.get(at.name);
     if (name?.stopped !== undefined) throw notFollowing(name);
+    this.#publishedAt(at);
     const masks = name?.masksAt(at.table, at.block, at.height);
     if (masks === undefined) throw new Error(`${at.name} serves no block ${at.block} of table ${at.table} at height ${at.height}`);
     return masks;

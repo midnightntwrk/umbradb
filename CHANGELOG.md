@@ -205,7 +205,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
-  of the window, `window()` what the window keeps. The client document `docs/private-sync/common/window.md`, with the
+  of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
+  its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for

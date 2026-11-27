@@ -954,6 +954,14 @@ export class FollowedName {
     await this.#pending?.promise;
   }
 
+  /**
+   * Releases a layout being built, if any, for a name its follower takes no more heights for (dropped): it starts no
+   * other, since `afterPublish` is no longer called for it.
+   */
+  dropBuild(): void {
+    this.#replacePending(undefined);
+  }
+
   /** Releases every table, a layout being built and those the window keeps included. */
   close(): void {
     if (this.#closed) return;

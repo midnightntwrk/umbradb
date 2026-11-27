@@ -16,7 +16,7 @@ import {
   type WindowFolder,
   windowOf,
 } from "../../../../src/private-sync/tables/follow/index.js";
-import { HeightLeft, type Profile } from "../../../../src/private-sync/tables/index.js";
+import { HeightLeft, NoTable, type Profile } from "../../../../src/private-sync/tables/index.js";
 import { windowFolder } from "../../../../src/private-sync/tables/window-folder.js";
 import { seeded } from "../random.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
@@ -300,6 +300,72 @@ describe("the window of past heights", () => {
     expect(follower.window().loadedBytes).toBeLessThanOrEqual(budget);
     const loaded = [...engine.past].filter((b) => b.info().loaded).reduce((sum, b) => sum + b.info().bytes, 0);
     expect(loaded).toBe(follower.window().loadedBytes);
+    follower.close();
+  });
+
+  it("answers a dropped name at the heights that published it, then releases it once the last of them leaves", async () => {
+    const chain = new TestChain("window/dropped", SHIELDED, 10).grow(8);
+    const engine = new StandInEngine({ profile: p });
+    const dir = folder();
+    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path), heights: 3 } });
+    const references = new Map<number, Map<string, Reference>>([[10, await referenceOf(follower, chain, p)]]);
+    for (let h = 11; h <= 12; h++) {
+      await follow(follower, chain, h);
+      references.set(h, await referenceOf(follower, chain, p));
+    }
+    await follower.settled();
+    expect(dir.files().some((f) => f.startsWith("nullifiers."))).toBe(true);
+    const tables = engine.tableCount();
+    // Dropped after 12 was published: 12 is the last height that published it.
+    follower.drop("nullifiers");
+    follower.drop("nullifiers");
+    expect(follower.names).toEqual(["commitments", "paths"]);
+    const without = (h: number) => {
+      const { nullifiers: _, ...rest } = chain.changesAt(h);
+      return rest;
+    };
+    const rows = follower.view("nullifiers", 12).rows;
+    const asked = (g: number) => follower.answer({ name: "nullifiers", table: 0, height: g }, requestsFor(p, rows));
+    for (let h = 13; h <= 14; h++) {
+      await expect(follower.prepare(h, chain.changesAt(h))).rejects.toThrow(/nullifiers was dropped/);
+      follower.publish(await follower.prepare(h, without(h)));
+      await follower.settled();
+      references.set(h, await referenceOf(follower, chain, p));
+      // The heights of the window that published it answer it as they did; a later one is a name with no table.
+      for (let g = follower.oldest; g <= 12; g++) expect(same(await asked(g), references.get(g)!.get("nullifiers")!.tables[0]!.answers), `nullifiers at ${g}, seen at ${h}`).toBe(true);
+      await expect(asked(h)).rejects.toBeInstanceOf(NoTable);
+      await expect(follower.masks({ name: "nullifiers", table: 0, block: 0, height: h })).rejects.toBeInstanceOf(NoTable);
+      expect(follower.memory().names.nullifiers!.tables.length).toBeGreaterThan(0);
+    }
+    expect(follower.oldest).toBe(12);
+    // 12 leaves: its tables, its history and its files are released.
+    follower.publish(await follower.prepare(15, without(15)));
+    await follower.settled();
+    references.set(15, await referenceOf(follower, chain, p));
+    expect(follower.memory().names.nullifiers).toBeUndefined();
+    expect(follower.window().names.nullifiers).toBeUndefined();
+    expect(engine.tableCount()).toBeLessThan(tables);
+    expect(dir.files().filter((f) => f.startsWith("nullifiers."))).toEqual([]);
+    expect([...engine.past].filter((b) => b.file !== undefined && path.basename(b.file).startsWith("nullifiers."))).toEqual([]);
+    expect(() => follower.drop("nullifiers")).toThrow(RangeError);
+    // The other names go on.
+    await expectWindow(follower, new Map([...references].map(([g, r]) => [g, new Map([...r].filter(([n]) => n !== "nullifiers"))])), p, 10);
+    follower.close();
+  });
+
+  it("refuses to drop a name while a height is prepared, and drops it at the next publication with a window of one height", async () => {
+    const chain = new TestChain("window/dropped-one", SHIELDED, 10).grow(3);
+    const engine = new StandInEngine({ profile: p });
+    const follower = await startFollower(chain, engine, p);
+    const prepared = await follower.prepare(11, chain.changesAt(11));
+    expect(() => follower.drop("nullifiers")).toThrow(expect.objectContaining({ kind: "pending" }));
+    follower.publish(prepared);
+    follower.drop("nullifiers");
+    expect(follower.memory().names.nullifiers).toBeDefined();
+    const { nullifiers: _, ...rest } = chain.changesAt(12);
+    follower.publish(await follower.prepare(12, rest));
+    expect(follower.memory().names.nullifiers).toBeUndefined();
+    expect(follower.names).toEqual(["commitments", "paths"]);
     follower.close();
   });
 
