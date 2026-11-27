@@ -12,8 +12,7 @@ names, for each file, its `etag` and what its size follows from (`entries`, `fil
 | Module | Name | Entries | Written |
 |---|---|---|---|
 | `mod-shielded` | `commitments` | 36 bytes per shielded output, in tree order | Append-only |
-| `mod-shielded` | `nullifiers` | The first 4 bytes of each nullifier, in chain order | Append-only |
-| `mod-shielded` | `nullifiers-next` | The next 3 bytes of each nullifier, one entry per entry of `nullifiers` | Append-only |
+| `mod-shielded` | `nullifiers` | The first 7 bytes of each nullifier, in chain order | Append-only |
 | `mod-shielded` | `paths` | 32-byte roots of the full groups of 256 commitments | Append-only |
 | `mod-shielded` | `date-map` | The date map ([date-map.md](date-map.md)) | Append-only |
 | `mod-dust` | `spends` | The Dust spends in compressed chunks of 4,096 entries | The last chunk rewritten |

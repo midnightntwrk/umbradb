@@ -1,5 +1,5 @@
 /**
- * A public file written by appending only: `commitments`, `nullifiers`, `nullifiers-next`, the group roots of
+ * A public file written by appending only: `commitments`, `nullifiers`, the group roots of
  * `paths`, `first-coins`, `first-coins-changes`, `spends-chunks`, `date-map`. A range already written never changes, so an older state is a
  * prefix of the file and is served from it, and a cache in front of the server can keep any range.
  *

@@ -15,7 +15,7 @@ read whole. The server's code is `src/private-sync/tables/files/date-map.ts`; it
 
 | Module | First counter | Second counter |
 |---|---|---|
-| `mod-shielded` | Commitments: the tree position of the output (the entry of `commitments`) | Nullifiers: the entry of `nullifiers` and of `nullifiers-next` |
+| `mod-shielded` | Commitments: the tree position of the output (the entry of `commitments`) | Nullifiers: the entry of `nullifiers` |
 | `mod-dust` | Spends: the entry of `spends` | First coins: the entry of `first-coins` (the generation index) |
 
 - **Unsigned LEB128**: 7 bits a byte, low bits first; the high bit is set on every byte but the last. 0 is `00`, 127
@@ -40,7 +40,7 @@ A wallet with date D (seconds since 1970-01-01 UTC):
 2. takes day j = ⌊(D − T0) / 86,400⌋, kept within 0 and `entries` − 1 (a date before T0 is day 0, a date after the
    last day is the last day);
 3. downloads each file from pointer j to the end: for `mod-shielded`, `commitments` from entry p₀ (byte 36 × p₀) and
-   `nullifiers` from entry p₁ (byte 4 × p₁) with `nullifiers-next` from the same entry (byte 3 × p₁); for
+   `nullifiers` from entry p₁ (byte 7 × p₁); for
    `mod-dust`, `spends` from the chunk holding entry p₀ and `first-coins` from entry p₁.
 
 It misses nothing: no output is addressed to a wallet before the wallet exists, and no coin of it is spent before the

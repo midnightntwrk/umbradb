@@ -4,7 +4,7 @@
  *
  * | Class | Written | Files |
  * |---|---|---|
- * | `AppendOnlyFile` | Bytes appended at a block; a range already written never changes | `commitments`, `nullifiers`, `nullifiers-next`, `paths`, `first-coins`, `first-coins-changes`, `spends-chunks`, `date-map` |
+ * | `AppendOnlyFile` | Bytes appended at a block; a range already written never changes | `commitments`, `nullifiers`, `paths`, `first-coins`, `first-coins-changes`, `spends-chunks`, `date-map` |
  * | `RewrittenTailFile` | A stable part up to a mark, and a tail replaced whole at each block; the mark only moves forward | `spends` (full chunks stable, the last chunk rewritten) |
  * | `InPlaceFile` | Any range may change at a block | `generation-paths` (a group root changes when a leaf of its group is rewritten) |
  *

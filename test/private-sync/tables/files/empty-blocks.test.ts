@@ -144,11 +144,11 @@ describe.each(CLASSES)("blocks that add nothing: $title", (kind) => {
 
 describe("a file no block has changed yet", () => {
   it("keeps no height at a start: the blocks that added nothing are given again from the module's first", async () => {
-    const file = await AppendOnlyFile.open(temp.dir, "nullifiers-next");
+    const file = await AppendOnlyFile.open(temp.dir, "first-coins-changes");
     for (let height = 10; height <= 12; height += 1) await file.append(height, new Uint8Array(0));
     expect(file.height).toBe(12);
     await file.close();
-    const again = await AppendOnlyFile.open(temp.dir, "nullifiers-next");
+    const again = await AppendOnlyFile.open(temp.dir, "first-coins-changes");
     expect([again.height, again.size, again.states]).toEqual([undefined, 0, []]);
     await again.close();
   });
