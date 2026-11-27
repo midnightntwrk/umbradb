@@ -1,5 +1,5 @@
 {
-  "description": "Byte lengths of a table shape under the profile: one request, one answer, the masks of every column block, the cells, the server's memory (cells plus packing), and a padded call to N tables.",
+  "description": "Byte lengths of a table shape under the profile: one request, one answer, the masks of every column block, the cells, the server's memory (cells plus packing), and a padded call to N tables. The shapes are tables the shape rule gives (those of shapes.json among them, and 4096 x 16384, 14336 x 34816 and 16384 x 47104, which it gives for some counts of 98-byte records), and 32768 x 32768, the largest table (2^30 cells).",
   "profile": {
     "name": "ipir-sp-1",
     "ring": 2048,
@@ -87,26 +87,6 @@
       "memoryBytes": 470126592
     },
     {
-      "rows": 4096,
-      "cols": 14336,
-      "requestBytes": 52772,
-      "answerBytes": 39492,
-      "columnBlocks": 7,
-      "masksBytes": 103936,
-      "cellsBytes": 117440512,
-      "memoryBytes": 352640512
-    },
-    {
-      "rows": 8192,
-      "cols": 34816,
-      "requestBytes": 77860,
-      "answerBytes": 95812,
-      "columnBlocks": 17,
-      "masksBytes": 252416,
-      "cellsBytes": 570425344,
-      "memoryBytes": 1141625344
-    },
-    {
       "rows": 10240,
       "cols": 16384,
       "requestBytes": 90404,
@@ -188,16 +168,6 @@
     },
     {
       "rows": 16384,
-      "cols": 18432,
-      "requestBytes": 128036,
-      "answerBytes": 50756,
-      "columnBlocks": 9,
-      "masksBytes": 133632,
-      "cellsBytes": 603979776,
-      "memoryBytes": 906379776
-    },
-    {
-      "rows": 16384,
       "cols": 30720,
       "requestBytes": 128036,
       "answerBytes": 84548,
@@ -208,16 +178,6 @@
     },
     {
       "rows": 16384,
-      "cols": 43008,
-      "requestBytes": 128036,
-      "answerBytes": 118340,
-      "columnBlocks": 21,
-      "masksBytes": 311808,
-      "cellsBytes": 1409286144,
-      "memoryBytes": 2114886144
-    },
-    {
-      "rows": 16384,
       "cols": 47104,
       "requestBytes": 128036,
       "answerBytes": 129604,
@@ -225,26 +185,6 @@
       "masksBytes": 341504,
       "cellsBytes": 1543503872,
       "memoryBytes": 2316303872
-    },
-    {
-      "rows": 16384,
-      "cols": 57344,
-      "requestBytes": 128036,
-      "answerBytes": 157764,
-      "columnBlocks": 28,
-      "masksBytes": 415744,
-      "cellsBytes": 1879048192,
-      "memoryBytes": 2819848192
-    },
-    {
-      "rows": 16384,
-      "cols": 61440,
-      "requestBytes": 128036,
-      "answerBytes": 169028,
-      "columnBlocks": 30,
-      "masksBytes": 445440,
-      "cellsBytes": 2013265920,
-      "memoryBytes": 3021265920
     },
     {
       "rows": 20480,

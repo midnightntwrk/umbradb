@@ -167,7 +167,7 @@ describe("the table-layout vectors", () => {
     const a = tablesFor(p, n.recordBytes, n.entries);
     const at = placeRecord(p, n.recordBytes, a, n.key);
     expect({
-      fileBytes: [n.key * n.fileBytes, (n.key + 1) * n.fileBytes - 1],
+      entryBytes: [n.key * n.fileBytes, (n.key + 1) * n.fileBytes],
       ...a,
       mostPerTable: mostRecordsPerTable(p, n.recordBytes),
       cellsPerRecord: g.cellsPerRecord,
