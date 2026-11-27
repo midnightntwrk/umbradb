@@ -45,7 +45,8 @@ function expectedFields(rows: StandInRows, size: number): { root: string; openRo
 
 async function startAt(rows: StandInRows, at: string, height: number, options: Partial<PathsBuilderOptions> = {}): Promise<{ builder: PathsBuilder; started: BuilderStarted }> {
   const builder = new PathsBuilder({ id: "test-paths", name: "paths", hash: () => rows.hash, rows, ...options });
-  const started = await builder.start({ module: "mod-shielded", height, first: 0, genesis: GENESIS, read: NO_READ, reads: countedReads(), folder: at, windowHeights: 20 });
+  const module = rows.first === 0 ? "mod-shielded" : "mod-dust";
+  const started = await builder.start({ module, height, first: rows.first, genesis: GENESIS, read: NO_READ, reads: countedReads(), folder: at, windowHeights: 20 });
   return { builder, started };
 }
 
@@ -282,5 +283,57 @@ describe("the builder of paths: what its tree holds", () => {
     } finally {
       restores.mockRestore();
     }
+  });
+});
+
+describe("the builder of paths: a tree that starts empty at a ledger era's first block", () => {
+  /** Heights 0 to 4 an earlier era's (sizes 500 to 504); the tree from empty at 5. */
+  function eraChain(): StandInRows {
+    const rows = new StandInRows(fakeHash(), 7).earlierEra(5);
+    rows.add(3);
+    rows.growTo(900, 41);
+    return rows;
+  }
+
+  it("counts positions from the era's first block, reads no height below it, and gives the tree's size as leaves when asked", async () => {
+    const rows = eraChain();
+    const head = rows.head;
+    const at = folder();
+    const { builder, started } = await startAt(rows, at, head - 3, { leaves: true, startPieceGroups: 1 });
+    const size = rows.sizes[head - 3]!;
+    expect(builder.startReport).toMatchObject({ size, groupsHashed: 3 });
+    expect(Buffer.from(await fileBytes(started)).equals(Buffer.from(expectedFile(rows, size)))).toBe(true);
+    expect(started.fields!.paths).toEqual({ leaves: size, ...expectedFields(rows, size) });
+    for (let h = head - 2; h <= head; h++) {
+      const result = await builder.block({ height: h, read: NO_READ });
+      expect(result.fields!.paths).toEqual({ leaves: rows.sizes[h], ...expectedFields(rows, rows.sizes[h]!) });
+    }
+    // The table's source too: a range over three groups, read as at a height below the latest.
+    const source = started.sources!.paths!;
+    expect(await source.count(head - 1)).toBe(rows.sizes[head - 1]);
+    const got: Uint8Array[] = [];
+    for await (const piece of source.read(head - 1, 200, 780)) got.push(...piece);
+    expect(got.map(hex)).toEqual(Array.from({ length: 580 }, (_, i) => hex(rows.commitment(200 + i))));
+    expect(rows.lowestRead).toBe(rows.first);
+    await builder.close();
+    // A restart at the head from that file: the same file and fields as one run.
+    const again = await startAt(rows, at, head, { leaves: true });
+    const whole = await startAt(rows, folder(), head, { leaves: true });
+    expect(hex(await fileBytes(again.started))).toBe(hex(await fileBytes(whole.started)));
+    expect(again.started.fields!.paths).toEqual(whole.started.fields!.paths);
+    expect(rows.lowestRead).toBe(rows.first);
+    await again.builder.close();
+    await whole.builder.close();
+  });
+
+  it("gives no leaves unless asked, and refuses a first block past the start's height", async () => {
+    const rows = eraChain();
+    const { builder, started } = await startAt(rows, folder(), rows.head);
+    expect(Object.keys(started.fields!.paths!).sort()).toEqual(["openRoot", "root"]);
+    await builder.close();
+    const late = new PathsBuilder({ id: "test-paths", name: "paths", hash: () => rows.hash, rows });
+    await expect(
+      late.start({ module: "mod-dust", height: 4, first: 5, genesis: GENESIS, read: NO_READ, reads: countedReads(), folder: folder(), windowHeights: 20 }),
+    ).rejects.toThrow(/a start at height 4 is given the first block 5/);
   });
 });
