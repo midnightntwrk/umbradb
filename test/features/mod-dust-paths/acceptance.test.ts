@@ -25,7 +25,8 @@ import { type GroupReader, walkChains } from "./dust-wallet.js";
  * sync: the last coin of each chain passes, a coin derived from another owner's entry fails and is dropped, a coin past
  * `leaves` is not checkable yet, and what does not fit the call waits for the next sync. A fee paid with a path read from
  * a group (a coin in a full group and one in the group still filling, at the latest height and an earlier one) gives the
- * ledger's local state both stored roots, and the transaction passes the wallet SDK's validation. Then the roots and the
+ * ledger's local state both stored roots, which a changed sibling does not, and a well-formed transaction (its form
+ * only: no proof is made, and no root is compared with a node's root history). Then the roots and the
  * file at every height, the controls, a refresh with and without a memo, one column block changed per half, what a read
  * shows, a failure at a block, absence, restarts and a second server.
  */
@@ -207,7 +208,7 @@ describe.each(ROWS_BACKENDS)("mod-dust-paths on $name: a chain's check and a fee
     expect(none.callBytes).toEqual(three.callBytes);
   });
 
-  it("pays a fee with the path, for a coin in a full group and one in the group still filling, at the latest height and an earlier one: the ledger's local state has both stored roots and the transaction is valid", async () => {
+  it("pays a fee with the path, for a coin in a full group and one in the group still filling, at the latest height and an earlier one: the local state built from the path alone has both stored roots, one from a changed sibling has another, and the transaction is well formed", async () => {
     const w = wallet();
     const cases: [number, string, "full" | "open"][] = [
       [chain.head, "A", "full"],
@@ -237,7 +238,16 @@ describe.each(ROWS_BACKENDS)("mod-dust-paths on $name: a chain's check and a fee
       const paid = chain.payFee(local, stored, ctime);
       expect(paid.fee).toBeGreaterThan(0n);
       expect(paid.vFee).toBeGreaterThanOrEqual(paid.fee);
-      expect(() => chain.validate(paid.transaction, ctime), `${name} at ${h}`).not.toThrow();
+      expect(() => chain.wellFormed(paid.transaction, ctime), `${name} at ${h}`).not.toThrow();
+      // What ties the path to the chain is the comparison of the roots: a changed sibling gives another root. The
+      // transaction's well-formedness is its form only (proofs not made, no root compared with a root history): a
+      // transaction from the changed path is well formed too. A spend proved and accepted by a node is not shown here.
+      for (const level of [3, 12]) {
+        const siblings = path.siblings.map((s, l) => (l === level ? Uint8Array.from(s, (b, i) => (i === 0 ? b ^ 1 : b)) : s));
+        const wrong = chain.localState(stored, path, h, siblings);
+        expect(hex(rootBytes(wrong.commitmentTreeRoot())), `${name} at ${h}, sibling ${level} changed`).not.toBe(hex(chain.roots[h]!));
+        expect(() => chain.wellFormed(chain.payFee(wrong, stored, ctime).transaction, ctime), `${name} at ${h}, sibling ${level} changed`).not.toThrow();
+      }
     }
   }, 120_000);
 

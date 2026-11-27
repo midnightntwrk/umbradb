@@ -22,7 +22,7 @@ import type { StoredChain } from "../../private-sync/tables/module/paths/databas
  *
  * What a database holds of it is the rows of `core_dust_generations.first_coins`, `core_dust_spends.spends` and
  * `core_ledger_state.states`, in tables made by the three core modules' own migrations ({@link DustChain.storedRows}).
- * Its wallet's half (a local state from a path alone, a fee paid with it, the SDK's validation) is at the end.
+ * Its wallet's half (a local state from a path alone, a fee paid with it, the transaction's form) is at the end.
  */
 
 export const ledger = RAW.v9;
@@ -364,8 +364,13 @@ export class DustChain implements StoredChain {
     throw new Error("the Dust fee did not settle in six rounds");
   }
 
-  /** The wallet SDK's validation of `transaction`: `wellFormed` against a blank state holding the parameters in force. */
-  validate(transaction: Transaction, at: Date): void {
+  /**
+   * The form of `transaction`, as the wallet SDK checks it: `wellFormed` against a blank state holding the parameters in
+   * force, with balancing, signatures and limits enforced. Its proofs are not made (`pre-proof`) and the blank state holds
+   * no root history, so nothing here compares the Dust spend's roots with the chain's: a transaction built from a wrong
+   * path passes it too.
+   */
+  wellFormed(transaction: Transaction, at: Date): void {
     const state = ledger.LedgerState.blank("undeployed");
     state.parameters = ledger.LedgerParameters.initialParameters();
     const strictness = new ledger.WellFormedStrictness();

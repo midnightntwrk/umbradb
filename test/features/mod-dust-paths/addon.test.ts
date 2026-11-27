@@ -102,7 +102,7 @@ describe.skipIf(addon === undefined)(`mod-dust-paths over the add-on${skip}`, ()
           expect(hex(rootBytes(local.generatingTreeRoot())), name).toBe(hex(chain.generationRoots[chain.head]!));
           const ctime = new Date(blockSeconds(chain.head) * 1000);
           const paid = chain.payFee(local, stored, ctime);
-          expect(() => chain.validate(paid.transaction, ctime), name).not.toThrow();
+          expect(() => chain.wellFormed(paid.transaction, ctime), name).not.toThrow();
         }
       } finally {
         at.free();
