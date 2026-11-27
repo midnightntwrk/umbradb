@@ -100,12 +100,17 @@ Until a Preprod address is published, a client is built against a server of its 
 - UmbraDB from a clone of this repository, its database synced from height 0 with the core modules
   `core-ledger-state` and `core-ledger-parameters` ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded));
 - the IPIR+SP add-on built on that machine with `npm run build:native`, which needs a Rust toolchain
-  ([operator guide](../operator-guide.md#the-ipirsp-add-on-private-sync));
+  ([operator guide](../operator-guide.md#the-ipirsp-add-on-private-sync)); it answers on the machine's GPU when its
+  probe passes there and on its cores otherwise, with the same bytes either way
+  ([operator guide](../operator-guide.md#answer-backends));
 - both sync modules enabled with every submodule: `mod-shielded` with `mod-shielded-commitments`,
   `mod-shielded-outputs`, `mod-shielded-nullifiers` and `mod-shielded-paths`; `mod-dust` with `mod-dust-spends`,
   `mod-dust-first-coins`, `mod-dust-paths` and `mod-dust-generation-paths`
-  ([operator guide](../operator-guide.md#private-dust-sync-mod-dust));
+  ([operator guide](../operator-guide.md#private-dust-sync-mod-dust)), each module given a `folder` of its own that
+  holds nothing else;
 - the module API listening (`listen.api`) behind TLS.
 
 The modules start once the database is within their `startWithin` of the chain's head; until then every route
-answers `503 not-ready` ([common/refusals.md](common/refusals.md#the-refusals)).
+answers `503 not-ready` ([common/refusals.md](common/refusals.md#the-refusals)). A module whose folder holds what it
+does not own refuses to start and removes nothing: its routes answer `503 not-ready`, its log says why, and it tries
+again at each block ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded)).
