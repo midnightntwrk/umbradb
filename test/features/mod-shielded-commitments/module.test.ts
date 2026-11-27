@@ -145,10 +145,12 @@ describe.each(PROCESS_BACKENDS)("mod-shielded-commitments over the fixture chain
 });
 
 describe("the two backends", () => {
-  it("served byte-equal commitments files", () => {
-    const runs = Object.values((globalThis as { commitmentsServed?: Record<string, Record<string, Uint8Array>> }).commitmentsServed ?? {});
-    if (runs.length < 2) return;
-    expect(hex(runs[1]!.commitments!)).toBe(hex(runs[0]!.commitments!));
+  // Skipped when one backend is configured; with two, a backend that served no file (its test failed first) fails it.
+  it.skipIf(PROCESS_BACKENDS.length < 2)("served byte-equal commitments files", () => {
+    const kept = (globalThis as { commitmentsServed?: Record<string, Record<string, Uint8Array>> }).commitmentsServed ?? {};
+    const files = PROCESS_BACKENDS.map((backend) => kept[backend.kind]?.commitments);
+    expect(files.map((file) => file !== undefined), "each backend served its file").toEqual(PROCESS_BACKENDS.map(() => true));
+    for (const file of files.slice(1)) expect(hex(file!)).toBe(hex(files[0]!));
   });
 });
 
