@@ -521,7 +521,7 @@ tables of the add-on, built at a start and changed at each chain block.
 - **What bounds the calls.** The core's read pool (10 sessions by default): every route handler runs inside a read and
   makes one add-on call per table of the name, so a name of N tables can have 10 × N calls in flight, past the add-on's
   bound of 64 answers in flight when N is 7 or more. A call refused by that bound (`busy`) reaches the query route as a
-  failure of the server (500) until the route has a refusal for it (503 with `Retry-After`).
+  failure of the server (500): the route has no refusal of its own for it.
 - **When a table is rebuilt or split.** When a name's room left falls under its margin, its next layout is built in
   the background on the build pool from the database at the height just published: a new chunk at a larger shape, or
   one more table when no shape within 2^30 cells holds the records. The chain goes on meanwhile on the current tables;
