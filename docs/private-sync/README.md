@@ -59,8 +59,8 @@ wallet that uses both does each part.
    ([dust/spend-file.md](dust/spend-file.md#reading-it), [dust/first-coins.md](dust/first-coins.md#the-map)).
 4. Download the masks of every name it queries at a sync
    ([common/masks.md](common/masks.md#which-blocks-a-wallet-downloads)).
-5. With nothing to read, send one full call to each name it queries, or no short call
-   ([common/calls.md](common/calls.md#how-many-calls-and-the-dummies)).
+5. With nothing to read, send one full call to each name it queries (full calls are recommended at a sync), or, with
+   short calls, none, which the server sees ([common/calls.md](common/calls.md#how-many-calls-and-the-dummies)).
 6. Subscribe to both topics to stay current ([common/generations-topic.md](common/generations-topic.md#subscribing)).
 
 ### 2. A wallet with a known start date
@@ -90,22 +90,25 @@ As task 2 from the first pointer: every file from entry 0, Dust from the era's f
 
 ### 4. A spend
 
-1. Shielded: read the coin's group by PIR and assemble its path against the manifest's root
+1. Shielded: the coin's path, assembled against the manifest's root from its group read by PIR
    ([shielded/path.md](shielded/path.md#reading-the-coins-group),
-   [common/merkle-path.md](common/merkle-path.md#assembling-a-path)).
+   [common/merkle-path.md](common/merkle-path.md#assembling-a-path)). Recommended: the group of the wallet's last
+   refresh, made on a schedule of its own; a read made for the spend shows the server the spend that follows
+   ([shielded/path.md](shielded/path.md#when-a-wallet-reads-its-group)).
 2. The fee in Dust: both Dust paths from one height of `mod-dust`, assembled from the groups the last sync read in its
-   calls to `paths` and `generation-paths` (no read is made for a fee), and a declared time at which that height's
-   roots are in force ([dust/commitment-path.md](dust/commitment-path.md#paying-a-fee-with-the-path),
+   calls to `paths` and `generation-paths` (recommended: no read is made for a fee), and a declared time at which that
+   height's roots are in force ([dust/commitment-path.md](dust/commitment-path.md#paying-a-fee-with-the-path),
    [dust/generation-path.md](dust/generation-path.md#assembling-the-path)).
-3. The fee prices, read just before the transaction is built
+3. The fee prices: recommended, those read at the last sync, with a margin for the blocks since; a read made right
+   before the transaction is built shows the server that a transaction follows
    ([common/parameters.md](common/parameters.md#how-the-fee-prices-price-a-transaction)).
 
 ### 5. A path's refresh
 
 1. How long each path stays valid ([common/parameters.md](common/parameters.md#what-shieldedrootttl-and-globalttl-mean-for-a-path),
    [dust/manifest-fields.md](dust/manifest-fields.md)).
-2. Refresh it at a newer height, reading the coin's group again in a padded call whether the group was full or still
-   filling (a Dust path's group in the sync's own calls, with no read of its own)
+2. Refresh it at a newer height, the coin's group read in a padded call whether it was full or still filling: a
+   shielded path's on the wallet's own schedule (recommended), a Dust path's in the sync's own calls
    ([shielded/path.md](shielded/path.md#how-long-a-path-stays-valid-and-refreshing-it),
    [dust/commitment-path.md](dust/commitment-path.md#refreshing),
    [dust/generation-path.md](dust/generation-path.md#what-a-returning-wallet-downloads-again),
