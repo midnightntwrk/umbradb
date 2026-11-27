@@ -1,6 +1,5 @@
 {
-  "description": "The shape rule, column block first, and balanced tables: for records of recordBytes bytes, the fewest tables N whose shape holds ceil(records / N). Records of 8192 bytes are group records: a group table is at most 8 column blocks wide (16384 columns), 4 groups a row. buckets: the nullifier table from its fullest bucket, estimated as below. builds: the allocation at a start, for entries plus one chunk.",
-  "bucketEstimate": "fullest bucket of a table at a cut of bits = ceil(1.5 * ceil(records / tables) / 2^bits)",
+  "description": "The shape rule, column block first, and balanced tables: for records of recordBytes bytes, the fewest tables N whose shape holds ceil(records / N). Records of 8192 bytes are group records: a group table is at most 8 column blocks wide (16384 columns), 4 groups a row. Records of 33 bytes are the nullifier records, a table of records by the entry's position in the nullifier file. builds: the allocation at a start, for entries plus one chunk.",
   "records": [
     {
       "recordBytes": 98,
@@ -246,80 +245,104 @@
       "tables": 3,
       "rows": 32768,
       "cols": 16384
-    }
-  ],
-  "buckets": [
+    },
     {
-      "recordBytes": 36,
+      "recordBytes": 33,
       "records": 0,
       "tables": 1,
-      "bucketBits": 11,
       "rows": 2048,
       "cols": 2048
     },
     {
-      "recordBytes": 36,
+      "recordBytes": 33,
+      "records": 38053,
+      "tables": 1,
+      "rows": 2048,
+      "cols": 2048
+    },
+    {
+      "recordBytes": 33,
       "records": 66053,
       "tables": 1,
-      "bucketBits": 11,
       "rows": 2048,
       "cols": 2048
     },
     {
-      "recordBytes": 36,
+      "recordBytes": 33,
       "records": 100000,
       "tables": 1,
-      "bucketBits": 11,
       "rows": 2048,
       "cols": 2048
     },
     {
-      "recordBytes": 36,
+      "recordBytes": 33,
+      "records": 245760,
+      "tables": 1,
+      "rows": 2048,
+      "cols": 2048
+    },
+    {
+      "recordBytes": 33,
+      "records": 245761,
+      "tables": 1,
+      "rows": 2048,
+      "cols": 4096
+    },
+    {
+      "recordBytes": 33,
       "records": 1000000,
       "tables": 1,
-      "bucketBits": 12,
-      "rows": 4096,
-      "cols": 8192
+      "rows": 2048,
+      "cols": 10240
     },
     {
-      "recordBytes": 36,
+      "recordBytes": 33,
       "records": 2000000,
       "tables": 1,
-      "bucketBits": 12,
       "rows": 4096,
-      "cols": 14336
+      "cols": 10240
     },
     {
-      "recordBytes": 36,
+      "recordBytes": 33,
       "records": 10000000,
       "tables": 1,
-      "bucketBits": 13,
       "rows": 8192,
+      "cols": 22528
+    },
+    {
+      "recordBytes": 33,
+      "records": 25000000,
+      "tables": 1,
+      "rows": 12288,
       "cols": 34816
     },
     {
-      "recordBytes": 36,
-      "records": 25000000,
-      "tables": 1,
-      "bucketBits": 14,
-      "rows": 16384,
-      "cols": 43008
-    },
-    {
-      "recordBytes": 36,
+      "recordBytes": 33,
       "records": 50000000,
-      "tables": 2,
-      "bucketBits": 14,
-      "rows": 16384,
-      "cols": 43008
+      "tables": 1,
+      "rows": 18432,
+      "cols": 47104
     },
     {
-      "recordBytes": 36,
-      "records": 100000000,
-      "tables": 3,
-      "bucketBits": 14,
+      "recordBytes": 33,
+      "records": 62914560,
+      "tables": 1,
       "rows": 16384,
-      "cols": 57344
+      "cols": 65536
+    },
+    {
+      "recordBytes": 33,
+      "records": 62914561,
+      "tables": 2,
+      "rows": 14336,
+      "cols": 38912
+    },
+    {
+      "recordBytes": 33,
+      "records": 100000000,
+      "tables": 2,
+      "rows": 18432,
+      "cols": 47104
     }
   ],
   "builds": [
@@ -327,6 +350,17 @@
       "module": "mod-shielded",
       "name": "commitments",
       "recordBytes": 98,
+      "entries": 38053,
+      "chunk": 28000,
+      "tables": 1,
+      "rows": 2048,
+      "cols": 2048,
+      "capacity": 66053
+    },
+    {
+      "module": "mod-shielded",
+      "name": "nullifiers",
+      "recordBytes": 33,
       "entries": 38053,
       "chunk": 28000,
       "tables": 1,
@@ -377,18 +411,6 @@
       "rows": 2048,
       "cols": 4096,
       "capacity": 461
-    },
-    {
-      "module": "mod-shielded",
-      "name": "nullifiers",
-      "recordBytes": 36,
-      "entries": 38053,
-      "chunk": 28000,
-      "tables": 1,
-      "bucketBits": 11,
-      "rows": 2048,
-      "cols": 2048,
-      "capacity": 66053
     }
   ]
 }

@@ -1,21 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  type BucketAllocation,
-  bucketTablesFor,
   capacityOf,
-  estimatedFullestBucket,
   IPIR_SP_1,
   memoryBytes,
   mostRecordsPerTable,
   NAMED_TABLES,
   namedTable,
-  nextNullifier,
   nextRecord,
-  planBucketBuild,
   planBuild,
   recordGeometry,
-  servedBucketCols,
   servedCols,
   shapeFor,
   tablesFor,
@@ -23,13 +17,12 @@ import {
 import { seeded } from "./random.js";
 
 const p = IPIR_SP_1;
-const estimate = (records: number) => (tables: number, bits: number) => estimatedFullestBucket(Math.ceil(records / tables), bits);
 
 describe("the named tables and their default chunks", () => {
   it("lists the six tables of the two sync modules with the spec's chunks", () => {
     expect(NAMED_TABLES.map((t) => [t.module, t.name, t.recordBytes, t.layout, t.defaultChunk])).toEqual([
       ["mod-shielded", "commitments", 98, "records", 28_000],
-      ["mod-shielded", "nullifiers", 36, "buckets", 28_000],
+      ["mod-shielded", "nullifiers", 33, "records", 28_000],
       ["mod-shielded", "paths", 8192, "groups", 110],
       ["mod-dust", "paths", 8192, "groups", 38_000],
       ["mod-dust", "first-coins", 64, "records", 110_000],
@@ -53,9 +46,10 @@ describe("balanced tables", () => {
     // Group tables are at most 8 blocks wide, so they split by rows: 195,313 and 390,625 groups.
     expect(tablesFor(p, 8192, Math.ceil(50_000_000 / 256))).toEqual({ tables: 2, rows: 24_576, cols: 16_384 });
     expect(tablesFor(p, 8192, Math.ceil(100_000_000 / 256))).toEqual({ tables: 3, rows: 32_768, cols: 16_384 });
-    expect(bucketTablesFor(p, 36, estimate(50_000_000))).toEqual({ tables: 2, bucketBits: 14, rows: 16_384, cols: 43_008 });
-    expect(bucketTablesFor(p, 36, estimate(100_000_000))).toEqual({ tables: 3, bucketBits: 14, rows: 16_384, cols: 57_344 });
-    expect(bucketTablesFor(p, 36, estimate(10_000_000))).toEqual({ tables: 1, bucketBits: 13, rows: 8192, cols: 34_816 });
+    // The nullifier records, 120 a row of a block: one table at 10 and 50 million, two at 100 million.
+    expect(tablesFor(p, 33, 10_000_000)).toEqual({ tables: 1, rows: 8192, cols: 22_528 });
+    expect(tablesFor(p, 33, 50_000_000)).toEqual({ tables: 1, rows: 18_432, cols: 47_104 });
+    expect(tablesFor(p, 33, 100_000_000)).toEqual({ tables: 2, rows: 18_432, cols: 47_104 });
   });
 
   it("gives a group table its first split past 131,072 groups (33,554,432 leaves), 4 groups a row of 32,768 rows", () => {
@@ -67,20 +61,18 @@ describe("balanced tables", () => {
     // The most a table of records one block wide holds is unchanged: 2^30 cells.
     expect(mostRecordsPerTable(p, 98)).toBe(21_495_808);
     expect(mostRecordsPerTable(p, 64)).toBe(33_554_432);
-    expect(mostRecordsPerTable(p, 36)).toBe(2 ** 19 * 113);
+    expect(mostRecordsPerTable(p, 33)).toBe(2 ** 19 * 120);
   });
 
   it("never lowers N: a name keeps at least the tables it has", () => {
     expect(tablesFor(p, 98, 1000, 3)).toEqual({ tables: 3, rows: 2048, cols: 2048 });
-    expect(bucketTablesFor(p, 36, estimate(1000), 2)).toMatchObject({ tables: 2 });
     expect(() => tablesFor(p, 98, 10, 0)).toThrow(RangeError);
-    expect(() => bucketTablesFor(p, 36, () => 2 ** 40, 1, 3)).toThrow(/no 3 tables or fewer/);
   });
 
   it("holds every record count it is given, in the fewest tables (seeded)", () => {
     const rng = seeded(2026);
     for (let i = 0; i < 300; i++) {
-      const bytes = [98, 36, 64, 8192][i % 4]!;
+      const bytes = [98, 33, 64, 8192][i % 4]!;
       const records = rng.int(0, 120_000_000);
       const a = tablesFor(p, bytes, records);
       const g = recordGeometry(p, bytes);
@@ -95,6 +87,7 @@ describe("chunks and capacity", () => {
     const gb = (bytes: number): number => Number((bytes / 1e9).toFixed(2));
     const cases = [
       ["mod-shielded", "commitments", 38_053, 66_053, 2048, 2048, 0.04],
+      ["mod-shielded", "nullifiers", 38_053, 66_053, 2048, 2048, 0.04],
       ["mod-shielded", "paths", 149, 259, 2048, 4096, 0.08],
       ["mod-dust", "paths", 3647, 41_647, 12_288, 16_384, 0.67],
       ["mod-dust", "first-coins", 10_410, 120_410, 2048, 2048, 0.04],
@@ -106,30 +99,17 @@ describe("chunks and capacity", () => {
       expect(build).toEqual({ tables: 1, rows, cols, capacity });
       expect(gb(memoryBytes(p, build))).toBe(memory);
     }
-    const named = namedTable("mod-shielded", "nullifiers");
-    const nullifiers = planBucketBuild(p, named.recordBytes, { entries: 38_053, chunk: named.defaultChunk });
-    expect(nullifiers).toEqual({ tables: 1, bucketBits: 11, rows: 2048, cols: 2048, capacity: 66_053 });
-    expect(gb(memoryBytes(p, nullifiers))).toBe(0.04);
   });
 
   it("an empty table is the smallest shape, and its capacity is one chunk", () => {
     expect(planBuild(p, 98, { entries: 0, chunk: 1 })).toEqual({ tables: 1, rows: 2048, cols: 2048, capacity: 1 });
-    expect(planBucketBuild(p, 36, { entries: 0, chunk: 1 })).toEqual({ tables: 1, bucketBits: 11, rows: 2048, cols: 2048, capacity: 1 });
     expect(servedCols(p, 98, { tables: 1, rows: 2048, cols: 2048 }, 0)).toBe(2048);
     expect(servedCols(p, 8192, { tables: 1, rows: 2048, cols: 8192 }, 0)).toBe(4096);
   });
 
   it("refuses a chunk of no record", () => {
     expect(() => planBuild(p, 98, { entries: 5, chunk: 0 })).toThrow(RangeError);
-    expect(() => planBucketBuild(p, 36, { entries: 5, chunk: 0 })).toThrow(RangeError);
     expect(() => planBuild(p, 98, { entries: -1, chunk: 5 })).toThrow(RangeError);
-  });
-
-  it("takes a nullifier build's fullest bucket from the loads now when they pass the estimate", () => {
-    // 66,053 records estimate 49 at 11 bits; a bucket of 100 now plus its share of the chunk (14) needs 2 blocks.
-    const build = planBucketBuild(p, 36, { entries: 38_053, chunk: 28_000, fullest: (_t, bits) => (bits === 11 ? 100 : 40) });
-    expect(build).toEqual({ tables: 1, bucketBits: 11, rows: 2048, cols: 4096, capacity: 66_053 });
-    expect(() => planBucketBuild(p, 36, { entries: 1, chunk: 1, fullest: () => -1 })).toThrow(RangeError);
   });
 
   it("gives the columns a name serves: its fullest table's blocks, inside the allocation", () => {
@@ -210,54 +190,24 @@ describe("the next record, one below, at and one above each boundary", () => {
   });
 });
 
-describe("the next nullifier", () => {
-  const allocation: BucketAllocation = { tables: 1, bucketBits: 11, rows: 2048, cols: 2048 };
-  const next = (bucketLoad: number, fullestLoad: number, over: Partial<Parameters<typeof nextNullifier>[2]> = {}) =>
-    nextNullifier(p, 36, {
-      entries: 140_000,
-      chunk: 28_000,
-      allocation,
-      prefix: 0x9c3a51e7,
-      bucketLoad,
-      fullestLoad,
-      fullest: (tables, bits) => Math.ceil((113 * 2 ** (11 - bits)) / tables),
-      ...over,
-    });
+describe("the next nullifier, the next record of a table of records by position", () => {
+  const nullifier = (entries: number, allocation: { tables: number; rows: number; cols: number }) =>
+    nextRecord(p, 33, { entries, chunk: 28_000, allocation });
 
-  it("fits in its bucket, or opens the next block of the fullest bucket", () => {
-    expect(next(5, 60)).toEqual({ kind: "fits", table: 0, unit: 0, cols: 2048 });
-    expect(next(0, 0)).toEqual({ kind: "opens-block", table: 0, unit: 0, cols: 2048 });
-    expect(next(112, 112)).toEqual({ kind: "fits", table: 0, unit: 0, cols: 2048 });
-    expect(next(60, 60, { prefix: 7, allocation: { ...allocation, tables: 2 } })).toEqual({ kind: "fits", table: 1, unit: 0, cols: 2048 });
+  it("lands in the open block of its table: a block of 2,048 rows holds 245,760 records", () => {
+    const start = planBuild(p, 33, { entries: 38_053, chunk: 28_000 });
+    expect(start).toEqual({ tables: 1, rows: 2048, cols: 2048, capacity: 66_053 });
+    expect(nullifier(38_053, start)).toEqual({ kind: "fits", table: 0, unit: 0, cols: 2048 });
+    expect(nullifier(245_759, start)).toEqual({ kind: "fits", table: 0, unit: 0, cols: 2048 });
+    expect(nullifier(245_760, start)).toEqual({ kind: "rebuild", build: { tables: 1, rows: 2048, cols: 4096, capacity: 273_760 } });
+    expect(nullifier(245_760, { tables: 1, rows: 2048, cols: 4096 })).toEqual({ kind: "opens-block", table: 0, unit: 1, cols: 4096 });
   });
 
-  it("a full bucket rebuilds the name with a new chunk, its buckets holding the fullest now plus its share", () => {
-    expect(next(113, 113)).toEqual({ kind: "rebuild", build: { tables: 1, bucketBits: 11, rows: 2048, cols: 4096, capacity: 168_000 } });
-  });
-
-  it("a bucket opening a block in a wider allocation serves one block more", () => {
-    const wide: BucketAllocation = { ...allocation, cols: 4096 };
-    expect(next(113, 113, { allocation: wide })).toEqual({ kind: "opens-block", table: 0, unit: 1, cols: 4096 });
-    expect(next(113, 150, { allocation: wide })).toEqual({ kind: "fits", table: 0, unit: 1, cols: 4096 });
-  });
-
-  it("a full bucket at 2^30 cells splits the name, every nullifier again at prefix mod (N + 1)", () => {
-    const full: BucketAllocation = { tables: 1, bucketBits: 15, rows: 32_768, cols: 32_768 };
-    const result = next(1808, 1808, {
-      allocation: full,
-      entries: 35_000_000,
-      fullest: (tables, bits) => Math.ceil((1808 * 2 ** (15 - bits)) / tables),
-    });
-    // Two tables: 14 bits, buckets of 1,808 + 1 records in 17 blocks, is cheaper than 15 bits of 905 in 9.
-    expect(result).toEqual({ kind: "split", build: { tables: 2, bucketBits: 14, rows: 16_384, cols: 34_816, capacity: 35_028_000 } });
-  });
-
-  it("refuses loads that do not fit the allocation", () => {
-    expect(() => next(61, 60)).toThrow(/fuller than the fullest/);
-    expect(() => next(5, 114)).toThrow(/does not fit/);
-    expect(() => next(5, 60, { prefix: 2 ** 32 })).toThrow(RangeError);
-    expect(() => next(5, 60, { allocation: { ...allocation, rows: 4096 } })).toThrow(/not 2\^11 buckets/);
-    expect(() => next(5, 60, { chunk: 0 })).toThrow(RangeError);
-    expect(() => servedBucketCols(p, 36, allocation, -1)).toThrow(RangeError);
+  it("splits the name past 62,914,560 records, the most of 2^30 cells, every record again at position mod (N + 1)", () => {
+    const full = { tables: 1, rows: 16_384, cols: 65_536 };
+    expect(nullifier(62_914_559, full)).toEqual({ kind: "fits", table: 0, unit: 31, cols: 65_536 });
+    expect(nullifier(62_914_560, full)).toMatchObject({ kind: "split", build: { tables: 2, capacity: 62_942_560 } });
+    // With two tables, consecutive nullifiers alternate between them.
+    expect(nullifier(1001, { tables: 2, rows: 2048, cols: 2048 })).toEqual({ kind: "fits", table: 1, unit: 0, cols: 2048 });
   });
 });

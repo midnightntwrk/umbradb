@@ -54,7 +54,7 @@ The tables of the two sync modules:
 | Module | Name | Record (`tableBytes`) | E | S | Records per row | Key |
 |---|---|---|---|---|---|---|
 | `mod-shielded` | `commitments` | 98 | 49 | 1 | 41 | The tree position |
-| `mod-shielded` | `nullifiers` | 36 | 18 | 1 | 113 | The 4-byte prefix (a bucket table, below) |
+| `mod-shielded` | `nullifiers` | 33 | 17 | 1 | 120 | The entry's position in the nullifier file (below) |
 | `mod-shielded` | `paths` | 8,192 | 4,096 | 2 | 1 per 2 blocks | The group, ⌊position / 256⌋ |
 | `mod-dust` | `paths` | 8,192 | 4,096 | 2 | 1 per 2 blocks | The group of the Dust commitment's position |
 | `mod-dust` | `first-coins` | 64 | 32 | 1 | 64 | The map index (the generation index) |
@@ -85,19 +85,12 @@ changes cells of one block only, the first when its offset is below 128 and the 
 **Records in each table.** Table k holds ⌈(`entries` − k) / N⌉ records, so the tables differ by one at most, table 0
 being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most `cols` / `ring`.
 
-### The nullifier table: buckets
+### The nullifier table
 
-The nullifier table's rows are **buckets**. A nullifier's 4-byte prefix is its first 4 bytes read as a big-endian
-unsigned integer.
-
-- `rows` is a power of two, 2^bits with bits from 11 to 15 (2,048 to 32,768 rows).
-- A nullifier's table is prefix mod N; its row is prefix >> (32 − bits), the nullifier's first `bits` bits.
-- A record is 36 bytes: bytes 4 to 31 of the nullifier (its first 4 are in the public nullifier file, and its first
-  bits are the bucket), the height it was spent at (u32) and the transaction's index in that block (u32),
-  little-endian.
-- The answer is the whole bucket: up to (`cols` / `ring`) × 113 records, in arrival order, padded with zero records.
-  The wallet finds its record by bytes 4 to 31 of its nullifier. The s-th record of a bucket is in block ⌊s / 113⌋,
-  at slot s mod 113 of that block's row.
+A nullifier's record is found by its entry's position in the public nullifier file: record i belongs to entry i, so
+its key is i and it lies as any record of key i. A record is 33 bytes: bytes 7 to 31 of the nullifier (its first 7
+are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
+little-endian.
 
 ## The shape rule
 
@@ -113,9 +106,6 @@ shapes a server publishes follow its build history.
   cheapest shape would have, for a request a little longer. The Dust `paths` table sized for 41,647 groups is
   12,288 × 16,384, where 6,144 × 28,672 would be the cheapest. A table of records one block wide has no such limit.
 - An empty table is the smallest: 2,048 × 2,048, or 2,048 × 4,096 for group records.
-- For buckets: for bits from 11 to 15, the columns are max(1, ⌈fullest bucket / 113⌉) × `ring`, and the same rule
-  picks. Before the nullifiers are known, the fullest bucket of a table of n records cut by `bits` bits is estimated
-  as ⌈1.5 × n / 2^bits⌉.
 
 ## Balanced tables
 
@@ -144,8 +134,6 @@ leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384
   rows changes every block's public data: the wallet downloads every block's masks again at the first height of the
   new shape. When no shape holds the new capacity (past 2^30 cells, or for a group table past 32,768 rows of 8
   blocks), the name is **split** instead (above).
-- The nullifier table rebuilds when its fullest bucket is full, and splits when its new shape would pass 2^30
-  cells.
 - **Two servers on one chain** publish the same shapes when they built their tables at the same record counts with
   the same chunk. A server started later, or with another chunk, builds at other counts, and its `rows` (near a
   split, its `tables`) differ: at 400,000 `commitments` records with the default chunk of 28,000, a server that
@@ -173,9 +161,10 @@ leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384
    columns 39,010 to 39,058 of table 1. The call: 11 requests to each table, 33 in all; masks: 3 × 20 = 60 blocks.
    Its group 195,312 is still filling. `paths` has 195,313 groups, more than one group table holds: N = 2 at
    24,576 × 16,384. k = 195,312 mod 2 = 0, l = 97,656: unit 3, row 23,928, blocks 6 and 7.
-3. **50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7.** `nullifiers` has N = 2 at
-   16,384 × 43,008 (14 bits). k = prefix mod 2 = 1; row = 0x9C3A51E7 >> 18 = 9,998. The answer is the whole bucket,
-   up to 21 × 113 = 2,373 records. The call: 16 requests to each table.
+3. **50 million outputs, one table: where the nullifier at entry 49,999,999 was spent.** Its 7 bytes are `nullifiers` file
+   bytes 349,999,993 to 349,999,999. `nullifiers` has N = 1 at 18,432 × 47,104 (one table holds up to 62,914,560
+   records). Its record: E = 17, 120 per row, P = 2,211,840; table 0, l = 49,999,999, block 22, row 11,162, slot 79:
+   columns 46,399 to 46,415. The call: 32 requests to the one table; masks: 23 blocks.
 4. **Dust on Mainnet: a first coin at map index 9,876.** `first-coins` has 10,410 entries at 2,048 × 2,048: E = 32,
    64 per row, P = 131,072; block 0, row 154, slot 20, columns 640 to 671. Its commitment at position 700,123 is in
    group 2,734 at slot 219, bytes 7,008 to 7,039 of the group record (in its second half, block 1 of the unit); Dust
@@ -189,8 +178,8 @@ leaves), so its first split is at 131,073 groups: two tables of 18,432 × 16,384
 | File | Holds |
 |---|---|
 | `sizes.json` | The profile, and for shapes the request, answer, masks, cells and memory bytes; calls to N tables |
-| `shapes.json` | The shape rule and balanced tables for record counts (splits at 21,495,809, 50 and 100 million; a group table's at 131,073 groups), the nullifier table from the estimate, and the allocations at a start |
-| `placement.json` | Places by key (table, index, unit, row, slot, blocks, columns), records per table, blocks holding records, requests per table, nullifier buckets, a bucket's slots, groups and trees |
+| `shapes.json` | The shape rule and balanced tables for record counts (splits at 21,495,809, 50 and 100 million; a group table's at 131,073 groups; the nullifier records'), and the allocations at a start |
+| `placement.json` | Places by key (table, index, unit, row, slot, blocks, columns), the nullifier records by position among them, records per table, blocks holding records, requests per table, groups and trees |
 | `examples.json` | The four worked examples above, inputs and expected values |
 
 `test/private-sync/tables/vectors.test.ts` runs them against the server's code; a client runs the same files

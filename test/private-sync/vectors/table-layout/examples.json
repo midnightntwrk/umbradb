@@ -53,17 +53,19 @@
       }
     },
     {
-      "name": "50 million outputs, two tables: a nullifier with prefix 0x9C3A51E7",
+      "name": "50 million outputs, one table: where the nullifier at entry 49,999,999 was spent",
       "nullifiers": {
-        "recordBytes": 36,
+        "fileBytes": 7,
+        "recordBytes": 33,
         "entries": 50000000,
-        "bucketEstimate": "fullest bucket of a table at a cut of bits = ceil(1.5 * ceil(records / tables) / 2^bits)",
-        "prefixHex": "9c3a51e7",
+        "key": 49999999,
         "expect": {
-          "tables": 2, "bucketBits": 14, "rows": 16384, "cols": 43008,
-          "table": 1, "row": 9998,
-          "recordsPerRow": 113, "bucketRecords": 2373,
-          "requestsPerTable": 16
+          "fileBytes": [349999993, 349999999],
+          "tables": 1, "rows": 18432, "cols": 47104, "mostPerTable": 62914560,
+          "cellsPerRecord": 17, "recordsPerRow": 120, "recordsPerBlock": 2211840,
+          "table": 0, "index": 49999999, "unit": 22, "indexInBlock": 1339519, "row": 11162, "slot": 79,
+          "columns": [46399, 46415],
+          "requestsPerTable": 32, "maskBlocks": 23
         }
       }
     },

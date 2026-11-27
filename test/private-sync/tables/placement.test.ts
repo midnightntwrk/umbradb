@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   blocksHoldingRecords,
-  bucketSlot,
   capacityOf,
   fullGroups,
   GROUP_RECORD_BYTES,
@@ -14,8 +13,6 @@ import {
   keyOf,
   maxColsFor,
   mostRecordsPerTable,
-  nullifierPrefix,
-  placeNullifier,
   placeRecord,
   recordGeometry,
   recordsInTable,
@@ -133,7 +130,7 @@ describe("keys whose place passes 2^53 − 1", () => {
   it("places every key up to 2^53 − 1 exactly for records one block wide", () => {
     const rng = seeded(0x2054);
     for (let i = 0; i < 3000; i++) {
-      const bytes = [98, 36, 64][i % 3]!;
+      const bytes = [98, 33, 64][i % 3]!;
       expect(placedOrRefused(bytes, 2048 * rng.int(1, 16), rng.int(1, 5), Number.MAX_SAFE_INTEGER - rng.int(0, 2 ** 40))).toBe("placed");
     }
   });
@@ -145,11 +142,6 @@ describe("keys whose place passes 2^53 − 1", () => {
     const lastUnit = Math.floor(Number.MAX_SAFE_INTEGER / 3 / 83_968) - 1;
     expect(keyOf(p, 98, layout, { table: 2, unit: lastUnit, row: 2047, slot: 40 })).toBe(((lastUnit + 1) * 83_968 - 1) * 3 + 2);
     expect(() => keyAtCell(p, 98, { rows: 2048, tables: 1 }, 0, 0, 2 ** 53 - 2048)).toThrow(/unit 4398046511103/);
-  });
-
-  it("refuses a bucket's record whose columns would pass 2^53 − 1, naming its index", () => {
-    expect(() => bucketSlot(p, 36, 2 ** 53 - 1)).toThrow(/record 9007199254740991/);
-    expect(bucketSlot(p, 36, 2 ** 40)).toMatchObject({ unit: Math.floor(2 ** 40 / 113), slot: 2 ** 40 % 113 });
   });
 });
 
@@ -175,28 +167,25 @@ describe("records per table, blocks holding records and requests", () => {
   });
 });
 
-describe("a nullifier's bucket", () => {
-  it("reads the prefix as the first 4 bytes, big-endian", () => {
-    expect(nullifierPrefix(Uint8Array.of(0x9c, 0x3a, 0x51, 0xe7, 0xff))).toBe(0x9c3a51e7);
-    expect(nullifierPrefix(Uint8Array.of(0xff, 0xff, 0xff, 0xff))).toBe(0xffff_ffff);
-    expect(() => nullifierPrefix(Uint8Array.of(1, 2, 3))).toThrow(RangeError);
+describe("a nullifier's record, by its entry's position in the nullifier file", () => {
+  it("places record i as the record of key i: 120 a row of a block, a block filled before the next", () => {
+    const layout = { rows: 2048, tables: 1 };
+    expect(placeRecord(p, 33, layout, 0)).toEqual({
+      key: 0, table: 0, index: 0, unit: 0, row: 0, slot: 0, firstBlock: 0, lastBlock: 0, firstColumn: 0, lastColumn: 16,
+    });
+    expect(placeRecord(p, 33, layout, 119)).toMatchObject({ row: 0, slot: 119, firstColumn: 2023, lastColumn: 2039 });
+    expect(placeRecord(p, 33, layout, 120)).toMatchObject({ row: 1, slot: 0 });
+    // Mainnet today: 38,053 nullifiers, the last in row 317 of the one block.
+    expect(placeRecord(p, 33, layout, 38_052)).toMatchObject({ unit: 0, row: 317, slot: 12 });
+    expect(placeRecord(p, 33, layout, 245_760)).toMatchObject({ unit: 1, row: 0, slot: 0, firstColumn: 2048 });
+    // The 8 cells after a block row's 120th record are zeros.
+    expect(keyAtCell(p, 33, layout, 0, 0, 2040)).toBeUndefined();
   });
 
-  it("puts a prefix in table prefix mod N, row its first bits", () => {
-    expect(placeNullifier(p, { rows: 2048, tables: 1 }, 0xffff_ffff)).toEqual({ prefix: 0xffff_ffff, table: 0, bucketBits: 11, row: 2047 });
-    expect(placeNullifier(p, { rows: 32768, tables: 5 }, 0x0001_0000)).toEqual({ prefix: 0x10000, table: 1, bucketBits: 15, row: 0 });
-    expect(() => placeNullifier(p, { rows: 6144, tables: 1 }, 0)).toThrow(/power of two/);
-    expect(() => placeNullifier(p, { rows: 2048, tables: 1 }, 2 ** 32)).toThrow(RangeError);
-    expect(() => placeNullifier(p, { rows: 2048, tables: 1 }, -1)).toThrow(RangeError);
-  });
-
-  it("lays a bucket's records out a block's row at a time", () => {
-    expect(bucketSlot(p, 36, 0)).toEqual({ index: 0, unit: 0, slot: 0, firstBlock: 0, lastBlock: 0, firstColumn: 0, lastColumn: 17 });
-    expect(bucketSlot(p, 36, 112)).toMatchObject({ unit: 0, slot: 112, firstColumn: 2016, lastColumn: 2033 });
-    expect(bucketSlot(p, 36, 113)).toMatchObject({ unit: 1, slot: 0, firstColumn: 2048 });
-    // The last of a bucket of 21 blocks: 2,372 = 20 × 113 + 112.
-    expect(bucketSlot(p, 36, 2372)).toMatchObject({ unit: 20, slot: 112, lastColumn: 20 * 2048 + 2033 });
-    expect(() => bucketSlot(p, 36, -1)).toThrow(RangeError);
+  it("spreads the records of N tables by position mod N, so every table holds old and new spends alike", () => {
+    const layout = { rows: 18_432, tables: 2 };
+    expect(placeRecord(p, 33, layout, 99_999_999)).toMatchObject({ table: 1, index: 49_999_999, unit: 22, row: 11_162, slot: 79 });
+    expect([0, 1].map((k) => recordsInTable(100_000_000, 2, k))).toEqual([50_000_000, 50_000_000]);
   });
 });
 

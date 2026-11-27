@@ -4,13 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   answerBytes,
   blocksHoldingRecords,
-  bucketCapacity,
-  bucketSlot,
-  bucketTablesFor,
   callSize,
   cellsBytes,
   columnBlocks,
-  estimatedFullestBucket,
   fullGroups,
   groupCount,
   groupOf,
@@ -18,10 +14,9 @@ import {
   isOpenGroup,
   masksBytes,
   memoryBytes,
+  mostRecordsPerTable,
   namedTable,
-  placeNullifier,
   placeRecord,
-  planBucketBuild,
   planBuild,
   recordGeometry,
   recordsInTable,
@@ -35,7 +30,6 @@ import {
 const VECTORS = new URL("../vectors/table-layout/", import.meta.url);
 const read = (name: string): any => JSON.parse(readFileSync(new URL(name, VECTORS), "utf8"));
 const p = IPIR_SP_1;
-const estimate = (records: number) => (tables: number, bits: number) => estimatedFullestBucket(Math.ceil(records / tables), bits);
 
 describe("the table-layout vectors", () => {
   it("sizes.json: the profile, and every byte length of each shape and call", () => {
@@ -63,21 +57,17 @@ describe("the table-layout vectors", () => {
   it("shapes.json: the shape rule, balanced tables and the allocations at a start", () => {
     const v = read("shapes.json");
     for (const r of v.records) expect({ recordBytes: r.recordBytes, records: r.records, ...tablesFor(p, r.recordBytes, r.records) }).toEqual(r);
-    for (const b of v.buckets) {
-      expect(b.recordBytes).toBe(namedTable("mod-shielded", "nullifiers").recordBytes);
-      expect({ recordBytes: b.recordBytes, records: b.records, ...bucketTablesFor(p, b.recordBytes, estimate(b.records)) }).toEqual(b);
-    }
+    expect(v.records.some((r: any) => r.recordBytes === namedTable("mod-shielded", "nullifiers").recordBytes)).toBe(true);
     for (const b of v.builds) {
       const t = namedTable(b.module, b.name);
       expect(t.recordBytes).toBe(b.recordBytes);
       expect(t.defaultChunk).toBe(b.chunk);
       const at = { entries: b.entries, chunk: b.chunk };
-      const build = t.layout === "buckets" ? planBucketBuild(p, t.recordBytes, at) : planBuild(p, t.recordBytes, at);
-      expect({ module: b.module, name: b.name, recordBytes: b.recordBytes, ...at, ...build }).toEqual(b);
+      expect({ module: b.module, name: b.name, recordBytes: b.recordBytes, ...at, ...planBuild(p, t.recordBytes, at) }).toEqual(b);
     }
   });
 
-  it("placement.json: places, records per table, blocks, requests, buckets and groups", () => {
+  it("placement.json: places, records per table, blocks, requests and groups", () => {
     const v = read("placement.json");
     for (const r of v.records) {
       expect({ recordBytes: r.recordBytes, rows: r.rows, tables: r.tables, ...placeRecord(p, r.recordBytes, r, r.key) }).toEqual(r);
@@ -87,11 +77,6 @@ describe("the table-layout vectors", () => {
     }
     for (const b of v.blocksHoldingRecords) expect(blocksHoldingRecords(p, b.recordBytes, b, b.records)).toBe(b.blocks);
     for (const r of v.requestsPerTable) expect(requestsPerTable(p, r.tables)).toBe(r.requests);
-    for (const n of v.nullifiers) {
-      const { table, bucketBits, row } = placeNullifier(p, n, Number.parseInt(n.prefixHex, 16));
-      expect({ table, bucketBits, row }).toEqual({ table: n.table, bucketBits: n.bucketBits, row: n.row });
-    }
-    for (const s of v.bucketSlots) expect({ recordBytes: s.recordBytes, ...bucketSlot(p, s.recordBytes, s.index) }).toEqual(s);
     for (const g of v.groups) expect(groupOf(g.position)).toEqual(g);
     for (const t of v.trees) expect({ treeSize: t.treeSize, groups: groupCount(t.treeSize), fullGroups: fullGroups(t.treeSize) }).toEqual(t);
   });
@@ -175,19 +160,28 @@ describe("the table-layout vectors", () => {
     }).toEqual(paths.expect);
   });
 
-  it("examples.json, example 3: 50 million outputs, two tables, the nullifier with prefix 0x9C3A51E7", () => {
+  it("examples.json, example 3: 50 million outputs, one table, where the nullifier at entry 49,999,999 was spent", () => {
     const { nullifiers: n } = read("examples.json").examples[2];
     expect(n.recordBytes).toBe(namedTable("mod-shielded", "nullifiers").recordBytes);
-    const a = bucketTablesFor(p, n.recordBytes, estimate(n.entries));
-    const at = placeNullifier(p, a, Number.parseInt(n.prefixHex, 16));
     const g = recordGeometry(p, n.recordBytes);
+    const a = tablesFor(p, n.recordBytes, n.entries);
+    const at = placeRecord(p, n.recordBytes, a, n.key);
     expect({
+      fileBytes: [n.key * n.fileBytes, (n.key + 1) * n.fileBytes - 1],
       ...a,
-      table: at.table,
-      row: at.row,
+      mostPerTable: mostRecordsPerTable(p, n.recordBytes),
+      cellsPerRecord: g.cellsPerRecord,
       recordsPerRow: g.recordsPerRow,
-      bucketRecords: bucketCapacity(p, g, a.cols),
+      recordsPerBlock: recordsPerBlock(g, a.rows),
+      table: at.table,
+      index: at.index,
+      unit: at.unit,
+      indexInBlock: at.row * g.recordsPerRow + at.slot,
+      row: at.row,
+      slot: at.slot,
+      columns: [at.firstColumn, at.lastColumn],
       requestsPerTable: requestsPerTable(p, a.tables),
+      maskBlocks: blocksHoldingRecords(p, n.recordBytes, a, recordsInTable(n.entries, a.tables, 0)),
     }).toEqual(n.expect);
   });
 

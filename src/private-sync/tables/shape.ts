@@ -15,9 +15,6 @@
  *   for less packing memory and fewer masks than a wider table, with a request a little longer. So a group table
  *   holds at most `maxRows` × 4 groups (131,072 under `ipir-sp-1`, 33,554,432 leaves) before the name gains a table.
  *   A table of records one block wide has no such limit.
- * - **Buckets** (the nullifier table): row j is bucket j, the records whose key's first bits are j, so the rows are
- *   2^bits with bits from log2(`ring`) to log2(`maxRows`) (11 to 15). A row holds the fullest bucket's load; bits
- *   and columns come from the same rule, from the fullest bucket at each cut.
  */
 
 import { checkCount, exchangeBytes, type Profile, type Shape } from "./profile.js";
@@ -31,11 +28,6 @@ export interface RecordGeometry {
   readonly blocksPerRecord: number;
   /** Records side by side in a row of one block, or 1 per S blocks when S > 1. */
   readonly recordsPerRow: number;
-}
-
-/** A shape of the nullifier table: `rows` = 2^`bucketBits` buckets. */
-export interface BucketShape extends Shape {
-  readonly bucketBits: number;
 }
 
 /** E, S and the records a row holds, for records of `recordBytes` bytes. */
@@ -94,8 +86,8 @@ export function smallestShape(profile: Profile, recordBytes: number): Shape {
 }
 
 /** The cheapest by the rule: fewest request plus answer bytes, then fewest cells; the first of equals. */
-function cheapest<T extends Shape>(profile: Profile, candidates: Iterable<T>): T | undefined {
-  let best: T | undefined;
+function cheapest(profile: Profile, candidates: Iterable<Shape>): Shape | undefined {
+  let best: Shape | undefined;
   let bestCost = Number.POSITIVE_INFINITY;
   for (const c of candidates) {
     const cost = exchangeBytes(profile, c);
@@ -122,43 +114,4 @@ function* positional(profile: Profile, geometry: RecordGeometry, records: number
 export function shapeFor(profile: Profile, recordBytes: number, records: number): Shape | undefined {
   checkCount(records, "records");
   return cheapest(profile, positional(profile, recordGeometry(profile, recordBytes), records));
-}
-
-/** The bucket bits a table may be cut by: at least `ring` rows, at most `maxRows`. */
-export function bucketBitsRange(profile: Profile): { readonly min: number; readonly max: number } {
-  return { min: Math.ceil(Math.log2(profile.ring)), max: Math.floor(Math.log2(profile.maxRows)) };
-}
-
-/** The records one bucket (a row) holds in `cols` columns. */
-export function bucketCapacity(profile: Profile, geometry: RecordGeometry, cols: number): number {
-  return unitsOf(profile, geometry, cols) * geometry.recordsPerRow;
-}
-
-/**
- * The fullest bucket of `records` records cut by `bits` bits, estimated as half again the mean (the estimate the
- * design's sizes use) for a table whose entries are not known yet.
- */
-export function estimatedFullestBucket(records: number, bits: number): number {
-  checkCount(records, "records");
-  return Math.ceil((1.5 * records) / 2 ** bits);
-}
-
-function* buckets(profile: Profile, geometry: RecordGeometry, fullest: (bits: number) => number): Generator<BucketShape> {
-  const { min, max } = bucketBitsRange(profile);
-  for (let bits = min; bits <= max; bits++) {
-    const rows = 2 ** bits;
-    const load = fullest(bits);
-    checkCount(load, "a bucket's load");
-    const cols = Math.max(1, Math.ceil(load / geometry.recordsPerRow)) * geometry.blocksPerRecord * profile.ring;
-    if (rows * cols <= profile.maxCells) yield { bucketBits: bits, rows, cols };
-  }
-}
-
-/**
- * The nullifier table's shape: its bucket bits and columns by the rule, from `fullest(bits)`, the fullest bucket when
- * the keys are cut by `bits` bits (the real loads, or `estimatedFullestBucket`); `undefined` when no shape within
- * `maxCells` holds it.
- */
-export function bucketShapeFor(profile: Profile, recordBytes: number, fullest: (bits: number) => number): BucketShape | undefined {
-  return cheapest(profile, buckets(profile, recordGeometry(profile, recordBytes), fullest));
 }

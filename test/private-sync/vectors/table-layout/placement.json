@@ -1,5 +1,5 @@
 {
-  "description": "Where a record lies: by key, its table (key mod N), index, unit of S blocks, row, slot, column blocks and columns (inclusive). Then records per table, blocks holding records, requests per table in a call, a nullifier's bucket from its 4-byte big-endian prefix, a bucket's records in its row, a position's group of 256 leaves and its leaf's bytes (inclusive), and a tree's groups.",
+  "description": "Where a record lies: by key, its table (key mod N), index, unit of S blocks, row, slot, column blocks and columns (inclusive); a nullifier record (33 bytes) by its entry's position in the nullifier file. Then records per table, blocks holding records, requests per table in a call, a position's group of 256 leaves and its leaf's bytes (inclusive), and a tree's groups.",
   "records": [
     {
       "recordBytes": 98,
@@ -600,6 +600,141 @@
       "lastBlock": 65969,
       "firstColumn": 135102464,
       "lastColumn": 135106559
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "tables": 1,
+      "key": 0,
+      "table": 0,
+      "index": 0,
+      "unit": 0,
+      "row": 0,
+      "slot": 0,
+      "firstBlock": 0,
+      "lastBlock": 0,
+      "firstColumn": 0,
+      "lastColumn": 16
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "tables": 1,
+      "key": 119,
+      "table": 0,
+      "index": 119,
+      "unit": 0,
+      "row": 0,
+      "slot": 119,
+      "firstBlock": 0,
+      "lastBlock": 0,
+      "firstColumn": 2023,
+      "lastColumn": 2039
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "tables": 1,
+      "key": 120,
+      "table": 0,
+      "index": 120,
+      "unit": 0,
+      "row": 1,
+      "slot": 0,
+      "firstBlock": 0,
+      "lastBlock": 0,
+      "firstColumn": 0,
+      "lastColumn": 16
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "tables": 1,
+      "key": 38052,
+      "table": 0,
+      "index": 38052,
+      "unit": 0,
+      "row": 317,
+      "slot": 12,
+      "firstBlock": 0,
+      "lastBlock": 0,
+      "firstColumn": 204,
+      "lastColumn": 220
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "tables": 1,
+      "key": 245759,
+      "table": 0,
+      "index": 245759,
+      "unit": 0,
+      "row": 2047,
+      "slot": 119,
+      "firstBlock": 0,
+      "lastBlock": 0,
+      "firstColumn": 2023,
+      "lastColumn": 2039
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "tables": 1,
+      "key": 245760,
+      "table": 0,
+      "index": 245760,
+      "unit": 1,
+      "row": 0,
+      "slot": 0,
+      "firstBlock": 1,
+      "lastBlock": 1,
+      "firstColumn": 2048,
+      "lastColumn": 2064
+    },
+    {
+      "recordBytes": 33,
+      "rows": 18432,
+      "tables": 1,
+      "key": 49999999,
+      "table": 0,
+      "index": 49999999,
+      "unit": 22,
+      "row": 11162,
+      "slot": 79,
+      "firstBlock": 22,
+      "lastBlock": 22,
+      "firstColumn": 46399,
+      "lastColumn": 46415
+    },
+    {
+      "recordBytes": 33,
+      "rows": 18432,
+      "tables": 2,
+      "key": 99999999,
+      "table": 1,
+      "index": 49999999,
+      "unit": 22,
+      "row": 11162,
+      "slot": 79,
+      "firstBlock": 22,
+      "lastBlock": 22,
+      "firstColumn": 46399,
+      "lastColumn": 46415
+    },
+    {
+      "recordBytes": 33,
+      "rows": 16384,
+      "tables": 1,
+      "key": 62914559,
+      "table": 0,
+      "index": 62914559,
+      "unit": 31,
+      "row": 16383,
+      "slot": 119,
+      "firstBlock": 31,
+      "lastBlock": 31,
+      "firstColumn": 65511,
+      "lastColumn": 65527
     }
   ],
   "recordsInTable": [
@@ -682,6 +817,27 @@
       "cols": 8192,
       "records": 2049,
       "blocks": 4
+    },
+    {
+      "recordBytes": 33,
+      "rows": 2048,
+      "cols": 2048,
+      "records": 38053,
+      "blocks": 1
+    },
+    {
+      "recordBytes": 33,
+      "rows": 8192,
+      "cols": 22528,
+      "records": 10000000,
+      "blocks": 11
+    },
+    {
+      "recordBytes": 33,
+      "rows": 18432,
+      "cols": 47104,
+      "records": 50000000,
+      "blocks": 23
     }
   ],
   "requestsPerTable": [
@@ -716,146 +872,6 @@
     {
       "tables": 33,
       "requests": 1
-    }
-  ],
-  "nullifiers": [
-    {
-      "rows": 16384,
-      "tables": 2,
-      "prefixHex": "9c3a51e7",
-      "table": 1,
-      "bucketBits": 14,
-      "row": 9998
-    },
-    {
-      "rows": 2048,
-      "tables": 1,
-      "prefixHex": "ffffffff",
-      "table": 0,
-      "bucketBits": 11,
-      "row": 2047
-    },
-    {
-      "rows": 32768,
-      "tables": 5,
-      "prefixHex": "00010000",
-      "table": 1,
-      "bucketBits": 15,
-      "row": 0
-    },
-    {
-      "rows": 4096,
-      "tables": 1,
-      "prefixHex": "00000000",
-      "table": 0,
-      "bucketBits": 12,
-      "row": 0
-    },
-    {
-      "rows": 32768,
-      "tables": 2,
-      "prefixHex": "66b9bb5f",
-      "table": 1,
-      "bucketBits": 15,
-      "row": 13148
-    },
-    {
-      "rows": 4096,
-      "tables": 3,
-      "prefixHex": "0c5f3181",
-      "table": 0,
-      "bucketBits": 12,
-      "row": 197
-    },
-    {
-      "rows": 16384,
-      "tables": 2,
-      "prefixHex": "f5cf6cd3",
-      "table": 1,
-      "bucketBits": 14,
-      "row": 15731
-    },
-    {
-      "rows": 4096,
-      "tables": 3,
-      "prefixHex": "a38c926c",
-      "table": 2,
-      "bucketBits": 12,
-      "row": 2616
-    },
-    {
-      "rows": 4096,
-      "tables": 1,
-      "prefixHex": "92a2d3a3",
-      "table": 0,
-      "bucketBits": 12,
-      "row": 2346
-    },
-    {
-      "rows": 32768,
-      "tables": 1,
-      "prefixHex": "6b1c7ee2",
-      "table": 0,
-      "bucketBits": 15,
-      "row": 13710
-    },
-    {
-      "rows": 4096,
-      "tables": 1,
-      "prefixHex": "c8d8c957",
-      "table": 0,
-      "bucketBits": 12,
-      "row": 3213
-    },
-    {
-      "rows": 8192,
-      "tables": 4,
-      "prefixHex": "ba836c8a",
-      "table": 2,
-      "bucketBits": 13,
-      "row": 5968
-    }
-  ],
-  "bucketSlots": [
-    {
-      "recordBytes": 36,
-      "index": 0,
-      "unit": 0,
-      "slot": 0,
-      "firstBlock": 0,
-      "lastBlock": 0,
-      "firstColumn": 0,
-      "lastColumn": 17
-    },
-    {
-      "recordBytes": 36,
-      "index": 112,
-      "unit": 0,
-      "slot": 112,
-      "firstBlock": 0,
-      "lastBlock": 0,
-      "firstColumn": 2016,
-      "lastColumn": 2033
-    },
-    {
-      "recordBytes": 36,
-      "index": 113,
-      "unit": 1,
-      "slot": 0,
-      "firstBlock": 1,
-      "lastBlock": 1,
-      "firstColumn": 2048,
-      "lastColumn": 2065
-    },
-    {
-      "recordBytes": 36,
-      "index": 2372,
-      "unit": 20,
-      "slot": 112,
-      "firstBlock": 20,
-      "lastBlock": 20,
-      "firstColumn": 42976,
-      "lastColumn": 42993
     }
   ],
   "groups": [

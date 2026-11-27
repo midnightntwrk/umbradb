@@ -285,6 +285,56 @@
       "masksBytes": 237568,
       "cellsBytes": 2147483648,
       "memoryBytes": 2685083648
+    },
+    {
+      "rows": 2048,
+      "cols": 10240,
+      "requestBytes": 40228,
+      "answerBytes": 28228,
+      "columnBlocks": 5,
+      "masksBytes": 74240,
+      "cellsBytes": 41943040,
+      "memoryBytes": 209943040
+    },
+    {
+      "rows": 4096,
+      "cols": 10240,
+      "requestBytes": 52772,
+      "answerBytes": 28228,
+      "columnBlocks": 5,
+      "masksBytes": 74240,
+      "cellsBytes": 83886080,
+      "memoryBytes": 251886080
+    },
+    {
+      "rows": 8192,
+      "cols": 22528,
+      "requestBytes": 77860,
+      "answerBytes": 62020,
+      "columnBlocks": 11,
+      "masksBytes": 163328,
+      "cellsBytes": 369098752,
+      "memoryBytes": 738698752
+    },
+    {
+      "rows": 12288,
+      "cols": 34816,
+      "requestBytes": 102948,
+      "answerBytes": 95812,
+      "columnBlocks": 17,
+      "masksBytes": 252416,
+      "cellsBytes": 855638016,
+      "memoryBytes": 1426838016
+    },
+    {
+      "rows": 18432,
+      "cols": 47104,
+      "requestBytes": 140580,
+      "answerBytes": 129604,
+      "columnBlocks": 23,
+      "masksBytes": 341504,
+      "cellsBytes": 1736441856,
+      "memoryBytes": 2509241856
     }
   ],
   "calls": [

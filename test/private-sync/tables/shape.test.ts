@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  bucketBitsRange,
-  bucketCapacity,
-  bucketShapeFor,
   capacityOf,
   colsFor,
-  estimatedFullestBucket,
   exchangeBytes,
   GROUP_TABLE_MAX_BLOCKS,
   IPIR_SP_1,
@@ -22,12 +18,11 @@ import {
 import { seeded } from "./random.js";
 
 const p = IPIR_SP_1;
-const estimate = (records: number) => (bits: number) => estimatedFullestBucket(records, bits);
 
 describe("a record's geometry", () => {
   it("gives E, S and the records a row of a block holds", () => {
     expect(recordGeometry(p, 98)).toEqual({ recordBytes: 98, cellsPerRecord: 49, blocksPerRecord: 1, recordsPerRow: 41 });
-    expect(recordGeometry(p, 36)).toEqual({ recordBytes: 36, cellsPerRecord: 18, blocksPerRecord: 1, recordsPerRow: 113 });
+    expect(recordGeometry(p, 33)).toEqual({ recordBytes: 33, cellsPerRecord: 17, blocksPerRecord: 1, recordsPerRow: 120 });
     expect(recordGeometry(p, 64)).toEqual({ recordBytes: 64, cellsPerRecord: 32, blocksPerRecord: 1, recordsPerRow: 64 });
     expect(recordGeometry(p, 8192)).toEqual({ recordBytes: 8192, cellsPerRecord: 4096, blocksPerRecord: 2, recordsPerRow: 1 });
     // A record of an odd byte count takes a whole last cell; one of a whole block is one a row.
@@ -69,7 +64,7 @@ describe("the shape rule, column block first", () => {
 
   it("gives the smallest table, 2,048 × 2,048, for no record", () => {
     expect(shape(0, 98)).toEqual({ rows: 2048, cols: 2048 });
-    expect(shape(0, 36)).toEqual({ rows: 2048, cols: 2048 });
+    expect(shape(0, 33)).toEqual({ rows: 2048, cols: 2048 });
     expect(smallestShape(p, 98)).toEqual({ rows: 2048, cols: 2048 });
     // A group record spans two blocks, so its smallest table is one record wide.
     expect(shape(0, 8192)).toEqual({ rows: 2048, cols: 4096 });
@@ -112,7 +107,7 @@ describe("the shape rule, column block first", () => {
     expect(GROUP_TABLE_MAX_BLOCKS).toBe(8);
     expect(maxColsFor(p, recordGeometry(p, 8192))).toBe(16_384);
     expect(maxColsFor(p, recordGeometry(p, 98))).toBe(2 ** 30 / 2048);
-    expect(maxColsFor(p, recordGeometry(p, 36))).toBe(2 ** 30 / 2048);
+    expect(maxColsFor(p, recordGeometry(p, 33))).toBe(2 ** 30 / 2048);
     expect(maxColsFor(p, recordGeometry(p, 64))).toBe(2 ** 30 / 2048);
     // A record wider than the cap would still have a table one record wide.
     expect(maxColsFor(p, recordGeometry(p, 2048 * 2 * 9))).toBe(9 * 2048);
@@ -136,7 +131,7 @@ describe("the shape rule, column block first", () => {
     };
     const rng = seeded(0xb10c);
     for (let i = 0; i < 600; i++) {
-      const bytes = [98, 36, 64, rng.int(1, 4096)][i % 4]!;
+      const bytes = [98, 33, 64, rng.int(1, 4096)][i % 4]!;
       const records = rng.int(0, 40_000_000);
       expect(shape(records, bytes)).toEqual(uncapped(bytes, records));
     }
@@ -167,54 +162,31 @@ describe("the shape rule, column block first", () => {
     // 2,048 × 8,192, 4,096 × 4,096 and 8,192 × 2,048 hold 4 blocks' worth in as many cells: the fewest rows wins.
     const flat: Profile = { ...p, queryBits: 0, answerBits: 0 };
     expect(shapeFor(flat, 98, 83_968 * 4)).toEqual({ rows: 2048, cols: 8192 });
-    // Buckets: 2,048 rows of 230 records need 3 blocks (12.6 M cells), 4,096 rows of 50 one (8.4 M): fewer cells win.
-    const loads = (bits: number): number => (bits === 11 ? 230 : 50);
-    expect(bucketShapeFor(flat, 36, loads)).toEqual({ bucketBits: 12, rows: 4096, cols: 2048 });
-    expect(bucketShapeFor(p, 36, loads)).toEqual({ bucketBits: 11, rows: 2048, cols: 6144 });
   });
 });
 
-describe("the bucket shape of the nullifier table", () => {
-  it("cuts by 11 to 15 bits, at least 2,048 rows and at most 32,768", () => {
-    expect(bucketBitsRange(p)).toEqual({ min: 11, max: 15 });
+describe("the nullifier table, a table of records by the entry's position", () => {
+  const nullifiers = (records: number) => shapeFor(p, 33, records);
+
+  it("holds 120 records of 33 bytes a row of a column block", () => {
+    const g = recordGeometry(p, 33);
+    expect(recordsPerBlock(g, 2048)).toBe(245_760);
+    expect(capacityOf(p, g, { rows: 2048, cols: 2048 })).toBe(245_760);
   });
 
-  it("estimates the fullest bucket as half again the mean", () => {
-    expect(estimatedFullestBucket(1_000_000, 12)).toBe(367);
-    expect(estimatedFullestBucket(0, 11)).toBe(0);
-    expect(() => estimatedFullestBucket(-1, 11)).toThrow(RangeError);
+  it("gives its shapes by the rule, as any table of records", () => {
+    expect(nullifiers(0)).toEqual({ rows: 2048, cols: 2048 });
+    // Mainnet today, and at a start with its six-month chunk.
+    expect(nullifiers(38_053)).toEqual({ rows: 2048, cols: 2048 });
+    expect(nullifiers(66_053)).toEqual({ rows: 2048, cols: 2048 });
+    expect(nullifiers(1_000_000)).toEqual({ rows: 2048, cols: 10_240 });
+    expect(nullifiers(2_000_000)).toEqual({ rows: 4096, cols: 10_240 });
+    expect(nullifiers(10_000_000)).toEqual({ rows: 8192, cols: 22_528 });
+    expect(nullifiers(50_000_000)).toEqual({ rows: 18_432, cols: 47_104 });
   });
 
-  it("holds the fullest bucket in a row: 113 records of 36 bytes a row of a block", () => {
-    const g = recordGeometry(p, 36);
-    expect(bucketCapacity(p, g, 2048)).toBe(113);
-    expect(bucketCapacity(p, g, 43_008)).toBe(2373);
-  });
-
-  it("gives the nullifier tables from the estimate", () => {
-    expect(bucketShapeFor(p, 36, estimate(0))).toEqual({ bucketBits: 11, rows: 2048, cols: 2048 });
-    expect(bucketShapeFor(p, 36, estimate(66_053))).toEqual({ bucketBits: 11, rows: 2048, cols: 2048 });
-    expect(bucketShapeFor(p, 36, estimate(100_000))).toEqual({ bucketBits: 11, rows: 2048, cols: 2048 });
-    expect(bucketShapeFor(p, 36, estimate(1_000_000))).toEqual({ bucketBits: 12, rows: 4096, cols: 8192 });
-    expect(bucketShapeFor(p, 36, estimate(2_000_000))).toEqual({ bucketBits: 12, rows: 4096, cols: 14_336 });
-    // 13 bits: buckets of 1,832 in 17 blocks, whose request plus answer is 5,120 bytes less than 14 bits' 916 in 9.
-    expect(bucketShapeFor(p, 36, estimate(10_000_000))).toEqual({ bucketBits: 13, rows: 8192, cols: 34_816 });
-    expect(bucketShapeFor(p, 36, estimate(25_000_000))).toEqual({ bucketBits: 14, rows: 16_384, cols: 43_008 });
-    expect(bucketShapeFor(p, 36, estimate(50_000_000))).toBeUndefined();
-  });
-
-  it("gives the shapes measured with the earlier 40-byte record, 102 a row", () => {
-    expect(bucketShapeFor(p, 40, estimate(100_000))).toEqual({ bucketBits: 11, rows: 2048, cols: 2048 });
-    expect(bucketShapeFor(p, 40, estimate(1_000_000))).toEqual({ bucketBits: 12, rows: 4096, cols: 8192 });
-    expect(bucketShapeFor(p, 40, estimate(2_000_000))).toEqual({ bucketBits: 12, rows: 4096, cols: 16_384 });
-    expect(bucketShapeFor(p, 40, estimate(10_000_000))).toEqual({ bucketBits: 14, rows: 16_384, cols: 18_432 });
-    // One of the three tables at 100 million.
-    expect(bucketShapeFor(p, 40, estimate(Math.ceil(100_000_000 / 3)))).toEqual({ bucketBits: 14, rows: 16_384, cols: 61_440 });
-  });
-
-  it("takes the loads it is given, bucket by bucket count", () => {
-    // Every bucket of every cut holds 230 records: 3 blocks at 2,048 rows is cheapest.
-    expect(bucketShapeFor(p, 36, () => 230)).toEqual({ bucketBits: 11, rows: 2048, cols: 6144 });
-    expect(() => bucketShapeFor(p, 36, () => -1)).toThrow(RangeError);
+  it("gives no shape past the records of 2^30 cells: 2^19 rows of blocks of 120", () => {
+    expect(nullifiers(62_914_560)).toEqual({ rows: 16_384, cols: 65_536 });
+    expect(nullifiers(62_914_561)).toBeUndefined();
   });
 });

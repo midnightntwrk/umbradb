@@ -17,12 +17,8 @@ import {
   type Allocation,
   blockMasksBytes,
   blocksHoldingRecords,
-  bucketBitsRange,
-  bucketCapacity,
-  bucketTablesFor,
   capacityOf,
   colsFor,
-  estimatedFullestBucket,
   exchangeBytes,
   GROUP_LEAVES,
   GROUP_RECORD_BYTES,
@@ -35,7 +31,6 @@ import {
   mostRecordsPerTable,
   NAMED_TABLES,
   namedTable,
-  placeNullifier,
   placeRecord,
   planBuild,
   recordGeometry,
@@ -55,6 +50,8 @@ const VECTORS = "test/private-sync/vectors/table-layout/";
 
 const read = (path: string): string => readFileSync(REPOSITORY + path, "utf8");
 const p = IPIR_SP_1;
+/** Bytes of a nullifier. */
+const NULLIFIER_BYTES = 32;
 
 /** 38053 → "38,053". */
 const n = (x: number): string => String(x).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -96,7 +93,7 @@ function builtFrom(recordBytes: number, chunk: number, start: number, until: num
 /** The key column of the tables' table, by module and name. */
 const KEYS: Readonly<Record<string, string>> = {
   "mod-shielded commitments": "The tree position",
-  "mod-shielded nullifiers": "The 4-byte prefix (a bucket table, below)",
+  "mod-shielded nullifiers": "The entry's position in the nullifier file (below)",
   "mod-shielded paths": `The group, ⌊position / ${GROUP_LEAVES}⌋`,
   "mod-dust paths": "The group of the Dust commitment's position",
   "mod-dust first-coins": "The map index (the generation index)",
@@ -158,8 +155,8 @@ ${rows.join("\n")}`;
 function placementSection(): string {
   const half = (p.ring * p.cellBytes) / LEAF_BYTES;
   const nullifiers = namedTable("mod-shielded", "nullifiers");
-  const ng = recordGeometry(p, nullifiers.recordBytes);
-  const bits = bucketBitsRange(p);
+  const kept = nullifiers.recordBytes - 8;
+  const fileBytes = NULLIFIER_BYTES - kept;
   return `## Where a record lies
 
 For a name with N = \`tables\` tables of \`rows\` rows, the record of key \`key\`:
@@ -185,29 +182,19 @@ changes cells of one block only, the first when its offset is below ${half} and 
 **Records in each table.** Table k holds ⌈(\`entries\` − k) / N⌉ records, so the tables differ by one at most, table 0
 being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at most \`cols\` / \`ring\`.
 
-### The nullifier table: buckets
+### The nullifier table
 
-The nullifier table's rows are **buckets**. A nullifier's 4-byte prefix is its first 4 bytes read as a big-endian
-unsigned integer.
-
-- \`rows\` is a power of two, 2^bits with bits from ${bits.min} to ${bits.max} (${n(2 ** bits.min)} to ${n(2 ** bits.max)} rows).
-- A nullifier's table is prefix mod N; its row is prefix >> (32 − bits), the nullifier's first \`bits\` bits.
-- A record is ${nullifiers.recordBytes} bytes: bytes 4 to 31 of the nullifier (its first 4 are in the public nullifier file, and its first
-  bits are the bucket), the height it was spent at (u32) and the transaction's index in that block (u32),
-  little-endian.
-- The answer is the whole bucket: up to (\`cols\` / \`ring\`) × ${ng.recordsPerRow} records, in arrival order, padded with zero records.
-  The wallet finds its record by bytes 4 to 31 of its nullifier. The s-th record of a bucket is in block ⌊s / ${ng.recordsPerRow}⌋,
-  at slot s mod ${ng.recordsPerRow} of that block's row.`;
+A nullifier's record is found by its entry's position in the public nullifier file: record i belongs to entry i, so
+its key is i and it lies as any record of key i. A record is ${nullifiers.recordBytes} bytes: bytes ${fileBytes} to ${NULLIFIER_BYTES - 1} of the nullifier (its first ${fileBytes}
+are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
+little-endian.`;
 }
 
 function shapeSection(): string {
   const dust = vectorExamples()[3].paths;
   const dustBuild = planBuild(p, GROUP_RECORD_BYTES, { entries: dust.groupsToday, chunk: dust.chunk });
-  const ng = recordGeometry(p, namedTable("mod-shielded", "nullifiers").recordBytes);
-  const bits = bucketBitsRange(p);
   const groupCols = GROUP_TABLE_MAX_BLOCKS * p.ring;
   const groupsARow = GROUP_TABLE_MAX_BLOCKS / recordGeometry(p, GROUP_RECORD_BYTES).blocksPerRecord;
-  const estimate = estimatedFullestBucket(2 ** 20, 0) / 2 ** 20;
   return `## The shape rule
 
 The server chooses each table's shape; the manifest publishes it, so a wallet never needs the rule. The rule gives
@@ -221,10 +208,7 @@ shapes a server publishes follow its build history.
   are not among those the rule picks from, so a group table has less packing memory and fewer masks than the
   cheapest shape would have, for a request a little longer. The Dust \`paths\` table sized for ${n(dustBuild.capacity)} groups is
   ${shape(dustBuild)}, where ${shape(cheapestWithoutCap(GROUP_RECORD_BYTES, dustBuild.capacity))} would be the cheapest. A table of records one block wide has no such limit.
-- An empty table is the smallest: ${shape(smallestShape(p, 98))}, or ${shape(smallestShape(p, GROUP_RECORD_BYTES))} for group records.
-- For buckets: for bits from ${bits.min} to ${bits.max}, the columns are max(1, ⌈fullest bucket / ${ng.recordsPerRow}⌉) × \`ring\`, and the same rule
-  picks. Before the nullifiers are known, the fullest bucket of a table of n records cut by \`bits\` bits is estimated
-  as ⌈${estimate} × n / 2^bits⌉.`;
+- An empty table is the smallest: ${shape(smallestShape(p, 98))}, or ${shape(smallestShape(p, GROUP_RECORD_BYTES))} for group records.`;
 }
 
 function balancedSection(): string {
@@ -267,8 +251,6 @@ function capacitySection(): string {
   rows changes every block's public data: the wallet downloads every block's masks again at the first height of the
   new shape. When no shape holds the new capacity (past 2^${log2(p.maxCells)} cells, or for a group table past ${n(p.maxRows)} rows of ${GROUP_TABLE_MAX_BLOCKS}
   blocks), the name is **split** instead (above).
-- The nullifier table rebuilds when its fullest bucket is full, and splits when its new shape would pass 2^${log2(p.maxCells)}
-  cells.
 - **Two servers on one chain** publish the same shapes when they built their tables at the same record counts with
   the same chunk. A server started later, or with another chunk, builds at other counts, and its \`rows\` (near a
   split, its \`tables\`) differ: at ${n(at)} \`commitments\` records with the default chunk of ${n(chunk)}, a server that
@@ -329,14 +311,14 @@ function examplesSection(): string {
   })();
   const three = (() => {
     const u = e3.nullifiers;
-    const a = bucketTablesFor(p, u.recordBytes, (tables, bits) => estimatedFullestBucket(Math.ceil(u.entries / tables), bits));
+    const a = tablesFor(p, u.recordBytes, u.entries);
     const g = recordGeometry(p, u.recordBytes);
-    const prefix = Number.parseInt(u.prefixHex, 16);
-    const at = placeNullifier(p, a, prefix);
-    const hex = `0x${u.prefixHex.toUpperCase()}`;
-    return `3. **50 million outputs, ${word(a.tables)} tables: a nullifier with prefix ${hex}.** \`nullifiers\` has N = ${a.tables} at
-   ${shape(a)} (${a.bucketBits} bits). k = prefix mod ${a.tables} = ${at.table}; row = ${hex} >> ${32 - a.bucketBits} = ${n(at.row)}. The answer is the whole bucket,
-   up to ${a.cols / p.ring} × ${g.recordsPerRow} = ${n(bucketCapacity(p, g, a.cols))} records. The call: ${requestsPerTable(p, a.tables)} requests to each table.`;
+    const at = placeRecord(p, u.recordBytes, a, u.key);
+    const masks = blocksHoldingRecords(p, u.recordBytes, a, recordsInTable(u.entries, a.tables, 0));
+    return `3. **50 million outputs, ${word(a.tables)} table: where the nullifier at entry ${n(u.key)} was spent.** Its ${u.fileBytes} bytes are \`nullifiers\` file
+   bytes ${n(u.key * u.fileBytes)} to ${n((u.key + 1) * u.fileBytes - 1)}. \`nullifiers\` has N = ${a.tables} at ${shape(a)} (one table holds up to ${n(mostRecordsPerTable(p, u.recordBytes))}
+   records). Its record: E = ${g.cellsPerRecord}, ${g.recordsPerRow} per row, P = ${n(recordsPerBlock(g, a.rows))}; table ${at.table}, l = ${n(at.index)}, block ${at.unit}, row ${n(at.row)}, slot ${at.slot}:
+   columns ${n(at.firstColumn)} to ${n(at.lastColumn)}. The call: ${requestsPerTable(p, a.tables)} requests to the one table; masks: ${masks} blocks.`;
   })();
   const four = (() => {
     const f = e4.firstCoins;
@@ -372,8 +354,8 @@ function vectorsSection(): string {
 | File | Holds |
 |---|---|
 | \`sizes.json\` | The profile, and for shapes the request, answer, masks, cells and memory bytes; calls to N tables |
-| \`shapes.json\` | The shape rule and balanced tables for record counts (splits at ${n(split)}, 50 and 100 million; a group table's at ${n(groupSplit)} groups), the nullifier table from the estimate, and the allocations at a start |
-| \`placement.json\` | Places by key (table, index, unit, row, slot, blocks, columns), records per table, blocks holding records, requests per table, nullifier buckets, a bucket's slots, groups and trees |
+| \`shapes.json\` | The shape rule and balanced tables for record counts (splits at ${n(split)}, 50 and 100 million; a group table's at ${n(groupSplit)} groups; the nullifier records'), and the allocations at a start |
+| \`placement.json\` | Places by key (table, index, unit, row, slot, blocks, columns), the nullifier records by position among them, records per table, blocks holding records, requests per table, groups and trees |
 | \`examples.json\` | The four worked examples above, inputs and expected values |
 
 \`test/private-sync/tables/vectors.test.ts\` runs them against the server's code; a client runs the same files
