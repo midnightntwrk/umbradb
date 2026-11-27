@@ -187,6 +187,21 @@ describe("a sync module's files from a first block", () => {
     await core.close();
   });
 
+  it("a new era drops the earlier era's messages not yet emitted", async () => {
+    const model = new DustModel("messages at an era", { eras: [10, 25] });
+    const sub = new DustSubmodule(model, { id: "all", names: ALL_DUST_NAMES });
+    const { core } = makeDustCore({ model, submodules: [sub], folder: folder(), eraFolders: true, startWithin: 1000 });
+    core.head(30);
+    await follow(core, 0, 20);
+    // Emitted with block 21's frame, which commits at the next height told.
+    expect(core.messagesFor(21).map((m) => m.height)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    // Heights 21 to 24 are published and their messages wait for the next emission; the era changes at 25 first.
+    await follow(core, 21, 27);
+    expect(core.published().latest!.manifest.eraFirstHeight).toBe(25);
+    expect(core.messagesFor(28).map((m) => m.height)).toEqual([26, 27]);
+    await core.close();
+  });
+
   it("a start in the middle of an era serves the files of one that followed from the era's first block", async () => {
     const model = new DustModel("middle", { eras: [4] });
     const a = new DustSubmodule(model, { id: "all", names: ALL_DUST_NAMES });

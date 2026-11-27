@@ -21,8 +21,8 @@
  * - **A new first block** (a new ledger era): a height whose files would begin at another block than those served, or
  *   at which nothing is served, is not published; the module stops what it serves and starts again at the committed
  *   height, as at a restart, in the folder of the new first block: every registered submodule is started, one dropped
- *   at a block of the earlier files too. Its manifests then name the new era, and a height below it is
- *   `410 era-changed`.
+ *   at a block of the earlier files too, and the messages of heights below the new first block not yet emitted are
+ *   dropped. Its manifests then name the new era, and a height below it is `410 era-changed`.
  * - **A height h**. In a read of the module's own: block h's hash and time and `globalTtl`; every running submodule's
  *   `block` in registration order (one that throws, or gives what it does not own, is dropped with the names that
  *   depend on it, and h is published without them; the tables keep those names for the window's heights that published
@@ -520,6 +520,9 @@ export class SyncModuleCore {
           this.#dropped.clear();
         }
         this.#startedFrom = from.first;
+        // An earlier era's messages not yet emitted never are: no message of a height below the files' first block
+        // comes after the manifest that names it.
+        this.#messages = this.#messages.filter((queued) => queued.message.height >= from.first);
         this.#from = from.first;
         this.#folder = options.folderOf === undefined ? this.folder : await options.folderOf(from.first);
         this.#logChange();

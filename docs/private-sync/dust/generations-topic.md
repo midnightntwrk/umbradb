@@ -17,6 +17,7 @@ manifest; its bytes are what the height added, in the form its line gives.
   indexes.
 - The group roots of `paths` and `generation-paths` are not in the message: a wallet reads them from the manifest and
   the files when it needs them.
-- A message of a height below a new `eraFirstHeight` never comes: at a new era the server starts again, and the first
-  message is a later height's ([era.md](era.md)).
+- A message of a height below a new `eraFirstHeight` never comes after the manifest that names it: at a new era the
+  server starts again, drops the earlier era's messages it has not sent, and the first message is a later height's
+  ([era.md](era.md)).
 - Each file's own document gives its entries' form; this one gives which names a message carries.
