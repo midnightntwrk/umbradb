@@ -128,6 +128,11 @@ on the columns. An answer is the header, the SHA-256 of its request and ${p.answ
 }
 
 function tablesSection(): string {
+  const cell = p.cellBytes;
+  const padded = NAMED_TABLES.filter((t) => t.recordBytes % cell !== 0).map((t) => {
+    const g = recordGeometry(p, t.recordBytes);
+    return `\`${t.name}\` (${n(t.recordBytes)} bytes in ${n(g.cellsPerRecord)} cells)`;
+  });
   const rows = NAMED_TABLES.map((t) => {
     const g = recordGeometry(p, t.recordBytes);
     const perRow = g.blocksPerRecord === 1 ? n(g.recordsPerRow) : `1 per ${g.blocksPerRecord} blocks`;
@@ -138,6 +143,9 @@ function tablesSection(): string {
 - A **table** is \`rows × cols\` cells. One request reads one whole row; the wallet keeps the record it asked for.
 - A **record** of \`tableBytes\` bytes takes **E** = ⌈\`tableBytes\` / \`cellBytes\`⌉ cells, side by side in one row, and
   spans **S** = ⌈E / \`ring\`⌉ column blocks.
+- A record's bytes fill its E cells in order: cell j holds bytes ${cell}j to ${cell}j + ${cell - 1} of the record, little-endian (byte
+  ${cell}j is the cell's lowest 8 bits). When \`tableBytes\` is not a multiple of \`cellBytes\`, the last cell's bytes past
+  the record are zero, and a reader drops them${padded.length === 0 ? "" : `: of the tables below, ${padded.join(", ")}`}.
 - A row of a column block holds ⌊\`ring\` / E⌋ records when S = 1. A record wider than a block (S > 1) takes S whole
   blocks, one record per row of them: those S blocks are a **unit**. When S = 1 a unit is one block.
 - **P**, the records of one unit, is \`rows\` × records per row.
@@ -157,6 +165,8 @@ function placementSection(): string {
   const nullifiers = namedTable("mod-shielded", "nullifiers");
   const kept = nullifiers.recordBytes - 8;
   const fileBytes = NULLIFIER_BYTES - kept;
+  const cells = recordGeometry(p, nullifiers.recordBytes).cellsPerRecord;
+  const cellBytes = cells * p.cellBytes;
   return `## Where a record lies
 
 For a name with N = \`tables\` tables of \`rows\` rows, the record of key \`key\`:
@@ -187,7 +197,8 @@ being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at mos
 A nullifier's record is found by its entry's position in the public nullifier file: record i belongs to entry i, so
 its key is i and it lies as any record of key i. A record is ${nullifiers.recordBytes} bytes: bytes ${fileBytes} to ${NULLIFIER_BYTES - 1} of the nullifier (its first ${fileBytes}
 are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
-little-endian.`;
+little-endian.${cellBytes === nullifiers.recordBytes ? "" : ` Its ${cells} cells hold ${cellBytes} bytes: ${cellBytes - nullifiers.recordBytes === 1 ? `the last, byte ${cellBytes - 1}, is zero, and a wallet drops it` : `bytes ${nullifiers.recordBytes} to ${cellBytes - 1} are zero, and a wallet drops them`}
+after decoding the cells.`}`;
 }
 
 function shapeSection(): string {

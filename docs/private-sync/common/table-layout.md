@@ -42,6 +42,9 @@ on the columns. An answer is the header, the SHA-256 of its request and 22 bits 
 - A **table** is `rows × cols` cells. One request reads one whole row; the wallet keeps the record it asked for.
 - A **record** of `tableBytes` bytes takes **E** = ⌈`tableBytes` / `cellBytes`⌉ cells, side by side in one row, and
   spans **S** = ⌈E / `ring`⌉ column blocks.
+- A record's bytes fill its E cells in order: cell j holds bytes 2j to 2j + 1 of the record, little-endian (byte
+  2j is the cell's lowest 8 bits). When `tableBytes` is not a multiple of `cellBytes`, the last cell's bytes past
+  the record are zero, and a reader drops them: of the tables below, `nullifiers` (33 bytes in 17 cells).
 - A row of a column block holds ⌊`ring` / E⌋ records when S = 1. A record wider than a block (S > 1) takes S whole
   blocks, one record per row of them: those S blocks are a **unit**. When S = 1 a unit is one block.
 - **P**, the records of one unit, is `rows` × records per row.
@@ -90,7 +93,8 @@ being the fullest. Its blocks holding records are ⌈records / P⌉ × S, at mos
 A nullifier's record is found by its entry's position in the public nullifier file: record i belongs to entry i, so
 its key is i and it lies as any record of key i. A record is 33 bytes: bytes 7 to 31 of the nullifier (its first 7
 are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
-little-endian.
+little-endian. Its 17 cells hold 34 bytes: the last, byte 33, is zero, and a wallet drops it
+after decoding the cells.
 
 ## The shape rule
 
