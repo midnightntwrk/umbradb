@@ -20,7 +20,7 @@ describe("the client documents of the calls, the masks and the refusals", () => 
     expect(calls.replace("1,287,296 | 182,400", "1,287,297 | 182,400")).not.toBe(calls);
     const refusals = callsDocuments()[CALLS_DOCUMENTS.refusals]!;
     expect(refusals).toContain("| 5 | 409 | `height-ahead` | `Retry-After` (2 s by default) |");
-    expect(callsDocuments()[CALLS_DOCUMENTS.masks]).toContain("| Shielded, 50 million outputs | 76 (1,128,448 bytes) | 42 (623,616 bytes) |");
+    expect(callsDocuments()[CALLS_DOCUMENTS.masks]).toContain("| Shielded, 50 million outputs | 76 (1,128,448 bytes) | 23 (341,504 bytes) |");
   });
 
   it("gives the chance of a second full call by counting: closed forms, and a seeded draw of the rows' tables", () => {
@@ -54,7 +54,7 @@ describe("the client documents of the calls, the masks and the refusals", () => 
     const library: Record<string, unknown> = await import("../../../src/private-sync/tables/index.js");
     const cited = Object.values(callsDocuments()).flatMap((text) => [...text.matchAll(/`([a-z][A-Za-z]+)`(?: and|,|\)|;)/g)].map((m) => m[1]!));
     const functions = [...new Set(cited)].filter((name) => /^(call|plan|assemble|split|join|request|answer|mask|nullifier|changes|place|sync|query|resolve)[A-Z]/.test(name));
-    expect(functions.length).toBeGreaterThanOrEqual(8);
+    expect(functions.length).toBeGreaterThanOrEqual(7);
     for (const name of functions) expect(typeof library[name], name).toBe("function");
   });
 });

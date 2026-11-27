@@ -222,7 +222,7 @@ export function joinAnswers(layout: CallLayout, answers: readonly Uint8Array[]):
   return out;
 }
 
-/** A row a wallet reads: its table k and its row, from `placeKey` or `placeNullifierIn`. */
+/** A row a wallet reads: its table k and its row, from `placeKey` (a nullifier's key is its entry's position). */
 export interface RowRead {
   readonly table: number;
   readonly row: number;

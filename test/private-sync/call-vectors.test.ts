@@ -273,7 +273,8 @@ describe("the JSON vectors of calls and masks", () => {
     expect(committed.masks.map((v) => [v.sync.length, v.history.length])).toEqual([
       [3, 1],
       [5, 0],
-      [76, 42],
+      // At 50 million outputs the nullifier table is one table of 23 blocks holding records.
+      [76, 23],
     ]);
     for (const v of committed.masks) {
       const m = vectorManifest(v.module as SyncModule, v.manifest);

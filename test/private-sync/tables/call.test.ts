@@ -96,7 +96,7 @@ describe("a call's layout", () => {
 
   it("refuses a name with no table, or absent from the manifest", () => {
     expect(() => callLayout(shieldedMainnet(), "date-map")).toThrow(/date-map has no table/);
-    expect(() => callLayout(patched(shieldedMainnet(), { names: { nullifiers: null, "nullifiers-next": null } }), "nullifiers")).toThrow(/has no name nullifiers/);
+    expect(() => callLayout(patched(shieldedMainnet(), { names: { nullifiers: null } }), "nullifiers")).toThrow(/has no name nullifiers/);
   });
 
   it("sends 32 requests at N = 1, 16 each at N = 2, 11 each at N = 3 (33), 7 each at N = 5 (35)", () => {

@@ -50,7 +50,7 @@ The full calls, from [layouts.json](../../../test/private-sync/vectors/calls/lay
 | Dust, Mainnet | `first-coins` | 1 | 32 | 2,048 × 2,048 | 40,228 | 5,700 | 1,287,296 | 182,400 |
 | Dust, Mainnet | `generation-paths` | 1 | 32 | 2,048 × 4,096 | 40,228 | 11,332 | 1,287,296 | 362,624 |
 | Shielded, 50 million outputs | `commitments` | 3 | 11 | 20,480 × 40,960 | 153,124 | 112,708 | 5,053,092 | 3,719,364 |
-| Shielded, 50 million outputs | `nullifiers` | 2 | 16 | 16,384 × 43,008 | 128,036 | 118,340 | 4,097,152 | 3,786,880 |
+| Shielded, 50 million outputs | `nullifiers` | 1 | 32 | 18,432 × 47,104 | 140,580 | 129,604 | 4,498,560 | 4,147,328 |
 | Shielded, 50 million outputs | `paths` | 2 | 16 | 24,576 × 16,384 | 178,212 | 45,124 | 5,702,784 | 1,443,968 |
 
 A short call of k requests is k requests and k answers of those lengths. At Mainnet's `commitments` (N = 1) `counts=1` is 40,228 bytes and 5,700 back, against 1,287,296 and 182,400 for the full call. At 50 million outputs, `commitments` in 3 tables, `counts=0,0,1` is 153,124 bytes and 112,708 back and `counts=6,0,1` is 1,071,868 bytes and 788,956 back, against 5,053,092 and 3,719,364. [layouts.json](../../../test/private-sync/vectors/calls/layouts.json) gives two short calls of every name.
@@ -74,7 +74,7 @@ The chance that a wallet sends a second full call to a name, for rows read sprea
 
 ## How many calls, and the dummies
 
-A wallet lists the rows it reads: for each record, its table and row (`placeKey`; for a nullifier, `placeNullifierIn`). Then (`planCalls(manifest, name, reads, "full" | "short")`):
+A wallet lists the rows it reads: for each record, its table and row (`placeKey`; a nullifier's key is its entry's position in `file/nullifiers`). Then (`planCalls(manifest, name, reads, "full" | "short")`):
 
 - each table and row is read once, however many of the wallet's records lie in that row;
 - a call holds at most R rows of a table, so a table with more than R of the wallet's rows needs more calls, full or short: as many as the largest ⌈rows of table k / R⌉. In [plans.json](../../../test/private-sync/vectors/calls/plans.json), 33 rows of one table of `commitments` (R = 32) give 2 full calls, or 2 short calls of 32 and 1 requests;

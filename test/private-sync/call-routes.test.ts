@@ -431,7 +431,7 @@ describe("404: what a route does not serve", () => {
   it("answers 404 in the core's envelope for a name with no table, a name absent at that height, a table or a block past the served", async () => {
     reset();
     const m = shieldedMainnet();
-    const without = patched(m, { names: { nullifiers: null, "nullifiers-next": null } });
+    const without = patched(m, { names: { nullifiers: null } });
     shielded.state = stateOf("mod-shielded", GENESIS, [patched(m, { top: { height: LATEST - 1, oldestHeight: LATEST - 1 } }), without]);
     const { body } = await callBody(m, "commitments");
     const notFound = (answer: Answer, message: string) => {

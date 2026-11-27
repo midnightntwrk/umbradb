@@ -167,7 +167,7 @@ describe("the query route", () => {
     expect(pick(await call(m.height + 1, "commitments", good))).toEqual(["height-ahead", expect.any(String), { "retry-after": "7" }]);
     expect(pick(await call(m.height - 1, "commitments", new Uint8Array(3)))).toEqual(["height-gone", expect.any(String), {}]);
     expect(pick(await call(m.height, "commitments", good, "0".repeat(64)))).toEqual(["chain-changed", expect.any(String), {}]);
-    for (const name of ["date-map", "nullifiers-next", "spends", "no-such-name"]) {
+    for (const name of ["date-map", "spends", "no-such-name"]) {
       expect(pick(await call(m.height, name, good))).toEqual(["not-found", "this module serves no table of that name at this height", {}]);
     }
     const byLength = await call(m.height, "commitments", good.subarray(1));
@@ -300,7 +300,10 @@ describe("the masks route", () => {
       return file.read(0, file.size);
     };
     expect(await read("commitments", 2, 19)).toEqual(standInMasks(IPIR_SP_1, { name: "commitments", table: 2, block: 19, height: m.height }));
-    expect(await read("nullifiers", 1, 20)).toHaveLength(blockMasksBytes(IPIR_SP_1));
+    // The nullifier table: one table of 23 blocks at 50 million.
+    expect(await read("nullifiers", 0, 22)).toHaveLength(blockMasksBytes(IPIR_SP_1));
+    expect(await read("nullifiers", 0, 23)).toBe("not-found");
+    expect(await read("nullifiers", 1, 0)).toBe("not-found");
     expect(await read("paths", 1, 7)).toHaveLength(14_848);
     expect(await read("commitments", 3, 0)).toBe("not-found");
     expect(await read("commitments", 0, 20)).toBe("not-found");
