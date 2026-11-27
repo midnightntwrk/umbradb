@@ -2,8 +2,9 @@
 
 The table of `mod-shielded`'s name `nullifiers` says where a coin was spent: the height and the transaction. It is
 written by the submodule `mod-shielded-nullifiers`, from the same rows as the file
-([nullifier-file.md](nullifier-file.md)). **It is optional for a wallet, and never needed to sync or to spend**: the
-file already tells a spend. A wallet that keeps no history downloads none of its masks and sends it no call.
+([nullifier-file.md](nullifier-file.md)). **It is optional for a wallet**: the file already tells a spend, so the
+server requires no read of this table, to sync, to spend or at any other time. A wallet that keeps no history
+downloads none of its masks and sends it no call.
 
 ## The record
 
@@ -19,18 +20,21 @@ file already tells a spend. A wallet that keeps no history downloads none of its
 
 ## Reading the records of a coin
 
-1. **When**: at a time of the wallet's own, when its history is opened, not when the spend arrives: a read the moment
-   a spend arrives would show the server that this wallet had a coin spent just then.
+1. **When**: the wallet's choice. Recommended: it completes its sync first, then reads where a coin was spent on
+   demand, when that is wanted (the user opens the coin's history). A call to this table shows the server that the
+   wallet holds a coin the file shows spent, since a wallet with no match has nothing to read in it; a read made the
+   moment a spend arrives also shows when, that this wallet had a coin spent just then.
 2. **The masks**: at the height it reads, every block the route serves of every nullifier table
    (`nullifierReadMasks(manifest)`), never only those of its records' blocks. It keeps none after the read: a block's
    masks change when a record is written to it ([../common/masks.md](../common/masks.md)).
-3. **The call**: one request for the row of each matching position, in a full call to `nullifiers` (padded with
-   dummies), built from the manifest of the height it names ([../common/calls.md](../common/calls.md),
-   [../common/window.md](../common/window.md)); never a short call. A full call shows the server that the wallet read
-   `nullifiers` then, and how many calls it sent
-   ([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)). A short call would also show how
-   many records the wallet reads, which is how many entries its coins matched in the file: about how many of its coins
-   were spent.
+3. **The call**: one request for the row of each matching position, built from the manifest of the height it names
+   ([../common/calls.md](../common/calls.md), [../common/window.md](../common/window.md)): a full call to
+   `nullifiers`, padded with dummies, or a short call of its rows alone. Recommended: a full call when the wallet reads
+   the records of many coins, a short call when it needs one record (one coin's spend). A full call shows the server
+   that the wallet read `nullifiers` then, and how many calls it sent
+   ([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)). A short call also shows how many
+   records the wallet reads, which is how many entries its coins matched in the file: about how many of its coins were
+   spent. A second call at one height shows that it reads more records in one table than a call holds.
 4. **Settling**: the wallet reads the records at **all** the positions its coin's nullifier matched in the file
    (`nullifierMatches`), decodes each from its row's cells, and settles the coin from all of them:
    `settleNullifier(nullifier, records, unread)` keeps the one record whose 25 bytes are the nullifier's bytes 7 to
