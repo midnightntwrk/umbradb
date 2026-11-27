@@ -147,6 +147,7 @@ A client checks a manifest before it uses it, and refuses it whole. It refuses:
 - more nullifiers than the columns hold (`nullifiers.cols`);
 - a nullifier file entry size other than the format's (`nullifiers.fileBytes`);
 - a nullifier record size other than the format's (`nullifiers.tableBytes`);
+- the second part of the nullifier file, a name the format no longer has (`nullifiers-next`);
 - `changed` with a list per table missing (`first-coins.changed`);
 - `changed` with a height per block missing (`generation-paths.changed`);
 - `changed` above the height (`first-coins.changed`);
