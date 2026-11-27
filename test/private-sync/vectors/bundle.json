@@ -381,8 +381,8 @@
         },
         {
           "path": "write-vectors.ts",
-          "bytes": 10883,
-          "sha256": "c2fa886d177080ced05e397c6e21246c1e6fc4548605eed93c75f8404c288e1c"
+          "bytes": 10901,
+          "sha256": "7820cdb150bd923d521d8da417bf550cdc519dd024daf6e2efde3b6fca210e1b"
         }
       ]
     },
@@ -996,8 +996,8 @@
       "files": [
         {
           "path": "decrypt.json",
-          "bytes": 30351,
-          "sha256": "c68c9c41f8e61f456c8f22689ee2f1d75d54dea3394b3ea271189f91c51f81d9"
+          "bytes": 30387,
+          "sha256": "a713275f488f04808cfa1c53d13dae5546cbeedbfb5614cfa456a273ba6c7482"
         },
         {
           "path": "records.json",
