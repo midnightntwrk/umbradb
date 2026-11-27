@@ -65,7 +65,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 | `profile` | The IPIR+SP profile: its `name`, and the values the name fixes that the rules use. A client built for another profile refuses it |
 | `<name>.fileBytes` | The size of one entry of `file/<name>`; absent when its entries vary in size or it has no file |
 | `<name>.chunkEntries` | Only for the Dust spend file: entries per chunk |
-| `<name>.tableBytes` | The size of one record of `query/<name>`; absent when the name has no table |
+| `<name>.tableBytes` | The size of one record of `query/<name>`; absent when the name has no table, or its table is not served (with `tables`, `rows`, `cols` and `changed`) |
 | `<name>.entries` | The entry count, which the file and the table share; absent for the group roots, which follow from their tree's size |
 | `<name>.leaves` | Only for the Dust `paths`: the Dust commitment tree's size |
 | `<name>.tables` | N: how many balanced tables the name is split into; at most `callRequests`, so that a call has a request for each |
@@ -105,6 +105,7 @@ Each name is a file and its table sharing one index: entry i of `file/<name>` an
 - The nullifier table says where a coin was spent (its height and transaction), for a wallet that shows its history: record i belongs to entry i of the file, so it is a table of records by key, the key being the entry's position. It is not queried at a sync: a wallet reads it at a time of its own, when the history is opened rather than when the spend arrives, after downloading the masks of every block of its tables at that height.
 - `spends-chunks` has no entry: its length is ⌈`spends.entries` / 4,096⌉ × 8 bytes, and the bytes written to it never change, so it has no `etag`; the `If-Match` on the `spends` read catches a new era.
 - A name whose submodule did not start is not in the manifest, and its routes answer 404. A group table needs the name that gives its tree's size: a manifest with `paths` and no `commitments`, or `generation-paths` and no `first-coins`, is refused.
+- A name whose table the server stopped serving keeps its file: its entry holds its file's fields only, and `tableBytes`, `tables`, `rows`, `cols`, `changed` are absent together (a manifest with some of them and not the others is refused). Its file is served as before; its query and masks routes answer 404, and a wallet lists no mask of it. A server stops serving a table when no layout of the tables a call takes holds its records (`table-layout.md`); a wallet keeps reading the file, and reads the table again when a later manifest holds its fields, downloading its masks then as for a table it never had.
 
 ## The canonical form
 

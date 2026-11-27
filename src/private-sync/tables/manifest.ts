@@ -24,6 +24,9 @@
  * - **The nullifier file.** `nullifiers` holds each nullifier's first 7 bytes, in chain order. A wallet compares them
  *   with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a wallet
  *   shows where a coin was spent, record i for entry i.
+ * - **A table not served.** A name whose table the server stopped serving (no layout of the tables a call takes holds
+ *   its records) keeps its file: its entry then has its file's fields only, the table's ({@link TABLE_FIELDS}) absent
+ *   together. A name is otherwise whole or absent.
  */
 
 import { z } from "zod";
@@ -86,6 +89,12 @@ export interface NameDescription {
   /** What a record's key is, when the name has a table. */
   readonly key?: string;
 }
+
+/**
+ * The fields of a name's table: present together, or absent together when the table is not served and the name keeps
+ * its file alone.
+ */
+export const TABLE_FIELDS: readonly NameField[] = Object.freeze(["tableBytes", "tables", "rows", "cols", "changed"]);
 
 const RECORD_TABLE: readonly NameField[] = ["fileBytes", "tableBytes", "entries", "tables", "rows", "cols"];
 const GROUP_TABLE: readonly NameField[] = ["fileBytes", "tableBytes", "tables", "rows", "cols", "root", "openRoot"];
@@ -204,6 +213,15 @@ export function tableOfName(description: NameDescription): NamedTable | undefine
   return description.tableBytes === undefined ? undefined : namedTable(description.module, description.name);
 }
 
+/**
+ * Whether the manifest serves `name`'s table at its height: the name is present, has a table, and its entry holds the
+ * table's fields (a name whose table is not served holds its file's alone).
+ */
+export function servesTable(manifest: Manifest, name: string): boolean {
+  const entry = manifest.names[name];
+  return entry !== undefined && servesTableIn(describeName(manifest.module, name), entry as unknown as Record<string, unknown>);
+}
+
 /** The Dust parameters in force at the height, as decimal strings (each a 64-bit unsigned integer). */
 export interface DustParameters {
   readonly nightDustRatio: string;
@@ -211,7 +229,10 @@ export interface DustParameters {
   readonly dustGracePeriodSeconds: string;
 }
 
-/** What the manifest holds for one name: the fields its description gives, each present. */
+/**
+ * What the manifest holds for one name: the fields its description gives, each present, but the table's when the
+ * table is not served ({@link TABLE_FIELDS}).
+ */
 export interface NameEntry {
   readonly fileBytes?: number;
   readonly chunkEntries?: number;
@@ -319,7 +340,9 @@ function moduleSchema(module: SyncModule): z.ZodType {
     shape.parameters = z.strictObject({ nightDustRatio: u64, generationDecayRate: u64, dustGracePeriodSeconds: u64 });
   }
   for (const d of manifestNames(module)) {
-    shape[d.name] = z.strictObject(Object.fromEntries(d.fields.map((f) => [f, fieldSchema(d, f)]))).optional();
+    // A table's fields may be absent, together (`tableProblems`): the name then keeps its file alone.
+    const field = (f: NameField): z.ZodType => (TABLE_FIELDS.includes(f) ? fieldSchema(d, f).optional() : fieldSchema(d, f));
+    shape[d.name] = z.strictObject(Object.fromEntries(d.fields.map((f) => [f, field(f)]))).optional();
   }
   return z.strictObject(shape);
 }
@@ -341,9 +364,35 @@ function fullGroupsIn(json: Record<string, any>, description: NameDescription): 
   return size === undefined ? undefined : fullGroups(size);
 }
 
+/**
+ * Whether a name's entry serves its table: its table's fields are all present. Throws when only some are, which the
+ * parser refuses first.
+ */
+function servesTableIn(description: NameDescription, entry: Record<string, unknown>): boolean {
+  const fields = description.fields.filter((f) => TABLE_FIELDS.includes(f));
+  const present = fields.filter((f) => entry[f] !== undefined);
+  return fields.length > 0 && present.length === fields.length;
+}
+
+/** The problems of a name whose table's fields are neither all present nor all absent. */
+function tableProblems(module: SyncModule, json: Record<string, any>): string[] {
+  const problems: string[] = [];
+  for (const d of manifestNames(module)) {
+    const e = json[d.name];
+    if (e === undefined) continue;
+    const fields = d.fields.filter((f) => TABLE_FIELDS.includes(f));
+    const absent = fields.filter((f) => e[f] === undefined);
+    if (absent.length > 0 && absent.length < fields.length) {
+      for (const f of absent) problems.push(`${d.name}.${f}: missing; a table's fields (${fields.join(", ")}) are present together or absent together`);
+    }
+  }
+  return problems;
+}
+
 /** The problems of a structurally valid manifest's values: the checks that relate one field to another. */
 function valueProblems(module: SyncModule, json: Record<string, any>, profile: Profile): string[] {
-  const problems: string[] = [];
+  const problems: string[] = tableProblems(module, json);
+  if (problems.length > 0) return problems;
   if (json.oldestHeight > json.height) problems.push(`oldestHeight: ${json.oldestHeight} is above height ${json.height}`);
   if (module === "mod-dust" && json.eraFirstHeight > json.height) {
     problems.push(`eraFirstHeight: ${json.eraFirstHeight} is above height ${json.height}`);
@@ -360,7 +409,7 @@ function valueProblems(module: SyncModule, json: Record<string, any>, profile: P
   for (const d of manifestNames(module)) {
     const e = json[d.name];
     const table = tableOfName(d);
-    if (e === undefined || table === undefined) continue;
+    if (e === undefined || table === undefined || !servesTableIn(d, e)) continue;
     // A call sends ⌈callRequests / N⌉ requests to each of the N tables: more tables than requests would leave one
     // without any, and a call's length is bounded only through N.
     if (e.tables > profile.callRequests) {

@@ -42,7 +42,7 @@ import {
   tablesOf,
   treeSize,
 } from "./derive.js";
-import { type Manifest, manifestNames, type NameDescription, tableOfName } from "./manifest.js";
+import { type Manifest, manifestNames, type NameDescription, servesTable, tableOfName } from "./manifest.js";
 import { fullGroups, recordsInTable } from "./placement.js";
 
 /** What a wallet reads of `file/<name>`; it reads with `If-Match` the name's `etag`. */
@@ -113,15 +113,18 @@ function fileFrom(now: Manifest, description: NameDescription, from: number, ext
   return entriesRead(description, [[from, fileEntries(now, description.name)], ...extra], entry.etag);
 }
 
-/** Whether a wallet keeps the masks of a name's table at a sync: a name with a table read at a sync. */
-function syncedMasks(description: NameDescription): boolean {
-  return tableOfName(description) !== undefined && description.readAt === "sync";
+/**
+ * Whether a wallet keeps the masks of a name's table at a sync: a name with a table read at a sync, whose table
+ * `manifest` serves.
+ */
+function syncedMasks(manifest: Manifest, description: NameDescription): boolean {
+  return tableOfName(description) !== undefined && description.readAt === "sync" && servesTable(manifest, description.name);
 }
 
 /** Everything of a name: its file from the start and every mask it keeps at a sync. */
 function everything(now: Manifest, description: NameDescription): NameChanges {
   const file = fileFrom(now, description, 0);
-  const masks = syncedMasks(description) ? masksOf(now, description.name) : [];
+  const masks = syncedMasks(now, description) ? masksOf(now, description.name) : [];
   return { name: description.name, why: "new", ...(file === undefined ? {} : { file }), masks };
 }
 
@@ -197,7 +200,11 @@ function since(copy: Manifest, now: Manifest, description: NameDescription): Nam
   }
   let why: NameChanges["why"] = "updated";
   let masks: MaskPart[] = [];
-  if (syncedMasks(description)) {
+  if (syncedMasks(now, description) && !syncedMasks(copy, description)) {
+    // The copy's table was not served: the wallet keeps no mask of it.
+    why = "rebuilt";
+    masks = masksOf(now, name);
+  } else if (syncedMasks(now, description)) {
     const t0 = tablesOf(copy, name);
     const t1 = tablesOf(now, name);
     if (

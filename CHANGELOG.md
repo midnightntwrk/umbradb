@@ -133,7 +133,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `nullifiers`, holds 7 bytes a nullifier in chain order (a match being a spend), and the 33-byte nullifier record
   (bytes 7 to 31 of the nullifier, the height and the transaction's index) is read by its entry's position; the
   nullifier table is read only for a wallet's history, so a sync downloads none of its masks, and a wallet keeps none
-  of them between two reads of its history. The client document `docs/private-sync/common/manifest.md` is written
+  of them between two reads of its history. A name whose table the server stopped serving keeps its file: its entry
+  holds its file's fields only, the table's absent together, and no query, mask or table derivation names it
+  (`servesTable`, `queryNames`). The client document `docs/private-sync/common/manifest.md` is written
   from the code and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
   `test/private-sync/vectors/manifest/`.
 - The private sync public files (`src/private-sync/tables/files/`, not exported from the package yet): the files a
