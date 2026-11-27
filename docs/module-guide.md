@@ -1408,6 +1408,20 @@ stored rows (`TreeRows`), its hash, its own id and the name, which stay in the s
 - **Its submodules read the Dust core modules** (`dust-spends`, `dust-generations`), which they require; `mod-dust`
   itself reads only `blocks`, `chain-identity`, `ledger-version`, `ledger-parameters` and `db`.
 
+### `mod-dust-spends`: the Dust spend file
+
+`mod-dust-spends` (`src/features/mod-dust-spends/`) is a submodule of `mod-dust`: it gives the file part of the name
+`spends`, the file a wallet walks to follow its Dust coins, about 9 bytes per Dust spend of the era in chunks of
+4,096 ([docs/private-sync/dust/spend-file.md](private-sync/dust/spend-file.md)), with its index `spends-chunks`, and
+the date map's first column.
+
+- **It has no table, no migration, no route, no topic and no setting.** It requires `mod-dust-registry`, `dust-spends`
+  (the stored spends) and `ledger-state` (the two Dust trees' counts after each block, whose difference is the era's
+  spends), and registers a builder from its `on-start-api`.
+- **Its file is a stable part and a tail**: the full chunks never change, the chunk still filling is rewritten at each
+  block that adds to it, and the index gains 8 bytes when a chunk opens. Both are checked against the chain at each
+  start and brought to the start's height in pieces.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,
