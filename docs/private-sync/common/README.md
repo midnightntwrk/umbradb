@@ -1,6 +1,6 @@
 # Common: what both sync modules share
 
-The pages of this folder hold for `mod-shielded` and `mod-dust` alike, in the order a client reads them. Three of
+The pages of this folder hold for `mod-shielded` and `mod-dust` alike, in the order a client reads them. Five of
 them are written by scripts from the code ([the index](../README.md#generated-pages)).
 
 1. [binary-routes.md](binary-routes.md): how a client reads a file route by byte range with `If-Match`, and sends a

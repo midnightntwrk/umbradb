@@ -131,8 +131,8 @@ As task 2 from the first pointer: every file from entry 0, Dust from the era's f
 
 ## Generated pages
 
-Three pages are written from the code and the vectors by a script, and a test fails when the committed page differs.
-Change the script and run it; never edit the page:
+Five pages are written from the code and the vectors by three scripts, and a test fails when a committed page
+differs. Change the script and run it; never edit the page:
 
 | Page | Script |
 |---|---|
