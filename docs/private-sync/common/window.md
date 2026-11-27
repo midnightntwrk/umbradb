@@ -35,6 +35,17 @@ wallet may assume of it, is in `../ipir-sp/answer-at-a-height.md`.
 - **A call that is processed while its height is in the window is answered**, even if the height leaves while the
   answer is made: the server finishes it.
 
+## Files at an earlier height
+
+The window is the tables' and their masks': the file routes serve only the latest state of each public file
+(`public-files.md`). A file read with the `etag` of an earlier height's manifest answers `412` once a
+block has changed it since. So a wallet that reads at an earlier height of the window:
+
+- reads each file with the latest manifest's `etag`. An append-only file's bytes below the earlier height's size are
+  that height's bytes; a file rewritten at its end (`spends`) or changed in place (`generation-paths`) is the latest
+  state, so the wallet uses what it read of it at the earlier height;
+- names the earlier height only in its calls and its masks reads, which the tables answer as they were then.
+
 ## When a rebuild or a split falls inside the window
 
 A table rebuilt with room for more records, or a name split into more tables, changes the call between two heights:
