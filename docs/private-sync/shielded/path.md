@@ -3,7 +3,7 @@
 To spend a shielded coin, a wallet proves that the coin's commitment is a leaf of the ledger's Zswap commitment tree,
 under a root the ledger still accepts. `mod-shielded` serves what that proof needs under the name `paths`, given by its
 submodule `mod-shielded-paths`, without learning which coin the wallet spends. This page says what the wallet reads,
-in which order, and what it checks. How the tree is built, how a group's levels are hashed and how the 32 siblings are
+when, in which order, and what it checks. How the tree is built, how a group's levels are hashed and how the 32 siblings are
 assembled is common to the three ledger trees and is in [../common/merkle-path.md](../common/merkle-path.md); this page
 uses its terms (group, closed root, open root, lower and upper siblings).
 
@@ -50,25 +50,48 @@ Entry g of `file/paths` (bytes 32·g to 32·g + 31) is the root of full group g.
 - **At a first sync**, the whole file: about 1.25 MB at 10 million outputs (148 entries, 4.7 KB, on Mainnet at 38,053).
 - **After that**, from the count it holds: `Range: bytes=<32 × held>-<32 × full − 1>`, where `full` comes from the
   newer manifest. The file route answers the current state; a range below a height's size is that height's bytes too.
-- The new entries are not in the `generations` topic's message: a connected wallet reads them when it spends.
+- The new entries are not in the `generations` topic's message: a wallet reads them by range when it reads a newer
+  manifest, as it does every public file (`changesSince` lists them), whether or not it reads the table then.
+
+## When a wallet reads its group
+
+The path is needed only to spend. The server requires no read of `paths`, at a sync or at any other time: a wallet
+reads its coins' groups at a time of its own (the library's `readAt` of the name is `spend`, and `syncNames` does not
+list it). It keeps the masks of every block of `paths` current at each sync, as for the names it reads then
+([../common/masks.md](../common/masks.md)), so a read needs no masks of its own.
+
+- **Recommended: a schedule of the wallet's own.** The wallet refreshes the paths of the coins it may spend about every
+  `globalTtl` plus a large random margin, whether or not it is about to spend, and a spend takes the path its last read
+  gave. Its reads then follow its schedule rather than its spends, so the server cannot match a read with a spend by
+  their times.
+- **A read for a spend.** A wallet may read the group when it is about to spend: when it holds no path for the coin,
+  or holds one older than `shieldedRootTtl` (below). A read made right before a spend shows the server a `paths` call
+  at height h from one connection and, a block or two later, a shielded transaction whose root is h's, so the server
+  can tie that connection to that transaction.
 
 ## Reading the coin's group
 
-At the height h of a manifest the wallet holds:
+At the height h of a manifest the wallet holds, when it reads (above):
 
 1. **Its place.** `pathOf(manifest, "paths", position)` (`src/private-sync/tables/derive.ts`) gives the group, its table
    k = group mod N, its row, its two column blocks and its first column. On Mainnet's figures, position 30,000 is group
    117, row 117 of table 0, blocks 0 and 1.
 2. **The masks.** The masks of every block of `paths` the route serves, blocks 0 to `cols` / `ring` − 1 of every
    table, at height h (`masksToDownload(manifest, ["paths"])`, `GET /mod-shielded/<h>/masks/paths/<k>/<b>`): never
-   only the two blocks of its group, which would tell the server where its coin is. A returning wallet downloads again
-   only the blocks that changed and those served since ([../common/masks.md](../common/masks.md)). The client's masks
+   only the two blocks of its group, which would tell the server where its coin is. A wallet keeps them current at
+   each sync, downloading only the blocks that changed and those served since
+   ([../common/masks.md](../common/masks.md)), so at a read it holds them already. The client's masks
    file of a table is put together from its blocks' masks as
    [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md) gives it: the header, every block's first mask
    in block order, then every block's second mask. A group table is two blocks wide at least, so the blocks' masks
    laid one after another do not decode.
-3. **The call.** One request for its group's row, in a padded call to `POST /mod-shielded/<h>/query/paths`
-   ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉ to each table), or a short one.
+3. **The call.** One request for its group's row, in a call to `POST /mod-shielded/<h>/query/paths`
+   ([../common/calls.md](../common/calls.md)): a full call of 32 requests (⌈32 / N⌉ to each table), the wallet's
+   groups padded with dummies, or a short call of its groups alone. Recommended: a full call when the wallet reads the
+   groups of many coins (a scheduled refresh), a short call when it needs one group (a coin received since). A short
+   call shows the server how many groups the wallet reads in each table; a second call to `paths` at one height shows
+   that it reads more groups in one table than a call holds, ⌈32 / N⌉
+   ([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)).
 4. **The record.** The decoded row's cells, from the record's first column, 4,096 cells, give its 8,192 bytes
    (`recordOfRow`): slot s is bytes 32·s to 32·s + 31, the commitment stored at position 256·g + s, and zeros past the
    tree's size.
@@ -102,26 +125,35 @@ chain after h, from the next block on.
 The ledger accepts a shielded spend whose root is among the roots of the last `shieldedRootTtl` seconds: 3,600 under
 ledger 8, `global_ttl` from ledger 9 on (1,209,600 s, 14 days, on Mainnet, Preprod and Preview). The manifest gives
 `globalTtl` at its height; the core's parameters route gives `shieldedRootTtl`
-([../common/parameters.md](../common/parameters.md)). A path from a height whose block time is older than that is
-refreshed before the wallet proves:
+([../common/parameters.md](../common/parameters.md)). A path from a height whose block time is older than that does
+not spend. On the recommended schedule, about every `globalTtl` plus a margin, the path a wallet holds is older than
+`shieldedRootTtl` during each margin (under ledger 8, an hour after its read): a spend then needs a refresh first, a
+read for a spend ([above](#when-a-wallet-reads-its-group)).
+
+A refresh brings a path to a newer height, at the wallet's scheduled refresh or for a spend:
 
 1. Read the newest manifest.
-2. Read the new entries of `file/paths` from the count held, and the masks of `paths` changed since.
-3. Read the coin's group again, in a padded call at the newer height, **whether it was full or still filling at the
-   older height**. A group still filling then has a new record and root; a full one has the same record, and it is
-   read all the same: a read made only for a group still filling would tell the server that group, group
-   ⌊`commitments.entries` / 256⌋ of the older height, and so place the coin among its 256 positions and date it to the
-   blocks that filled it. A full group's record read again must equal the one held.
+2. Read the new entries of `file/paths` from the count held; a wallet that keeps the file and the masks of `paths`
+   current at each sync holds them already.
+3. Read the coin's group again in a padded call at the newer height, whether it was full or still filling at the older
+   height (recommended): a read made only for a group still filling shows the server that group, group
+   ⌊`commitments.entries` / 256⌋ of the older height, and so places the coin among its 256 positions and dates it to
+   the blocks that filled it. A group still filling at the older height has a new record and root; a full one has the
+   same record, and the new read of a full group must give the record held.
 4. Assemble the path again against the newer `root`. The siblings to the left of the path are full groups' roots and
    never change (a memo keeps them); those to the right change only in the subtree holding the open group.
 
 ## What a read shows the server
 
 A group read shows its height and that a wallet read `paths` then; never which group: the call's size is the same for
-any group, and the masks downloaded are every block's. A refresh sends the same requests whatever the wallet holds:
-the manifest, the file's new entries, the masks, and one padded call. A wallet that wants its read apart from its
-spend reads earlier inside the root's window, or on a schedule of its own, and keeps the masks of every block of
-`paths` served current at each sync, never only its own group's.
+any group, and the masks are every block's, kept current at each sync. A refresh sends the same requests whatever the
+wallet holds: the manifest, the file's new entries, and one padded call. What a read's time shows is in
+[When a wallet reads its group](#when-a-wallet-reads-its-group): on a schedule of the wallet's own, nothing of when it
+spends; right before a spend, the spend that follows.
+
+A spend shows a height too. A shielded input carries the root its path leads to (the ledger's `merkle_tree_root`),
+which is the root of the heights at which the tree had that size; a server that kept which connections read `paths`
+at those heights can tie the spend to them, whenever the spend comes.
 
 ## On the server
 
