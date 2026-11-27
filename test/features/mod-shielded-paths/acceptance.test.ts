@@ -118,7 +118,7 @@ describe.each(ROWS_BACKENDS)("mod-shielded-paths on $name, a wallet's path accep
     for (let h = START; h <= chain.head; h++) {
       const manifest = await wallet.manifest(h);
       await wallet.refreshRoots(manifest);
-      expect(await wallet.downloadMasks(manifest)).toBe(2);
+      expect((await wallet.downloadMasks(manifest)).length).toBe(2);
       const size = chain.sizes[h]!;
       const full = Math.floor(size / GROUP_SIZE);
       const positions: number[] = [];
@@ -251,7 +251,7 @@ describe.each(ROWS_BACKENDS)("mod-shielded-paths on $name, a wallet's path accep
     const b = await wallet.readGroup(manifest, 700, STAND_IN_SCHEME, decoder(manifest));
     expect(a.place.group).not.toBe(b.place.group);
     expect(a.callBytes).toBe(b.callBytes);
-    expect(await wallet.downloadMasks(manifest)).toBe(masksToDownload(manifest, ["paths"]).length);
+    expect((await wallet.downloadMasks(manifest)).length).toBe(masksToDownload(manifest, ["paths"]).length);
     const routes = wallet.asked.map((q) => q.path.replace(/\?.*/, ""));
     expect(routes).toEqual([
       `${chain.head}/manifest`,

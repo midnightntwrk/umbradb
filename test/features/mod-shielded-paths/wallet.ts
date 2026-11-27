@@ -110,11 +110,11 @@ export class PathWallet {
     return full - held;
   }
 
-  /** Downloads the masks of every block of `paths` holding records, as a wallet does at each sync; returns how many. */
-  async downloadMasks(manifest: Manifest): Promise<number> {
-    const parts = masksToDownload(manifest, ["paths"]);
-    for (const part of parts) await this.#bytes(`${part.route}?genesis=${manifest.genesis}`);
-    return parts.length;
+  /** Downloads the masks of every block of `paths` holding records, as a wallet does at each sync, in their order. */
+  async downloadMasks(manifest: Manifest): Promise<Uint8Array[]> {
+    const masks: Uint8Array[] = [];
+    for (const part of masksToDownload(manifest, ["paths"])) masks.push(await this.#bytes(`${part.route}?genesis=${manifest.genesis}`));
+    return masks;
   }
 
   /** Reads group of `position` in a full padded call at `manifest`'s height; `decode` gives the real request's row cells. */
