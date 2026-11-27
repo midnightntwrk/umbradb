@@ -84,7 +84,8 @@ How long a path stays valid depends on its tree:
   `global_ttl`, a ledger parameter, since the ledger 9 fork (under ledger 8 it kept them 3,600 seconds, whatever the
   parameter held: the core's parameters route gives the window in force as `shieldedRootTtl`). The `mod-shielded`
   manifest gives `global_ttl` in force at its height as `globalTtl` (1,209,600 seconds, 14 days, on Mainnet, Preprod
-  and Preview). A wallet takes its path from a height younger than that.
+  and Preview). A spend's path leads to the root of a height younger than that: any such height whose manifest the
+  wallet holds, not necessarily the one at which it read the coin's group ([Refreshing a path](#refreshing-a-path)).
 - **The two Dust trees.** A Dust spend's commitment path and generation path must lead to the roots in force at the
   time the spend declares: the ledger looks up each tree's root at that time, not any root of a window. A wallet takes
   both paths from one height of `mod-dust` whose roots are those in force at the time it declares, itself no older
