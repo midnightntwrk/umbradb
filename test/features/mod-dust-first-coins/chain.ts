@@ -201,29 +201,34 @@ export class FirstCoinChain implements FirstCoinRows {
     };
   }
 
-  async firstCoins(_query: Query, from: number, to: number): Promise<StoredFirstCoin[]> {
+  async firstCoins(query: Query, from: number, to: number): Promise<StoredFirstCoin[]> {
     this.reads.firstCoins++;
+    await query("SELECT 1", []);
     return this.coins.filter((c) => c.height >= from && c.height <= to).map((c) => this.#stored(c));
   }
 
-  async updates(_query: Query, from: number, to: number): Promise<StoredUpdate[]> {
+  async updates(query: Query, from: number, to: number): Promise<StoredUpdate[]> {
     this.reads.updates++;
+    await query("SELECT 1", []);
     return this.nightSpends.filter((u) => u.height >= from && u.height <= to);
   }
 
-  async updateCount(_query: Query, from: number, to: number): Promise<number> {
+  async updateCount(query: Query, from: number, to: number): Promise<number> {
     this.reads.updateCount++;
+    await query("SELECT 1", []);
     return this.nightSpends.filter((u) => u.height >= from && u.height <= to).length;
   }
 
-  async treeSize(_query: Query, height: number): Promise<number> {
+  async treeSize(query: Query, height: number): Promise<number> {
     this.reads.treeSize++;
+    await query("SELECT 1", []);
     if (!Number.isSafeInteger(height) || height < 0 || height > this.head) throw new Error(`no ledger state of height ${height} is stored`);
     return this.forcedSizes.get(height) ?? this.sizes[height]!;
   }
 
-  async records(_query: Query, era: number, height: number, first: number, end: number): Promise<StoredRecord[]> {
+  async records(query: Query, era: number, height: number, first: number, end: number): Promise<StoredRecord[]> {
     this.reads.records++;
+    await query("SELECT 1", []);
     this.recordReads.push({ era, height, first, end });
     return this.coins
       .filter((c) => c.height >= era && c.height <= height && c.index >= first && c.index < end && !this.hidden.has(c.index))
