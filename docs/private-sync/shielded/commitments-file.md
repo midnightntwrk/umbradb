@@ -49,13 +49,18 @@ too. How a wallet tests an entry is [scan.md](scan.md).
   happen to equal its pad (about once in 2^32 entries), or an entry a server forged. Every matching entry is kept,
   never only the first. A candidate becomes the wallet's coin once the wallet has read the output's record from the
   name's table, decrypted the coin, and found that the commitment it recomputes from the coin starts with the record's
-  16 bytes; a decoded PIR answer is not authenticated either, so this check is the one that counts. The coin can be
-  spent only with a Merkle path whose root is the manifest's root of `paths`.
-- **The `etag` ties the bytes read to one height**: a wallet holding a whole range can hash it and compare it with the
-  manifest's `etag`. It does not show that the entries are the chain's.
+  16 bytes; a decoded PIR answer is not authenticated either, so this check is the one that counts. It shows the
+  coin was made for the wallet's key, not that it is on chain: the coin can be spent only with a Merkle path, which a
+  wallet checks against the manifest's root of `paths`, the server's word.
+- **The `etag` ties the bytes read to one height**: it is the SHA-256 of the whole file, so a wallet holding the whole
+  file can hash it and compare it with the manifest's `etag`; a range alone cannot be checked against it. It does not
+  show that the entries are the chain's.
 - **A wallet cannot detect an entry left out or replaced**: it then misses a coin. Two servers serve the same bytes at
   one height (every server writes the file from the chain alone), so a wallet can compare the `etag`s two servers give
   for one height.
+- **Nor an entry and a record a server forged for a public key it knows**: a server that knows the wallet's public key
+  can make a coin for it and write that coin's entry and record, which pass the check above, and serve a path to a
+  root of its own. The wallet then holds a coin that is not on chain, until the ledger refuses its spend.
 
 ## Test vectors
 
