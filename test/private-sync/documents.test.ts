@@ -619,9 +619,11 @@ describe("one section says that a match is a candidate, and each prefix file's p
 
 /**
  * Phrases that tell a wallet to call because of what it found or of when it spends: a read made again, once more, a
- * retry, a read at once, a read just before. A client page may use one only in a sentence that forbids it (a "not",
- * "never", "no" or "nothing" in the sentence), or where it is listed below with its page, line and why it is not such
- * a call.
+ * retry, a read at once, a read just or right before. A client page may use one only in a sentence that forbids it (a
+ * "not", "never", "no" or "nothing" in the sentence); in a sentence that gives it as one of the wallet's options
+ * together with what it shows the server (`OPTION_SHOWN`), when the sentence names no failure (`AFTER_FAILURE`): a call
+ * made because a check failed is never an option; or where it is listed below with its page, line and why it is not
+ * such a call.
  */
 const CALL_PHRASES: readonly (readonly [phrase: string, pattern: RegExp])[] = [
   ["read again", /\bread(?:s|ing)?\s+(?:[\w`'’-]+\s+){0,3}?again\b/i],
@@ -629,12 +631,18 @@ const CALL_PHRASES: readonly (readonly [phrase: string, pattern: RegExp])[] = [
   ["retry", /\bretr(?:y|ies|ied|ying)\b(?!-After)/i],
   ["at once", /\bat once\b/i],
   ["just before", /\bjust before\b/i],
+  ["right before", /\bright before\b/i],
 ];
+
+/** A sentence that says what a way of reading shows the server: an option given with what it shows. */
+const OPTION_SHOWN = /\b(?:shows?|tells?)\s+the server\b|\bthe server (?:sees|learns)\b/i;
+
+/** A sentence about a failure: a call it gives is one made because a check failed, which no page offers. */
+const AFTER_FAILURE = /\bfail(?:s|ed|ing|ure)?\b|\brefus(?:e|es|ed)\b|\bwrong\b/i;
 
 /** The sentences that use a phrase of `CALL_PHRASES` and are not such a call, by page and line, with why. */
 const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
-  ["README.md", 100, "the fee prices read before a transaction: a read timed to a spend, kept until the page gives it as an option with what it shows"],
-  ["README.md", 175, "at once: the requests of one call, together"],
+  ["README.md", 178, "at once: the requests of one call, together"],
   ["common/binary-routes.md", 56, "at once: one answer's bytes"],
   ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
   ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
@@ -644,27 +652,24 @@ const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: s
   ["common/manifest.md", 239, "group roots of a changed unit read again: the same list for every wallet with that copy"],
   ["common/manifest.md", 283, "the vectors of what a returning wallet reads again"],
   ["common/merkle-path.md", 112, "a group's record read again must equal the one held: a check of what a read gave"],
-  ["common/parameters.md", 95, "the fee prices read before a transaction: a read timed to a spend, kept until the page gives it as an option with what it shows"],
   ["common/public-files.md", 46, "at once: one answer's bytes"],
   ["common/public-files.md", 59, "the manifest read again after a 412: a public route"],
-  ["dust/commitment-path.md", 132, "at once: the chains a call holds together"],
-  ["dust/commitment-path.md", 153, "paths read again past the grace period: a read timed to a spend, kept until the page gives it as an option with what it shows"],
-  ["dust/first-coins.md", 150, "a candidate read again only inside the next sync's own calls"],
-  ["dust/first-coins.md", 156, "the generation group the next sync reads, as every sync does"],
-  ["dust/manifest-fields.md", 17, "paths read again past the grace period: a read timed to a spend, kept until the page gives it as an option with what it shows"],
+  ["dust/commitment-path.md", 134, "at once: the chains a call holds together"],
+  ["dust/first-coins.md", 152, "a candidate read again only inside the next sync's own calls"],
+  ["dust/first-coins.md", 158, "the generation group the next sync reads, as every sync does"],
   ["dust/spend-file.md", 103, "the spend file's last chunk read again whole: a public file"],
   ["dust/spend-file.md", 105, "the manifest read again after a 412: a public route"],
   ["ipir-sp/wasm-client.md", 160, "says what a retry shows the server"],
-  ["shielded/path.md", 110, "a refresh that reads the coin's group again: a read timed to a spend, kept until the page gives it as an option with what it shows"],
-  ["shielded/read-record.md", 113, "a position read again only inside the next sync's own calls"],
+  ["shielded/read-record.md", 115, "a position read again only inside the next sync's own calls"],
   ["../../test/private-sync/vectors/README.md", 37, "the vectors of what a returning wallet reads again"],
   ["../../test/private-sync/vectors/README.md", 51, "the vectors of a refresh's reads"],
 ];
 
 /** Where a client page uses a phrase of `CALL_PHRASES` outside a sentence that forbids it, as `page:line: phrase`. */
 function callPhrases(file: string, body: string): string[] {
+  const allowed = (t: string): boolean => /\b(?:not|never|no|nothing)\b/i.test(t) || (OPTION_SHOWN.test(t) && !AFTER_FAILURE.test(t));
   return sentences(body).flatMap(({ line, text: t }) =>
-    /\b(?:not|never|no|nothing)\b/i.test(t) ? [] : CALL_PHRASES.filter(([, pattern]) => pattern.test(t)).map(([phrase]) => `${file}:${line}: ${phrase}`),
+    allowed(t) ? [] : CALL_PHRASES.filter(([, pattern]) => pattern.test(t)).map(([phrase]) => `${file}:${line}: ${phrase}`),
   );
 }
 
@@ -672,7 +677,7 @@ describe("a wallet's calls do not follow what it found", () => {
   const exempt = new Set(CALL_PHRASE_EXEMPT.map(([p, line]) => `${doc(p).replace("docs/private-sync/../../", "")}:${line}`));
   const hits = (): string[] => CLIENT.flatMap((p) => callPhrases(p, page(p)));
 
-  it("no client page tells a wallet to read again, once more, at once or just before, or to retry, but where it is listed", () => {
+  it("no client page tells a wallet to read again, once more, at once, just or right before, or to retry, but as an option with what it shows or where it is listed", () => {
     expect(hits().filter((h) => !exempt.has(h.split(": ")[0]!))).toEqual([]);
   });
 
@@ -690,6 +695,18 @@ describe("a wallet's calls do not follow what it found", () => {
     expect(callPhrases("x", "When none does, the wallet reads that position again, in another call, before it decides.")).toEqual(["x:1: read again"]);
     expect(callPhrases("x", "A wallet reads the latest parameters just before it builds a transaction.")).toEqual(["x:1: just before"]);
     expect(callPhrases("x", "It is not read again at this sync.")).toEqual([]);
+  });
+
+  it("an option given with what it shows the server passes; one without it, or one after a failure, is found", () => {
+    expect(callPhrases("x", "A read made right before a spend shows the server the spend that follows.")).toEqual([]);
+    expect(callPhrases("x", "A wallet may read a match at once: the server sees which height it read.")).toEqual([]);
+    expect(callPhrases("x", "A wallet reads the latest parameters right before it builds a transaction.")).toEqual(["x:1: right before"]);
+    expect(callPhrases("x", "After a failed check the wallet reads the record again, which shows the server that a check failed.")).toEqual(["x:1: read again"]);
+    // A copy of a page whose option loses what it shows.
+    const parameters = page(doc("common/parameters.md"));
+    const shown = ", and shows\n  the server, by its time, that a transaction follows from that connection.";
+    expect(parameters).toContain(shown);
+    expect(callPhrases("x", parameters.replace(shown, ".")).length).toBeGreaterThan(callPhrases("x", parameters).length);
   });
 });
 
