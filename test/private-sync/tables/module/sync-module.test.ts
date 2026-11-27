@@ -2,16 +2,18 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { parseManifest, queryNames, tablesOf } from "../../../../src/private-sync/tables/index.js";
+import { HeightLeft, namedTable, parseManifest, placeRecord, queryNames, requestsPerTable, tablesOf } from "../../../../src/private-sync/tables/index.js";
 import { blockTimeText, lastHeights, MODULE_RECORD, readModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
 import { deferred } from "../follow/harness.js";
+import { standInRequest } from "../stand-in.js";
 import { bytesOf, ChainModel, expectedDateMap, follow, makeCore, sha256, tempFolder } from "./harness.js";
 import { ALL_NAMES, ModelSubmodule, TEST_PROFILE } from "./model.js";
 
 /**
  * A sync module's core over the stand-in engine and test submodules: a start within the distance of the head, a
  * generation published at every height with its manifest, files and tables of that height, the state replaced in one
- * turn, absent names, failures, the module's record, the date map, and the window of manifests behind its seam.
+ * turn, absent names, failures, the module's record, the date map, and the window of past heights: the follower's, its
+ * manifests kept and its heights answered as they were.
  */
 
 const folders: { done(): void }[] = [];
@@ -26,8 +28,22 @@ afterEach(() => {
 
 const NAMES = ["commitments", "nullifiers", "paths"] as const;
 
-/** Checks the state the core serves at `height` against the model. */
-async function expectGeneration(core: ReturnType<typeof makeCore>["core"], model: ChainModel, height: number, oldest = height): Promise<void> {
+/** The window's length: the module's default, 20 heights. */
+const WINDOW = 20;
+
+/** A call of one table of `name` at the height `manifest` names: the stand-in's request for `row`, as many as a call holds. */
+function callOf(manifest: { readonly names: Readonly<Record<string, { readonly rows?: number; readonly tables?: number } | undefined>> }, name: string, row = 0): Uint8Array {
+  const entry = manifest.names[name]!;
+  const one = standInRequest(TEST_PROFILE, entry.rows!, row);
+  return Buffer.concat(Array.from({ length: requestsPerTable(TEST_PROFILE, entry.tables!) }, () => one));
+}
+
+/**
+ * Checks the state the core serves at `height` against the model; the module started at `start`, so its window is
+ * `start` to `height`, at most its last 20 heights.
+ */
+async function expectGeneration(core: ReturnType<typeof makeCore>["core"], model: ChainModel, height: number, start = height): Promise<void> {
+  const oldest = Math.max(start, height - WINDOW + 1);
   const state = core.published();
   const published = state.latest!;
   const m = published.manifest;
@@ -118,7 +134,7 @@ describe("a generation at every height", () => {
     const { core } = makeCore({ model, submodules: [sub], folder: folder() });
     core.head(60, 10);
     await core.idle();
-    await follow(core, 11, 50, (h) => expectGeneration(core, model, h));
+    await follow(core, 11, 50, (h) => expectGeneration(core, model, h, 10));
     expect(sub.blocks).toEqual(Array.from({ length: 40 }, (_, i) => 11 + i));
     // A wallet queries the names whose tables are served; nullifiers among them, read for a history.
     expect(queryNames(core.published().latest!.manifest)).toEqual(["commitments", "nullifiers", "paths"]);
@@ -139,7 +155,7 @@ describe("a generation at every height", () => {
     await core.idle();
     expect(sub.blocks).toEqual([11, 12, 13, 14, 15, 16]);
     expect(core.takeMessages().map((m) => m.height)).toEqual([11, 12, 13, 14, 15, 16]);
-    await expectGeneration(core, model, 16);
+    await expectGeneration(core, model, 16, 10);
     await core.close();
   });
 
@@ -281,9 +297,15 @@ describe("absent names", () => {
     await core.idle();
     await follow(core, 11, 13);
     expect(Object.keys(core.published().latest!.manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    const before = core.published().latest!.manifest;
+    const answered = await core.answerer.answer({ name: "nullifiers", table: 0, height: 13 }, callOf(before, "nullifiers"));
     await follow(core, 14, 16);
     expect(core.published().latest!.manifest.height).toBe(16);
     expect(Object.keys(core.published().latest!.manifest.names)).toEqual(["commitments", "paths"]);
+    // A height of the window from before the drop keeps its manifest, and its tables answer as they were then.
+    expect(Object.keys(core.published().manifestAt(13)!.manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    const later = await core.answerer.answer({ name: "nullifiers", table: 0, height: 13 }, callOf(before, "nullifiers"));
+    expect(Buffer.from(later).equals(Buffer.from(answered))).toBe(true);
     expect(nullifiers.closed).toBe(1);
     expect(nullifiers.blocks).toEqual([11, 12, 13, 14]);
     expect(core.report().submodules["nullifier-files"]!.reason).toMatch(/^dropped at block 14: nullifier-files fails at block 14 on purpose/);
@@ -341,7 +363,7 @@ describe("failures that are not one submodule's", () => {
     // The height is tried again at the next height told.
     core.tell(h);
     await core.idle();
-    await expectGeneration(core, model, h);
+    await expectGeneration(core, model, h, 10);
     expect(sub.blocks.filter((b) => b === h)).toHaveLength(2);
     await core.close();
   });
@@ -357,11 +379,12 @@ describe("the module's record and a restart", () => {
     await follow(first.core, 11, 30);
     await first.core.close();
     expect(await readModuleRecord(path)).toMatchObject({ module: "mod-shielded", genesis: model.genesis, height: 30 });
-    const second = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path, window: lastHeights(20) });
+    const second = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
     second.core.head(50, 34);
     await second.core.idle();
     await follow(second.core, 35, 40);
     await expectGeneration(second.core, model, 40, 34);
+    expect(second.core.follower!.oldest).toBe(34);
     expect(Buffer.from(await bytesOf(second.core.published().file("date-map"))).equals(Buffer.from(await expectedDateMap(model, 40)))).toBe(true);
     // A height from before the restart is not in the window.
     expect(second.core.published().manifestAt(30)).toBeUndefined();
@@ -418,8 +441,8 @@ describe("the date map", () => {
 describe("two servers", () => {
   it("started at different heights serve byte-equal files and date map; their manifests may differ only in shapes and oldestHeight", async () => {
     const model = new ChainModel("two servers");
-    const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(20) });
-    const b = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(20) });
+    const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    const b = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
     a.core.head(60, 10);
     b.core.head(60, 25);
     await a.core.idle();
@@ -439,10 +462,10 @@ describe("two servers", () => {
   });
 });
 
-describe("the window of manifests behind its seam", () => {
-  it("keeps the manifests of the window, each with the bytes it was published with, and drops a height that left", async () => {
+describe("the window of past heights", () => {
+  it("is the follower's: keeps each height's manifest with the bytes it was published with, its shapes the follower's then, and drops a height that left", async () => {
     const model = new ChainModel("window");
-    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(20) });
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
     core.head(80, 10);
     await core.idle();
     const kept = new Map<number, Uint8Array>();
@@ -450,27 +473,86 @@ describe("the window of manifests behind its seam", () => {
       kept.set(h, core.published().latest!.bytes);
       const state = core.published();
       const oldest = Math.max(10, h - 19);
+      expect(core.follower!.oldest).toBe(oldest);
       expect(state.served.oldest).toBe(oldest);
       expect(state.latest!.manifest.oldestHeight).toBe(oldest);
       expect(state.manifestAt(oldest)).toBeDefined();
       expect(state.manifestAt(oldest - 1)).toBeUndefined();
     });
     const state = core.published();
-    for (let h = 26; h <= 45; h++) expect(Buffer.from(state.manifestAt(h)!.bytes).equals(Buffer.from(kept.get(h)!))).toBe(true);
+    for (let h = 26; h <= 45; h++) {
+      expect(Buffer.from(state.manifestAt(h)!.bytes).equals(Buffer.from(kept.get(h)!))).toBe(true);
+      // Each height's manifest gives the shapes the follower served then.
+      for (const name of NAMES) {
+        const entry = state.manifestAt(h)!.manifest.names[name]!;
+        const view = core.follower!.view(name, h);
+        expect({ tables: entry.tables, rows: entry.rows, cols: entry.cols }, `${name} at ${h}`).toEqual({ tables: view.tables, rows: view.rows, cols: view.cols });
+      }
+    }
     // An earlier height's manifest keeps the oldestHeight it was published with.
     expect(state.manifestAt(30)!.manifest.oldestHeight).toBe(11);
+    expect(state.manifestAt(25)).toBeUndefined();
     await core.close();
   });
 
-  it("with the follower of this branch, the window is the height served alone", async () => {
-    const model = new ChainModel("served only");
+  it("answers a call and a block's masks at every height of the window as the tables were then; a height that left is gone", async () => {
+    const model = new ChainModel("past heights");
     const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
-    core.head(40, 10);
+    core.head(80, 10);
     await core.idle();
-    await follow(core, 11, 14);
-    const state = core.published();
-    expect([state.served.oldest, state.served.latest]).toEqual([14, 14]);
-    expect(state.manifestAt(13)).toBeUndefined();
+    // The row of the last output up to 40: empty at the window's oldest height, written before its latest.
+    const key = model.outputsBefore(41) - 1;
+    expect(key).toBeGreaterThanOrEqual(model.outputsBefore(22));
+    const then = new Map<number, { answers: Record<string, Uint8Array>; masks: Record<string, Uint8Array> }>();
+    const take = async (h: number): Promise<{ answers: Record<string, Uint8Array>; masks: Record<string, Uint8Array> }> => {
+      const manifest = core.published().manifestAt(h)!.manifest;
+      const entry = manifest.names.commitments!;
+      const place = placeRecord(TEST_PROFILE, namedTable("mod-shielded", "commitments").recordBytes, { rows: entry.rows!, tables: entry.tables! }, key);
+      const answers: Record<string, Uint8Array> = {};
+      const masks: Record<string, Uint8Array> = {};
+      for (const name of NAMES) {
+        const row = name === "commitments" ? place.row : 0;
+        answers[name] = await core.answerer.answer({ name, table: name === "commitments" ? place.table : 0, height: h }, callOf(manifest, name, row));
+        masks[name] = await core.masks.masks({ name, table: 0, block: 0, height: h });
+      }
+      return { answers, masks };
+    };
+    then.set(10, await take(10));
+    await follow(core, 11, 40, async (h) => {
+      then.set(h, await take(h));
+    });
+    // The records the window spans changed the tables: an answer at its oldest height is not the latest's.
+    expect(Buffer.from(then.get(21)!.answers.commitments!).equals(Buffer.from(then.get(40)!.answers.commitments!))).toBe(false);
+    for (let g = 21; g <= 40; g++) {
+      const now = await take(g);
+      for (const name of NAMES) {
+        expect(Buffer.from(now.answers[name]!).equals(Buffer.from(then.get(g)!.answers[name]!)), `${name}'s answer at ${g}`).toBe(true);
+        expect(Buffer.from(now.masks[name]!).equals(Buffer.from(then.get(g)!.masks[name]!)), `${name}'s masks at ${g}`).toBe(true);
+      }
+    }
+    // Height 20 left at the publication of 40; 9 was never published.
+    const manifest = core.published().latest!.manifest;
+    for (const h of [20, 9]) {
+      await expect(core.answerer.answer({ name: "commitments", table: 0, height: h }, callOf(manifest, "commitments"))).rejects.toBeInstanceOf(HeightLeft);
+      await expect(core.masks.masks({ name: "commitments", table: 0, block: 0, height: h })).rejects.toBeInstanceOf(HeightLeft);
+    }
     await core.close();
+  });
+
+  it("keeps a seam's window shorter than the follower's, and cuts a longer one to the follower's", async () => {
+    const model = new ChainModel("seam");
+    const short = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(5) });
+    const long = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(30) });
+    for (const { core } of [short, long]) {
+      core.head(80, 10);
+      await core.idle();
+      await follow(core, 11, 40);
+    }
+    expect([short.core.published().served.oldest, short.core.follower!.oldest]).toEqual([36, 21]);
+    expect(short.core.published().manifestAt(35)).toBeUndefined();
+    expect([long.core.published().served.oldest, long.core.follower!.oldest]).toEqual([21, 21]);
+    expect(long.core.published().manifestAt(20)).toBeUndefined();
+    await short.core.close();
+    await long.core.close();
   });
 });

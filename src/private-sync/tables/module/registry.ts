@@ -10,12 +10,16 @@
 
 import { describeName, type SyncModule, tableOfName } from "../manifest.js";
 import type { SubmoduleBuilder } from "./builder.js";
+import { MODULE_RECORD, WINDOW_FOLDER } from "./record.js";
 
 /** A part of a name: its public file, or its table. */
 export type NamePart = "file" | "table";
 
 /** The names the sync module writes itself. */
 export const MODULE_OWN_NAMES: readonly string[] = Object.freeze(["date-map"]);
+
+/** What the sync module keeps in its folder under its own names: a submodule's folder, named by its id, cannot be one. */
+const MODULE_OWN_ENTRIES: readonly string[] = Object.freeze([...MODULE_OWN_NAMES, MODULE_RECORD, WINDOW_FOLDER]);
 
 /** What a submodule registers. */
 export interface SubmoduleRegistration {
@@ -45,13 +49,14 @@ export class SubmoduleRegistry {
 
   /**
    * Registers a submodule. Throws a {@link RegistrationError} once the registry is closed, for an id registered
-   * already, a name the module does not have or writes itself, a table part of a name with no table, no part, and a
+   * already or one the module's folder keeps for itself, a name the module does not have or writes itself, a table part of a name with no table, no part, and a
    * part another registration gives.
    */
   register(registration: SubmoduleRegistration): void {
     if (this.#closed) throw new RegistrationError(`${this.module} started its first build: ${registration?.id} registers too late`);
     const { id, names, builder } = registration ?? ({} as SubmoduleRegistration);
     if (typeof id !== "string" || id === "") throw new RegistrationError("a submodule registers with its module id");
+    if (MODULE_OWN_ENTRIES.includes(id)) throw new RegistrationError(`${id}: ${this.module} keeps its own ${id} in its folder, where a submodule's folder is its id`);
     if (this.#registrations.some((r) => r.id === id)) throw new RegistrationError(`${id} is registered with ${this.module} already`);
     for (const fn of ["start", "block", "close"] as const) {
       if (typeof builder?.[fn] !== "function") throw new RegistrationError(`${id}'s builder has no ${fn}`);

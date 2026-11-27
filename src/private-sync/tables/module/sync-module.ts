@@ -22,6 +22,11 @@
  *   present file's snapshot at h. A request that took the state before the turn is answered from it whole, one that
  *   took it after from the new one. The manifest of a height that left the window is dropped; a manifest's bytes are
  *   fixed at its publication. Then h's message is queued for the `generations` topic and the module's record written.
+ * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
+ *   default): the follower keeps them, its past blocks' files in the folder's `window/` (`../window-folder.ts`). Its
+ *   oldest height is each manifest's `oldestHeight`; the manifests of its heights are served, each with the bytes it was
+ *   published with; a call or a masks read at one of them is answered as the tables were then. A height that left, or
+ *   one from before the start, is `410 height-gone`.
  * - **A failure that is not one submodule's** (the tables, the date map, the manifest's writer) publishes nothing for
  *   the height; it is reported, and the height is tried again at the next committed height told. Files a submodule
  *   wrote for it are not written twice (`./builder.ts`). Tables that stopped after a failure while serving are closed,
@@ -38,18 +43,19 @@ import { join } from "node:path";
 import { MAX_CALL_TABLES } from "../call.js";
 import { namedTable } from "../capacity.js";
 import { type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
-import { type BlockChanges, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type TableEngine } from "../follow/index.js";
+import { type BlockChanges, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
 import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, writeManifest } from "../manifest.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { type ServedState, servedState } from "../refusals.js";
 import { type BlockAt, HeightLeft, type MasksSource, type Served, type TableAnswerer, type TableAt } from "../routes.js";
+import { windowFolder } from "../window-folder.js";
 import type { BuilderBlockResult, BuilderStarted, NameFields, ReadSource, RowRead } from "./builder.js";
 import { ModuleDateMap } from "./date-map.js";
 import { DATE_MAP_COLUMNS, DATE_MAP_NAME, type NamePresence, namePresence } from "./names.js";
-import { emptyFolder, untrustedFolder, writeModuleRecord } from "./record.js";
+import { emptyFolder, untrustedFolder, WINDOW_FOLDER, writeModuleRecord } from "./record.js";
 import type { SubmoduleRegistration, SubmoduleRegistry } from "./registry.js";
 import { type GenerationsMessage, generationsMessage } from "./topic.js";
-import { SERVED_HEIGHT_ONLY, type TablesWindow } from "./window.js";
+import { FOLLOWER_WINDOW, type TablesWindow } from "./window.js";
 
 /** How far behind the chain's head a sync module starts, when its options give no distance: a first value. */
 export const DEFAULT_START_WITHIN = 100;
@@ -76,7 +82,7 @@ export interface SyncModuleOptions {
   readonly module: SyncModule;
   /** The chain's genesis hash, 64 lower-case hex digits. */
   readonly genesis: string;
-  /** The module's folder: its record, its date map, and a folder per submodule. */
+  /** The module's folder: its record, its date map, a folder per submodule, and the window's (`window/`). */
   readonly folder: string;
   readonly engine: TableEngine;
   readonly registry: SubmoduleRegistry;
@@ -91,11 +97,14 @@ export interface SyncModuleOptions {
   readonly chunks?: Readonly<Record<string, number>>;
   /** Per name, the room left under which its next layout is built: the follower's default otherwise. */
   readonly margins?: Readonly<Record<string, number>>;
-  /** How many published heights a public file keeps the state of: `WINDOW_HEIGHTS` by default. */
+  /**
+   * How many published heights the module serves: the follower's window, the manifests kept, and the states each
+   * public file keeps. `WINDOW_HEIGHTS` (20) by default.
+   */
   readonly windowHeights?: number;
   /** `ipir-sp-1` by default. */
   readonly profile?: Profile;
-  /** The heights the tables answer after a publication: the follower's own, {@link SERVED_HEIGHT_ONLY}, by default. */
+  /** The heights the manifests name after a publication: the follower's window, {@link FOLLOWER_WINDOW}, by default. */
   readonly window?: TablesWindow;
   /** The pool of the start's builds: `main` by default. */
   readonly pool?: EnginePool;
@@ -247,7 +256,7 @@ export class SyncModuleCore {
     this.#options = options;
     this.#startWithin = whole(options.startWithin ?? DEFAULT_START_WITHIN, "the distance from the head a module starts within", 0);
     this.#windowHeights = whole(options.windowHeights ?? WINDOW_HEIGHTS, "a window's length", 1);
-    this.#window = options.window ?? SERVED_HEIGHT_ONLY;
+    this.#window = options.window ?? FOLLOWER_WINDOW;
     this.#maxTables = whole(options.maxTables ?? MAX_CALL_TABLES, "the most tables a name has", 1);
     this.#log = options.log ?? ((line) => console.warn(line));
     this.#state = emptyState(this.module, this.genesis, this.prefix);
@@ -438,12 +447,14 @@ export class SyncModuleCore {
           pool: options.pool ?? "main",
           maxTables: this.#maxTables,
           onBuildError: (name, error) => this.#log(`${this.module}: the tables of ${name}: ${messageOf(error)}`),
+          // Its past blocks' files: removed when the follower starts and when it closes.
+          window: { folder: windowFolder(join(this.folder, WINDOW_FOLDER)), heights: this.#windowHeights },
         },
         height,
       );
       this.#checkCounts(this.#presence(), height, {});
       this.#first = height;
-      this.#install(height, facts, extra, this.#presence());
+      this.#install(height, facts, extra, this.#presence(), []);
       this.#publishedAt = new Date().toISOString();
       await this.#writeRecord(height, facts.hash);
     } catch (error) {
@@ -557,15 +568,16 @@ export class SyncModuleCore {
     const prepareMs = now() - p;
     // The synchronous turn: the tables serve the height, and the state is replaced, with no await between.
     const s = now();
+    let served: PublishedHeight;
     try {
-      follower.publish(prepared);
+      served = follower.publish(prepared);
     } catch (error) {
       if (isFollowError(error, "stale")) throw error;
       this.#restart = true;
       throw error;
     }
     try {
-      this.#install(height, facts, extra, presence);
+      this.#install(height, facts, extra, presence, served.left);
     } catch (error) {
       // The tables serve a height the module cannot publish: they are built again.
       this.#restart = true;
@@ -664,12 +676,15 @@ export class SyncModuleCore {
 
   /**
    * Builds the manifest of `height` from the tables served now, the files' states at `height` and the submodules'
-   * fields, checks it with the writer, and replaces the state: synchronous, so no request sees half of it.
+   * fields, checks it with the writer, and replaces the state: synchronous, so no request sees half of it. `left` are
+   * the heights that left the follower's window at this publication: their manifests are dropped.
    */
-  #install(height: number, facts: BlockFacts, extra: TopFields, presence: readonly NamePresence[]): void {
+  #install(height: number, facts: BlockFacts, extra: TopFields, presence: readonly NamePresence[], left: readonly number[]): void {
     const follower = this.#follower!;
-    const oldest = this.#window({ follower, latest: height, first: this.#first! });
-    if (!Number.isSafeInteger(oldest) || oldest < this.#first! || oldest > height) throw new RangeError(`the window's oldest height ${oldest} is outside ${this.#first} to ${height}`);
+    const asked = this.#window({ follower, latest: height, first: this.#first! });
+    if (!Number.isSafeInteger(asked) || asked < this.#first! || asked > height) throw new RangeError(`the window's oldest height ${asked} is outside ${this.#first} to ${height}`);
+    // A manifest never names a height the tables no longer answer.
+    const oldest = Math.max(asked, follower.oldest);
     const names: Record<string, NameEntry> = {};
     const files = new Map<string, FileSnapshot>();
     for (const p of presence) {
@@ -697,7 +712,8 @@ export class SyncModuleCore {
     const text = writeManifest(manifest, [this.profile]);
     const bytes = new TextEncoder().encode(text);
     const published: PublishedManifest = Object.freeze({ manifest, bytes, etag: sha256(bytes) });
-    const manifests = [...this.#manifests.filter((m) => m.manifest.height >= oldest && m.manifest.height < height), published];
+    const gone = new Set(left);
+    const manifests = [...this.#manifests.filter((m) => !gone.has(m.manifest.height) && m.manifest.height >= oldest && m.manifest.height < height), published];
     const byHeight = new Map(manifests.map((m) => [m.manifest.height, m]));
     const served = servedState({ module: this.module, genesis: this.genesis, prefix: this.prefix, manifests: manifests.map((m) => m.manifest), maxTables: this.#maxTables });
     this.#manifests = manifests;

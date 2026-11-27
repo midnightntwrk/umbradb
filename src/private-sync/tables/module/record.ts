@@ -20,6 +20,9 @@ import type { SyncModule } from "../manifest.js";
 /** The record's file name in the module's folder. */
 export const MODULE_RECORD = "module.json";
 
+/** The folder of the follower's window (its past blocks' files) in the module's folder. */
+export const WINDOW_FOLDER = "window";
+
 /** The record's format, written in it. */
 export const MODULE_RECORD_FORMAT = 1;
 

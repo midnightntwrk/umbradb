@@ -29,7 +29,7 @@ describe("the registry of a sync module's submodules", () => {
     expect(registry.holder("paths", "file")).toBeUndefined();
   });
 
-  it("refuses a part registered twice, a name the module does not have or writes itself, and a table of a name with none", () => {
+  it("refuses a part registered twice, a name the module does not have or writes itself, a table of a name with none, and an id its folder keeps", () => {
     const registry = new SubmoduleRegistry("mod-shielded");
     registry.register(reg("a", { commitments: ["file"] }));
     expect(() => registry.register(reg("b", { commitments: ["file"] }))).toThrow(/the file of commitments is a's already/);
@@ -39,6 +39,8 @@ describe("the registry of a sync module's submodules", () => {
     expect(() => registry.register(reg("b", {}))).toThrow(/registers no name/);
     expect(() => registry.register(reg("b", { nullifiers: [] }))).toThrow(/gives no part of nullifiers/);
     expect(() => registry.register(reg("a", { nullifiers: ["file"] }))).toThrow(/registered with mod-shielded already/);
+    // A submodule's folder in the module's is named by its id: not one the module keeps for itself.
+    for (const id of ["window", "date-map", "module.json"]) expect(() => registry.register(reg(id, { nullifiers: ["file"] }))).toThrow(/keeps its own .* in its folder/);
     expect(() => registry.register({ id: "c", names: { nullifiers: ["file"] }, builder: { start: builder.start } as never })).toThrow(/builder has no block/);
     // A refused registration takes no part.
     expect(registry.holder("nullifiers", "file")).toBeUndefined();

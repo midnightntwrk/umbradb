@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { parseManifest } from "../../../../src/private-sync/tables/index.js";
-import { GENERATIONS_MESSAGE, lastHeights } from "../../../../src/private-sync/tables/module/index.js";
+import { GENERATIONS_MESSAGE } from "../../../../src/private-sync/tables/module/index.js";
 import { follow, makeCore, tempFolder } from "./harness.js";
 import { ChainModel, ModelSubmodule, TEST_PROFILE } from "./model.js";
 
@@ -41,7 +41,7 @@ async function made(): Promise<{ timeline: Timeline; messages: Messages }> {
   const model = new ChainModel(STREAM);
   const outputs = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
   const nullifiers = new ModelSubmodule(model, { id: "nullifiers", names: { nullifiers: ["file", "table"] }, failAt: DROP_AT });
-  const { core } = makeCore({ model, submodules: [outputs, nullifiers], folder: folder.path, window: lastHeights(20) });
+  const { core } = makeCore({ model, submodules: [outputs, nullifiers], folder: folder.path });
   const heights: Timeline["heights"][number][] = [];
   const record = (): void => {
     const latest = core.published().latest!;

@@ -49,14 +49,21 @@ depends on is in it: a group table needs the name its tree's size comes from (`p
 
 ## The window
 
-A manifest's `oldestHeight` is the oldest height its tables answer: the window runs from it to `height`. A
-manifest's bytes are fixed when it is published: the manifest of an earlier height of the window keeps the
+A manifest's `oldestHeight` is the oldest height its tables answer: the window runs from it to `height`. It holds the
+heights published since the server started, up to the last 20: the latest and the 19 before it ([window.md](window.md)).
+A manifest's bytes are fixed when it is published: the manifest of an earlier height of the window keeps the
 `oldestHeight` it was published with.
 
+- **Every height of the window is served as it was**: its manifest at `GET /<module>/<height>/manifest`, and a call or
+  a block's masks at that height answered by the tables as they were then, with that height's `tables`, `rows` and
+  `cols`. A wallet builds each call from the manifest of the height it names: across a rebuild or a split two heights'
+  calls can have one length, and the server cannot tell them apart ([window.md](window.md)).
+- A height that left the window, or one from before the server's start, is `410 height-gone` on every route that
+  names it, with the latest height and its manifest's route in the body.
 - A restart starts the window again at the height the module starts at: a height from before the restart is
   `410 height-gone`.
-- **Now**: the tables answer the height they serve only, so `oldestHeight` is `height` and the window holds one
-  manifest. The window of past heights (the latest and the 19 before it) widens it without changing these rules.
+- A name that leaves the manifest at a height (its submodule dropped) stays in the manifests of the earlier heights
+  of the window, and is answered at those heights until they leave.
 
 ## What a wallet reads
 

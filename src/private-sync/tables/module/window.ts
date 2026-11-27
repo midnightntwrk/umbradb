@@ -3,10 +3,10 @@
  * manifest's `oldestHeight`, the window of manifests the module keeps, and the heights its routes resolve all follow
  * from it, so a manifest never names a height its tables do not answer.
  *
- * The follower of this branch (`../follow/`) answers the height it serves only: a call at an earlier height is
- * `HeightLeft` (`410 height-gone`). So the window is that one height ({@link SERVED_HEIGHT_ONLY}). When the window of
- * past heights is added to the follower, this seam takes the oldest height from it, and the manifest of each height
- * of the window is then served at `/<height>/manifest`.
+ * The follower (`../follow/`) answers every height of its own window: the heights published since it started, up to
+ * the last `windowHeights` (the latest and the 19 before it by default), each as its tables were then. The default
+ * ({@link FOLLOWER_WINDOW}) is that window, so a manifest of each of those heights is served at `/<height>/manifest`. A
+ * seam that gives a height below the follower's oldest is raised to it: the follower no longer answers below.
  */
 
 import type { ModuleFollower } from "../follow/index.js";
@@ -23,12 +23,12 @@ export interface WindowAt {
 /** The oldest height the tables answer once `latest` is published: between `first` and `latest`. */
 export type TablesWindow = (at: WindowAt) => number;
 
-/** The follower's window: the height it serves, alone. */
-export const SERVED_HEIGHT_ONLY: TablesWindow = ({ latest }) => latest;
+/** The follower's own window: from its oldest height to the latest. */
+export const FOLLOWER_WINDOW: TablesWindow = ({ follower }) => follower.oldest;
 
 /**
- * The last `length` heights published since the start. For tests of the module's window of manifests over a
- * follower that answers its served height only; the follower's own window replaces it.
+ * The last `length` heights published since the start, within the follower's window. For tests of the module's window
+ * of manifests shorter than the follower's.
  */
 export function lastHeights(length: number): TablesWindow {
   if (!Number.isSafeInteger(length) || length < 1) throw new RangeError(`a window's length is a whole number of 1 or more, got ${length}`);

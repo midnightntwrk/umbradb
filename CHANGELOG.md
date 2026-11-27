@@ -221,9 +221,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   a start within a distance of the chain's head, after which a generation is published at every height behind the
   after-commit callback, in order, each in one read: the submodules' blocks, the date map's step, the tables
   prepared, then the tables served and the module's state replaced in one synchronous turn, so a request is answered
-  from one generation whole. A submodule that fails is dropped with the names that depend on it; any other failure
-  publishes nothing and the height is tried again. The module's record in its folder (`module.json`) empties a folder
-  of another chain at a start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
+  from one generation whole. Every height of the follower's window (the last 20 since the start) is served: its
+  manifest with the bytes it was published with, and its calls and masks answered as the tables were then, the
+  follower's past blocks in the folder's `window/`. A submodule that fails is dropped with the names that depend on it;
+  any other failure publishes nothing and the height is tried again. The module's record in its folder (`module.json`)
+  empties a folder of another chain at a start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
   (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published. The
   client documents `docs/private-sync/common/generations.md` and `generations-topic.md`, with their vectors in
   `test/private-sync/vectors/generations/`.

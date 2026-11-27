@@ -12,7 +12,6 @@ import {
   fileRoute,
   HEIGHT_MANIFEST_INPUT,
   heightManifestRoute,
-  lastHeights,
   MANIFEST_INPUT,
   manifestRoute,
   type SyncModuleCore,
@@ -24,7 +23,8 @@ import { ChainModel, ModelSubmodule, TEST_PROFILE } from "./model.js";
 /**
  * The manifest and file routes of a sync module, beside the query and masks routes, served by UmbraDB's own listener
  * from the module's state: the latest manifest and a height's with their `ETag`, the refusals of a height, a file by
- * range with `If-Match`, 404 for an absent name, and `503 not-ready` before the start.
+ * range with `If-Match`, 404 for an absent name, `503 not-ready` before the start, and a call at a past height of the
+ * window answered while one at a height that left is gone.
  */
 
 const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
@@ -73,7 +73,7 @@ describe("a sync module's routes through the core's listener", () => {
   const model = new ChainModel("routes");
   const files = tempFolder();
   const sub = new ModelSubmodule(model, { id: "outputs-and-nullifiers", names: { commitments: ["file", "table"], nullifiers: ["file", "table"] } });
-  const { core } = makeCore({ model, submodules: [sub], folder: files.path, window: lastHeights(20) });
+  const { core } = makeCore({ model, submodules: [sub], folder: files.path });
   let server: ModuleApiServer;
   let base: string;
 
@@ -154,7 +154,7 @@ describe("a sync module's routes through the core's listener", () => {
     }
   });
 
-  it("answers a call and a block's masks of a name present, at the height served", async () => {
+  it("answers a call and a block's masks of a name present, at the height served and at a past height of the window", async () => {
     const manifest = core.published().latest!.manifest;
     const rows = manifest.names.nullifiers!.rows!;
     const one = standInRequest(TEST_PROFILE, rows, 0);
@@ -164,9 +164,28 @@ describe("a sync module's routes through the core's listener", () => {
     expect(answered.bytes.byteLength).toBeGreaterThan(0);
     const masks = await request(`${base}/${manifest.height}/masks/nullifiers/0/0?genesis=${model.genesis}`);
     expect(masks.status).toBe(200);
-    // With the follower of this branch, a past height's tables are not served: the call is refused as gone.
+    // The heights published since the start, up to the last 20, are answered as their tables were.
     const past = await request(`${base}/${manifest.height - 1}/query/nullifiers?genesis=${model.genesis}`, { method: "POST", body: call });
-    expect([past.status, past.json.code]).toEqual([410, "height-gone"]);
+    expect(past.status).toBe(200);
+    expect(Buffer.from(past.bytes).equals(Buffer.from(await core.answerer.answer({ name: "nullifiers", table: 0, height: manifest.height - 1 }, call)))).toBe(true);
+    expect((await request(`${base}/${manifest.oldestHeight}/masks/nullifiers/0/0?genesis=${model.genesis}`)).status).toBe(200);
+  });
+
+  it("refuses a call, a block's masks and the manifest of a height that left the window as gone", async () => {
+    await follow(core, core.published().latest!.manifest.height + 1, 31);
+    const manifest = core.published().latest!.manifest;
+    expect([manifest.height, manifest.oldestHeight]).toEqual([31, 12]);
+    const call = Buffer.concat(Array.from({ length: requestsPerTable(TEST_PROFILE, 1) }, () => standInRequest(TEST_PROFILE, manifest.names.nullifiers!.rows!, 0)));
+    for (const [path, method] of [
+      [`/11/query/nullifiers?genesis=${model.genesis}`, "POST"],
+      [`/11/masks/nullifiers/0/0?genesis=${model.genesis}`, "GET"],
+      ["/11/manifest", "GET"],
+    ] as const) {
+      const got = await request(`${base}${path}`, { method, ...(method === "POST" ? { body: call } : {}) });
+      expect([got.status, got.json.code], path).toEqual([410, "height-gone"]);
+      expect(got.json, path).toMatchObject({ latest: 31, manifest: "/mod-shielded/31/manifest" });
+    }
+    expect((await request(`${base}/12/query/nullifiers?genesis=${model.genesis}`, { method: "POST", body: call })).status).toBe(200);
   });
 
   it("serves the date map only with both of its columns", async () => {
