@@ -43,8 +43,9 @@ The pads of the other elements, `Poseidon(k, i)` for i = 1 to 5, decrypt the coi
 
 - **False matches**: another output's 4 bytes equal the wallet's pad 0 for it about once in 2^32 entries: at 10 million
   outputs, about one wallet in 430 has one. A server can also forge entries that match a wallet whose key it knows.
-- **So a wallet keeps every match**, never only the first, and settles each by reading the output's record at the
-  entry's position (by PIR, from the name's table, [read-record.md](read-record.md)): it rebuilds the coin with the pads, recomputes the coin's
+- **So a wallet keeps every match**, never only the first, as in every file that carries part of a value
+  ([../common/manifest.md](../common/manifest.md#every-match-is-a-candidate)), and settles each by reading the output's
+  record at the entry's position (by PIR, from the name's table, [read-record.md](read-record.md)): it rebuilds the coin with the pads, recomputes the coin's
   commitment, and compares it with the record's 16 bytes. A match whose record does not settle is another's entry and
   is dropped. With no match, nothing of the file is the wallet's.
 - **What the scan cannot see**: an entry left out or replaced by a server makes the wallet miss a coin
