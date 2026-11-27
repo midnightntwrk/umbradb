@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -444,6 +444,39 @@ describe("mod-dust-paths on PGlite: failures, absence, restarts and two servers"
       expect(await take(late.core), `the second server at ${h}`).toEqual(seen.get(h));
     }
     await late.core.close();
+    await db.close();
+  });
+
+  it("starts the builder again at a new era's first block while the module serves: the new era's file and roots, no row below it read, the earlier era's folder as it was", async () => {
+    const db = await database();
+    const at = folder();
+    // Two eras: from 0, where the chain's heights below its first block hold no whole tree (sizes from 500, two stray
+    // rows at positions 0 and 1), so the builder's start there fails; and from the chain's first block.
+    const run = core(db, at, { eras: [0, chain.first] });
+    run.core.head(chain.head, chain.first - 1);
+    await run.core.idle();
+    const earlier = run.core.published().latest!.manifest;
+    expect([earlier.height, earlier.eraFirstHeight, earlier.names.paths]).toEqual([chain.first - 1, 0, undefined]);
+    expect(run.core.report().submodules["mod-dust-paths"]!.reason).toMatch(/its start failed/);
+    const listing = (dir: string): Record<string, string> =>
+      Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => [join(e.parentPath, e.name), hex(readFileSync(join(e.parentPath, e.name)))]));
+    const before = listing(join(at, "era-0"));
+    await follow(run.core, chain.first, chain.head, async (h) => {
+      const manifest = run.core.published().latest!.manifest;
+      expect([manifest.height, manifest.eraFirstHeight], `at ${h}`).toEqual([h, chain.first]);
+      expect(manifest.oldestHeight, `at ${h}`).toBeGreaterThanOrEqual(chain.first);
+      const entry = manifest.names.paths!;
+      expect([entry.leaves, entry.root], `at ${h}`).toEqual([chain.sizes[h], hex(chain.roots[h]!)]);
+      const full = Math.floor(chain.sizes[h]! / GROUP_SIZE);
+      const file = await bytesOf(run.core.published().file("paths"));
+      expect(hex(file), `the file at ${h}`).toBe(Array.from({ length: full }, (_, g) => hex(groupRootOf(ledgerHash, recordAt(g, GROUP_SIZE * (g + 1)), GROUP_SIZE))).join(""));
+    });
+    // The same builder object, started again from the new era's first block, its tree from that block's rows only.
+    expect(run.paths.startReport).toMatchObject({ height: chain.first, size: chain.sizes[chain.first], groupsHashed: 0, rootsInFile: 0 });
+    expect(run.core.published().manifestAt(chain.first - 1)).toBeUndefined();
+    expect(readdirSync(at).sort()).toEqual(["era-0", `era-${chain.first}`]);
+    expect(listing(join(at, "era-0"))).toEqual(before);
+    await run.core.close();
     await db.close();
   });
 

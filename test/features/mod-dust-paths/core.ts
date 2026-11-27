@@ -21,19 +21,22 @@ import { blockSeconds } from "./dust-chain.js";
 /**
  * `mod-dust`'s core (the module library's) with this submodule's builder, on the stand-in engine or the add-on: what the
  * tests run, a wallet reading through it. The chain's facts: a hash per height, a time 6 s a block, `globalTtl` 14
- * days, the Dust parameters, and the era's first block `first` (nothing is served below it). Its files are in a folder
- * per era, `era-<first>`, as `mod-dust`'s. Beside it, a test submodule may give `spends` (another name, from the module
- * library's Dust model), to see that name served while `paths` is absent.
+ * days, the Dust parameters, and the era's first block `first` (nothing is served below it), or the first blocks of
+ * several eras. Its files are in a folder per era, `era-<first>`, as `mod-dust`'s. Beside it, a test submodule may give
+ * `spends` (another name, from the module library's Dust model), to see that name served while `paths` is absent.
  */
 
 export const GENESIS = createHash("sha256").update("dust paths genesis").digest("hex");
 
-/** The chain's facts of the tests, with the era's first block `first`. */
-export function chainFacts(first: number): ChainFacts {
+/** The chain's facts of the tests, with the era's first block `first`, or the first blocks of `eras` in order. */
+export function chainFacts(first: number, eras: readonly number[] = [first]): ChainFacts {
   return Object.freeze({
     block: async (height: number) => ({ hash: createHash("sha256").update(`dust block ${height}`).digest("hex"), time: blockSeconds(height) }),
     globalTtl: async () => 1_209_600,
-    filesFrom: async (height: number) => (height >= first ? { first } : { none: "the chain is before the Dust era" }),
+    filesFrom: async (height: number) => {
+      const era = eras.filter((e) => e <= height).at(-1);
+      return era === undefined ? { none: "the chain is before the Dust era" } : { first: era };
+    },
     dust: async () => TEST_DUST_PARAMETERS,
   });
 }
@@ -46,6 +49,8 @@ export interface DustPathsCoreSetup {
   readonly profile: Profile;
   /** The era's first block. */
   readonly first: number;
+  /** The first blocks of the eras, in order, when there are several: `[first]` by default. */
+  readonly eras?: readonly number[];
   readonly engine?: TableEngine;
   /** Without this submodule. */
   readonly withoutPaths?: boolean;
@@ -82,7 +87,7 @@ export function dustPathsCore(setup: DustPathsCoreSetup): DustPathsCore {
     engine,
     registry,
     reads: setup.reads,
-    chain: chainFacts(setup.first),
+    chain: chainFacts(setup.first, setup.eras),
     profile: setup.profile,
     chunks: setup.chunks ?? { paths: 8 },
     log: (line) => logs.push(line),
