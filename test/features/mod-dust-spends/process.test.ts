@@ -175,7 +175,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust-spends in the process on $name", (back
         for (const [k, s] of spendIndexStarts(index.bytes).entries()) {
           const ranged = await run.get("/mod-dust/file/spends", { headers: { range: `bytes=${s}-`, "if-match": `"${manifest.spends.etag}"` } });
           expect(ranged.status).toBe(206);
-          expect(decodeSpendChunks(ranged.bytes)[0]!.first).toBe(k * 4096);
+          expect(decodeSpendChunks(ranged.bytes, k)[0]!.first).toBe(k * 4096);
         }
       }
       // A wallet's walk over the file as served: each chain's coins, every false match dropped.

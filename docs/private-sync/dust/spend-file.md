@@ -8,8 +8,8 @@ are written by the submodule `mod-dust-spends` (`src/features/mod-dust-spends/`)
 ([../common/manifest.md](../common/manifest.md)); the index has no manifest entry of its own.
 
 The code that reads and writes a chunk is `src/private-sync/tables/dust-spends.ts` (`encodeSpendChunk`,
-`decodeSpendChunk`, `findSpendPrefix`, `spendIndexStarts`, …), which imports nothing of Node.js: a Web wallet can take
-that file as it is. The format is the proof of concept's (`PSSDUST1`), byte for byte.
+`decodeSpendChunk`, `decodeSpendChunks`, `findSpendPrefix`, `spendIndexStarts`, …), which imports nothing of Node.js:
+a Web wallet can take that file as it is. The format is the proof of concept's (`PSSDUST1`), byte for byte.
 
 ## An entry
 
@@ -90,9 +90,11 @@ position 20. Its 56 bytes (`worked` of [`chunks.json`](../../../test/private-syn
 
 **From entry e** (`spendEntry` of `src/private-sync/tables/derive.ts`): chunk k = ⌊e / 4,096⌋; bytes [8 k, 8 k + 8) of
 `file/spends-chunks` give its start s; the wallet asks `GET /mod-dust/file/spends` with `Range: bytes=s-` and
-`If-Match` the manifest's `spends.etag`, decodes the chunks one after another (each gives its own length), and skips
-the first e − 4,096 k entries. Each chunk's first entry continues the one before; a chunk whose first entry is not
-4,096 k, or bytes that do not begin with `PSSDUST1`, are not the file the index was read for.
+`If-Match` the manifest's `spends.etag`, decodes the chunks one after another (each gives its own length) with
+`decodeSpendChunks(bytes, k)`, and skips the first e − 4,096 k entries. Each chunk's first entry continues the one
+before, and every chunk but the last holds 4,096 entries; a first chunk whose first entry is not 4,096 k, a chunk of
+fewer than 4,096 entries followed by another, or bytes that do not begin with `PSSDUST1`, are not the file the index
+was read for, and `decodeSpendChunks(bytes, k)` refuses them.
 
 - **At a first sync** e is 0, or, for a wallet that knows its date, the first counter of its day's pointer in the date
   map, after the step back a wallet draws at each first sync ([../common/date-map.md](../common/date-map.md); the
@@ -107,10 +109,10 @@ the first e − 4,096 k entries. Each chunk's first entry continues the one befo
 - **Kept current**: a connected wallet gets each block's spends in the `spends` entry of its `mod-dust.generations`
   message ([generations-topic.md](generations-topic.md)): one chunk in this format holding the block's entries alone,
   its first entry's number the first spend's place in the file and its first height the block's (several chunks one
-  after another for a block of more than 4,096 spends), empty for a block without a spend. It
-  is not the file's bytes (the file's chunks are cut at multiples of 4,096): the wallet keeps the entries in its own
-  form, and follows its chains with them as it does with the file. A wallet that missed a message reads the file from
-  what it holds.
+  after another for a block of more than 4,096 spends, each but the last of 4,096), empty for a block without a spend.
+  `decodeSpendChunks(bytes)`, with no k, decodes it. It is not the file's bytes (the file's chunks are cut at
+  multiples of 4,096): the wallet keeps the entries in its own form, and follows its chains with them as it does with
+  the file. A wallet that missed a message reads the file from what it holds.
 - **Absent**: when `mod-dust` does not publish `spends` (`mod-dust-spends` not configured, or dropped after a failure),
   the manifest has no `spends` and no `date-map`, and `GET /mod-dust/file/spends` and `GET /mod-dust/file/spends-chunks`
   answer `404`.
@@ -156,7 +158,8 @@ whose first coin's 4 bytes also match another owner's earlier spend, which is dr
   coin exists), and the ledger refuses its spend. Two servers serve the same bytes at one height (every server writes
   the file from the chain alone), so a wallet can compare the `etag`s two servers give for one height.
 - **`spends-chunks` has no `etag`**: a wallet checks its length against `spends.entries` and reads `spends` with
-  `If-Match`; a wrong start gives bytes that do not begin with the magic, or whose first entry is not 4,096 k.
+  `If-Match`; a wrong start gives bytes that do not begin with the magic, or whose first entry is not 4,096 k, which
+  `decodeSpendChunks(bytes, k)` refuses.
 
 ## Test vectors
 
@@ -167,5 +170,6 @@ whose first coin's 4 bytes also match another owner's earlier spend, which is dr
 | `chunks.json` | Chunks with their entries and bytes, from the proof of concept's own encoder: one entry (Mainnet's first spend of its era), the worked chunk above, 200 spends with repeated fees, Preprod's first 144 spends of its era, a block's 5 spends alone as the topic carries them, a full chunk by its generator's stream with its SHA-256, and bytes a decoder refuses |
 | `file.json` | The file and its index at each height of a test chain, to two full chunks and one still filling: its entries, size, `etag`, where its full chunks end, the index's bytes, each chunk's byte range, and the date map's first counter before each block |
 | `walk.json` | A test wallet's walk through a test world's file: each search's prefix and first entry, the entries kept and the coins they gave, the false matches dropped |
+| `ranges.json` | Bytes of the file read from chunk k's start, with k: the chunks a decoder gives, or why it refuses them (a first entry other than 4,096 k, a chunk of fewer than 4,096 entries followed by another) |
 
 `test/private-sync/tables/dust-spends.test.ts` and `test/features/mod-dust-spends/vectors.test.ts` check them.

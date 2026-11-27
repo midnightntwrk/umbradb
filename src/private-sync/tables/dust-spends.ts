@@ -20,7 +20,9 @@
  * | Positions | its byte length, then per entry the difference from the entry before minus one (0 for the first) |
  *
  * A chunk is a function of its entries, its first entry's number and its first entry's height alone, so a full chunk
- * never changes once the file has grown past it. The decoder refuses bytes that are not exactly one chunk.
+ * never changes once the file has grown past it. The decoder refuses bytes that are not exactly one chunk; the decoder
+ * of chunks one after another ({@link decodeSpendChunks}) refuses a chunk of fewer than 4,096 entries followed by
+ * another, and, for a range of the file read from chunk k, a first chunk that does not begin at entry 4,096 k.
  *
  * **A prefix match is a candidate.** Nothing in an entry proves it is a coin's spend: another nullifier can share the
  * 4 bytes. A wallet collects every entry that matches its coin's prefix ({@link findSpendPrefix}), derives the next
@@ -221,20 +223,31 @@ export function spendChunkEnd(bytes: Uint8Array, at: number): { readonly first: 
 }
 
 /**
- * Decodes chunks written one after another, as a range of `file/spends` from a chunk's start holds them: each chunk's
- * first entry follows the one before it, and the positions keep rising. Throws for bytes that are not whole chunks.
+ * Decodes chunks written one after another: each chunk's first entry follows the one before it, every chunk but the
+ * last holds 4,096 entries, and the positions keep rising. With `chunk` k the bytes are a range of `file/spends` read
+ * from chunk k's start (its entry in `spends-chunks`), and the first chunk must begin at entry 4,096 k: bytes that do
+ * not are not the file the index was read for. Without it (a `generations` message's chunks), the first chunk may begin
+ * at any entry. Throws for bytes that are not whole chunks.
  */
-export function decodeSpendChunks(bytes: Uint8Array): SpendChunk[] {
+export function decodeSpendChunks(bytes: Uint8Array, chunk?: number): SpendChunk[] {
+  if (chunk !== undefined) whole(chunk, "the chunk a range is read from");
   const chunks: SpendChunk[] = [];
   for (let at = 0; at < bytes.length; ) {
     const { end } = spendChunkEnd(bytes, at);
-    const chunk = decodeSpendChunk(bytes.subarray(at, end));
+    const decoded = decodeSpendChunk(bytes.subarray(at, end));
     const before = chunks.at(-1);
-    if (before !== undefined) {
-      if (chunk.first !== before.first + before.count) throw new RangeError(`a spend chunk begins at entry ${chunk.first}, after a chunk that ends at ${before.first + before.count}`);
-      if (chunk.positions[0]! <= before.positions[before.count - 1]!) throw new RangeError(`the spend chunk at entry ${chunk.first} does not continue the positions`);
+    if (before === undefined) {
+      if (chunk !== undefined && decoded.first !== chunk * SPEND_CHUNK_ENTRIES) {
+        throw new RangeError(`the range read from chunk ${chunk} begins at entry ${decoded.first}, not ${chunk * SPEND_CHUNK_ENTRIES}`);
+      }
+    } else {
+      if (before.count !== SPEND_CHUNK_ENTRIES) {
+        throw new RangeError(`the spend chunk at entry ${before.first} holds ${before.count} entries, not ${SPEND_CHUNK_ENTRIES}, and another follows it`);
+      }
+      if (decoded.first !== before.first + before.count) throw new RangeError(`a spend chunk begins at entry ${decoded.first}, after a chunk that ends at ${before.first + before.count}`);
+      if (decoded.positions[0]! <= before.positions[before.count - 1]!) throw new RangeError(`the spend chunk at entry ${decoded.first} does not continue the positions`);
     }
-    chunks.push(chunk);
+    chunks.push(decoded);
     at = end;
   }
   return chunks;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -25,7 +25,9 @@ import { generatedSpends } from "./spend-entries.js";
  * The Dust spend file's chunk (`src/private-sync/tables/dust-spends.ts`) against its vector,
  * `test/private-sync/vectors/dust-spends/chunks.json`, whose bytes are the proof of concept's encoder's: the encoder
  * gives those bytes for the same entries, the decoder gives the entries back, every part's size is the vector's, and
- * the decoder refuses each of the vector's refusals; then the cases the format stores apart and the prefix search.
+ * the decoder refuses each of the vector's refusals; then the cases the format stores apart and the prefix search; and
+ * `ranges.json`, the file's bytes read from a chunk's start that a decoder takes or refuses (`UMBRADB_WRITE_VECTORS=1`
+ * writes it again; otherwise the encoder must give it exactly).
  */
 
 interface VectorEntry {
@@ -61,10 +63,41 @@ interface ChunksVector {
 }
 
 const VECTOR = JSON.parse(readFileSync(new URL("../vectors/dust-spends/chunks.json", import.meta.url), "utf8")) as ChunksVector;
+const RANGES = new URL("../vectors/dust-spends/ranges.json", import.meta.url);
+const WRITE = process.env.UMBRADB_WRITE_VECTORS === "1";
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 const fromHex = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "hex"));
 const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const entryOf = (e: VectorEntry): SpendFileEntry => ({ prefix: fromHex(e.prefix), declaredTime: e.declaredTime, fee: BigInt(e.fee), position: e.position });
+
+/** One range of the ranges vector: bytes read from chunk `chunk`'s start, the chunks a decoder gives, or why it refuses them. */
+type VectorRange = { readonly name: string; readonly chunk: number; readonly bytes: string } & (
+  | { readonly decoded: readonly { readonly first: number; readonly count: number }[] }
+  | { readonly refused: string }
+);
+
+/** The ranges vector, `ranges.json`: the worked chunk's three entries in chunks of the file read from chunk k's start. */
+function rangesVector(): { readonly about: string; readonly ranges: readonly VectorRange[] } {
+  const entries = VECTOR.chunks.find((c) => c.name === "worked")!.entries.map(entryOf);
+  const chunk = (first: number, from: number, to: number): string => hex(encodeSpendChunk(first, 103, entries.slice(from, to)));
+  return {
+    about:
+      "Bytes of file/spends as a wallet reads them from chunk k's start (its entry in spends-chunks), with k: the chunks a decoder gives, or why it refuses the bytes. The entries are those of the worked chunk of chunks.json. A range read from chunk k begins at entry 4,096 k, and every chunk but its last holds 4,096 entries. Written by test/private-sync/tables/dust-spends.test.ts.",
+    ranges: [
+      { name: "chunk 0, the file's first", chunk: 0, bytes: chunk(0, 0, 3), decoded: [{ first: 0, count: 3 }] },
+      { name: "chunk 1, still filling", chunk: 1, bytes: chunk(SPEND_CHUNK_ENTRIES, 0, 3), decoded: [{ first: SPEND_CHUNK_ENTRIES, count: 3 }] },
+      { name: "a chunk whose first entry is not 4,096 k", chunk: 0, bytes: chunk(5, 0, 3), refused: "it begins at entry 5, not 0" },
+      { name: "chunk 1's bytes read as chunk 0", chunk: 0, bytes: chunk(SPEND_CHUNK_ENTRIES, 0, 3), refused: "it begins at entry 4096, not 0" },
+      { name: "chunk 0's bytes read as chunk 1", chunk: 1, bytes: chunk(0, 0, 3), refused: "it begins at entry 0, not 4096" },
+      {
+        name: "a chunk of fewer than 4,096 entries followed by another",
+        chunk: 0,
+        bytes: chunk(0, 0, 2) + chunk(2, 2, 3),
+        refused: "its first chunk holds 2 entries, not 4096, and another follows it",
+      },
+    ],
+  };
+}
 const textOf = (e: SpendFileEntry): VectorEntry => ({ prefix: hex(e.prefix), declaredTime: e.declaredTime, fee: e.fee.toString(), position: e.position });
 const entriesOf = (chunk: ReturnType<typeof decodeSpendChunk>): VectorEntry[] => Array.from({ length: chunk.count }, (_, i) => textOf(spendChunkEntry(chunk, i)));
 
@@ -181,6 +214,38 @@ describe("a spend chunk", () => {
     const gap = encodeSpendChunk(SPEND_CHUNK_ENTRIES + 1, 11, spends.slice(SPEND_CHUNK_ENTRIES + 1));
     expect(() => decodeSpendChunks(Uint8Array.from([...first, ...gap]))).toThrow(/begins at entry 4097/);
     expect(() => spendChunkEnd(first.subarray(0, 100), 0)).toThrow(/ends before/);
+  });
+
+  it("refuses a range read from chunk k whose first entry is not 4,096 k, and a short chunk followed by another", () => {
+    const spends = generatedSpends("ranges", 3).map((s) => spendEntryOf(s.nullifier, s.declaredTime, s.fee, s.position));
+    const at = (first: number, entries: readonly SpendFileEntry[]): Uint8Array => encodeSpendChunk(first, 10, entries);
+    expect(decodeSpendChunks(at(0, spends), 0).map((c) => [c.first, c.count])).toEqual([[0, 3]]);
+    expect(decodeSpendChunks(at(SPEND_CHUNK_ENTRIES, spends), 1).map((c) => [c.first, c.count])).toEqual([[SPEND_CHUNK_ENTRIES, 3]]);
+    expect(() => decodeSpendChunks(at(5, spends), 0)).toThrow(/read from chunk 0 begins at entry 5, not 0/);
+    expect(() => decodeSpendChunks(at(SPEND_CHUNK_ENTRIES, spends), 0)).toThrow(/read from chunk 0 begins at entry 4096, not 0/);
+    expect(() => decodeSpendChunks(at(0, spends), 1)).toThrow(/read from chunk 1 begins at entry 0, not 4096/);
+    expect(() => decodeSpendChunks(at(0, spends), -1)).toThrow(RangeError);
+    // A chunk of fewer than 4,096 entries followed by another: in a range of the file and in a message alike.
+    const short = Uint8Array.from([...at(0, spends.slice(0, 2)), ...encodeSpendChunk(2, 11, spends.slice(2))]);
+    expect(() => decodeSpendChunks(short, 0)).toThrow(/the spend chunk at entry 0 holds 2 entries, not 4096, and another follows it/);
+    expect(() => decodeSpendChunks(short)).toThrow(/the spend chunk at entry 0 holds 2 entries, not 4096, and another follows it/);
+    // A message's chunk may begin at any entry: no chunk is asked for.
+    expect(decodeSpendChunks(at(5, spends)).map((c) => [c.first, c.count])).toEqual([[5, 3]]);
+  });
+});
+
+describe("the ranges vector", () => {
+  it("is what the encoder gives, and the decoder takes or refuses each range as it says", () => {
+    const vector = rangesVector();
+    const text = `${JSON.stringify(vector, null, 1)}\n`;
+    if (WRITE) writeFileSync(RANGES, text);
+    expect(existsSync(RANGES), `${RANGES.pathname} is missing; UMBRADB_WRITE_VECTORS=1 writes it`).toBe(true);
+    expect(text).toBe(readFileSync(RANGES, "utf8"));
+    for (const r of vector.ranges) {
+      const bytes = fromHex(r.bytes);
+      if ("refused" in r) expect(() => decodeSpendChunks(bytes, r.chunk), r.name).toThrow(RangeError);
+      else expect(decodeSpendChunks(bytes, r.chunk).map((c) => ({ first: c.first, count: c.count })), r.name).toEqual(r.decoded);
+    }
   });
 });
 

@@ -203,7 +203,7 @@ export class SpendFile {
   readonly entries: number;
 
   constructor(bytes: Uint8Array) {
-    this.chunks = decodeSpendChunks(bytes);
+    this.chunks = decodeSpendChunks(bytes, 0);
     this.entries = this.chunks.reduce((n, c) => n + c.count, 0);
   }
 

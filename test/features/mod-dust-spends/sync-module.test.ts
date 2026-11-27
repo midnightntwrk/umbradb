@@ -132,7 +132,7 @@ describe.each(BACKENDS)("mod-dust-spends in mod-dust's core on $name", (backend)
       for (const e of [0, 4095, 4096, 9000, all.length - 1]) {
         const at = spendEntry(latest.latest!.manifest, e);
         const range = await snapshot.read(starts[at.chunk]!, snapshot.size);
-        const read = decodeSpendChunks(range).flatMap((chunk) => Array.from({ length: chunk.count }, (_, i) => spendChunkEntry(chunk, i))).slice(at.skip);
+        const read = decodeSpendChunks(range, at.chunk).flatMap((chunk) => Array.from({ length: chunk.count }, (_, i) => spendChunkEntry(chunk, i))).slice(at.skip);
         expect(read, `from entry ${e}`).toEqual(all.slice(e));
       }
       // The topic: each block's entries alone, decoding to its rows; nothing for a block without a spend.
