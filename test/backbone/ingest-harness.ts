@@ -161,6 +161,8 @@ export interface IngestOptions {
   readonly startOf?: (id: string) => number;
   /** The stop of each core or user module's entry (for example the handoff of `contract-logs`); none unless given. */
   readonly stopOf?: (id: string) => number | undefined;
+  /** The settings of each user module's entry; none unless given. */
+  readonly configOf?: (id: string) => Readonly<Record<string, unknown>>;
   /** The process's ledger worker (a test package's, a negative control's); `startLedgerWorker` unless given. */
   readonly ledgerWorker?: () => LedgerHost;
   /** The process's finalized loop (one reporting named points, a negative control's); the runner's unless given. */
@@ -209,7 +211,9 @@ export async function ingest(db: ProcessDatabase, records: readonly TapeRecord[]
     ...(options.core ?? []).map((module) =>
       entryOf(module, options.startOf?.(module.id) ?? Number(options.start), {}, options.stopOf?.(module.id)),
     ),
-    ...user.map((module) => entryOf(module, options.startOf?.(module.id) ?? Number(options.start), {}, options.stopOf?.(module.id))),
+    ...user.map((module) =>
+      entryOf(module, options.startOf?.(module.id) ?? Number(options.start), options.configOf?.(module.id) ?? {}, options.stopOf?.(module.id)),
+    ),
   ];
   const lines: string[] = [];
   const Source = options.Source ?? NodeBlockSource;
