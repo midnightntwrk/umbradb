@@ -20,8 +20,10 @@ import {
   callOf,
   type Changes,
   changesSince,
+  COMMITMENT_TAG_BYTES,
   entryRange,
   fileLength,
+  FIRST_COIN_MAP_ENTRY_BYTES,
   GROUP_TABLE_MAX_BLOCKS,
   groupsOf,
   IPIR_SP_1,
@@ -44,6 +46,7 @@ import {
   recordsIn,
   setupInputs,
   spendChunks,
+  SPEND_PREFIX_BYTES,
   spendEntry,
   type SyncModule,
   tableOfName,
@@ -139,6 +142,28 @@ function namesSection(): string {
     ].join("\n"),
   );
   return parts.join("\n\n");
+}
+
+/**
+ * The files that carry part of a value a wallet compares with its own: each match is a candidate, settled with the
+ * full data. The widths are the table layer's constants.
+ */
+function candidatesSection(): string {
+  const chance = (bytes: number): string => `About once in 2^${8 * bytes} an entry and value`;
+  const rows: string[][] = [
+    ["`mod-shielded` `commitments`", `${COMMITMENT_TAG_BYTES} bytes of an output's element 0`, "The wallet's first pad for the entry's point", chance(COMMITMENT_TAG_BYTES), "The output's read record: the coin decrypted, its commitment recomputed", "[scan.md](../shielded/scan.md)"],
+    ["`mod-shielded` `nullifiers`", `A nullifier's first ${NULLIFIER_ENTRY_BYTES} bytes`, "Each of the wallet's coins' nullifiers", chance(NULLIFIER_ENTRY_BYTES), "A match is taken as a spend; the nullifier record at each matching position settles it (`nullifierMatches`, `settleNullifier`)", "[nullifier-file.md](../shielded/nullifier-file.md)"],
+    ["`mod-dust` `spends`", `A spent coin's nullifier's first ${SPEND_PREFIX_BYTES} bytes`, "The nullifier of the coin a chain is at", chance(SPEND_PREFIX_BYTES), "The check of the chain's last coin in `paths` (`findSpendPrefix`)", "[spend-file.md](../dust/spend-file.md)"],
+    ["`mod-dust` `first-coins`", `The owner's Dust public key's first ${FIRST_COIN_MAP_ENTRY_BYTES} bytes`, "Each of the wallet's Dust keys", chance(FIRST_COIN_MAP_ENTRY_BYTES), "The first coin's record: its commitment computed and found in `paths` (`firstCoinMatches`)", "[first-coins.md](../dust/first-coins.md)"],
+  ];
+  return [
+    "Four public files carry part of a value, which a wallet compares with values of its own. In each, a match is a candidate, never a proof: another value can share those bytes, and a server can write an entry that matches.",
+    "",
+    table(["File", "An entry holds", "Compared with", "A match by chance", "Settled by", "Its page"], rows),
+    "",
+    "- A wallet collects **every** matching entry of the range it reads, never only the first, and settles each with the full data. A match that does not settle is another's entry and is dropped; for a nullifier, when no record settles, the file does not show the coin spent.",
+    "- Where a walk goes on from a match (a Dust chain through `spends`), each matching entry is a branch, and the branch the check confirms is kept.",
+  ].join("\n");
 }
 
 function canonicalSection(): string {
@@ -395,6 +420,10 @@ export function manifestDocument(): string {
     "Each name is a file and its table sharing one index: entry i of `file/<name>` and the record of key i in `query/<name>` belong together. The manifest's description, as the code holds it:",
     "",
     namesSection(),
+    "",
+    "## Every match is a candidate",
+    "",
+    candidatesSection(),
     "",
     "## The canonical form",
     "",

@@ -107,6 +107,20 @@ Each name is a file and its table sharing one index: entry i of `file/<name>` an
 - A name whose submodule did not start is not in the manifest, and its routes answer 404. A group table needs the name that gives its tree's size: a manifest with `paths` and no `commitments`, or `generation-paths` and no `first-coins`, is refused.
 - A name whose table the server stopped serving keeps its file: its entry holds its file's fields only, and `tableBytes`, `tables`, `rows`, `cols`, `changed` are absent together (a manifest with some of them and not the others is refused). Its file is served as before; its query and masks routes answer 404, and a wallet lists no mask of it. A server stops serving a table when no layout of the tables a call takes holds its records (`table-layout.md`); a wallet keeps reading the file, and reads the table again when a later manifest holds its fields, downloading its masks then as for a table it never had.
 
+## Every match is a candidate
+
+Four public files carry part of a value, which a wallet compares with values of its own. In each, a match is a candidate, never a proof: another value can share those bytes, and a server can write an entry that matches.
+
+| File | An entry holds | Compared with | A match by chance | Settled by | Its page |
+|---|---|---|---|---|---|
+| `mod-shielded` `commitments` | 4 bytes of an output's element 0 | The wallet's first pad for the entry's point | About once in 2^32 an entry and value | The output's read record: the coin decrypted, its commitment recomputed | [scan.md](../shielded/scan.md) |
+| `mod-shielded` `nullifiers` | A nullifier's first 7 bytes | Each of the wallet's coins' nullifiers | About once in 2^56 an entry and value | A match is taken as a spend; the nullifier record at each matching position settles it (`nullifierMatches`, `settleNullifier`) | [nullifier-file.md](../shielded/nullifier-file.md) |
+| `mod-dust` `spends` | A spent coin's nullifier's first 4 bytes | The nullifier of the coin a chain is at | About once in 2^32 an entry and value | The check of the chain's last coin in `paths` (`findSpendPrefix`) | [spend-file.md](../dust/spend-file.md) |
+| `mod-dust` `first-coins` | The owner's Dust public key's first 4 bytes | Each of the wallet's Dust keys | About once in 2^32 an entry and value | The first coin's record: its commitment computed and found in `paths` (`firstCoinMatches`) | [first-coins.md](../dust/first-coins.md) |
+
+- A wallet collects **every** matching entry of the range it reads, never only the first, and settles each with the full data. A match that does not settle is another's entry and is dropped; for a nullifier, when no record settles, the file does not show the coin spent.
+- Where a walk goes on from a match (a Dust chain through `spends`), each matching entry is a branch, and the branch the check confirms is kept.
+
 ## The canonical form
 
 The writer is canonical for given values: one set of values has one writing, in whatever order they come. Two servers at one height serve the same files, but they write the same manifest only when they hold the same values: the shapes follow each server's build history (`table-layout.md`, "Capacity, chunks and what changes at a rebuild"), so two servers that built their tables at the same record counts with the same chunk, and whose windows start at the same height (`oldestHeight`), write the same bytes, and others may not. A wallet that changes servers keeps its files, reads the new server's manifest, and downloads that server's masks again for every name whose `rows` or `tables` differ from its copy's; a call built for the other server's shape is refused with `400`.
