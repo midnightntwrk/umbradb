@@ -2109,8 +2109,7 @@ mod chosen_state_tests {
                         let wrong = [None, Some(kept_c)];
                         let refused = table
                             .respond_earlier(asked.bytes(), &changes, &wrong)
-                            .err()
-                            .expect("the table's own state refused for a changed block")
+                            .expect_err("the table's own state refused for a changed block")
                             .to_string();
                         assert!(refused.contains("column block 0 changed"), "{refused}");
                         let mut taken_back = table.first_pass(&read).unwrap();
@@ -2177,15 +2176,28 @@ mod chosen_state_tests {
             // header without it), and under its own label it is refused where another is asked.
             let other_cells = Cells::new(1, D - 3, &mut rng).0;
             let other = NativeServer::compile_block(&one, other_cells).unwrap();
-            let unlabelled_limit = packing_state_to_bytes(&one, other.preprocessed(), LABEL).unwrap();
+            let unlabelled_limit =
+                packing_state_to_bytes(&one, other.preprocessed(), LABEL).unwrap();
             assert!(packing_state_from_bytes(&one, &unlabelled_limit, LABEL).is_ok());
             for (label, place) in [
-                (&b"table t, block 1, height 7"[..], "another block of the table"),
-                (&b"table u, block 0, height 7"[..], "a block of another table"),
-                (&b"table t, block 0, height 8"[..], "the block at another height"),
+                (
+                    &b"table t, block 1, height 7"[..],
+                    "another block of the table",
+                ),
+                (
+                    &b"table u, block 0, height 7"[..],
+                    "a block of another table",
+                ),
+                (
+                    &b"table t, block 0, height 8"[..],
+                    "the block at another height",
+                ),
             ] {
                 let elsewhere = packing_state_to_bytes(&one, other.preprocessed(), label).unwrap();
-                assert!(packing_state_from_bytes(&one, &elsewhere, label).is_ok(), "{place}");
+                assert!(
+                    packing_state_from_bytes(&one, &elsewhere, label).is_ok(),
+                    "{place}"
+                );
                 refused(&one, &elsewhere, "another label");
                 refused_as(&one, &bytes, label, "another label");
             }
@@ -2193,7 +2205,10 @@ mod chosen_state_tests {
             refused_as(&one, &bytes, b"", "label");
             // The digest covers the header too, and the header's padding is zeros.
             let encoding = one.profile().packing().encoding().len();
-            assert!(encoding % 8 != 0, "the encoding is followed by padding");
+            assert!(
+                !encoding.is_multiple_of(8),
+                "the encoding is followed by padding"
+            );
             let head = 96 + encoding.next_multiple_of(8) + 40;
             assert_eq!(bytes[40..72], Sha256::digest(LABEL)[..]);
             let mut digest = Sha256::new();
@@ -2221,7 +2236,18 @@ mod chosen_state_tests {
                 &bytes,
                 "another profile",
             );
-            for len in [0, 7, 8, 95, 96, 100, head - 1, head, bytes.len() / 2, bytes.len() - 1] {
+            for len in [
+                0,
+                7,
+                8,
+                95,
+                96,
+                100,
+                head - 1,
+                head,
+                bytes.len() / 2,
+                bytes.len() - 1,
+            ] {
                 refused(&one, &bytes[..len], "cut short");
             }
             let mut longer = bytes.clone();
@@ -2283,7 +2309,13 @@ mod chosen_state_tests {
         assert!(table.packing_state(3).is_none());
         assert!(pack_blocks(table.setup(), &free, &pass, &own).unwrap().0 == want);
         let given: Vec<Option<&NativePreprocessed>> = own.iter().map(|&x| Some(x)).collect();
-        assert!(table.pack_response_with(&read, &pass, &[], &given).unwrap().0 == want);
+        assert!(
+            table
+                .pack_response_with(&read, &pass, &[], &given)
+                .unwrap()
+                .0
+                == want
+        );
         // The first two blocks alone: the answer of the table of those two.
         let narrower = Cells(cells.0[..2 * D * ROWS].to_vec()).table(true);
         assert!(
@@ -2332,7 +2364,13 @@ mod chosen_state_tests {
             before,
         };
         let unchanged = [at(now)];
-        assert!(table.respond_earlier(asked.bytes(), &unchanged, &none[..3]).unwrap().0 == want);
+        assert!(
+            table
+                .respond_earlier(asked.bytes(), &unchanged, &none[..3])
+                .unwrap()
+                .0
+                == want
+        );
         let changed = [at(now ^ 1)];
         for (refused, whole) in [
             (
@@ -2344,20 +2382,33 @@ mod chosen_state_tests {
                 "the packing step",
             ),
         ] {
-            let e = refused.err().expect(whole).to_string();
+            let e = refused.expect_err(whole).to_string();
             assert!(e.contains("column block 1 changed"), "{whole}: {e}");
-            assert!(e.contains(&format!("row {row}, column {col}")), "{whole}: {e}");
+            assert!(
+                e.contains(&format!("row {row}, column {col}")),
+                "{whole}: {e}"
+            );
         }
         let given_1 = [None, Some(own[1]), None];
-        assert!(table.respond_earlier(asked.bytes(), &changed, &given_1).is_ok());
-        assert!(table.pack_response_with(&read, &pass, &changed, &given_1).is_ok());
-        assert!(table.respond_earlier(asked.bytes(), &changed, &none[..1]).is_ok());
+        assert!(table
+            .respond_earlier(asked.bytes(), &changed, &given_1)
+            .is_ok());
+        assert!(table
+            .pack_response_with(&read, &pass, &changed, &given_1)
+            .is_ok());
+        assert!(table
+            .respond_earlier(asked.bytes(), &changed, &none[..1])
+            .is_ok());
         let outside = NativeCellChange {
             row: ROWS as u32,
             col: 0,
             before: 0,
         };
-        assert!(table.respond_earlier(asked.bytes(), &[outside], &none[..3]).is_err());
-        assert!(table.pack_response_with(&read, &pass, &[outside], &none[..3]).is_err());
+        assert!(table
+            .respond_earlier(asked.bytes(), &[outside], &none[..3])
+            .is_err());
+        assert!(table
+            .pack_response_with(&read, &pass, &[outside], &none[..3])
+            .is_err());
     }
 }

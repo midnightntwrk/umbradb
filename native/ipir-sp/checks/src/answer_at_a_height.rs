@@ -100,7 +100,8 @@ pub fn answer_at_a_height() -> AnswerAtAHeight {
     let mut table = NativeServer::build_with_concurrency(setup(rows, RING), a.clone(), 1).unwrap();
     let block0 = NativeServer::compile_block(&one, b[..rows * RING].to_vec()).unwrap();
     let label = b"the vectors' table, block 0, height A";
-    let kept = packing_state_to_bytes(&one, &table.replace_block(0, block0).unwrap(), label).unwrap();
+    let kept =
+        packing_state_to_bytes(&one, &table.replace_block(0, block0).unwrap(), label).unwrap();
     let block1 = NativeServer::compile_block(&one, b[rows * RING..].to_vec()).unwrap();
     table.push_block(setup(rows, 2 * RING), block1).unwrap();
     let at_b = NativeServer::build_with_concurrency(setup(rows, 2 * RING), b.clone(), 1).unwrap();

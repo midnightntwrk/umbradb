@@ -280,8 +280,7 @@ fn earlier_states_are_answered(rows: usize) {
                     let refused = f
                         .table
                         .respond_earlier(asked.bytes(), &changes, &wrong)
-                        .err()
-                        .expect("the table's own state refused for a changed block")
+                        .expect_err("the table's own state refused for a changed block")
                         .to_string();
                     assert!(refused.contains("column block 0 changed"), "{refused}");
                     assert!(f
@@ -290,7 +289,8 @@ fn earlier_states_are_answered(rows: usize) {
                         .is_err());
                     // Negative control: packed with that state all the same, it answers otherwise.
                     let current = [f.table.packing_state(0).unwrap(), kept_c];
-                    let (other, _) = pack_blocks(&narrow, &read, &pass[..2 * RING], &current).unwrap();
+                    let (other, _) =
+                        pack_blocks(&narrow, &read, &pass[..2 * RING], &current).unwrap();
                     assert!(other != want);
                     assert!(
                         other[68..68 + RING * RESPONSE_BITS / 8]
@@ -344,7 +344,9 @@ fn stored_packing_states_round_trip_and_are_refused_where_they_do_not_belong() {
     assert_eq!(bytes[72..80], (rows as u64).to_le_bytes());
     let encoding = packing_encoding();
     assert_eq!(&bytes[96..96 + encoding.len()], &encoding[..]);
-    assert!(bytes[96 + encoding.len()..head - 40].iter().all(|&x| x == 0));
+    assert!(bytes[96 + encoding.len()..head - 40]
+        .iter()
+        .all(|&x| x == 0));
     let mut digest = Sha256::new();
     digest.update(&bytes[..head - 32]);
     digest.update(&bytes[head..]);
@@ -469,7 +471,10 @@ fn the_composed_steps_give_the_committed_answers() {
         let pass = table.first_pass(&read).unwrap();
         for answer in [
             table.respond_earlier(asked.bytes(), &[], &none).unwrap().0,
-            table.pack_response_with(&read, &pass, &[], &given).unwrap().0,
+            table
+                .pack_response_with(&read, &pass, &[], &given)
+                .unwrap()
+                .0,
             pack_blocks(table.setup(), &read, &pass, &own).unwrap().0,
         ] {
             assert_eq!(hex(&Sha256::digest(&answer)), want, "row {row}");
