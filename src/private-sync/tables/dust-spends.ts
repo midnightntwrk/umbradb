@@ -230,7 +230,7 @@ export function spendChunkEnd(bytes: Uint8Array, at: number): { readonly first: 
  * at any entry. Throws for bytes that are not whole chunks.
  */
 export function decodeSpendChunks(bytes: Uint8Array, chunk?: number): SpendChunk[] {
-  if (chunk !== undefined) whole(chunk, "the chunk a range is read from");
+  if (chunk !== undefined) whole(chunk, "the chunk a range begins at");
   const chunks: SpendChunk[] = [];
   for (let at = 0; at < bytes.length; ) {
     const { end } = spendChunkEnd(bytes, at);
