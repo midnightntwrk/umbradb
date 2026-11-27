@@ -7,6 +7,7 @@ import {
   ADDON_PATH,
   BUILD_COMMAND,
   IpirSpError,
+  IpirSpPastBlock,
   load,
   MAX_CELLS_AT_ONCE,
 } from "../../../src/private-sync/ipir-sp/index.js";
@@ -54,6 +55,13 @@ const NAMES = [
   "backends",
   "injectFault",
   "testUploads",
+  "respondPast",
+  "storePast",
+  "loadPast",
+  "unloadPast",
+  "releasePast",
+  "pastInfo",
+  "pastCount",
 ];
 
 let files = 0;
@@ -225,7 +233,7 @@ function working(extra: Fake = {}): Fake {
           },
     prepareBlock: async (_h: number, block: number, edits: unknown) => {
       seenEdits.push(edits);
-      return { prepared: 9, table: 1, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3 };
+      return { prepared: 9, table: 1, block, masks: Buffer.from([5]), hintsMs: 1, packingMs: 2, compileMs: 3, replaced: [Uint16Array.of(0)] };
     },
     serveBlocks: (_h: number, prepared: number[]) => ({
       blocks: 2,
@@ -233,6 +241,7 @@ function working(extra: Fake = {}): Fake {
       served: prepared,
       dropped: [],
       warnings: [],
+      previous: [],
     }),
     discardPrepared: (_h: number, prepared: number) => prepared === 9,
     tableCount: () => (released ? 0 : 1),
@@ -500,12 +509,13 @@ describe("the layer's objects over the add-on", () => {
       hintsMs: 1,
       packingMs: 2,
       compileMs: 3,
+      replaced: [Uint16Array.of(0)],
     });
     expect(prepared.masks.constructor).toBe(Uint8Array);
     await table.prepareBlock(0);
     await table.prepareBlock(0, { runs: [] });
     expect(seenEdits).toEqual([{ cells, runs: [run] }, {}, {}]);
-    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4], dropped: [], warnings: [] });
+    expect(table.serve([prepared, 4])).toEqual({ blocks: 2, generation: 4, served: [9, 4], dropped: [], warnings: [], previous: [] });
     expect(table.discard(prepared)).toBe(true);
     // A prepared block of another table is refused before the add-on is called.
     const foreign = { ...prepared, table: 2 };
@@ -536,6 +546,80 @@ describe("the layer's objects over the add-on", () => {
     table.release();
     expect(() => table.serve([1])).toThrow(expect.objectContaining({ kind: "released" }));
     expect((await rejection(table.prepareBlock(0))).kind).toBe("released");
+  });
+
+  it("hands back a serve's replaced blocks as objects and answers at an earlier height through them", async () => {
+    const pastCalls: unknown[][] = [];
+    const held = new Set([21]);
+    fake.current = working({
+      serveBlocks: (_h: number, prepared: number[]) => ({
+        blocks: 1,
+        generation: 2,
+        served: prepared,
+        dropped: [],
+        warnings: [],
+        previous: [{ handle: 21, block: 0, masks: Buffer.from([7]) }],
+      }),
+      storePast: async (handle: number, file: string, label: string) => {
+        pastCalls.push(["store", handle, file, label]);
+        return { bytes: 33_587_488, ms: 4 };
+      },
+      loadPast: async (handle: number, file: string, label: string) => {
+        pastCalls.push(["load", handle, file, label]);
+        throw new Error("[invalid] /x is not block 0's state: stored packing state of another label");
+      },
+      unloadPast: (handle: number) => {
+        pastCalls.push(["unload", handle]);
+        return true;
+      },
+      releasePast: (handle: number) => held.delete(handle),
+      pastInfo: (handle: number) => (held.has(handle) ? { block: 0, rows: 2048, whole: false, loaded: true, stored: true, bytes: 9 } : null),
+      pastCount: () => held.size,
+      respondPast: async (handle: number, call: Uint8Array, past: unknown) => {
+        pastCalls.push(["respondPast", handle, call, past]);
+        return { answers: Buffer.from([8]), count: 1, generation: 2, backend: "cpu", warnings: ["late"] };
+      },
+    });
+    const seen: string[] = [];
+    const addon = load({ path: standIn(), onWarning: (w) => seen.push(w) });
+    const { table } = await addon.build({ rows: 2048, capacity: 1, cells: new Uint16Array(1) });
+    const [old] = table.serve([1]).previous;
+    expect(old).toBeInstanceOf(IpirSpPastBlock);
+    expect([old!.block, old!.masks, old!.masks.constructor]).toEqual([0, new Uint8Array([7]), Uint8Array]);
+    expect(addon.pastCount()).toBe(1);
+    expect(await old!.store("/tmp/x.past", "commitments/0/0/5-9")).toEqual({ bytes: 33_587_488, ms: 4 });
+    expect(old!.unload()).toBe(true);
+    expect(old!.info()).toMatchObject({ loaded: true, stored: true, bytes: 9 });
+    expect(await rejection(old!.load("/x", "other"))).toMatchObject({ kind: "invalid" });
+    await expect(old!.store("", "l")).rejects.toMatchObject({ kind: "invalid" });
+    await expect(old!.store("/tmp/x.past", "")).rejects.toMatchObject({ kind: "invalid" });
+    const changes = { rows: Uint32Array.of(3), cols: Uint32Array.of(1000), before: Uint16Array.of(0) };
+    const answered = await table.answerPast(new Uint8Array([1]), { blocks: 1, states: [old!], ...changes });
+    expect(answered).toEqual({
+      answers: new Uint8Array([8]),
+      count: 1,
+      generation: 2,
+      backend: "cpu",
+      warnings: ["late"],
+      deviceMs: null,
+      placement: null,
+    });
+    expect(answered.answers.constructor).toBe(Uint8Array);
+    // As for answer(): the warnings stay in the result, and onWarning hears only a change of placement.
+    expect(seen).toEqual([]);
+    expect(pastCalls.at(-1)).toEqual(["respondPast", 7, new Uint8Array([1]), { blocks: 1, states: [21], ...changes }]);
+    // What the add-on cannot take is refused before it is called.
+    const notPast = { block: 0 } as unknown as IpirSpPastBlock;
+    await expect(table.answerPast(new Uint8Array([1]), { blocks: 1, states: [notPast], ...changes })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(
+      table.answerPast(new Uint8Array([1]), { blocks: 1, states: [], ...changes, rows: [3] as unknown as Uint32Array }),
+    ).rejects.toMatchObject({ kind: "invalid" });
+    old!.release();
+    old!.release();
+    expect(old!.released).toBe(true);
+    expect(addon.pastCount()).toBe(0);
+    expect(() => old!.unload()).toThrow(expect.objectContaining({ kind: "released" }));
+    await expect(table.answerPast(new Uint8Array([1]), { blocks: 1, states: [old!], ...changes })).rejects.toMatchObject({ kind: "released" });
   });
 
   it("builds from cells given block by block, each part copied as it is given", async () => {
@@ -616,7 +700,7 @@ describe("the layer's objects over the add-on", () => {
         compileMs: 3,
         warnings: [said],
       }),
-      serveBlocks: () => ({ blocks: 1, generation: 3, served: [0], dropped: [], warnings: [said] }),
+      serveBlocks: () => ({ blocks: 1, generation: 3, served: [0], dropped: [], warnings: [said], previous: [] }),
     });
     const seen: string[] = [];
     const addon = load({ path: standIn(), onWarning: (w) => seen.push(w) });

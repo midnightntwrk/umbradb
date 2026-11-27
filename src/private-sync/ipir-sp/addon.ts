@@ -33,7 +33,7 @@ export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ip
 export const BUILD_COMMAND = "npm run build:native";
 
 /** The add-on's interface version this layer speaks. */
-export const ADDON_ABI = 5;
+export const ADDON_ABI = 6;
 
 /** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
 export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
@@ -447,6 +447,13 @@ const EXPORTS: readonly (keyof AddonModule)[] = [
   "backends",
   "injectFault",
   "testUploads",
+  "respondPast",
+  "storePast",
+  "loadPast",
+  "unloadPast",
+  "releasePast",
+  "pastInfo",
+  "pastCount",
 ];
 
 /** Checks that a loaded module is an add-on of this layer's interface and profile, with every export it calls. */
@@ -754,5 +761,10 @@ export class IpirSpAddon {
   /** Tables the add-on holds, in this process. */
   tableCount(): number {
     return call(() => this.#module.tableCount());
+  }
+
+  /** Past blocks the add-on holds (handed back by serves and not released), in this process. */
+  pastCount(): number {
+    return call(() => this.#module.pastCount());
   }
 }

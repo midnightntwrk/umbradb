@@ -6,10 +6,16 @@
  * {@link IpirSpTable.compileBlock}, a set of prepared blocks served by {@link IpirSpTable.serve}. An answer
  * ({@link IpirSpTable.answer}) and the masks ({@link IpirSpTable.masks}, {@link IpirSpTable.publishedMasks}) say the
  * generation they were made or read at: the masks of a generation decode the answers of that generation.
+ *
+ * A table answers at earlier heights too: {@link IpirSpTable.prepareBlock} gives the cells each run replaced,
+ * {@link IpirSpTable.serve} hands back the blocks it replaced ({@link IpirSpPastBlock}), and
+ * {@link IpirSpTable.answerPast} answers a call as the table was before the cells written since. The caller keeps the
+ * heights.
  */
 
 import type { IpirSpPoolName } from "./addon.js";
 import { addonError, IpirSpError } from "./errors.js";
+import { IpirSpPastBlock, type IpirSpPastCall, type PastModule, pastBlocks } from "./past.js";
 
 /** What a table is. */
 export interface IpirSpTableInfo {
@@ -74,6 +80,12 @@ export interface IpirSpPrepared {
   readonly hintsMs: number;
   readonly packingMs: number;
   readonly compileMs: number;
+  /**
+   * For each run given, in order, the cells it replaced: those under it in the cells it was written over (the block's
+   * as served when it was prepared, or the cells given), before any run of the preparation was written. What an
+   * answer at an earlier height takes those cells back to.
+   */
+  readonly replaced: readonly Uint16Array[];
 }
 
 /** What {@link IpirSpTable.serve} did. */
@@ -88,6 +100,11 @@ export interface IpirSpServed {
   readonly dropped: readonly number[];
   /** What the caller should know (also reported): the backend failed when told of the set; the CPU answers. */
   readonly warnings: readonly string[];
+  /**
+   * The blocks the serve replaced (none for a block served for the first time), as they were served: kept by the add-on
+   * until each is released ({@link IpirSpPastBlock.release}), for the answers at the heights they served.
+   */
+  readonly previous: readonly IpirSpPastBlock[];
 }
 
 /** What {@link IpirSpTable.compileBlock} did. */
@@ -111,6 +128,9 @@ export interface IpirSpCompiled {
   /** What the caller should know (also reported): the backend failed when told of the block; the CPU answers. */
   readonly warnings: readonly string[];
 }
+
+/** What {@link IpirSpTable.serve} and {@link IpirSpTable.discard} read of a prepared block: its number and its table's. */
+export type PreparedRef = Pick<IpirSpPrepared, "id" | "table">;
 
 /** A call's answers as the add-on gives them. */
 export interface IpirSpAnswers {
@@ -163,7 +183,7 @@ interface AddonAnswers {
 type AddonTableInfo = Omit<IpirSpTableInfo, "backendReason"> & { readonly backendReason?: string | null };
 
 /** The add-on's table functions (`native/ipir-sp/node/src/lib.rs`). Internal. */
-export interface TableModule {
+export interface TableModule extends PastModule {
   write(handle: number, row: number, col: number, cells: Uint16Array): number[];
   compileBlock(handle: number, block: number): Promise<IpirSpCompiled>;
   respond(handle: number, call: Uint8Array): Promise<AddonAnswers>;
@@ -181,8 +201,17 @@ export interface TableModule {
     hintsMs: number;
     packingMs: number;
     compileMs: number;
+    replaced: Uint16Array[];
   }>;
-  serveBlocks(handle: number, prepared: number[]): IpirSpServed;
+  serveBlocks(
+    handle: number,
+    prepared: number[],
+  ): Omit<IpirSpServed, "previous"> & { previous: { handle: number; block: number; masks: Uint8Array }[] };
+  respondPast(
+    handle: number,
+    call: Uint8Array,
+    past: { blocks: number; states: number[]; rows: Uint32Array; cols: Uint32Array; before: Uint16Array },
+  ): Promise<AddonAnswers>;
   discardPrepared(handle: number, prepared: number): boolean;
   release(handle: number): boolean;
   info(handle: number): AddonTableInfo | null;
@@ -345,6 +374,7 @@ export class IpirSpTable {
         hintsMs: p.hintsMs,
         packingMs: p.packingMs,
         compileMs: p.compileMs,
+        replaced: p.replaced,
       };
     });
   }
@@ -354,26 +384,55 @@ export class IpirSpTable {
    * one called after sees all of them, and the table's generation is raised once. All are checked first; a refusal
    * (kind `invalid`) serves none and keeps them prepared: a prepared block of another table among them (its number
    * is unique in the process), two of one block, one whose block changed since it was prepared. The table's other
-   * prepared blocks of the blocks served, which could no longer be served, are dropped (`dropped`).
+   * prepared blocks of the blocks served, which could no longer be served, are dropped (`dropped`). The blocks the
+   * serve replaced are handed back (`previous`), held by the add-on until each is released.
    */
-  serve(prepared: readonly (number | IpirSpPrepared)[]): IpirSpServed {
+  serve(prepared: readonly (number | PreparedRef)[]): IpirSpServed {
     const ids = prepared.map((p) => this.#preparedId(p));
     const served = this.#call((handle) => this.#module.serveBlocks(handle, ids));
     for (const warning of served.warnings) this.#onWarning(warning);
-    return served;
+    return { ...served, previous: pastBlocks(this.#module, served.previous) };
+  }
+
+  /**
+   * Answers a call as the table was at an earlier height: the call as {@link IpirSpTable.answer} takes it (refused the
+   * same way), `past.blocks` the blocks served then, `past.states` for each of them that changed since the past block
+   * it was served as then (from this table's serves), and every cell written since, once, with its value then. The
+   * answers are those a table built whole at that height gives, made off the JavaScript thread on the CPU whatever
+   * backend answers the table's calls (their `deviceMs` and `placement` are null), with the blocks this table serves
+   * when this is called; their generation is this table's then. Refused (kind `invalid`) for
+   * a past block of another table or released, a state for a block not answered, a cell named twice or outside the
+   * table, and an answered block that changed since but is given no state. A state's file that cannot be read fails
+   * the call (kind `failed`); a file removed after the call is still read.
+   */
+  async answerPast(call: Uint8Array, past: IpirSpPastCall): Promise<IpirSpAnswers> {
+    if (!(call instanceof Uint8Array)) throw new IpirSpError("invalid", "a call is a Uint8Array");
+    whole(past.blocks, "the blocks answered");
+    if (!(past.rows instanceof Uint32Array) || !(past.cols instanceof Uint32Array) || !(past.before instanceof Uint16Array)) {
+      throw new IpirSpError("invalid", "the cells to take back are a Uint32Array of rows, one of columns and a Uint16Array of values");
+    }
+    const states = past.states.map((state) => {
+      if (!(state instanceof IpirSpPastBlock)) throw new IpirSpError("invalid", "a state is a past block a serve handed back");
+      return state.handle();
+    });
+    const given = { blocks: past.blocks, states, rows: past.rows, cols: past.cols, before: past.before };
+    const answers = await this.#await((handle) => this.#module.respondPast(handle, call, given));
+    const placement = answers.placement ?? null;
+    if (placement !== null) this.#onWarning(placement);
+    return { ...answers, answers: plain(answers.answers), deviceMs: answers.deviceMs ?? null, placement };
   }
 
   /**
    * Drops a prepared block. False if the table has none of that number; a prepared block of another table is refused
    * (kind `invalid`), its number left alone.
    */
-  discard(prepared: number | IpirSpPrepared): boolean {
+  discard(prepared: number | PreparedRef): boolean {
     const id = this.#preparedId(prepared);
     return this.#call((handle) => this.#module.discardPrepared(handle, id));
   }
 
   /** A prepared block's number, refusing one this table did not prepare. */
-  #preparedId(prepared: number | IpirSpPrepared): number {
+  #preparedId(prepared: number | PreparedRef): number {
     if (typeof prepared === "number") return whole(prepared, "a prepared block's number");
     const id = whole(prepared.id, "a prepared block's number");
     this.#number ??= this.info().number;

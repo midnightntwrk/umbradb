@@ -184,6 +184,16 @@ adheres to [Semantic Versioning](https://semver.org/).
   bytes as a table's cells, and the runs of cells a change writes, are pure functions of the table layer (`cells.ts`),
   described in `docs/private-sync/common/table-layout.md`. `bench/private-sync/table-follow.ts` times a chain block's
   work at the 10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
+- The IPIR+SP add-on answers a table as it was at an earlier height. A preparation gives the cells its runs replaced
+  (`replaced`); a serve hands back the blocks it replaced as past blocks (`previous`: `IpirSpPastBlock`), whose compiled
+  state is written to a file in patch 0005's stored form under a label (`store`), let go from memory (`unload`), read
+  back (`load`, refused for another row count, setup or label, or a file cut short) and released (`release`).
+  `IpirSpTable.answerPast(call, { blocks, states, rows, cols, before })` answers with the first pass over the current
+  cells of the blocks served then, the cells written since taken back, and each block that changed packed with its
+  state of then: the answers a table built whole at that height gives, on the CPU. An answered block that changed but
+  is given no state is refused; an answer takes its states and opens their files when it is called, so it finishes
+  whatever is released or removed after. The add-on's interface version is now 6: build it again (`npm run
+  build:native`). `docs/private-sync/ipir-sp/server-addon.md` says what a caller may rely on.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
