@@ -12,3 +12,4 @@ export * from "./plan.js";
 export * from "./fill.js";
 export * from "./name.js";
 export * from "./follower.js";
+export * from "./window.js";

@@ -6,6 +6,7 @@ import {
   type NameOptions,
   type NameView,
   type TableEngine,
+  type WindowOptions,
 } from "../../../../src/private-sync/tables/follow/index.js";
 import {
   type Manifest,
@@ -53,16 +54,27 @@ export function namesOf(chain: TestChain, sizing: Readonly<Record<string, { chun
   }));
 }
 
-/** A follower of a chain's names over `engine`, started at the chain's start. */
+/** A follower of a chain's names over `engine`, started at the chain's start (or at `at`), with a window if given. */
 export function startFollower(
   chain: TestChain,
   engine: TableEngine,
   profile: Profile,
-  options: { readonly sizing?: Readonly<Record<string, { chunk: number; margin?: number }>>; readonly onBuildError?: (name: string, error: unknown) => void } = {},
+  options: {
+    readonly sizing?: Readonly<Record<string, { chunk: number; margin?: number }>>;
+    readonly onBuildError?: (name: string, error: unknown) => void;
+    readonly window?: WindowOptions;
+    readonly at?: number;
+  } = {},
 ): Promise<ModuleFollower> {
   return ModuleFollower.start(
-    { engine, profile, names: namesOf(chain, options.sizing), ...(options.onBuildError === undefined ? {} : { onBuildError: options.onBuildError }) },
-    chain.start,
+    {
+      engine,
+      profile,
+      names: namesOf(chain, options.sizing),
+      ...(options.onBuildError === undefined ? {} : { onBuildError: options.onBuildError }),
+      ...(options.window === undefined ? {} : { window: options.window }),
+    },
+    options.at ?? chain.start,
   );
 }
 

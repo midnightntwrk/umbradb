@@ -311,8 +311,9 @@ jobs:
         # The layer, the answer backends' probe and fall backs, the acceptance tests at the default shapes, the server's
         # vectors through the add-on, the order of a table's compiles and the answers in flight (with the add-on's
         # test-only hold), the WebAssembly client decoding the add-on's answers, and the pools through the add-on
-        # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread). The tables following a
-        # test chain through the add-on, each height equal to tables built whole, and behind the query and masks routes
+        # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread), and its answers at
+        # earlier heights (past.test.ts). The tables following a test chain through the add-on, each height equal to
+        # tables built whole, every height of the window too, and behind the query and masks routes
         # (test/private-sync/tables/follow/, follow-routes.test.ts).
         run: >-
           npx vitest run test/private-sync/ipir-sp test/private-sync/tables/follow test/private-sync/follow-routes.test.ts

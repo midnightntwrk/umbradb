@@ -52,6 +52,7 @@ class QueuedEngine implements TableEngine {
         await new Promise<void>((resolve) => queue.push(resolve));
         return table.answer(call);
       },
+      answerPast: (call, past) => table.answerPast(call, past),
       masks: (block) => table.masks(block),
       info: () => table.info(),
       release: () => table.release(),
