@@ -6,14 +6,11 @@ import {
   ModuleFollower,
   type NameOptions,
   type NameView,
-  type Nullifier,
   type TableEngine,
 } from "../../../../src/private-sync/tables/follow/index.js";
 import {
-  bucketSlot,
   type Manifest,
   parseManifest,
-  placeNullifier,
   placeRecord,
   type Profile,
   requestBytes,
@@ -26,7 +23,7 @@ import { StandInEngine, type StandInTable } from "./stand-in-engine.js";
 /** The names of a `mod-shielded` test chain under `SMALL`. */
 export const SHIELDED_NAMES: readonly NameSpec[] = [
   { name: "commitments", layout: "records", recordBytes: 98, initial: 1200, appended: [0, 40] },
-  { name: "nullifiers", layout: "buckets", recordBytes: 36, initial: 1100, appended: [0, 30] },
+  { name: "nullifiers", layout: "records", recordBytes: 33, nullifiers: true, initial: 1100, appended: [0, 30] },
   { name: "paths", layout: "groups", recordBytes: 8192, initial: 0, appended: [0, 0], sameAs: "commitments" },
 ];
 
@@ -81,10 +78,10 @@ type Followed = Pick<NameView, "tables" | "rows" | "cols">;
 
 /**
  * The served blocks of table `table` of a name holding `items`, at the shape `view` serves, built from the layout rules
- * alone (`placeRecord`, `placeNullifier`, `bucketSlot`) and a byte-to-cell conversion of its own: nothing of the
- * follower's fill, of its planner, nor of `cells.ts`. A record that lies past the blocks served throws.
+ * alone (`placeRecord`; a nullifier's record by its entry's position) and a byte-to-cell conversion of its own: nothing
+ * of the follower's fill, of its planner, nor of `cells.ts`. A record that lies past the blocks served throws.
  */
-export function independentBlocks(profile: Profile, spec: NameSpec, items: readonly (Uint8Array | Nullifier)[], view: Followed, table: number): Uint16Array[] {
+export function independentBlocks(profile: Profile, spec: NameSpec, items: readonly Uint8Array[], view: Followed, table: number): Uint16Array[] {
   const ring = profile.ring;
   const served = view.cols / ring;
   const layout = { rows: view.rows, tables: view.tables };
@@ -99,26 +96,17 @@ export function independentBlocks(profile: Profile, spec: NameSpec, items: reado
     }
   };
   if (spec.layout === "records") {
+    // Record i (for the nullifier name, the record of entry i of its file) at the place of key i.
     items.forEach((bytes, key) => {
       const at = placeRecord(profile, spec.recordBytes, layout, key);
-      if (at.table === table) put(at.row, at.firstColumn, bytes as Uint8Array);
+      if (at.table === table) put(at.row, at.firstColumn, bytes);
     });
-  } else if (spec.layout === "groups") {
+  } else {
     // Leaf p is cells 16 × (p mod 256) onward of its group's record, the group being p / 256.
     items.forEach((leaf, p) => {
       const at = placeRecord(profile, spec.recordBytes, layout, Math.floor(p / 256));
-      if (at.table === table) put(at.row, at.firstColumn + (p % 256) * 16, leaf as Uint8Array);
+      if (at.table === table) put(at.row, at.firstColumn + (p % 256) * 16, leaf);
     });
-  } else {
-    // A bucket takes its nullifiers in chain order, its s-th at `bucketSlot(s)`.
-    const loads = new Map<string, number>();
-    for (const n of items as Nullifier[]) {
-      const at = placeNullifier(profile, layout, n.prefix);
-      const key = `${at.table}/${at.row}`;
-      const slot = loads.get(key) ?? 0;
-      loads.set(key, slot + 1);
-      if (at.table === table) put(at.row, bucketSlot(profile, spec.recordBytes, slot).firstColumn, n.record);
-    }
   }
   return blocks;
 }
@@ -193,6 +181,7 @@ export function manifestOf(module: SyncModule, profile: Profile, follower: Modul
     module === "mod-shielded"
       ? {
           commitments: { fileBytes: 36, tableBytes: 98, entries: v("commitments").count, ...shape(v("commitments")), etag: hex("c1") },
+          nullifiers: { fileBytes: 7, tableBytes: 33, entries: v("nullifiers").count, ...shape(v("nullifiers")), etag: hex("c3") },
           paths: { fileBytes: 32, tableBytes: 8192, ...shape(v("paths")), root: hex("a1"), openRoot: hex("a2"), etag: hex("c2") },
         }
       : {

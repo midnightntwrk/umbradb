@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 
-import type { BlockChanges, NameLayout, Nullifier, RecordSource, Rewrite, SourcePiece } from "../../../../src/private-sync/tables/follow/index.js";
-import { nullifierPrefix, nullifierRecord, type Profile } from "../../../../src/private-sync/tables/index.js";
+import type { BlockChanges, NameLayout, RecordSource, Rewrite, SourcePiece } from "../../../../src/private-sync/tables/follow/index.js";
+import { NULLIFIER_BYTES, NULLIFIER_RECORD, nullifierRecord, type Profile } from "../../../../src/private-sync/tables/index.js";
 import { seeded } from "../random.js";
 
 /**
- * A test chain for the follower: per height and name, the records appended, the rewrites in place and the nullifiers,
- * drawn from a named stream (a seeded generator), and the records of a name at any height as a `RecordSource`.
+ * A test chain for the follower: per height and name, the records appended and the rewrites in place, drawn from a
+ * named stream (a seeded generator), and the records of a name at any height as a `RecordSource`.
  */
 
 /**
@@ -41,21 +41,16 @@ export interface NameSpec {
   readonly appended: readonly [number, number];
   /** Rewrites in each chain block, each `length` bytes at `offset` of a record or leaf held. */
   readonly rewrites?: { readonly count: readonly [number, number]; readonly offset: number; readonly length: number };
-  /** A nullifier's prefix from a uniform draw in [0, 1): uniform by default. */
-  readonly prefix?: (draw: number) => number;
+  /**
+   * Records that are nullifier records (`recordBytes` 33): each the record of a drawn nullifier, spent at the block's
+   * height, its transaction index the record's key. Other records are drawn bytes.
+   */
+  readonly nullifiers?: boolean;
   /** Leaves: appended as many as another name's records in the same block (`paths` after `commitments`). */
   readonly sameAs?: string;
 }
 
-type Items = (Uint8Array | Nullifier)[];
-
-/** The nullifier of a prefix and 28 more bytes, and its record at `height`. */
-function nullifierOf(prefix: number, rest: () => number, height: number, index: number): Nullifier {
-  const bytes = new Uint8Array(32);
-  new DataView(bytes.buffer).setUint32(0, prefix, false);
-  for (let i = 4; i < 32; i++) bytes[i] = rest();
-  return { prefix: nullifierPrefix(bytes), record: nullifierRecord(bytes, height, index) };
-}
+type Items = Uint8Array[];
 
 export class TestChain {
   readonly start: number;
@@ -95,13 +90,12 @@ export class TestChain {
    */
   toJson(profile: Profile): unknown {
     const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
-    const item = (x: Uint8Array | Nullifier) => (x instanceof Uint8Array ? b64(x) : { prefix: x.prefix, record: b64(x.record) });
     return {
-      about: "A test chain of the table follower: each name's items at the start, then each chain block's changes by name (records and leaves appended, rewrites in place, nullifiers), bytes in base64. Drawn from the named stream by test/private-sync/tables/follow/chain.ts.",
+      about: "A test chain of the table follower: each name's items at the start, then each chain block's changes by name (records and leaves appended, rewrites in place; a nullifier's record appended at its entry's position), bytes in base64. Drawn from the named stream by test/private-sync/tables/follow/chain.ts.",
       profile,
       stream: this.stream,
       start: this.start,
-      names: [...this.specs.values()].map((spec) => ({ ...spec, prefix: undefined, initial: this.#initial.get(spec.name)!.map(item) })),
+      names: [...this.specs.values()].map((spec) => ({ ...spec, initial: this.#initial.get(spec.name)!.map(b64) })),
       blocks: this.blocks.map((block) => ({
         height: block.height,
         changes: Object.fromEntries(
@@ -110,7 +104,6 @@ export class TestChain {
             {
               ...(c.appended === undefined ? {} : { appended: c.appended.map(b64) }),
               ...(c.rewritten === undefined ? {} : { rewritten: c.rewritten.map((r) => ({ key: r.key, offset: r.offset, bytes: b64(r.bytes) })) }),
-              ...(c.nullifiers === undefined ? {} : { nullifiers: c.nullifiers.map(item) }),
             },
           ]),
         ),
@@ -121,9 +114,8 @@ export class TestChain {
   /** A chain from its data (`toJson`). */
   static fromJson(json: any): TestChain {
     const bytes = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "base64"));
-    const item = (x: string | { prefix: number; record: string }): Uint8Array | Nullifier => (typeof x === "string" ? bytes(x) : { prefix: x.prefix, record: bytes(x.record) });
     const specs: NameSpec[] = json.names.map(({ initial: _initial, ...spec }: any) => spec);
-    const initial = new Map<string, Items>(json.names.map((n: any) => [n.name, n.initial.map(item)]));
+    const initial = new Map<string, Items>(json.names.map((n: any) => [n.name, n.initial.map(bytes)]));
     const chain = new TestChain(json.stream, specs, json.start, initial);
     for (const block of json.blocks) {
       const changes: Record<string, BlockChanges> = {};
@@ -131,7 +123,6 @@ export class TestChain {
         changes[name] = {
           ...(c.appended === undefined ? {} : { appended: c.appended.map(bytes) }),
           ...(c.rewritten === undefined ? {} : { rewritten: c.rewritten.map((r: any) => ({ key: r.key, offset: r.offset, bytes: bytes(r.bytes) })) }),
-          ...(c.nullifiers === undefined ? {} : { nullifiers: c.nullifiers.map(item) }),
         };
       }
       if (chain.push(changes) !== block.height) throw new RangeError(`the chain's block ${block.height} is not the next height`);
@@ -141,10 +132,10 @@ export class TestChain {
 
   #byte = (): number => this.#random.int(0, 255);
 
-  #item(spec: NameSpec, height: number, index: number): Uint8Array | Nullifier {
-    if (spec.layout === "buckets") {
-      const prefix = (spec.prefix ?? ((d: number) => Math.floor(d * 2 ** 32)))(this.#random.next()) >>> 0;
-      return nullifierOf(prefix, this.#byte, height, index);
+  #item(spec: NameSpec, height: number, index: number): Uint8Array {
+    if (spec.nullifiers === true) {
+      if (spec.recordBytes !== NULLIFIER_RECORD.bytes) throw new RangeError(`a nullifier record is ${NULLIFIER_RECORD.bytes} bytes, not ${spec.recordBytes}`);
+      return nullifierRecord(Uint8Array.from({ length: NULLIFIER_BYTES }, this.#byte), height, index);
     }
     const length = spec.layout === "groups" ? 32 : spec.recordBytes;
     return Uint8Array.from({ length }, this.#byte);
@@ -160,7 +151,7 @@ export class TestChain {
     const height = this.height + 1;
     this.blocks.push({ height, changes });
     for (const [name, c] of Object.entries(changes)) {
-      this.#counts.set(name, this.#counts.get(name)! + (c.appended ?? []).length + (c.nullifiers ?? []).length);
+      this.#counts.set(name, this.#counts.get(name)! + (c.appended ?? []).length);
     }
     return height;
   }
@@ -184,10 +175,7 @@ export class TestChain {
             rewritten.push({ key, offset: spec.rewrites.offset, bytes: Uint8Array.from({ length: spec.rewrites.length }, this.#byte) });
           }
         }
-        changes[spec.name] =
-          spec.layout === "buckets"
-            ? { nullifiers: items as Nullifier[] }
-            : { appended: items as Uint8Array[], ...(rewritten.length > 0 ? { rewritten } : {}) };
+        changes[spec.name] = { appended: items, ...(rewritten.length > 0 ? { rewritten } : {}) };
       }
       this.blocks.push({ height, changes });
       for (const [name, k] of appended) this.#counts.set(name, this.#counts.get(name)! + k);
@@ -205,7 +193,7 @@ export class TestChain {
   /** Items computed, by name and height: a later height is replayed from the nearest one below it. */
   readonly #cache = new Map<string, Map<number, Items>>();
 
-  /** The items of `name` at `height`: records or leaves as they were then, or nullifiers in chain order. */
+  /** The items of `name` at `height`: records or leaves as they were then. */
   items(name: string, height: number): Items {
     const spec = this.specs.get(name);
     if (spec === undefined) throw new RangeError(`no name ${name}`);
@@ -221,13 +209,9 @@ export class TestChain {
       if (block.height > height) break;
       const c = block.changes[name];
       if (c === undefined) continue;
-      if (spec.layout === "buckets") {
-        items.push(...(c.nullifiers ?? []));
-        continue;
-      }
       items.push(...(c.appended ?? []));
       for (const r of c.rewritten ?? []) {
-        const changed = (items[r.key] as Uint8Array).slice();
+        const changed = items[r.key]!.slice();
         changed.set(r.bytes, r.offset);
         items[r.key] = changed;
       }
@@ -249,7 +233,7 @@ export class TestChain {
         this.reads.push({ name, height, first, end });
         const items = this.items(name, height).slice(first, end);
         const pieces: SourcePiece[] = [];
-        for (let at = 0; at < items.length; at += piece) pieces.push(items.slice(at, at + piece) as SourcePiece);
+        for (let at = 0; at < items.length; at += piece) pieces.push(items.slice(at, at + piece));
         return pieces;
       },
     };

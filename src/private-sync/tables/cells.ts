@@ -6,8 +6,8 @@
  *   2j + 1 (its high 8 bits), little-endian; the last cell of an odd-length record has a zero high byte. Its E cells lie
  *   side by side in one row, from its first column (`placeRecord`).
  * - **Runs.** A change writes a run of cells along one row of one table, inside one column block: the run of a record
- *   appended, of whole cells of a record rewritten in place, of a leaf of a group, of a nullifier's record in its
- *   bucket. A record wider than a block (a group's, two blocks under `ipir-sp-1`) gives one run a block.
+ *   appended (a nullifier's record among them, at its entry's position), of whole cells of a record rewritten in place,
+ *   of a leaf of a group. A record wider than a block (a group's, two blocks under `ipir-sp-1`) gives one run a block.
  * - **A leaf of a group.** The leaf at tree position p is bytes 32 × (p mod 256) to 32 × (p mod 256) + 31 of its
  *   group's record, so its 16 cells start at cell 16 × (p mod 256) of the record: in the record's first block when
  *   p mod 256 < 128, in the second otherwise (under `ipir-sp-1`; a block holds `leavesPerBlock` leaves).
@@ -15,8 +15,7 @@
  *   cells are written without reading the record's other bytes.
  */
 
-import { NULLIFIER_RECORD } from "./derive.js";
-import { bucketSlot, GROUP_LEAVES, GROUP_RECORD_BYTES, LEAF_BYTES, type Layout, placeNullifier, placeRecord } from "./placement.js";
+import { GROUP_LEAVES, GROUP_RECORD_BYTES, LEAF_BYTES, type Layout, placeRecord } from "./placement.js";
 import { checkCount, type Profile } from "./profile.js";
 import { recordGeometry } from "./shape.js";
 
@@ -121,14 +120,6 @@ export function leafRuns(profile: Profile, layout: Layout, position: number, byt
   const at = (position % GROUP_LEAVES) * LEAF_BYTES + offset;
   const place = placeRecord(profile, GROUP_RECORD_BYTES, layout, group);
   return runsFrom(profile, place.table, place.row, place.firstColumn + at / 2, recordCells(bytes));
-}
-
-/** The run that writes a nullifier's 36-byte record as the `slot`-th record of its bucket. */
-export function nullifierRun(profile: Profile, layout: Layout, prefix: number, slot: number, record: Uint8Array): CellRun {
-  if (record.length !== NULLIFIER_RECORD.bytes) throw new RangeError(`a nullifier's record is ${NULLIFIER_RECORD.bytes} bytes, got ${record.length}`);
-  const bucket = placeNullifier(profile, layout, prefix);
-  const place = bucketSlot(profile, NULLIFIER_RECORD.bytes, slot);
-  return runsFrom(profile, bucket.table, bucket.row, place.firstColumn, recordCells(record))[0]!;
 }
 
 /**

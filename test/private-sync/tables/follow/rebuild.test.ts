@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { groupsOfLeaves, type ModuleFollower, type Nullifier, recordsPerTable } from "../../../../src/private-sync/tables/follow/index.js";
-import { bucketCapacity, placeNullifier, type Profile, recordGeometry, recordsInTable } from "../../../../src/private-sync/tables/index.js";
+import { groupsOfLeaves, type ModuleFollower, recordsPerTable } from "../../../../src/private-sync/tables/follow/index.js";
+import { type Profile, recordsInTable } from "../../../../src/private-sync/tables/index.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
 import { deferred, expectFollowedEqualsWhole, follow, requestsFor, startFollower } from "./harness.js";
 import { StandInEngine } from "./stand-in-engine.js";
@@ -10,7 +10,7 @@ import { StandInEngine } from "./stand-in-engine.js";
  * A capacity step and a split in the background: when the room left falls under the margin the next layout is built
  * on the build pool from the source while the chain goes on; the chain blocks published meanwhile are written to it,
  * and it is served at one height for every table of the name. A block that does not fit waits for that build, or for
- * one sized for it on the main pool. A full nullifier bucket is a full table.
+ * one sized for it on the main pool. The nullifier name grows as any name of records.
  */
 
 const p = SMALL;
@@ -243,21 +243,11 @@ describe("a split in the background", () => {
 describe("the catch-up of a layout built in the background", () => {
   /**
    * Whether chain block `height` fits the tables `follower` serves for `name`, by the layout rules alone: the records
-   * of table 0 against a table's records, or every bucket's load against a bucket's records.
+   * of table 0 against a table's records.
    */
   function fits(follower: ModuleFollower, chain: TestChain, spec: NameSpec, profile: Profile, height: number): boolean {
     const view = follower.view(spec.name);
     const changes = chain.changesAt(height)[spec.name] ?? {};
-    if (spec.layout === "buckets") {
-      const most = bucketCapacity(profile, recordGeometry(profile, spec.recordBytes), view.capacity * profile.ring);
-      const loads = new Map<string, number>();
-      for (const n of [...(chain.items(spec.name, height - 1) as Nullifier[]), ...(changes.nullifiers ?? [])]) {
-        const at = placeNullifier(profile, { rows: view.rows, tables: view.tables }, n.prefix);
-        const key = `${at.table}/${at.row}`;
-        loads.set(key, (loads.get(key) ?? 0) + 1);
-      }
-      return Math.max(...loads.values()) <= most;
-    }
     const after = view.count + (changes.appended ?? []).length;
     const records = spec.layout === "groups" ? groupsOfLeaves(after) : after;
     return recordsInTable(records, view.tables, 0) <= recordsPerTable(profile, { recordBytes: spec.recordBytes, rows: view.rows, capacity: view.capacity });
@@ -277,7 +267,7 @@ describe("the catch-up of a layout built in the background", () => {
     heldHeights: number,
     expected: "same tables" | "more tables",
     holdFrom = 2,
-  ): Promise<{ appended: number; rewritten: number; nullifiers: number }> {
+  ): Promise<{ appended: number; rewritten: number }> {
     const chain = new TestChain(stream, [spec], 1).grow(80);
     const hold = deferred();
     let holding = false;
@@ -296,7 +286,7 @@ describe("the catch-up of a layout built in the background", () => {
       await expectFollowedEqualsWhole(follower, chain, profile);
       expect(h, "a build starts within the chain").toBeLessThan(chain.height - heldHeights);
     }
-    const caught = { appended: 0, rewritten: 0, nullifiers: 0 };
+    const caught = { appended: 0, rewritten: 0 };
     let held = 0;
     for (; held < heldHeights && fits(follower, chain, spec, profile, h); held++, h++) {
       const published = await follow(follower, chain, h);
@@ -305,7 +295,6 @@ describe("the catch-up of a layout built in the background", () => {
       const changes = chain.changesAt(h)[spec.name]!;
       caught.appended += (changes.appended ?? []).length;
       caught.rewritten += (changes.rewritten ?? []).length;
-      caught.nullifiers += (changes.nullifiers ?? []).length;
       await expectFollowedEqualsWhole(follower, chain, profile);
     }
     expect(held, "heights published while the build was held").toBeGreaterThanOrEqual(2);
@@ -363,69 +352,16 @@ describe("the catch-up of a layout built in the background", () => {
     expect(caught.rewritten).toBeGreaterThanOrEqual(4);
   });
 
-  /** Nullifiers of which one in twenty falls in the first 2^24 prefixes: one bucket fills first. */
-  const hotNullifiers: NameSpec = {
-    name: "nullifiers",
-    layout: "buckets",
-    recordBytes: 36,
-    initial: 300,
-    appended: [10, 20],
-    prefix: (d) => (d < 0.05 ? Math.floor((d / 0.05) * 2 ** 24) : Math.floor(((d - 0.05) / 0.95) * 2 ** 32)),
-  };
+  /** Nullifier records, appended in chain order: record i is entry i's. */
+  const nullifierRecords: NameSpec = { name: "nullifiers", layout: "records", recordBytes: 33, nullifiers: true, initial: 3000, appended: [40, 80] };
 
-  it("places the nullifiers that came meanwhile in a wider table in their chain order", async () => {
-    const caught = await throughHeldBuild("catch-up/nullifiers/wider", p, hotNullifiers, { chunk: 4000, margin: 20 }, 4, "same tables");
-    expect(caught.nullifiers).toBeGreaterThan(0);
+  it("writes the nullifier records that came meanwhile at their entries' positions in a larger layout", async () => {
+    const caught = await throughHeldBuild("catch-up/nullifiers/step", p, nullifierRecords, { chunk: 1500, margin: 900 }, 4, "same tables");
+    expect(caught.appended).toBeGreaterThan(0);
   });
 
-  it("places the nullifiers that came meanwhile in a nullifier table split in two", async () => {
-    const caught = await throughHeldBuild("catch-up/nullifiers/split", SPLIT, { ...hotNullifiers, initial: 600 }, { chunk: 3000, margin: 16 }, 4, "more tables", 10);
-    expect(caught.nullifiers).toBeGreaterThan(0);
-  });
-});
-
-describe("the nullifier table", () => {
-  /** Nullifiers of which about a third fall in the first 2^24 prefixes: one bucket of 256 fills first. */
-  const hot: NameSpec = {
-    name: "nullifiers",
-    layout: "buckets",
-    recordBytes: 36,
-    initial: 300,
-    appended: [10, 20],
-    prefix: (d) => (d < 0.35 ? Math.floor((d / 0.35) * 2 ** 24) : Math.floor(((d - 0.35) / 0.65) * 2 ** 32)),
-  };
-
-  it("rebuilds the table wider when its fullest bucket nears full", async () => {
-    const chain = new TestChain("bucket", [hot], 1).grow(40);
-    const engine = new StandInEngine({ profile: p });
-    const follower = await startFollower(chain, engine, p, { sizing: { nullifiers: { chunk: 200, margin: 8 } } });
-    const first = follower.view("nullifiers");
-    let wider = false;
-    for (let h = 2; h <= chain.height && !wider; h++) {
-      const published = await follow(follower, chain, h);
-      if (published.names[0]!.switched) {
-        wider = true;
-        const now = follower.view("nullifiers");
-        expect(now.tables).toBe(1);
-        expect(now.capacity * now.rows).toBeGreaterThan(first.capacity * first.rows);
-      }
-      await expectFollowedEqualsWhole(follower, chain, p);
-      await follower.settled();
-    }
-    expect(wider).toBe(true);
-    follower.close();
-  });
-
-  it("splits the name at the cell limit", async () => {
-    const chain = new TestChain("bucket-split", [{ ...hot, initial: 200 }], 1).grow(40);
-    const engine = new StandInEngine({ profile: SPLIT });
-    const follower = await startFollower(chain, engine, SPLIT, { sizing: { nullifiers: { chunk: 100, margin: 8 } } });
-    for (let h = 2; h <= chain.height; h++) {
-      await follow(follower, chain, h);
-      await expectFollowedEqualsWhole(follower, chain, SPLIT);
-      await follower.settled();
-    }
-    expect(follower.view("nullifiers").tables).toBeGreaterThan(1);
-    follower.close();
+  it("writes the nullifier records that came meanwhile at their entries' positions in a nullifier table split in two", async () => {
+    const caught = await throughHeldBuild("catch-up/nullifiers/split", SPLIT, { ...nullifierRecords, initial: 14_000 }, { chunk: 1200, margin: 700 }, 4, "more tables");
+    expect(caught.appended).toBeGreaterThan(0);
   });
 });

@@ -8,12 +8,11 @@ import {
   type BlockChanges,
   ModuleFollower,
   type NameOptions,
-  type Nullifier,
   type PublishedHeight,
   type RecordSource,
   type SourcePiece,
 } from "../../src/private-sync/tables/follow/index.js";
-import { IPIR_SP_1, NAMED_TABLES, planBucketBuild, planBuild, recordGeometry, recordsPerBlock, requestBytes } from "../../src/private-sync/tables/index.js";
+import { IPIR_SP_1, NAMED_TABLES, NULLIFIER_RECORD, planBuild, recordGeometry, recordsPerBlock, requestBytes } from "../../src/private-sync/tables/index.js";
 
 /**
  * A chain block's work on a sync module's tables at the 10-million shapes (`npm run build:native` first):
@@ -24,8 +23,9 @@ import { IPIR_SP_1, NAMED_TABLES, planBucketBuild, planBuild, recordGeometry, re
  *
  * For each sync module alone: its tables built at the shapes of 10,000,000 records plus the default chunk, from
  * synthetic records (a record's bytes are drawn from its key), on the CPU backend, on the main pool as at a start. The
- * names of records and groups start with their open block 1,000 records (or leaves) short of full, their chunk set so
- * that the allocation is the one of 10,000,000 records plus the default chunk: the shape the budget is for. The time of
+ * names of records and groups but `nullifiers` start with their open block 1,000 records (or leaves) short of full,
+ * their chunk set so that the allocation is the one of 10,000,000 records plus the default chunk: the shape the budget
+ * is for; `nullifiers` (33-byte records, by the entry's position) holds 10,000,000 with its default chunk. The time of
  * a chain block runs from `prepare` called to the height served.
  *
  * - `mod-shielded`: a usual block (one output, one nullifier, one leaf: one column block of each table); the block
@@ -66,7 +66,7 @@ const median = (xs: readonly number[]): number => {
   return s.length === 0 ? Number.NaN : s.length % 2 === 1 ? s[Math.floor(m)]! : (s[m - 1]! + s[m]!) / 2;
 };
 
-/** A 32-bit mix of an integer (the finalizer of MurmurHash3): uniform enough for synthetic prefixes and bytes. */
+/** A 32-bit mix of an integer (the finalizer of MurmurHash3): uniform enough for synthetic bytes. */
 function mix(x: number): number {
   let h = x >>> 0;
   h ^= h >>> 16;
@@ -107,24 +107,6 @@ function bytesSource(count: number, size: number, salt: number): RecordSource {
   };
 }
 
-/** Nullifier i: a uniform prefix drawn from i, and a 36-byte record. */
-function nullifierAt(i: number): Nullifier {
-  return { prefix: mix(i * 2 + 1), record: bytesPiece(i, 1, 36, 0x5eed)[0]! };
-}
-
-function nullifierSource(count: number): RecordSource {
-  return {
-    count: () => count,
-    *read(_height, first, end) {
-      for (let at = first; at < end; at += PIECE) {
-        const n = Math.min(PIECE, end - at);
-        const records = bytesPiece(at, n, 36, 0x5eed);
-        yield Array.from({ length: n }, (_, k) => ({ prefix: mix((at + k) * 2 + 1), record: records[k]! })) as SourcePiece;
-      }
-    },
-  };
-}
-
 /** A name of the run: its options, and the shape of `--records` records plus the default chunk it must be built at. */
 interface Plan {
   readonly options: NameOptions;
@@ -159,11 +141,14 @@ function plans(module: "mod-shielded" | "mod-dust"): { names: Plan[]; perBlock: 
   if (module === "mod-shielded") {
     const c = nearEdge(module, "commitments", TARGET);
     const n = named(module, "nullifiers");
-    const b = planBucketBuild(p, 36, { entries: TARGET, chunk: n.defaultChunk });
+    const b = planBuild(p, NULLIFIER_RECORD.bytes, { entries: TARGET, chunk: n.defaultChunk });
     return {
       names: [
         { options: { name: "commitments", layout: "records", recordBytes: 98, chunk: c.chunk, margin: 1, source: bytesSource(c.count, 98, 1) }, expect: c.expect },
-        { options: { name: "nullifiers", layout: "buckets", recordBytes: 36, chunk: n.defaultChunk, margin: 1, source: nullifierSource(TARGET) }, expect: { rows: b.rows, cols: b.cols } },
+        {
+          options: { name: "nullifiers", layout: "records", recordBytes: NULLIFIER_RECORD.bytes, chunk: n.defaultChunk, margin: 1, source: bytesSource(TARGET, NULLIFIER_RECORD.bytes, 2) },
+          expect: { rows: b.rows, cols: b.cols },
+        },
         groupName("paths", c.count, bytesSource(c.count, 32, 3)),
       ],
       perBlock: { commitments: c.perBlock },
@@ -282,11 +267,6 @@ async function runModule(module: "mod-shielded" | "mod-dust") {
     counts.set(name, at + n);
     return bytesPiece(at, n, size, salt++);
   };
-  const nullifiers = (n: number): Nullifier[] => {
-    const at = counts.get("nullifiers")!;
-    counts.set("nullifiers", at + n);
-    return Array.from({ length: n }, (_, k) => nullifierAt(at + k));
-  };
   /** Keys of `first-coins`, one in each of `blocks` served blocks from block `from` (the last one held at most). */
   const spentKeys = (blocks: number, from = 0): number[] =>
     Array.from({ length: blocks }, (_, b) => Math.min((from + b) * perBlock["first-coins"]! + 777 * (b + 1), counts.get("first-coins")! - 1));
@@ -301,9 +281,9 @@ async function runModule(module: "mod-shielded" | "mod-dust") {
   const cases: { name: string; gated: boolean; repeat: number; changes: () => Record<string, BlockChanges> }[] =
     module === "mod-shielded"
       ? [
-          { name: "usual block: one output, one nullifier, one leaf", gated: true, repeat: 7, changes: () => ({ commitments: { appended: appended("commitments", 1, 98) }, nullifiers: { nullifiers: nullifiers(1) }, paths: { appended: appended("paths", 1, 32) } }) },
-          { name: "1,200 outputs filling the open block of commitments and starting the next", gated: true, repeat: 1, changes: () => ({ commitments: { appended: appended("commitments", 1200, 98) }, nullifiers: { nullifiers: nullifiers(1200) }, paths: { appended: appended("paths", 1200, 32) } }) },
-          { name: "1,200 outputs, nullifiers and leaves", gated: false, repeat: 3, changes: () => ({ commitments: { appended: appended("commitments", 1200, 98) }, nullifiers: { nullifiers: nullifiers(1200) }, paths: { appended: appended("paths", 1200, 32) } }) },
+          { name: "usual block: one output, one nullifier, one leaf", gated: true, repeat: 7, changes: () => ({ commitments: { appended: appended("commitments", 1, 98) }, nullifiers: { appended: appended("nullifiers", 1, 33) }, paths: { appended: appended("paths", 1, 32) } }) },
+          { name: "1,200 outputs filling the open block of commitments and starting the next", gated: true, repeat: 1, changes: () => ({ commitments: { appended: appended("commitments", 1200, 98) }, nullifiers: { appended: appended("nullifiers", 1200, 33) }, paths: { appended: appended("paths", 1200, 32) } }) },
+          { name: "1,200 outputs, nullifiers and leaves", gated: false, repeat: 3, changes: () => ({ commitments: { appended: appended("commitments", 1200, 98) }, nullifiers: { appended: appended("nullifiers", 1200, 33) }, paths: { appended: appended("paths", 1200, 32) } }) },
         ]
       : [
           { name: "usual block: one leaf, one first coin and its generation leaf", gated: true, repeat: 7, changes: () => ({ paths: { appended: appended("paths", 1, 32) }, "first-coins": { appended: appended("first-coins", 1, 64) }, "generation-paths": { appended: appended("generation-paths", 1, 32) } }) },

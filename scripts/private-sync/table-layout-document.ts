@@ -219,6 +219,8 @@ function cellsSection(): string {
   const coins = namedTable("mod-dust", "first-coins");
   const [spent] = rewriteRuns(p, coins.recordBytes, layout, 70_000, 60, new Uint8Array(4));
   const coinPlace = placeRecord(p, coins.recordBytes, layout, 70_000);
+  const nullifierBytes = namedTable("mod-shielded", "nullifiers").recordBytes;
+  const nullifierCells = { recordBytes: nullifierBytes, cells: recordGeometry(p, nullifierBytes).cellsPerRecord };
   return `## A record's cells
 
 A record's bytes are its cells, little-endian, side by side in its row from its first column: cell j holds byte 2j (its
@@ -236,7 +238,8 @@ What a change writes, as a run of cells along one row of one table, inside one c
 - **A leaf of a group**, appended or changed in place: the leaf at tree position p is cells ${leafCells} × (p mod ${GROUP_LEAVES}) to
   ${leafCells} × (p mod ${GROUP_LEAVES}) + ${leafCells - 1} of its group's record, in the record's first block when p mod ${GROUP_LEAVES} < ${half} and in its second
   otherwise. Position ${n(position)} is leaf ${half + 5} of group 3: block ${leaf!.block}, row ${leaf!.row}, from column ${n(leaf!.col)}.
-- **A nullifier**: its ${namedTable("mod-shielded", "nullifiers").recordBytes}-byte record at its bucket's next slot (the bucket's records so far), in the block of that slot.
+- **A nullifier**: its ${nullifierCells.recordBytes}-byte record, appended as any record: its ${nullifierCells.cells} cells at the place of its entry's position in the
+  nullifier file.
 
 A chain block compiles again only the column blocks its runs fall in, and the blocks it newly serves: every table of a
 name serves the same blocks, those holding records in its fullest table, so a table whose records have not reached a

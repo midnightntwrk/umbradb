@@ -4,9 +4,8 @@ import { type BlockPlan, type NameState, planBlock, roomLeft, servedAfter } from
 import {
   blocksOfLeaves,
   IPIR_SP_1,
-  nullifierPrefix,
+  NULLIFIER_RECORD,
   nullifierRecord,
-  placeNullifier,
   placeRecord,
   recordCells,
   recordsPerBlock,
@@ -119,9 +118,9 @@ describe("a chain block of a records name", () => {
     expect([...runs[1]!.cells]).toEqual([0x0605, 0x0807]);
   });
 
-  it("refuses a rewrite of a record not held, and items of another layout", () => {
+  it("refuses a rewrite of a record not held, and a record of another size", () => {
     expect(() => planBlock(p, commitments(5), { rewritten: [{ key: 5, offset: 0, bytes: bytes(2) }] })).toThrow(/past the 5/);
-    expect(() => planBlock(p, commitments(5), { nullifiers: [{ prefix: 1, record: bytes(36) }] })).toThrow(/no nullifiers/);
+    expect(() => planBlock(p, commitments(5), { appended: [bytes(33)] })).toThrow(/a record is 98 bytes/);
   });
 
   it("says when the allocation does not hold the block's records", () => {
@@ -140,7 +139,6 @@ function shieldedAt(leaves: number, paths: { rows: number; cols: number; tables:
       commitments: { entries: leaves, tables: 1, rows: 2048, cols: Math.min(cols, 2048 * 64) },
       paths: paths,
       nullifiers: null,
-      "nullifiers-next": null,
     },
   });
 }
@@ -148,7 +146,7 @@ function shieldedAt(leaves: number, paths: { rows: number; cols: number; tables:
 describe("a chain block of a group table", () => {
   const groups = (leaves: number, over: Partial<NameState> = {}): NameState => {
     const state: NameState = { layout: "groups", recordBytes: 8192, tables: 1, rows: 2048, capacity: 8, count: leaves, served: 2, ...over };
-    return { ...state, served: servedAfter(p, { ...state, served: 0 }, leaves, 0) };
+    return { ...state, served: servedAfter(p, { ...state, served: 0 }, leaves) };
   };
 
   const cases: [string, number, number, Partial<NameState>?][] = [
@@ -186,71 +184,54 @@ describe("a chain block of a group table", () => {
   });
 });
 
-describe("a chain block of the nullifier table", () => {
-  const nullifier = (prefix: number): { prefix: number; record: Uint8Array } => {
-    const n = bytes(32);
-    new DataView(n.buffer).setUint32(0, prefix, false);
-    return { prefix: nullifierPrefix(n), record: nullifierRecord(n, 7, 0) };
-  };
-  const buckets = (loads: Map<number, number>, over: Partial<NameState> = {}): NameState => ({
-    layout: "buckets",
-    recordBytes: 36,
+describe("a chain block of the nullifier name, a records table", () => {
+  // At 2,048 rows a row of a column block holds 120 records of 17 cells: 245,760 records a block.
+  const perBlock = 2048 * 120;
+  const nullifiers = (count: number, over: Partial<NameState> = {}): NameState => ({
+    layout: "records",
+    recordBytes: NULLIFIER_RECORD.bytes,
     tables: 1,
     rows: 2048,
     capacity: 3,
-    count: [...loads.values()].reduce((a, b) => a + b, 0),
-    served: 1,
-    load: (table, bucket) => loads.get(table * 2048 + bucket) ?? 0,
-    fullest: Math.max(0, ...loads.values()),
+    count,
+    served: Math.max(1, Math.ceil(count / perBlock)),
     ...over,
   });
-  const bucketPrefix = (bucket: number, low = 0): number => bucket * 2 ** 21 + low;
+  /** The records of `n` nullifiers spent at height 7, the first at transaction `first`. */
+  const spent = (n: number, first = 0): Uint8Array[] => Array.from({ length: n }, (_, i) => nullifierRecord(bytes(32), 7, first + i));
 
-  it("writes each nullifier at its bucket's load, several buckets in one block", () => {
-    const plan = fits(planBlock(p, buckets(new Map([[5, 3]])), { nullifiers: [nullifier(bucketPrefix(5)), nullifier(bucketPrefix(9)), nullifier(bucketPrefix(5, 1))] }));
+  it("writes each nullifier's record at its entry's position, the next entries side by side in the open block", () => {
+    const records = spent(3);
+    const plan = fits(planBlock(p, nullifiers(100), { appended: records }));
+    expect(plan).toMatchObject({ count: 103, served: 1 });
     expect(changedOf(plan)).toEqual(["0/0"]);
-    expect(plan.tables[0]!.blocks[0]!.runs.map((r) => [r.row, r.col])).toEqual([
-      [5, 3 * 18],
-      [9, 0],
-      [5, 4 * 18],
-    ]);
-    expect([...plan.loads!]).toEqual([
-      [5, 5],
-      [9, 1],
-    ]);
-    expect(plan.fullest).toBe(5);
+    const runs = plan.tables[0]!.blocks[0]!.runs;
+    // Entries 100 to 102 are slots 100 to 102 of row 0: one run of 3 × 17 cells.
+    expect(runs.map((r) => [r.row, r.col, r.cells.length])).toEqual([[0, 100 * 17, 3 * 17]]);
+    expect(placeRecord(p, NULLIFIER_RECORD.bytes, { rows: 2048, tables: 1 }, 101).firstColumn).toBe(101 * 17);
+    expect(runs[0]!.cells.subarray(17, 34)).toEqual(recordCells(records[1]!));
   });
 
-  it("changes an earlier block for a bucket below the fullest's fill level", () => {
-    const plan = fits(planBlock(p, buckets(new Map([[1, 113 + 4], [2, 50]]), { served: 2 }), { nullifiers: [nullifier(bucketPrefix(2)), nullifier(bucketPrefix(1))] }));
+  it("serves the next block when the entries reach it, and balances two tables by position", () => {
+    const plan = fits(planBlock(p, nullifiers(perBlock - 1), { appended: spent(2) }));
+    expect(plan).toMatchObject({ count: perBlock + 1, served: 2 });
     expect(changedOf(plan)).toEqual(["0/0", "0/1"]);
+    const two = fits(planBlock(p, nullifiers(10, { tables: 2 }), { appended: spent(4) }));
+    expect(changedOf(two)).toEqual(["0/0", "1/0"]);
   });
 
-  it("serves the next block when the fullest bucket reaches it", () => {
-    const plan = fits(planBlock(p, buckets(new Map([[3, 113]])), { nullifiers: [nullifier(bucketPrefix(3))] }));
-    expect(plan.served).toBe(2);
-    expect(changedOf(plan)).toEqual(["0/1"]);
-    expect(placeNullifier(p, { rows: 2048, tables: 1 }, bucketPrefix(3)).row).toBe(3);
-  });
-
-  it("says a full bucket is a full table, and counts the room in the fullest bucket", () => {
-    const state = buckets(new Map([[3, 3 * 113 - 1]]), { served: 3 });
-    expect(roomLeft(p, state)).toBe(1);
-    expect(planBlock(p, state, { nullifiers: [nullifier(bucketPrefix(3)), nullifier(bucketPrefix(3))] })).toEqual({ kind: "full", count: 3 * 113 + 1 });
-  });
-
-  it("refuses records and asks for the loads", () => {
-    expect(() => planBlock(p, buckets(new Map()), { appended: [bytes(36)] })).toThrow(/nullifiers, not records/);
-    const { load: _load, ...without } = buckets(new Map());
-    expect(() => planBlock(p, without, { nullifiers: [nullifier(1)] })).toThrow(/loads/);
+  it("says when the allocation does not hold the block's nullifiers", () => {
+    const full = nullifiers(3 * perBlock - 1);
+    expect(roomLeft(p, full)).toBe(1);
+    expect(planBlock(p, full, { appended: spent(2) })).toEqual({ kind: "full", count: 3 * perBlock + 1 });
   });
 });
 
 describe("the room left", () => {
-  it("counts records, groups and the fullest bucket's free places", () => {
+  it("counts records and groups", () => {
     const g = recordGeometry(p, 98);
     expect(roomLeft(p, { layout: "records", recordBytes: 98, tables: 2, rows: 2048, capacity: 2, count: 100, served: 1 })).toBe(2 * 2 * recordsPerBlock(g, 2048) - 100);
     expect(roomLeft(p, { layout: "groups", recordBytes: 8192, tables: 1, rows: 2048, capacity: 4, count: 257, served: 2 })).toBe(2 * 2048 - 2);
-    expect(roomLeft(p, { layout: "buckets", recordBytes: 36, tables: 1, rows: 2048, capacity: 2, count: 9, served: 1 })).toBe(226);
+    expect(roomLeft(p, { layout: "records", recordBytes: 33, tables: 1, rows: 2048, capacity: 2, count: 9, served: 1 })).toBe(2 * 2048 * 120 - 9);
   });
 });

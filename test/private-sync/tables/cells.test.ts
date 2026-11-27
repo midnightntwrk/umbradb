@@ -6,11 +6,10 @@ import {
   IPIR_SP_1,
   joinedRuns,
   leafRuns,
-  nullifierPrefix,
+  NULLIFIER_RECORD,
   nullifierRecord,
-  nullifierRun,
-  placeNullifier,
   placeRecord,
+  readNullifierRecord,
   recordCells,
   recordOfRow,
   recordRuns,
@@ -115,15 +114,20 @@ describe("the runs a change writes", () => {
     expect(() => leafRuns(p, layout, position, bytesOf(34))).toThrow(RangeError);
   });
 
-  it("write a nullifier's record at its bucket's next slot", () => {
+  it("write a nullifier's record at its entry's position, as any record, read back from its 17 cells", () => {
     const nullifier = Uint8Array.from({ length: 32 }, (_, i) => 0xa0 + i);
     const record = nullifierRecord(nullifier, 3_605_000, 2);
-    const prefix = nullifierPrefix(nullifier);
     const layout = { rows: 8192, tables: 1 };
-    const run = nullifierRun(p, layout, prefix, 113 + 5, record);
-    expect(run).toMatchObject({ table: 0, block: 1, row: placeNullifier(p, layout, prefix).row, col: 2048 + 5 * 18 });
-    expect(run.cells).toEqual(recordCells(record));
-    expect(() => nullifierRun(p, layout, prefix, 0, record.subarray(1))).toThrow(RangeError);
+    // 120 records of 17 cells a row of a block: entry 8,192 × 120 + 5 is the sixth record of block 1's first row.
+    const position = 8192 * 120 + 5;
+    const [run, ...rest] = recordRuns(p, NULLIFIER_RECORD.bytes, layout, position, record);
+    expect(rest).toEqual([]);
+    expect(run).toMatchObject({ table: 0, block: 1, row: 0, col: 2048 + 5 * 17 });
+    expect(placeRecord(p, NULLIFIER_RECORD.bytes, layout, position)).toMatchObject({ table: 0, row: 0, firstColumn: run!.col });
+    expect(run!.cells).toHaveLength(17);
+    expect(bytesOfCells(run!.cells)).toHaveLength(NULLIFIER_RECORD.cellsBytes);
+    expect(readNullifierRecord(bytesOfCells(run!.cells), nullifier)).toEqual({ height: 3_605_000, transactionIndex: 2 });
+    expect(() => recordRuns(p, NULLIFIER_RECORD.bytes, layout, position, record.subarray(1))).toThrow(RangeError);
   });
 
   it("are joined where one continues another along a row of one block, order kept", () => {

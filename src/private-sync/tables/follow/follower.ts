@@ -25,10 +25,10 @@
  *   This follower answers the height it serves only: a module run on it alone publishes a window of one height.
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
- * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes, or no shape for its
- *   fullest bucket) stops following at the height its records stop fitting: that is reported through `onBuildError`
- *   once and in `view(name).stopped`, its calls are refused (`not-following`), and the other names go on. Nothing
- *   throws after a height is served: what the publication's end finds is reported, not thrown.
+ * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes) stops following at the
+ *   height its records stop fitting: that is reported through `onBuildError` once and in `view(name).stopped`, its
+ *   calls are refused (`not-following`), and the other names go on. Nothing throws after a height is served: what the
+ *   publication's end finds is reported, not thrown.
  * - `close()` releases every table.
  */
 

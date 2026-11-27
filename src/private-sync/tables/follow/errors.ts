@@ -9,8 +9,8 @@
  *   or the tables it was planned on changed since); nothing of it was served, and the follower goes on.
  * - `busy`: the engine has as many answers in flight as it takes; nothing was answered, and the same call may be made
  *   again later (a route answers it with 503 and `Retry-After`).
- * - `no-layout`: no allowed layout holds a name's records: it would need more tables than a call takes, or no shape
- *   holds its fullest bucket. The name stops following (it is reported, and its view says so).
+ * - `no-layout`: no allowed layout holds a name's records: it would need more tables than a call takes. The name stops
+ *   following (it is reported, and its view says so).
  * - `not-following`: a call to a name that stopped following; its sync module answers its routes as an absent
  *   submodule's.
  */

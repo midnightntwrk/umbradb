@@ -1,5 +1,5 @@
 {
- "about": "A test chain of the table follower: each name's items at the start, then each chain block's changes by name (records and leaves appended, rewrites in place, nullifiers), bytes in base64. Drawn from the named stream by test/private-sync/tables/follow/chain.ts.",
+ "about": "A test chain of the table follower: each name's items at the start, then each chain block's changes by name (records and leaves appended, rewrites in place; a nullifier's record appended at its entry's position), bytes in base64. Drawn from the named stream by test/private-sync/tables/follow/chain.ts.",
  "profile": {
   "name": "small",
   "ring": 256,

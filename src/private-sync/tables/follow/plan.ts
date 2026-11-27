@@ -2,25 +2,25 @@
  * The cells one chain block writes into a name's tables, and the column blocks it changes: a pure function of the
  * name's layout now and the block's changes.
  *
- * - Every appended record, leaf or nullifier and every rewrite becomes runs of cells (`../cells.ts`), grouped per
- *   table and column block, each block's runs in order (appends first, then rewrites).
- * - Every table of a name serves the same blocks: those holding records in its fullest table (for `nullifiers`, the
- *   blocks its fullest bucket fills). When that count grows, every table serves the new blocks, compiled with their
- *   runs or as zeros, so a call's answers stay one length.
+ * - Every appended record or leaf and every rewrite becomes runs of cells (`../cells.ts`), grouped per table and
+ *   column block, each block's runs in order (appends first, then rewrites). A nullifier's record is a record like any
+ *   other, its key its entry's position in the nullifier file.
+ * - Every table of a name serves the same blocks: those holding records in its fullest table. When that count grows,
+ *   every table serves the new blocks, compiled with their runs or as zeros, so a call's answers stay one length.
  * - A block changed is a block with runs or a block newly served. A table that received nothing has no work.
- * - When the allocation does not hold the block's records (a table's records, or a bucket, past its capacity), the
- *   plan says so (`full`): the name needs a new layout before that height.
+ * - When the allocation does not hold the block's records (a table's records past its capacity), the plan says so
+ *   (`full`): the name needs a new layout before that height.
  */
 
-import { type CellRun, joinedRuns, leafRuns, nullifierRun, recordRuns, rewriteRuns } from "../cells.js";
-import { servedBucketCols, servedCols } from "../capacity.js";
-import { GROUP_LEAVES, LEAF_BYTES, placeNullifier, recordsInTable } from "../placement.js";
+import { type CellRun, joinedRuns, leafRuns, recordRuns, rewriteRuns } from "../cells.js";
+import { servedCols } from "../capacity.js";
+import { GROUP_LEAVES, LEAF_BYTES, recordsInTable } from "../placement.js";
 import { checkCount, type Profile } from "../profile.js";
-import { bucketCapacity, capacityOf, recordGeometry } from "../shape.js";
+import { capacityOf, recordGeometry } from "../shape.js";
 import type { BlockChanges } from "./source.js";
 
-/** How a name's records lie: by key, groups of 256 leaves by group, or nullifier buckets. */
-export type NameLayout = "records" | "groups" | "buckets";
+/** How a name's records lie: by key, or groups of 256 leaves by group. */
+export type NameLayout = "records" | "groups";
 
 /** A name's tables as they are, as the planner reads them. */
 export interface NameState {
@@ -30,14 +30,10 @@ export interface NameState {
   readonly rows: number;
   /** Column blocks allocated in each table. */
   readonly capacity: number;
-  /** Records (`records`), leaves (`groups`) or nullifiers (`buckets`). */
+  /** Records (`records`) or leaves (`groups`). */
   readonly count: number;
   /** Column blocks served in each table. */
   readonly served: number;
-  /** `buckets`: the records in bucket `bucket` of table `table`. */
-  readonly load?: (table: number, bucket: number) => number;
-  /** `buckets`: the fullest bucket's records. */
-  readonly fullest?: number;
 }
 
 /** One column block's work: the runs written into it, in order (none for a block newly served with no record). */
@@ -55,14 +51,10 @@ export interface TableWork {
 /** What a chain block does to a name whose allocation holds it. */
 export interface BlockPlan {
   readonly kind: "fits";
-  /** Records, leaves or nullifiers after it. */
+  /** Records or leaves after it. */
   readonly count: number;
   /** Column blocks served in each table after it. */
   readonly served: number;
-  /** `buckets`: the fullest bucket after it. */
-  readonly fullest?: number;
-  /** `buckets`: the new load of each bucket it wrote, by `table × rows + bucket`. */
-  readonly loads?: ReadonlyMap<number, number>;
   /** The tables with work, in order; a table with none is left out. */
   readonly tables: readonly TableWork[];
 }
@@ -83,14 +75,10 @@ export function recordsPerTable(profile: Profile, state: Pick<NameState, "record
 }
 
 /**
- * Room left in a name before its allocation is full: records (`records`), groups (`groups`), or free places in the
- * fullest bucket (`buckets`). Keys are given in order, so table 0 fills first.
+ * Room left in a name before its allocation is full: records (`records`) or groups (`groups`). Keys are given in
+ * order, so table 0 fills first.
  */
 export function roomLeft(profile: Profile, state: NameState): number {
-  if (state.layout === "buckets") {
-    const g = recordGeometry(profile, state.recordBytes);
-    return bucketCapacity(profile, g, state.capacity * profile.ring) - (state.fullest ?? 0);
-  }
   const records = state.layout === "groups" ? groupsOfLeaves(state.count) : state.count;
   return recordsPerTable(profile, state) * state.tables - records;
 }
@@ -98,47 +86,18 @@ export function roomLeft(profile: Profile, state: NameState): number {
 const allocationOf = (profile: Profile, state: NameState) => ({ tables: state.tables, rows: state.rows, cols: state.capacity * profile.ring });
 
 /** The column blocks served in each table of a name of these records (never fewer than now). */
-export function servedAfter(profile: Profile, state: NameState, count: number, fullest: number): number {
-  const allocation = allocationOf(profile, state);
-  const cols =
-    state.layout === "buckets"
-      ? servedBucketCols(profile, state.recordBytes, { ...allocation, bucketBits: Math.log2(state.rows) }, fullest)
-      : servedCols(profile, state.recordBytes, allocation, state.layout === "groups" ? groupsOfLeaves(count) : count);
+export function servedAfter(profile: Profile, state: NameState, count: number): number {
+  const cols = servedCols(profile, state.recordBytes, allocationOf(profile, state), state.layout === "groups" ? groupsOfLeaves(count) : count);
   return Math.max(state.served, cols / profile.ring);
 }
 
 /** Every run of a chain block's changes on a name, and what the name holds after it; `undefined` when it does not fit. */
-function runsOf(
-  profile: Profile,
-  state: NameState,
-  changes: BlockChanges,
-): { runs: CellRun[]; count: number; fullest: number; loads: Map<number, number> } | undefined {
+function runsOf(profile: Profile, state: NameState, changes: BlockChanges): { runs: CellRun[]; count: number } | undefined {
   const appended = changes.appended ?? [];
   const rewritten = changes.rewritten ?? [];
-  const nullifiers = changes.nullifiers ?? [];
   const layout = { rows: state.rows, tables: state.tables };
   const runs: CellRun[] = [];
   let count = state.count;
-  let fullest = state.fullest ?? 0;
-  const loads = new Map<number, number>();
-  if (state.layout === "buckets") {
-    if (appended.length > 0 || rewritten.length > 0) throw new RangeError("a bucket table takes nullifiers, not records");
-    const load = state.load;
-    if (load === undefined) throw new RangeError("a bucket table's state gives its buckets' loads");
-    const most = bucketCapacity(profile, recordGeometry(profile, state.recordBytes), state.capacity * profile.ring);
-    for (const n of nullifiers) {
-      const place = placeNullifier(profile, layout, n.prefix);
-      const key = place.table * state.rows + place.row;
-      const slot = loads.get(key) ?? load(place.table, place.row);
-      if (slot >= most) return undefined;
-      runs.push(nullifierRun(profile, layout, n.prefix, slot, n.record));
-      loads.set(key, slot + 1);
-      fullest = Math.max(fullest, slot + 1);
-      count++;
-    }
-    return { runs, count, fullest, loads };
-  }
-  if (nullifiers.length > 0) throw new RangeError(`a ${state.layout} table takes no nullifiers`);
   const after = state.count + appended.length;
   const records = state.layout === "groups" ? groupsOfLeaves(after) : after;
   if (recordsInTable(records, state.tables, 0) > recordsPerTable(profile, state)) return undefined;
@@ -160,18 +119,15 @@ function runsOf(
         : rewriteRuns(profile, state.recordBytes, layout, r.key, r.offset, r.bytes)),
     );
   }
-  return { runs, count, fullest, loads };
+  return { runs, count };
 }
 
 /** The work of one chain block's changes on a name: its runs per table and block, or `full`. */
 export function planBlock(profile: Profile, state: NameState, changes: BlockChanges): BlockPlan | FullPlan {
   const written = runsOf(profile, state, changes);
-  if (written === undefined) {
-    const added = state.layout === "buckets" ? (changes.nullifiers ?? []).length : (changes.appended ?? []).length;
-    return { kind: "full", count: state.count + added };
-  }
-  const { runs, count, fullest, loads } = written;
-  const served = servedAfter(profile, state, count, fullest);
+  if (written === undefined) return { kind: "full", count: state.count + (changes.appended ?? []).length };
+  const { runs, count } = written;
+  const served = servedAfter(profile, state, count);
   const byTable = new Map<number, Map<number, CellRun[]>>();
   const blocksOf = (table: number): Map<number, CellRun[]> => {
     let blocks = byTable.get(table);
@@ -196,5 +152,5 @@ export function planBlock(profile: Profile, state: NameState, changes: BlockChan
       table,
       blocks: [...blocks.entries()].sort(([a], [b]) => a - b).map(([block, list]) => ({ block, runs: joinedRuns(list) })),
     }));
-  return { kind: "fits", count, served, ...(state.layout === "buckets" ? { fullest, loads } : {}), tables };
+  return { kind: "fits", count, served, tables };
 }

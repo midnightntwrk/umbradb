@@ -114,7 +114,8 @@ What a change writes, as a run of cells along one row of one table, inside one c
 - **A leaf of a group**, appended or changed in place: the leaf at tree position p is cells 16 × (p mod 256) to
   16 × (p mod 256) + 15 of its group's record, in the record's first block when p mod 256 < 128 and in its second
   otherwise. Position 901 is leaf 133 of group 3: block 1, row 3, from column 2,128.
-- **A nullifier**: its 36-byte record at its bucket's next slot (the bucket's records so far), in the block of that slot.
+- **A nullifier**: its 33-byte record, appended as any record: its 17 cells at the place of its entry's position in the
+  nullifier file.
 
 A chain block compiles again only the column blocks its runs fall in, and the blocks it newly serves: every table of a
 name serves the same blocks, those holding records in its fullest table, so a table whose records have not reached a

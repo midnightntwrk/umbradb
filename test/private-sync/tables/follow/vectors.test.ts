@@ -24,7 +24,7 @@ const CHAINS: readonly { file: string; stream: string; names: readonly NameSpec[
     names: [
       // 1,280 records fill a block at 256 rows under SMALL: the open block is 20 short.
       { name: "commitments", layout: "records", recordBytes: 98, initial: 1260, appended: [0, 12] },
-      { name: "nullifiers", layout: "buckets", recordBytes: 36, initial: 300, appended: [0, 12] },
+      { name: "nullifiers", layout: "records", recordBytes: 33, nullifiers: true, initial: 300, appended: [0, 12] },
       { name: "paths", layout: "groups", recordBytes: 8192, initial: 0, appended: [0, 0], sameAs: "commitments" },
     ],
   },

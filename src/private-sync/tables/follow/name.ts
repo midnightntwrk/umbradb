@@ -3,22 +3,23 @@
  * chain a block at a time.
  *
  * - **A start** reads the name's records at a height from its {@link RecordSource}, allocates the shape of its
- *   records plus one chunk (`planBuild`, `planBucketBuild`), and builds each table whole, a unit of blocks at a time.
+ *   records plus one chunk (`planBuild`), and builds each table whole, a unit of blocks at a time. The nullifier
+ *   name is a name of records like any other: a nullifier's record at its entry's position.
  * - **A chain block** is prepared: its changes become runs of cells (`./plan.ts`), and every changed block of every
  *   table is compiled aside, off the JavaScript thread. Nothing served changes. A table that received nothing does no
  *   work and keeps its masks.
  * - **Serving** puts the prepared blocks of every table in place, synchronously, and updates the counts, each served
  *   block's masks (kept in memory) and each block's `changed` height (the last height it was compiled again).
  * - **A capacity step or a split, in the background.** When the room left falls under the margin, the next layout
- *   (a new chunk; more tables when no shape holds it; for `nullifiers` a full bucket counts as full) is built on the
- *   build pool from the source at the height just published, while the current tables go on following and
- *   answering. The chain blocks published meanwhile are kept; at the first height prepared after the build is ready,
- *   they are written to the new tables with that height's changes, each block they touch compiled once, and the new
- *   layout is served at that height for every table of the name, every block's `changed` that height; the old
- *   tables are released (an answer in flight keeps one until it ends). If a block does not fit before the build is
- *   ready, its height waits for the build; with none under way, a build sized for the block runs on the main pool
- *   from the height published, and the height waits for it. That layout belongs to the preparation until it is
- *   served: a preparation discarded, or one that fails, releases it and leaves the name as it was.
+ *   (a new chunk; more tables when no shape holds it) is built on the build pool from the source at the height just
+ *   published, while the current tables go on following and answering. The chain blocks published meanwhile are
+ *   kept; at the first height prepared after the build is ready, they are written to the new tables with that height's
+ *   changes, each block they touch compiled once, and the new layout is served at that height for every table of the
+ *   name, every block's `changed` that height; the old tables are released (an answer in flight keeps one until it
+ *   ends). If a block does not fit before the build is ready, its height waits for the build; with none under way, a
+ *   build sized for the block runs on the main pool from the height published, and the height waits for it. That
+ *   layout belongs to the preparation until it is served: a preparation discarded, or one that fails, releases it and
+ *   leaves the name as it was.
  * - **A preparation is served only on the state it was planned on**: the height, records and served blocks of the
  *   tables it was placed on, and for a switch the layout built and the chain blocks kept for it. Otherwise it is
  *   `stale` and nothing of it is served.
@@ -26,23 +27,22 @@
  *   `console.warn` for a run of failures), and tried again after a backoff by height: 2 heights after the first
  *   failure, then 4, 8, … up to 128 (`lastBuildError`). A block that does not fit meanwhile builds its own layout on
  *   the main pool, as above.
- * - **No allowed layout.** A layout has at most `maxTables` tables (the most a call takes), and the search for one
- *   tries no more table counts than that, keeping one histogram of the nullifiers' prefixes at a time. When the next
- *   layout cannot be planned, that is reported as a failed build and the name goes on while its tables hold its
- *   records. When a chain block does not fit and no allowed layout holds the name's records with it, the name **stops
+ * - **No allowed layout.** A layout has at most `maxTables` tables (the most a call takes). When the next layout
+ *   cannot be planned, that is reported as a failed build and the name goes on while its tables hold its records.
+ *   When a chain block does not fit and no allowed layout holds the name's records with it, the name **stops
  *   following** at that height: it is reported once, its view says so, its tables are released at that publication
  *   (an answer in flight keeps one until it ends), and the follower goes on with the other names. A start in that
  *   state starts the name stopped.
  */
 
 import { MAX_CALL_TABLES } from "../call.js";
-import { planBucketBuild, planBuild } from "../capacity.js";
+import { planBuild } from "../capacity.js";
 import { recordsInTable } from "../placement.js";
 import type { Profile } from "../profile.js";
-import { bucketCapacity, colsFor, recordGeometry } from "../shape.js";
+import { colsFor, recordGeometry } from "../shape.js";
 import type { EnginePool, EnginePrepared, EngineTable, TableEngine } from "./engine.js";
 import { FollowError } from "./errors.js";
-import { bucketParts, bucketSlots, type BucketSlots, keyedParts, now, prefixesOf } from "./fill.js";
+import { keyedParts, now } from "./fill.js";
 import { type BlockPlan, groupsOfLeaves, type NameLayout, type NameState, planBlock, roomLeft } from "./plan.js";
 import { type BlockChanges, joinedChanges, type RecordSource } from "./source.js";
 
@@ -51,23 +51,18 @@ export interface NameOptions {
   readonly name: string;
   readonly layout: NameLayout;
   readonly recordBytes: number;
-  /** The free room a build adds: records (`records`), groups (`groups`) or nullifiers (`buckets`). */
+  /** The free room a build adds: records (`records`) or groups (`groups`). */
   readonly chunk: number;
-  /**
-   * The room left (records, groups, or free places in the fullest bucket) under which the next layout is built in the
-   * background: `defaultMargin` when not given.
-   */
+  /** The room left (records or groups) under which the next layout is built in the background: `defaultMargin` when not given. */
   readonly margin?: number;
   readonly source: RecordSource;
 }
 
 /**
  * The margin when none is given (first values, to be set again from measured fills): a twentieth of the chunk, at least
- * 2,400 records or 10 groups, and 16 free places in the fullest bucket; at most half the chunk, so that a build always
- * leaves more room than the margin.
+ * 2,400 records or 10 groups; at most half the chunk, so that a build always leaves more room than the margin.
  */
 export function defaultMargin(layout: NameLayout, chunk: number): number {
-  if (layout === "buckets") return 16;
   const least = layout === "groups" ? 10 : 2400;
   return Math.max(1, Math.min(Math.max(Math.ceil(chunk / 20), least), Math.floor(chunk / 2)));
 }
@@ -81,14 +76,12 @@ export interface NameView {
   readonly rows: number;
   /** The columns served (every table serves the same). */
   readonly cols: number;
-  /** Records (`records`), leaves (`groups`) or nullifiers (`buckets`). */
+  /** Records (`records`) or leaves (`groups`). */
   readonly count: number;
   /** Column blocks allocated in each table. */
   readonly capacity: number;
   /** Per table and served block, the last height it was compiled again (the start's height after a start). */
   readonly changed: readonly (readonly number[])[];
-  /** `buckets`: the fullest bucket's records. */
-  readonly fullest?: number;
   /**
    * Set once the name stopped following (no allowed layout holds its records): the height it stopped at, and why. It
    * then serves nothing: no table, no column, and its sync module leaves it out of the manifest.
@@ -145,9 +138,6 @@ interface TableSet {
   height: number;
   count: number;
   served: number;
-  fullest: number;
-  /** `buckets`: the records of bucket j of table k at `k × rows + j`. */
-  loads: Uint32Array | undefined;
   readonly masks: Uint8Array[][];
   readonly changed: number[][];
   readonly generations: number[];
@@ -241,19 +231,12 @@ export interface BuildFailure {
   readonly retryAt: number;
 }
 
-/** The allocation of a build: N, the rows, the blocks of each table and, for buckets, the bits. */
+/** The allocation of a build: N, the rows and the blocks of each table. */
 interface Allocation {
   readonly tables: number;
   readonly rows: number;
   readonly capacity: number;
 }
-
-/** The items a chain block adds. */
-const added = (layout: NameLayout, changes: BlockChanges): number =>
-  layout === "buckets" ? (changes.nullifiers ?? []).length : (changes.appended ?? []).length;
-
-/** The most bucket bits a histogram keeps: the profile's most rows. */
-const histogramBits = (profile: Profile): number => Math.floor(Math.log2(profile.maxRows));
 
 export class FollowedName {
   readonly name: string;
@@ -266,9 +249,6 @@ export class FollowedName {
   readonly #source: RecordSource;
   #current: TableSet;
   #pending: Pending | undefined;
-  /** `buckets`: every nullifier's prefix in chain order, the first `#prefixCount` of it. */
-  #prefixes: Uint32Array;
-  #prefixCount: number;
   #closed = false;
   /** The most tables a layout has. */
   readonly #maxTables: number;
@@ -286,7 +266,6 @@ export class FollowedName {
     engine: TableEngine,
     options: NameOptions,
     current: TableSet,
-    prefixes: Uint32Array,
     onBuildError: ((error: unknown) => void) | undefined,
     maxTables: number,
   ) {
@@ -299,15 +278,13 @@ export class FollowedName {
     this.#engine = engine;
     this.#source = options.source;
     this.#current = current;
-    this.#prefixes = prefixes;
-    this.#prefixCount = current.count;
     this.#onBuildError = onBuildError;
     this.#maxTables = maxTables;
   }
 
   /** Checks a name's options. */
   static check(options: NameOptions): void {
-    if (!["records", "groups", "buckets"].includes(options.layout)) throw new RangeError(`${options.name}: no layout ${String(options.layout)}`);
+    if (!["records", "groups"].includes(options.layout)) throw new RangeError(`${options.name}: no layout ${String(options.layout)}`);
     for (const [what, value] of [["chunk", options.chunk], ["margin", options.margin ?? 1]] as const) {
       if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${options.name}: the ${what} is a whole number of 1 or more, got ${value}`);
     }
@@ -331,21 +308,19 @@ export class FollowedName {
     FollowedName.check(options);
     const count = await options.source.count(height);
     if (!Number.isSafeInteger(count) || count < 0) throw new RangeError(`${options.name}: the source counts ${count} items at height ${height}`);
-    let prefixes: Uint32Array = new Uint32Array(0);
-    if (options.layout === "buckets") prefixes = grown(await prefixesOf(options.source, height, count), count);
     const probe: BuildProbe = { profile, engine, layout: options.layout, recordBytes: options.recordBytes, chunk: options.chunk, source: options.source, name: options.name, maxTables };
     let allocation: Allocation;
     try {
-      allocation = allocate(probe, count, 1, prefixes.subarray(0, count), []);
+      allocation = allocate(probe, count, 1);
     } catch (error) {
       if (!(error instanceof FollowError && error.kind === "no-layout")) throw error;
-      const stopped = new FollowedName(profile, engine, options, emptySet(height, count), new Uint32Array(0), onBuildError, maxTables);
+      const stopped = new FollowedName(profile, engine, options, emptySet(height, count), onBuildError, maxTables);
       stopped.#stopped = { height, error: stoppedError(options.name, height, error) };
       stopped.#tell(stopped.#stopped.error);
       return stopped;
     }
-    const set = await buildSet(probe, allocation, height, count, prefixes, pool);
-    return new FollowedName(profile, engine, options, set, prefixes, onBuildError, maxTables);
+    const set = await buildSet(probe, allocation, height, count, pool);
+    return new FollowedName(profile, engine, options, set, onBuildError, maxTables);
   }
 
   /** Set once the name stopped following (no allowed layout holds its records): the height, and why. */
@@ -370,7 +345,6 @@ export class FollowedName {
       count: set.count,
       capacity: set.capacity,
       changed: set.changed.map((heights) => [...heights]),
-      ...(this.layout === "buckets" ? { fullest: set.fullest } : {}),
       ...(this.#stopped === undefined ? {} : { stopped: { height: this.#stopped.height, reason: this.#stopped.error.message } }),
     };
   }
@@ -407,7 +381,6 @@ export class FollowedName {
 
   /** The state the planner reads of a set of tables. */
   #state(set: TableSet): NameState {
-    const loads = set.loads;
     return {
       layout: this.layout,
       recordBytes: this.recordBytes,
@@ -416,7 +389,6 @@ export class FollowedName {
       capacity: set.capacity,
       count: set.count,
       served: set.served,
-      ...(loads === undefined ? {} : { load: (k: number, j: number) => loads[k * set.rows + j]!, fullest: set.fullest }),
     };
   }
 
@@ -482,11 +454,10 @@ export class FollowedName {
       }
       if (plan.kind === "full") {
         // No layout under way holds the block: one sized for it, from the height served, on the main pool.
-        const extra = changes.nullifiers ?? [];
-        const count = base.count + added(this.layout, changes);
+        const count = base.count + (changes.appended ?? []).length;
         let allocation: Allocation;
         try {
-          allocation = allocate(this.#probe(), count, base.tables, this.#prefixes.subarray(0, base.count), extra.map((n) => n.prefix));
+          allocation = allocate(this.#probe(), count, base.tables);
         } catch (error) {
           if (!(error instanceof FollowError && error.kind === "no-layout")) throw error;
           // No allowed layout holds the name with this block: it stops following at this height.
@@ -507,7 +478,7 @@ export class FollowedName {
           };
           return stop;
         }
-        const fresh = await buildSet(this.#probe(), allocation, base.height, base.count, this.#prefixes, "main");
+        const fresh = await buildSet(this.#probe(), allocation, base.height, base.count, "main");
         try {
           this.#stillOn(on, height);
         } catch (error) {
@@ -653,12 +624,7 @@ export class FollowedName {
     });
     set.count = p.plan.count;
     set.served = p.plan.served;
-    if (set.loads !== undefined) {
-      for (const [at, load] of p.plan.loads ?? []) set.loads[at] = load;
-      set.fullest = p.plan.fullest ?? set.fullest;
-    }
     set.height = p.height;
-    for (const n of p.changes.nullifiers ?? []) this.#pushPrefix(n.prefix);
     if (p.replaces !== undefined) {
       for (const heights of set.changed) heights.fill(p.height);
       this.#current = set;
@@ -672,15 +638,6 @@ export class FollowedName {
     }
   }
 
-  #pushPrefix(prefix: number): void {
-    if (this.#prefixCount === this.#prefixes.length) {
-      const bigger = new Uint32Array(Math.max(1024, this.#prefixes.length * 2));
-      bigger.set(this.#prefixes);
-      this.#prefixes = bigger;
-    }
-    this.#prefixes[this.#prefixCount++] = prefix;
-  }
-
   /**
    * The name stops following at `height`, holding `count` items: no allowed layout holds them. Its tables are released
    * (an answer in flight keeps one until it ends), and so is a layout being built; it is reported at the publication's
@@ -691,8 +648,6 @@ export class FollowedName {
     this.#replacePending(undefined);
     releaseSet(this.#current);
     this.#current = emptySet(height, count);
-    this.#prefixes = new Uint32Array(0);
-    this.#prefixCount = 0;
     this.#toReport.push(error);
   }
 
@@ -756,12 +711,11 @@ export class FollowedName {
     if (this.#buildFailure !== undefined && set.height < this.#buildFailure.retryAt) return;
     const room = roomLeft(this.#profile, this.#state(set));
     if (room >= this.margin) return;
-    const prefixes = this.#prefixes.subarray(0, set.count);
     let allocation: Allocation;
     let more: number;
     try {
-      allocation = allocate(this.#probe(), set.count, set.tables, prefixes, []);
-      more = roomOf(this.#probe(), allocation, set.count, prefixes);
+      allocation = allocate(this.#probe(), set.count, set.tables);
+      more = roomOf(this.#probe(), allocation, set.count);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       const kind = error instanceof FollowError ? error.kind : "no-layout";
@@ -774,7 +728,7 @@ export class FollowedName {
     const pending: Pending = {
       height,
       kept: [],
-      promise: buildSet(this.#probe(), allocation, height, count, this.#prefixes, "build").then(
+      promise: buildSet(this.#probe(), allocation, height, count, "build").then(
         (result) => {
           if (this.#pending === pending && !this.#closed) {
             pending.result = result;
@@ -831,8 +785,6 @@ function emptySet(height: number, count: number): TableSet {
     height,
     count,
     served: 0,
-    fullest: 0,
-    loads: undefined,
     masks: [],
     changed: [],
     generations: [],
@@ -845,92 +797,12 @@ function stoppedError(name: string, height: number, cause: FollowError): FollowE
   return new FollowError("no-layout", `${name} stopped following at height ${height}: ${cause.message}`, { cause });
 }
 
-/** A copy of the first `count` prefixes with room to grow. */
-function grown(prefixes: Uint32Array, count: number): Uint32Array {
-  const out = new Uint32Array(Math.max(1024, count * 2));
-  out.set(prefixes.subarray(0, count));
-  return out;
-}
-
-/**
- * The fullest bucket of a table when the prefixes (and `extra`) are cut into `tables` tables of 2^`bits` buckets, from a
- * histogram of the table count at the profile's most bucket bits. One histogram is kept at a time: a search tries the
- * table counts in order.
- */
-class FullestCounter {
-  /** The histogram's bucket bits: the profile's most rows. */
-  readonly bits: number;
-  readonly #prefixes: Uint32Array;
-  readonly #extra: readonly number[];
-  #tables = 0;
-  #histogram = new Uint32Array(0);
-
-  constructor(profile: Profile, prefixes: Uint32Array, extra: readonly number[]) {
-    this.bits = histogramBits(profile);
-    this.#prefixes = prefixes;
-    this.#extra = extra;
-  }
-
-  /** The records in bucket j of table k at `k × 2^bits + j`, for `tables` tables. */
-  #of(tables: number): Uint32Array {
-    if (tables !== this.#tables) {
-      this.#histogram = new Uint32Array(0);
-      const per = 2 ** this.bits;
-      const shift = 2 ** (32 - this.bits);
-      const h = new Uint32Array(tables * per);
-      for (const prefix of this.#prefixes) h[(prefix % tables) * per + Math.floor(prefix / shift)]!++;
-      for (const prefix of this.#extra) h[(prefix % tables) * per + Math.floor(prefix / shift)]!++;
-      this.#tables = tables;
-      this.#histogram = h;
-    }
-    return this.#histogram;
-  }
-
-  fullest(tables: number, bits: number): number {
-    const h = this.#of(tables);
-    const width = 2 ** (this.bits - bits);
-    let most = 0;
-    for (let start = 0; start < h.length; start += width) {
-      let sum = 0;
-      for (let i = start; i < start + width; i++) sum += h[i]!;
-      if (sum > most) most = sum;
-    }
-    return most;
-  }
-
-  /** The fullest bucket at `tables` tables and the histogram's bits: its table, its bucket and its records. */
-  fullestBucket(tables: number): { readonly table: number; readonly bucket: number; readonly load: number } {
-    const h = this.#of(tables);
-    let at = 0;
-    for (let i = 1; i < h.length; i++) if (h[i]! > h[at]!) at = i;
-    const per = 2 ** this.bits;
-    return { table: Math.floor(at / per), bucket: at % per, load: h[at] ?? 0 };
-  }
-}
-
 /**
  * The allocation of a build holding `count` items plus one chunk, with at least `tables` tables and at most the
- * probe's `maxTables`. Throws `no-layout` when no allowed layout holds them, naming the counts, and for nullifiers the
- * fullest bucket; the search tries no more table counts than `maxTables`.
+ * probe's `maxTables`. Throws `no-layout` when no allowed layout holds them, naming the counts.
  */
-function allocate(probe: BuildProbe, count: number, tables: number, prefixes: Uint32Array, extra: readonly number[]): Allocation {
+function allocate(probe: BuildProbe, count: number, tables: number): Allocation {
   const { profile, recordBytes, chunk, maxTables } = probe;
-  if (probe.layout === "buckets") {
-    const counter = new FullestCounter(profile, prefixes, extra);
-    const fullest = (n: number, bits: number): number => {
-      if (n > maxTables) {
-        const f = counter.fullestBucket(maxTables);
-        throw new FollowError(
-          "no-layout",
-          `no layout of ${maxTables} tables or fewer holds the fullest bucket of ${count} nullifiers plus a chunk of ${chunk}: ` +
-            `at ${maxTables} tables, bucket 0x${f.bucket.toString(16)} (a prefix's first ${counter.bits} bits) of table ${f.table} holds ${f.load}`,
-        );
-      }
-      return counter.fullest(n, bits);
-    };
-    const b = planBucketBuild(profile, recordBytes, { entries: count, chunk, tables, fullest });
-    return { tables: b.tables, rows: b.rows, capacity: b.cols / profile.ring };
-  }
   const entries = probe.layout === "groups" ? groupsOfLeaves(count) : count;
   const b = planBuild(profile, recordBytes, { entries, chunk, tables });
   if (b.tables > maxTables) {
@@ -941,17 +813,13 @@ function allocate(probe: BuildProbe, count: number, tables: number, prefixes: Ui
 }
 
 /** The room a layout of `allocation` leaves for `count` items, as `roomLeft` counts it. */
-function roomOf(probe: BuildProbe, allocation: Allocation, count: number, prefixes: Uint32Array): number {
+function roomOf(probe: BuildProbe, allocation: Allocation, count: number): number {
   const { profile, recordBytes } = probe;
-  if (probe.layout === "buckets") {
-    const fullest = bucketSlots(prefixes, count, allocation.tables, Math.log2(allocation.rows)).fullest;
-    return bucketCapacity(profile, recordGeometry(profile, recordBytes), allocation.capacity * profile.ring) - fullest;
-  }
   return roomLeft(profile, { layout: probe.layout, recordBytes, tables: allocation.tables, rows: allocation.rows, capacity: allocation.capacity, count, served: 0 });
 }
 
 /** Builds the tables of `allocation` from the source at `height`, holding `count` items, one table after another. */
-async function buildSet(probe: BuildProbe, allocation: Allocation, height: number, count: number, prefixes: Uint32Array, pool: EnginePool): Promise<TableSet> {
+async function buildSet(probe: BuildProbe, allocation: Allocation, height: number, count: number, pool: EnginePool): Promise<TableSet> {
   const { profile, recordBytes, layout } = probe;
   const started = now();
   let fillMs = 0;
@@ -959,27 +827,15 @@ async function buildSet(probe: BuildProbe, allocation: Allocation, height: numbe
     fillMs += ms;
   };
   const { tables, rows, capacity } = allocation;
-  let placed: BucketSlots | undefined;
-  let served: number;
-  let fullest = 0;
   const g = recordGeometry(profile, recordBytes);
-  if (layout === "buckets") {
-    const t0 = now();
-    placed = bucketSlots(prefixes, count, tables, Math.log2(rows));
-    fillMs += now() - t0;
-    fullest = placed.fullest;
-    served = Math.max(1, Math.ceil(fullest / g.recordsPerRow)) * g.blocksPerRecord;
-  } else {
-    const records = layout === "groups" ? groupsOfLeaves(count) : count;
-    served = colsFor(profile, g, rows, recordsInTable(records, tables, 0)) / profile.ring;
-  }
+  const records = layout === "groups" ? groupsOfLeaves(count) : count;
+  const served = colsFor(profile, g, rows, recordsInTable(records, tables, 0)) / profile.ring;
   if (served > capacity) throw new RangeError(`${probe.name}: ${count} items need ${served} blocks, more than the ${capacity} allocated`);
   const built: { table: EngineTable; masks: Uint8Array[]; generation: number; buildMs: number }[] = [];
   try {
     for (let k = 0; k < tables; k++) {
       const fill = { profile, recordBytes, rows, tables, table: k, blocks: served, count, source: probe.source, height, onBusy };
-      const blocks = placed === undefined ? keyedParts(fill, layout as "records" | "groups") : bucketParts({ ...fill, prefixes, placed });
-      const result = await probe.engine.build({ rows, capacity, blocks, pool });
+      const result = await probe.engine.build({ rows, capacity, blocks: keyedParts(fill, layout), pool });
       built.push({ table: result.table, masks: [...result.blockMasks], generation: result.generation, buildMs: result.buildMs });
       if (result.blockMasks.length !== served) throw new Error(`${probe.name}: table ${k} was built with ${result.blockMasks.length} blocks served, not ${served}`);
     }
@@ -995,8 +851,6 @@ async function buildSet(probe: BuildProbe, allocation: Allocation, height: numbe
     height,
     count,
     served,
-    fullest,
-    loads: placed?.loads,
     masks: built.map((b) => b.masks),
     changed: built.map(() => new Array<number>(served).fill(height)),
     generations: built.map((b) => b.generation),

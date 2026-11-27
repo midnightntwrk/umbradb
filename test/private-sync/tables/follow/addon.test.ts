@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { instantiateIpirClient, type IpirRequest } from "../../../../src/private-sync/ipir-sp/client/index.js";
 import type { IpirSpTable } from "../../../../src/private-sync/ipir-sp/index.js";
-import { type EngineTable, type ModuleFollower, type Nullifier, type TableEngine } from "../../../../src/private-sync/tables/follow/index.js";
-import { IPIR_SP_1, placeNullifier, placeRecord, recordOfRow, requestBytes } from "../../../../src/private-sync/tables/index.js";
+import { type EngineTable, type ModuleFollower, type TableEngine } from "../../../../src/private-sync/tables/follow/index.js";
+import { IPIR_SP_1, placeRecord, recordOfRow, requestBytes } from "../../../../src/private-sync/tables/index.js";
 import { scriptedRandom, wasmBytes } from "../../ipir-sp/client/vectors.js";
 import { addonOrSkip } from "../../ipir-sp/helpers.js";
 import { type NameSpec, TestChain } from "./chain.js";
@@ -24,7 +24,7 @@ const p = IPIR_SP_1;
 /** `mod-shielded`'s names near the edges at 2,048 rows: the open block of `commitments` fills, and a group starts. */
 const SHIELDED: readonly NameSpec[] = [
   { name: "commitments", layout: "records", recordBytes: 98, initial: 83_968 - 30, appended: [5, 15] },
-  { name: "nullifiers", layout: "buckets", recordBytes: 36, initial: 2000, appended: [5, 15] },
+  { name: "nullifiers", layout: "records", recordBytes: 33, nullifiers: true, initial: 2000, appended: [5, 15] },
   { name: "paths", layout: "groups", recordBytes: 8192, initial: 0, appended: [0, 0], sameAs: "commitments" },
 ];
 
@@ -56,9 +56,6 @@ function pseudoRandomCall(rows: number, setupId: Uint8Array, label: string, coun
 function rowsToRead(chain: TestChain, name: string, height: number, rows: number, tables: number): { table: number; row: number; key?: number }[] {
   const spec = chain.specs.get(name)!;
   const layout = { rows, tables };
-  if (spec.layout === "buckets") {
-    return (chain.items(name, height) as Nullifier[]).slice(-2).map((n) => placeNullifier(p, layout, n.prefix));
-  }
   const count = chain.count(name, height);
   const keys = spec.layout === "groups" ? [Math.floor((count - 1) / 256)] : [count - 1, count - 2, 0];
   return keys.map((key) => {
@@ -102,9 +99,9 @@ async function expectEqualsWhole(follower: ModuleFollower, chain: TestChain, eng
           const row = client.decode(requests[i]!.state, answers.subarray(i * client.responseBytes, (i + 1) * client.responseBytes));
           if (spec.layout === "records") {
             const record = recordOfRow(p, spec.recordBytes, { rows: view.rows, tables: view.tables }, read.key!, row);
-            expect(Buffer.from(record).equals(Buffer.from(chain.items(name, height)[read.key!] as Uint8Array)), `${at}: record ${read.key}`).toBe(true);
+            expect(Buffer.from(record).equals(Buffer.from(chain.items(name, height)[read.key!]!)), `${at}: record ${read.key}`).toBe(true);
           } else if (spec.layout === "groups") {
-            const leaves = chain.items(name, height) as Uint8Array[];
+            const leaves = chain.items(name, height);
             const group = read.key!;
             const record = recordOfRow(p, 8192, { rows: view.rows, tables: view.tables }, group, row);
             for (let leaf = group * 256; leaf < Math.min(leaves.length, group * 256 + 256); leaf++) {

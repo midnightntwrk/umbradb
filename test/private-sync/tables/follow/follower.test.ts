@@ -158,8 +158,7 @@ describe("the blocks that change agree with the manifest's rules", () => {
 describe("a failure while a height is prepared", () => {
   it("serves nothing, discards every prepared block, stays at the height before, and takes the same block again", async () => {
     const chain = new TestChain("failure", SHIELDED_NAMES, 20);
-    const nullifier = { prefix: 0x12345678, record: new Uint8Array(36).fill(3) };
-    chain.push({ commitments: { appended: [new Uint8Array(98).fill(1)] }, nullifiers: { nullifiers: [nullifier] }, paths: { appended: [new Uint8Array(32).fill(2)] } });
+    chain.push({ commitments: { appended: [new Uint8Array(98).fill(1)] }, nullifiers: { appended: [new Uint8Array(33).fill(3)] }, paths: { appended: [new Uint8Array(32).fill(2)] } });
     let fail = false;
     const engine = new StandInEngine({
       profile: p,
