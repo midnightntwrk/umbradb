@@ -31,8 +31,9 @@ coin. It is written by the submodule `mod-shielded-nullifiers`. Its table, which
 
 - A wallet derives each of its coins' nullifiers itself, from the coin and its secret key, and compares their first 7
   bytes with every entry it reads.
-- **It collects every entry that matches, never only the first.** Two nullifiers can share their first 7 bytes, so a
-  coin's 7 bytes can be in the file more than once, or be another nullifier's alone. The table layer gives every
+- **It collects every entry that matches, never only the first** ([../common/manifest.md](../common/manifest.md#every-match-is-a-candidate)).
+  Two nullifiers can share their first 7 bytes, so a coin's 7 bytes can be in the file more than once, or be another
+  nullifier's alone. The table layer gives every
   matching position of a range: `nullifierMatches(range, nullifier, first)`, `first` being the range's first entry.
 - **A match is taken as a spend**, with no request to the server. A match by chance is about once in 2^56 an entry and
   coin: for a wallet of 100 coins against 10 million entries, about once in 70 million syncs. The nullifier table
