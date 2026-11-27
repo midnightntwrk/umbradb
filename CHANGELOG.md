@@ -231,8 +231,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `test/private-sync/vectors/generations/`.
 - `mod-shielded` (`MOD_SHIELDED`), private shielded sync, a public module off by default: a generation at every
   height once the committed height is within `startWithin` (100) of the chain's head, its manifest, public files and
-  IPIR+SP tables served under `/mod-shielded`, and the topic `mod-shielded.generations`. It writes no table: its state
-  is its `folder` of files and its tables in memory. Its names come from submodules, which require its `process` item
+  IPIR+SP tables served under `/mod-shielded` at every height of its window (`windowHeights`, 20), and the topic
+  `mod-shielded.generations`. It writes no table: its state is its `folder` of files (the window's among them) and its
+  tables in memory. Its names come from submodules, which require its `process` item
   `mod-shielded-registry` and register with it; with none it publishes a manifest with no name. It needs the IPIR+SP
   add-on (startup is refused without it), `core-ledger-parameters`, and a database synced from height 0. Module guide
   §19, operator guide "Private shielded sync".

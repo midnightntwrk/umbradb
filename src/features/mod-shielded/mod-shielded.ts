@@ -6,9 +6,9 @@
  *
  * - **What it serves**: a generation at every height once it has started: the manifest (`GET /mod-shielded/manifest`,
  *   `GET /mod-shielded/<height>/manifest`), each public file (`GET /mod-shielded/file/<name>`), the IPIR+SP calls and
- *   masks of each table (`POST /mod-shielded/<height>/query/<name>`, `GET /mod-shielded/<height>/masks/…`), and the
- *   topic `mod-shielded.generations`. The client documents are `docs/private-sync/common/` and
- *   `docs/private-sync/shielded/`.
+ *   masks of each table (`POST /mod-shielded/<height>/query/<name>`, `GET /mod-shielded/<height>/masks/…`) at every
+ *   height of its window (the last `windowHeights` published since its start), and the topic
+ *   `mod-shielded.generations`. The client documents are `docs/private-sync/common/` and `docs/private-sync/shielded/`.
  * - **No submodule, no name.** The names come from its submodules, which require its `process` item
  *   `mod-shielded-registry` and register with it from their `on-start-api`. With none it publishes a manifest with no
  *   name at every height.
@@ -64,9 +64,11 @@ const perTable = z
 
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
- * - `folder`: where its files and its record live (required). Sized at about 360 MB for 10 million outputs.
+ * - `folder`: where its files, its record and its window's files (`window/`) live (required). Sized at about 360 MB
+ *   for 10 million outputs, and up to about 2 GB more for the window's files.
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
- * - `windowHeights`: how many published heights a public file keeps the state of (20).
+ * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
+ *   manifests are kept, and each public file keeps their states.
  * - `chunks`: per table, the free room a build adds, in records (groups for `paths`); about 6 months of Mainnet's growth
  *   by default.
  * - `margins`: per table, the room left under which its next layout is built in the background.
