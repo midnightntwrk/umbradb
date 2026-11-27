@@ -9,7 +9,8 @@ import { ledgerHash } from "./ledger-chain.js";
  * The shielded path vectors (`test/private-sync/vectors/shielded-path/groups.json`, written by its `write-vectors.ts`)
  * against the code a wallet runs: the manifest parsed, each read's place, the record from the row's cells, its slot, its
  * group's root (a closed root of `file/paths`, or `openRoot`), the 32 siblings, the directions and the root, which is
- * the manifest's and the ledger's own; and the open position at the later height, its group closed.
+ * the manifest's and the ledger's own; and both positions at the later height, as a refresh reads a coin's group
+ * whether it was full or still filling: the full one's record unchanged, the open one's group closed.
  */
 
 interface Read {
@@ -45,13 +46,14 @@ const bytes = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "h
 const hex = (value: Uint8Array): string => Buffer.from(value).toString("hex");
 
 describe("the shielded path vectors", () => {
-  it("are two heights of the ipir-sp-1 profile, the open position read again after its group closed", () => {
+  it("are two heights of the ipir-sp-1 profile, both positions read again at the later one, whether their group was full or still filling", () => {
     expect(vectors.profile).toBe(IPIR_SP_1.name);
     const [first, later] = vectors.heights;
     expect(first!.reads.map((r) => r.open)).toEqual([false, true]);
-    expect(later!.reads).toHaveLength(1);
-    expect(later!.reads[0]!.position).toBe(first!.reads[1]!.position);
-    expect(later!.reads[0]!.open).toBe(false);
+    expect(later!.reads.map((r) => r.position)).toEqual(first!.reads.map((r) => r.position));
+    expect(later!.reads.map((r) => r.open)).toEqual([false, false]);
+    // The group full at the first height comes back with the same record.
+    expect(later!.reads[0]!.record).toBe(first!.reads[0]!.record);
   });
 
   for (const h of vectors.heights) {
@@ -101,7 +103,7 @@ describe("the shielded path vectors", () => {
   it("refreshed: the earlier path does not lead to the later root, and the lower siblings changed with the group", () => {
     const [first, later] = vectors.heights;
     const before = first!.reads[1]!;
-    const after = later!.reads[0]!;
+    const after = later!.reads[1]!;
     expect(after.root).not.toBe(before.root);
     expect(hex(rootFromPath(ledgerHash, ledgerHash.leaf(bytes(before.commitment)), before.position, before.siblings.map(bytes)))).not.toBe(after.root);
     expect(after.siblings.slice(0, 8)).not.toEqual(before.siblings.slice(0, 8));

@@ -14,7 +14,7 @@ import { standInDecode } from "../../private-sync/tables/module/paths/group-tabl
 import { follow, type PathsCore, pathsCore } from "./core.js";
 import { ROWS_BACKENDS, type RowsDatabase } from "./databases.js";
 import { LedgerChain, ledgerHash } from "./ledger-chain.js";
-import { PathWallet, serve, STAND_IN_SCHEME } from "./wallet.js";
+import { type Asked, PathWallet, serve, STAND_IN_SCHEME } from "./wallet.js";
 
 /**
  * The acceptance of `mod-shielded-paths` in the default run: `mod-shielded`'s core with this submodule's builder and the
@@ -181,6 +181,33 @@ describe.each(ROWS_BACKENDS)("mod-shielded-paths on $name, a wallet's path accep
     const expired = chain.later(600, 60n);
     expect(() => chain.spend(oldPath, expired)).toThrow(/unknown coin tree root/);
     expect(() => chain.spend(refreshed, expired)).not.toThrow();
+  });
+
+  it("refreshes a path whatever its group was: a coin in a full group and one in the group still filling send the same requests, the group read again in a padded call", async () => {
+    // Height 4: group 0 full, group 1 holding 9 positions; by the head both are full.
+    const h1 = 4;
+    const sent: Asked[][] = [];
+    for (const position of [chain.ownedIn(0, 0, GROUP_SIZE), chain.ownedIn(0, GROUP_SIZE, chain.sizes[h1]!)]) {
+      const wallet = new PathWallet(http.base, IPIR_SP_1, ledgerHash);
+      const first = await wallet.manifest(h1);
+      await wallet.refreshRoots(first);
+      await wallet.downloadMasks(first);
+      const { record } = await wallet.readGroup(first, position, STAND_IN_SCHEME, decoder(first));
+      const before = wallet.asked.length;
+      const { path } = await wallet.refresh(chain.head, position, chain.coins[position]!.commitment, { manifest: first, record }, STAND_IN_SCHEME, decoder);
+      expect(hex(path.root), `the refreshed path of ${position}`).toBe(hex(chain.roots[chain.head]!));
+      expect(() => chain.spend(path)).not.toThrow();
+      sent.push(wallet.asked.slice(before));
+    }
+    // The same routes, ranges and call sizes for both: nothing tells the server whether a group was still filling.
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[0]!.map((q) => `${q.method} ${q.path.replace(/\?.*/, "")}`)).toEqual([
+      `GET ${chain.head}/manifest`,
+      "GET file/paths",
+      `GET ${chain.head}/masks/paths/0/0`,
+      `GET ${chain.head}/masks/paths/0/1`,
+      `POST ${chain.head}/query/paths`,
+    ]);
   });
 
   it("refreshes with a memo of the full groups left of the path: fewer hashes, the same path", async () => {

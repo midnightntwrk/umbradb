@@ -103,18 +103,22 @@ ledger 8, `global_ttl` from ledger 9 on (1,209,600 s, 14 days, on Mainnet, Prepr
 refreshed before the wallet proves:
 
 1. Read the newest manifest.
-2. Read the new entries of `file/paths` from the count held.
-3. Read the coin's group again if it was still filling at the older height (its record and root changed since); a group
-   that was full then keeps its record.
+2. Read the new entries of `file/paths` from the count held, and the masks of `paths` changed since.
+3. Read the coin's group again, in a padded call at the newer height, **whether it was full or still filling at the
+   older height**. A group still filling then has a new record and root; a full one has the same record, and it is
+   read all the same: a read made only for a group still filling would tell the server that group, group
+   ⌊`commitments.entries` / 256⌋ of the older height, and so place the coin among its 256 positions and date it to the
+   blocks that filled it. A full group's record read again must equal the one held.
 4. Assemble the path again against the newer `root`. The siblings to the left of the path are full groups' roots and
    never change (a memo keeps them); those to the right change only in the subtree holding the open group.
 
 ## What a read shows the server
 
 A group read shows its height and that a wallet read `paths` then; never which group: the call's size is the same for
-any group, and the masks downloaded are every block's. A wallet that wants its read apart from its spend reads earlier
-inside the root's window, or on a schedule of its own, and keeps the masks of every block of `paths` holding records
-current at each sync, never only its own group's.
+any group, and the masks downloaded are every block's. A refresh sends the same requests whatever the wallet holds:
+the manifest, the file's new entries, the masks, and one padded call. A wallet that wants its read apart from its
+spend reads earlier inside the root's window, or on a schedule of its own, and keeps the masks of every block of
+`paths` holding records current at each sync, never only its own group's.
 
 ## On the server
 
@@ -140,6 +144,7 @@ keeps no table in the database. What follows is the module library's path builde
 [`test/private-sync/vectors/shielded-path/groups.json`](../../../test/private-sync/vectors/shielded-path/groups.json):
 from a ledger chain with two full groups and an open one, at two heights, the manifest, `file/paths`, and for a
 position in a full group and one in the open group its place, the record cut from the decoded row, the 32 siblings
-with their directions and the root; the open position again at the later height, after its group closed. Read by
+with their directions and the root; both positions again at the later height, as a refresh reads them: the full
+group's record unchanged, the open one's group closed since. Read by
 [`vectors.test.ts`](../../../test/features/mod-shielded-paths/vectors.test.ts). The Mainnet cases of the tree itself
 are [`test/private-sync/vectors/merkle-path/`](../../../test/private-sync/vectors/merkle-path/).
