@@ -2,14 +2,15 @@
 //! block's edge, into a new block, cells changed in place, then changed again) answers every earlier height with the
 //! bytes a table built whole at that height gives, and with the bytes patch 0005's `respond_earlier` gives on
 //! upstream's server over the current cells with the same changes and states; the replaced blocks' states are used
-//! whole, stored and kept, and read from their files; a state read from its file stays loaded for the next answers.
+//! whole, stored and kept, and read from their files; a state read from its file stays loaded for the next answers;
+//! and a table on each answer backend, the GPU's among them, answers its earlier heights on the CPU, as a whole build.
 
 mod common;
 
 use common::*;
 use ipir_sp::native::NativeCellChange;
 use ipir_sp_client::profile::RING;
-use ipir_sp_core::{CellBefore, ErrorKind, PastBlock, PastCall, Run, Table};
+use ipir_sp_core::{CellBefore, ErrorKind, PastBlock, PastCall, Run, Table, CPU};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -46,6 +47,11 @@ struct Followed {
 
 impl Followed {
     fn start() -> Self {
+        Self::start_on(None)
+    }
+
+    /// As [`Followed::start`], the table placed on the backend named (which must take it), or built on the CPU.
+    fn start_on(backend: Option<&str>) -> Self {
         // Block 0 holds cells in its first 1,000 columns; the rest of the table is zeros.
         let mut cells = vec![0u16; ROWS * CAPACITY * RING];
         for col in 0..1000 {
@@ -53,8 +59,14 @@ impl Followed {
                 cells[col * ROWS + row] = cell(col * ROWS + row, 19);
             }
         }
-        let (table, _) =
-            Table::build(ROWS, CAPACITY, blocks(ROWS, &cells[..ROWS * RING]), cpu()).unwrap();
+        let table = match backend {
+            Some(name) => table_on(name, ROWS, CAPACITY, &cells[..ROWS * RING]),
+            None => {
+                Table::build(ROWS, CAPACITY, blocks(ROWS, &cells[..ROWS * RING]), cpu())
+                    .unwrap()
+                    .0
+            }
+        };
         Self {
             table,
             heights: vec![Height {
@@ -501,6 +513,87 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
         expected
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// On each answer backend that passed the probe of the tests' process (the GPU among them where it did, required with
+/// `UMBRADB_IPIR_SP_GPU_REQUIRED=1`), a table followed through the heights answers every earlier height on the CPU with
+/// the bytes of a table built whole at that height, some states read from their files, with no device time and no
+/// change of placement; the table stays on its backend, which answers the latest height with the CPU's bytes.
+#[test]
+fn a_table_on_each_backend_answers_every_earlier_height_on_the_cpu() {
+    for name in present() {
+        let mut t = Followed::start_on(Some(&name));
+        t.height(&[(3, 1000, run_cells(49, 1))]);
+        t.height(&[(7, RING - 8, run_cells(8, 2)), (7, RING, run_cells(41, 3))]);
+        t.height(&[(3, 1010, run_cells(4, 4)), (100, 50, run_cells(4, 5))]);
+        t.height(&[
+            (9, 2 * RING + 10, run_cells(49, 8)),
+            (100, 52, run_cells(2, 9)),
+        ]);
+        let dir = folder(&format!("backend-{name}"));
+        // Every other replaced block stored and unloaded: its state is read from its file.
+        for (h, height) in t.heights.iter().enumerate() {
+            for (i, (index, past)) in height.replaced.iter().enumerate() {
+                if (h + i) % 2 == 0 {
+                    let path = dir.join(format!("{h}-{index}.past"));
+                    past.store(&path, format!("test/{h}/{index}").as_bytes())
+                        .unwrap();
+                    assert!(past.unload().unwrap());
+                }
+            }
+        }
+        let latest = t.heights.len() - 1;
+        let snapshot = t.table.snapshot();
+        for g in 0..latest {
+            let call = two_requests(g as u64);
+            let (whole, _) = Table::build(
+                ROWS,
+                t.heights[g].served,
+                blocks(ROWS, t.served_cells(g)),
+                cpu(),
+            )
+            .unwrap();
+            let answered = t
+                .table
+                .respond_past(&snapshot, &call, t.past_call(g))
+                .unwrap();
+            assert_eq!(
+                answered.bytes,
+                whole.respond(&call).unwrap().bytes,
+                "{name}, height {g}: the answers of a whole build"
+            );
+            assert_eq!(
+                (
+                    answered.backend.as_str(),
+                    answered.device_ms,
+                    answered.placement.as_deref()
+                ),
+                (CPU, None, None),
+                "{name}, height {g}"
+            );
+            assert!(answered.warnings.is_empty(), "{:?}", answered.warnings);
+        }
+        // The table stays on its backend, which answers the latest height with the CPU's bytes.
+        assert_eq!(t.table.backend(), name);
+        assert_eq!(t.table.info().backend_reason, None);
+        let call = two_requests(99);
+        let now = t.table.respond(&call).unwrap();
+        assert_eq!(
+            (now.backend.as_str(), now.placement.as_deref()),
+            (name.as_str(), None)
+        );
+        assert!(now.warnings.is_empty(), "{:?}", now.warnings);
+        assert_eq!(now.bytes, cpu_answers(&t.table, &call));
+        let (whole, _) = Table::build(
+            ROWS,
+            t.heights[latest].served,
+            blocks(ROWS, t.served_cells(latest)),
+            cpu(),
+        )
+        .unwrap();
+        assert_eq!(now.bytes, whole.respond(&call).unwrap().bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]

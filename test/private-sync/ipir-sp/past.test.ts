@@ -4,17 +4,21 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { IpirSpError, type IpirSpPastBlock, type IpirSpTable } from "../../../src/private-sync/ipir-sp/index.js";
-import { addonOrSkip, rowOf, tableCells, wallet } from "./helpers.js";
+import { addonOrSkip, backendsOf, rowOf, tableCells, wallet } from "./helpers.js";
 
 /**
  * The add-on's answers at earlier heights, through its TypeScript layer: a preparation gives the cells its runs
  * replaced, a serve hands back the blocks it replaced, and a call answered with them and the cells written since is
  * byte-equal to a table built whole as it was, and decodes to its rows; a replaced block stored to a file, unloaded and
- * read back answers the same, and the state an answer read stays loaded; what does not belong is refused. Skipped
- * without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1`.
+ * read back answers the same, and the state an answer read stays loaded; what does not belong is refused. A table on
+ * each answer backend that passed the probe of the tests' process (`./helpers.ts`'s `backendsOf`: the GPU among them
+ * where it did, required with `UMBRADB_IPIR_SP_GPU_REQUIRED=1`) answers its earlier heights on the CPU and stays on its
+ * backend. Skipped without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1`.
  */
 
 const { addon, skip } = addonOrSkip();
+const backends = await backendsOf(addon);
+const picked = addon === undefined ? null : (await addon.backends()).picked;
 const ROWS = 2048;
 const RING = 2048;
 const dir = mkdtempSync(path.join(tmpdir(), "ipir-sp-past-"));
@@ -155,4 +159,76 @@ describe.skipIf(addon === undefined)(`the add-on's answers at earlier heights${s
     one.table.release();
     two.table.release();
   }, 120_000);
+});
+
+describe.skipIf(addon === undefined)(`the add-on's answers at earlier heights on each answer backend${skip}`, () => {
+  for (const backend of backends) {
+    it(`answers the earlier heights of a table on the ${backend} backend on the CPU, as whole builds, and keeps it there`, async () => {
+      // The process's backend is taken by naming none, as a sync module takes it; another is named.
+      const start = startCells();
+      const named = backend === picked ? {} : { backend };
+      const { table } = await addon!.build({ rows: ROWS, capacity: 1, cells: start, pool: "main", ...named });
+      expect(table.info()).toMatchObject({ backend, backendReason: null });
+      // Height 1: a record appended at row 3. Height 2: cells of the start changed in place at row 9, a record appended
+      // at row 5, and the record of height 1 changed.
+      const heights = [
+        [{ row: 3, col: 1000, cells: runCells(49, 1) }],
+        [
+          { row: 9, col: 10, cells: runCells(4, 2) },
+          { row: 5, col: 1100, cells: runCells(49, 3) },
+          { row: 3, col: 1010, cells: runCells(4, 4) },
+        ],
+      ];
+      const cells = [start];
+      const replaced: IpirSpPastBlock[] = [];
+      for (const runs of heights) {
+        const next = cells.at(-1)!.slice();
+        for (const run of runs) run.cells.forEach((value, i) => (next[(run.col + i) * ROWS + run.row] = value));
+        cells.push(next);
+        replaced.push(table.serve([await table.prepareBlock(0, { runs })]).previous[0]!);
+      }
+      // The block as served at height 0 is read from its file.
+      const file = path.join(dir, `${backend}-0.past`);
+      await replaced[0]!.store(file, `${backend}/0`);
+      expect(replaced[0]!.unload()).toBe(true);
+
+      const rowsAsked = [3, 5, 9, 2047];
+      for (const g of [0, 1]) {
+        // Every cell written since height g, once, with its value at g; block 0's state of then.
+        const written = new Map<number, [number, number]>();
+        for (const runs of heights.slice(g)) {
+          for (const run of runs) run.cells.forEach((_v, i) => written.set((run.col + i) * ROWS + run.row, [run.row, run.col + i]));
+        }
+        const at = [...written.keys()];
+        const changes = {
+          rows: Uint32Array.from(at, (k) => written.get(k)![0]),
+          cols: Uint32Array.from(at, (k) => written.get(k)![1]),
+          before: Uint16Array.from(at, (k) => cells[g]![k]!),
+        };
+        const whole = await addon!.build({ rows: ROWS, capacity: 1, cells: cells[g]!, pool: "main", backend: "cpu" });
+        const user = await wallet({ rows: ROWS, cols: RING, masks: whole.table.publishedMasks().bytes });
+        const call = user.call(rowsAsked);
+        const expected = await whole.table.respond(call.bytes);
+        const answered = await table.answerPast(call.bytes, { blocks: 1, states: [replaced[g]!], ...changes });
+        expect(Buffer.from(answered.answers).equals(Buffer.from(expected)), `${backend}, height ${g}`).toBe(true);
+        expect(answered).toMatchObject({ backend: "cpu", deviceMs: null, placement: null, warnings: [] });
+        expect(call.decode(answered.answers).map((r) => [...r])).toEqual(rowsAsked.map((row) => [...rowOf(cells[g]!, ROWS, row)]));
+        user.free();
+        whole.table.release();
+      }
+
+      // The table is still on its backend, which answers the latest height as a whole build on the CPU.
+      expect(table.info()).toMatchObject({ backend, backendReason: null });
+      const latest = await addon!.build({ rows: ROWS, capacity: 1, cells: cells[2]!, pool: "main", backend: "cpu" });
+      const user = await wallet({ rows: ROWS, cols: RING, masks: latest.table.publishedMasks().bytes });
+      const call = user.call(rowsAsked);
+      const now = await table.answer(call.bytes);
+      expect(now).toMatchObject({ backend, placement: null, warnings: [] });
+      expect(Buffer.from(now.answers).equals(Buffer.from(await latest.table.respond(call.bytes)))).toBe(true);
+      for (const past of replaced) past.release();
+      user.free();
+      latest.table.release();
+      table.release();
+    }, 120_000);
+  }
 });
