@@ -18,13 +18,14 @@ one generation, never from parts of two. A file read with the `etag` of a manife
 |---|---|
 | `GET /<module>/manifest` | The latest manifest, its canonical bytes as `application/json`, with their SHA-256 as `ETag` |
 | `GET /<module>/<height>/manifest` | The manifest of a height of the window, its bytes as they were published |
-| `GET /<module>/file/<name>` | A file of the latest manifest, whole or by `Range`, at most 8 MiB an answer, its `ETag` the manifest's `etag` |
+| `GET /<module>/file/<name>` | A file of the latest manifest, whole or by `Range`, at most 8 MiB an answer, its `ETag` the manifest's `etag`; for `mod-dust` also `spends-chunks`, the spend file's index, served with `spends` |
 | `POST /<module>/<height>/query/<name>` | A call to a name's tables ([calls.md](calls.md)) |
 | `GET /<module>/<height>/masks/<name>/<table>/<block>` | A column block's masks ([masks.md](masks.md)) |
 
 - **Before the module has started** every route answers `503 not-ready` ([refusals.md](refusals.md)). A module
   starts once the indexer is within a distance of the chain's head (100 heights by default): a server that is still
-  syncing the chain serves nothing yet.
+  syncing the chain serves nothing yet. `mod-dust` also serves nothing before its ledger era, on a chain still in
+  ledger 8 ([../dust/era.md](../dust/era.md)).
 - **A height's manifest** is refused as a call at that height is: `height-gone` below the window, `height-ahead`
   above the latest, `chain-changed` when the request's optional `genesis` parameter names another chain (send it once
   the wallet holds files), and for `mod-dust` `era-changed`.
@@ -38,7 +39,8 @@ A name is in the manifest when the submodules that give it run: its file's and, 
 (`commitments`: the file of `mod-shielded-commitments`, the table of `mod-shielded-outputs`), and when every name it
 depends on is in it: a group table needs the name its tree's size comes from (`paths` needs `commitments`,
 `generation-paths` needs `first-coins`), and `date-map` needs both of its columns (`commitments` and `nullifiers`;
-`spends` and `first-coins`).
+`spends` and `first-coins`). `first-coins` and `first-coins-changes` are in it together or not at all: the map's
+records change in place, and the change log is how a returning wallet learns of it.
 
 - A name absent from a manifest is not served: its routes answer `404`. A submodule that is not installed, failed
   at its start, or failed at a block leaves the manifest with the names that depend on it, from that height until the
