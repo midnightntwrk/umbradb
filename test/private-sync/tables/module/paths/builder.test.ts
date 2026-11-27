@@ -45,7 +45,7 @@ function expectedFields(rows: StandInRows, size: number): { root: string; openRo
 
 async function startAt(rows: StandInRows, at: string, height: number, options: Partial<PathsBuilderOptions> = {}): Promise<{ builder: PathsBuilder; started: BuilderStarted }> {
   const builder = new PathsBuilder({ id: "test-paths", name: "paths", hash: () => rows.hash, rows, ...options });
-  const started = await builder.start({ module: "mod-shielded", height, genesis: GENESIS, read: NO_READ, reads: countedReads(), folder: at, windowHeights: 20 });
+  const started = await builder.start({ module: "mod-shielded", height, first: 0, genesis: GENESIS, read: NO_READ, reads: countedReads(), folder: at, windowHeights: 20 });
   return { builder, started };
 }
 

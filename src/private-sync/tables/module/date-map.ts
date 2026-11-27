@@ -8,7 +8,8 @@
  *   publishes the file's state unchanged.
  * - **At a start** the file is opened (a crash's tail cut back by its record), the writer resumed from its bytes, and
  *   each day's first block after the file's last one up to the start's height found by a search over the stored blocks'
- *   times, then given. A new file starts at block 0, the genesis, whose time is T0.
+ *   times, then given. A new file starts at the files' first block, whose time is T0: the genesis for `mod-shielded`,
+ *   the first block of the ledger era for `mod-dust` (its first pair then 0 and 0).
  * - **A block's time** is whole seconds since 1970, rounded down. Block times never go back, so a day's first block is
  *   found by halving the heights between the last block given and the start.
  */
@@ -27,18 +28,25 @@ export interface DateMapSources {
 /** The sync module's date map (see the module comment). */
 export class ModuleDateMap {
   readonly file: AppendOnlyFile;
+  /** The block the map begins at: its time is T0. */
+  readonly first: number;
   #writer: DateMapWriter;
 
-  private constructor(file: AppendOnlyFile, writer: DateMapWriter) {
+  private constructor(file: AppendOnlyFile, writer: DateMapWriter, first: number) {
     this.file = file;
     this.#writer = writer;
+    this.first = first;
   }
 
-  /** Opens the date map in `dir`, resuming its writer from the bytes its record covers. */
-  static async open(dir: string, options: PublicFileOptions = {}): Promise<ModuleDateMap> {
+  /**
+   * Opens the date map in `dir`, resuming its writer from the bytes its record covers. A new map begins at block
+   * `first` (the genesis by default).
+   */
+  static async open(dir: string, options: PublicFileOptions = {}, first = 0): Promise<ModuleDateMap> {
+    if (!Number.isSafeInteger(first) || first < 0) throw new RangeError(`a date map's first block is a whole number, got ${first}`);
     const file = await AppendOnlyFile.open(dir, "date-map", options);
     try {
-      return new ModuleDateMap(file, DateMapWriter.resume(await file.read(0, file.size)));
+      return new ModuleDateMap(file, DateMapWriter.resume(await file.read(0, file.size)), first);
     } catch (error) {
       await file.close();
       throw error;
@@ -55,11 +63,11 @@ export class ModuleDateMap {
    * the file's state at `height`. A file at `height` already is left as it is.
    */
   async catchUp(height: number, sources: DateMapSources, read: RowRead): Promise<FileState | undefined> {
-    let from = this.file.height === undefined ? 0 : this.file.height + 1;
+    let from = this.file.height === undefined ? this.first : this.file.height + 1;
     if (from > height) return this.file.stateAt(height);
     if (this.#writer.t0 === undefined) {
-      await this.#give(0, await sources.time(0, read), sources, read);
-      from = 1;
+      await this.#give(this.first, await sources.time(this.first, read), sources, read);
+      from = this.first + 1;
     }
     for (;;) {
       const t0 = this.#writer.t0!;

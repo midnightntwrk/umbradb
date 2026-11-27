@@ -10,11 +10,18 @@
  *   told again, or below the last published, does nothing. So the module works the same whether the engine commits one
  *   block at a time or several, and whether a height's after-commit callback comes before the next height's work.
  * - **The start**, once a committed height is within `startWithin` heights of the last head told (none before a head
- *   is told), at that height c. In a read of the module's own: the folder checked against the chain (`./record.ts`;
- *   what the module owns emptied for another chain, the start refused for a folder that is not its own),
- *   every registered submodule's start (one that fails is absent, its reason logged), the date map brought to c. Then,
- *   the read ended (the sources open reads of their own), every present name's tables built from its source at c, and
- *   the first manifest published: a window of one height. Until then every route answers `503 not-ready`.
+ *   is told), at that height c. In a read of the module's own: where the files of c begin (`ChainFacts.filesFrom`: the
+ *   genesis, or the first block of the ledger era for `mod-dust`; or why nothing is served at c, and the module waits
+ *   for a later height, writing nothing); the folder of those files (`folderOf`) checked against the chain
+ *   (`./record.ts`; what the module owns emptied for another chain, the start refused for a folder that is not its
+ *   own); every registered submodule's start from that first block (one that fails is absent, its reason logged); the
+ *   date map brought to c. Then, the read ended (the sources open reads of their own), every present name's tables
+ *   built from its source at c, and the first manifest published: a window of one height. Until then every route
+ *   answers `503 not-ready`.
+ * - **A new first block** (a new ledger era): a height whose files would begin at another block than those served, or
+ *   at which nothing is served, is not published; the module stops what it serves and starts again at the committed
+ *   height, as at a restart, in the folder of the new first block. Its manifests then name the new era, and a height
+ *   below it is `410 era-changed`.
  * - **A height h**. In a read of the module's own: block h's hash and time and `globalTtl`; every running submodule's
  *   `block` in registration order (one that throws, or gives what it does not own, is dropped with the names that
  *   depend on it, and h is published without them; the tables keep those names for the window's heights that published
@@ -73,13 +80,26 @@ export interface BlockFacts {
   readonly time: number;
 }
 
+/** Where the files served at a height begin, or why nothing is served at that height. */
+export type FilesFrom =
+  /** The files begin at block `first`, at or below the height: the genesis (0), or the first block of a ledger era. */
+  | { readonly first: number }
+  /** Nothing is served at the height (a ledger before the module's data, its first block not stored): the module waits. */
+  | { readonly none: string };
+
 /** What the sync module reads of the chain, through the read of its step. */
 export interface ChainFacts {
   block(height: number, read: RowRead): Promise<BlockFacts>;
   /** `global_ttl` in force at `height`, in seconds. */
   globalTtl(height: number, read: RowRead): Promise<number>;
-  /** `mod-dust` only: the first height of the ledger era served, and the Dust parameters in force at `height`. */
-  dust?(height: number, read: RowRead): Promise<{ readonly eraFirstHeight: number; readonly parameters: DustParameters }>;
+  /**
+   * Where the files served at `height` begin: block 0 when not given. `mod-dust` gives the first block of the ledger era
+   * `height` is in (its manifests' `eraFirstHeight`), or why it serves nothing at `height`. Asked at a start and at every
+   * height: one whose answer is not the start's starts the module again.
+   */
+  filesFrom?(height: number, read: RowRead): Promise<FilesFrom>;
+  /** `mod-dust` only: the Dust parameters in force at `height`. */
+  dust?(height: number, read: RowRead): Promise<DustParameters>;
 }
 
 /** How a sync module's core is made. */
@@ -88,10 +108,16 @@ export interface SyncModuleOptions {
   /** The chain's genesis hash, 64 lower-case hex digits. */
   readonly genesis: string;
   /**
-   * The module's folder, its own: its record, its date map, a folder per submodule, and the window's (`window/`). A
-   * start removes only those, and refuses a folder that holds another module's record, or no record and anything else.
+   * The module's folder, its own: its record, its date map, a folder per submodule, and the window's (`window/`); or,
+   * with `folderOf`, the folder that holds the folders it gives. A start removes only those, and refuses a folder that
+   * holds another module's record, or no record and anything else.
    */
   readonly folder: string;
+  /**
+   * The folder of the files that begin at block `first`, called at each start: `folder` itself when not given.
+   * `mod-dust` gives a folder per ledger era, so a new era opens new files and empties none.
+   */
+  readonly folderOf?: (first: number) => Promise<string>;
   readonly engine: TableEngine;
   readonly registry: SubmoduleRegistry;
   /** Reads opened behind the callbacks: the core's `db` item. */
@@ -169,6 +195,10 @@ export type SyncModulePhase = "waiting" | "starting" | "serving" | "closed";
 export interface SyncModuleReport {
   readonly module: SyncModule;
   readonly state: SyncModulePhase;
+  /** Why nothing is served yet, while waiting at a height where nothing is (`ChainFacts.filesFrom`). */
+  readonly waiting?: string;
+  /** The first block of the files served (the ledger era's for `mod-dust`), from a start on. */
+  readonly from?: number;
   /** The last finalized head told. */
   readonly head?: number;
   /** The last committed height told. */
@@ -229,8 +259,14 @@ export class SyncModuleCore {
   #worker: Promise<void> | undefined;
   /** The height being started or published. */
   #attempt: number | undefined;
-  /** Set by a failure of the tables while serving: they are closed and the module starts again. */
+  /** Set by a failure of the tables while serving, or a new first block: what is served is closed and the module starts again. */
   #restart = false;
+  /** The first block of the files served, and their folder, from a start on. */
+  #from: number | undefined;
+  #folder: string;
+  /** The last height where nothing is served (`ChainFacts.filesFrom`), and why: no start is tried up to it again. */
+  #waitingAt: number | undefined;
+  #waiting: string | undefined;
 
   readonly #running = new Map<string, Running>();
   /** Why a registered submodule is not running. */
@@ -267,6 +303,7 @@ export class SyncModuleCore {
     this.profile = options.profile ?? IPIR_SP_1;
     this.prefix = options.prefix ?? `/${options.module}`;
     this.#options = options;
+    this.#folder = options.folder;
     this.#startWithin = whole(options.startWithin ?? DEFAULT_START_WITHIN, "the distance from the head a module starts within", 0);
     this.#windowHeights = whole(options.windowHeights ?? WINDOW_HEIGHTS, "a window's length", 1);
     this.#window = options.window ?? FOLLOWER_WINDOW;
@@ -281,6 +318,11 @@ export class SyncModuleCore {
   /** The state the routes answer from now: take it once per request. */
   published(): PublishedState {
     return this.#state;
+  }
+
+  /** The folder of the files served now (the ledger era's for `mod-dust`): `folder` before a start. */
+  get filesFolder(): string {
+    return this.#folder;
   }
 
   /** The follower serving now, for reports and tests; undefined before a start. */
@@ -347,6 +389,8 @@ export class SyncModuleCore {
     return Object.freeze({
       module: this.module,
       state: this.#phase,
+      ...(this.#waiting === undefined ? {} : { waiting: this.#waiting }),
+      ...(this.#from === undefined ? {} : { from: this.#from }),
       ...(this.#head === undefined ? {} : { head: this.#head }),
       ...(this.#target === undefined ? {} : { committed: this.#target }),
       ...(latest === undefined ? {} : { published: { height: latest.height, at: this.#publishedAt!, oldest: latest.oldestHeight } }),
@@ -396,13 +440,18 @@ export class SyncModuleCore {
   #due(): boolean {
     if (this.#phase === "closed" || this.#target === undefined) return false;
     if (this.#restart) return true;
-    if (this.#phase === "waiting") return this.#mayStart(this.#target);
+    if (this.#phase === "waiting") return this.#mayStart(this.#target) && !this.#waitsAt(this.#target);
     const latest = this.#state.latest?.manifest.height;
     return latest !== undefined && this.#target > latest;
   }
 
   #mayStart(height: number): boolean {
     return this.#head !== undefined && height + this.#startWithin >= this.#head;
+  }
+
+  /** Whether nothing was found to serve at `height` or above it: a start is tried again at a later height only. */
+  #waitsAt(height: number): boolean {
+    return this.#waitingAt !== undefined && height <= this.#waitingAt;
   }
 
   async #work(): Promise<void> {
@@ -415,12 +464,13 @@ export class SyncModuleCore {
         await this.#stopAll();
         if (this.#isClosed()) return;
         this.#phase = "waiting";
+        this.#waitingAt = undefined;
         this.#logChange();
       }
       const target = this.#target;
       if (this.#phase === "waiting") {
-        if (!this.#mayStart(target)) return;
-        await this.#start(target);
+        if (!this.#mayStart(target) || this.#waitsAt(target)) return;
+        if (!(await this.#start(target))) return;
         continue;
       }
       const next = this.#state.latest!.manifest.height + 1;
@@ -440,29 +490,38 @@ export class SyncModuleCore {
 
   // ── the start ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  async #start(height: number): Promise<void> {
+  /** Starts at `height`; false when nothing is served there (the module waits for a later height). */
+  async #start(height: number): Promise<boolean> {
     const options = this.#options;
     this.#attempt = height;
-    this.#phase = "starting";
-    options.registry.close();
-    this.#logChange();
     const started = now();
     // What the start's parts took, for the line logged at its end.
     const submoduleMs = new Map<string, number>();
     let dateMapMs: number | undefined;
     let tablesMs = 0;
     try {
-      // In the module's read: the folder, the submodules' starts, the date map and the chain's facts. The tables are
-      // built after it ends: their sources open reads of their own.
-      const { facts, extra } = await options.reads.read(async (read) => {
+      // In the module's read: where the files begin, the folder, the submodules' starts, the date map and the chain's
+      // facts. The tables are built after it ends: their sources open reads of their own.
+      const begun = await options.reads.read(async (read) => {
+        const from = await this.#filesFrom(height, read);
+        if ("none" in from) return from;
+        // A close asked meanwhile stays: the start goes on, and the close stops what it started.
+        if (!this.#isClosed()) this.#phase = "starting";
+        this.#waiting = undefined;
+        this.#waitingAt = undefined;
+        options.registry.close();
+        this.#from = from.first;
+        this.#folder = options.folderOf === undefined ? this.folder : await options.folderOf(from.first);
+        this.#logChange();
+        const folder = this.#folder;
         const owned = ownedEntries(MODULE_OWN_NAMES, options.registry.registrations.map((r) => r.id));
-        const found = await checkFolder(this.folder, this.module, this.genesis, height, async (h) => (await options.chain.block(h, read)).hash, owned);
-        if (found.kind === "refuse") throw new Error(`${this.module} does not start on the folder ${this.folder}, which is not its own: ${found.why}`);
+        const found = await checkFolder(folder, this.module, this.genesis, from.first, height, async (h) => (await options.chain.block(h, read)).hash, owned);
+        if (found.kind === "refuse") throw new Error(`${this.module} does not start on the folder ${folder}, which is not its own: ${found.why}`);
         if (found.kind === "empty") {
-          this.#log(`${this.module}: the folder ${this.folder} is emptied of what ${this.module} owns: ${found.why}`);
-          await emptyOwned(this.folder, owned);
+          this.#log(`${this.module}: the folder ${folder} is emptied of what ${this.module} owns: ${found.why}`);
+          await emptyOwned(folder, owned);
         }
-        await mkdir(this.folder, { recursive: true });
+        await mkdir(folder, { recursive: true });
         for (const registration of options.registry.registrations) {
           if (this.#dropped.has(registration.id)) continue;
           const t = now();
@@ -471,12 +530,20 @@ export class SyncModuleCore {
         }
         if (isPresent(this.#presence(), DATE_MAP_NAME)) {
           const t = now();
-          this.#dateMap = await ModuleDateMap.open(join(this.folder, DATE_MAP_NAME), { windowHeights: this.#windowHeights });
+          this.#dateMap = await ModuleDateMap.open(join(folder, DATE_MAP_NAME), { windowHeights: this.#windowHeights }, from.first);
           await this.#dateMap.catchUp(height, this.#dateMapSources(), read);
           dateMapMs = now() - t;
         }
         return { facts: await options.chain.block(height, read), extra: await this.#topFields(height, read) };
       });
+      if ("none" in begun) {
+        // Nothing written, no builder called: the routes answer `503 not-ready`, and a later height is tried.
+        this.#waitingAt = height;
+        this.#waiting = begun.none;
+        this.#logChange();
+        return false;
+      }
+      const { facts, extra } = begun;
       const names = this.#presence()
         .filter((p) => p.table)
         .map((p) => this.#nameOptions(p.name));
@@ -490,7 +557,7 @@ export class SyncModuleCore {
           maxTables: this.#maxTables,
           onBuildError: (name, error) => this.#log(`${this.module}: the tables of ${name}: ${messageOf(error)}`),
           // Its past blocks' files: removed when the follower starts and when it closes.
-          window: { folder: windowFolder(join(this.folder, WINDOW_FOLDER)), heights: this.#windowHeights },
+          window: { folder: windowFolder(join(this.#folder, WINDOW_FOLDER)), heights: this.#windowHeights },
         },
         height,
       );
@@ -518,6 +585,22 @@ export class SyncModuleCore {
       );
     }
     this.#logChange();
+    return true;
+  }
+
+  /** Where the files of `height` begin: block 0 when the chain's facts do not say. */
+  async #filesFrom(height: number, read: RowRead): Promise<FilesFrom> {
+    const filesFrom = this.#options.chain.filesFrom;
+    if (filesFrom === undefined) return { first: 0 };
+    const from = await filesFrom(height, read);
+    if ("none" in from) {
+      if (typeof from.none !== "string" || from.none === "") throw new TypeError(`${this.module}: why nothing is served at ${height} is not said`);
+      return from;
+    }
+    if (!Number.isSafeInteger(from.first) || from.first < 0 || from.first > height) {
+      throw new RangeError(`${this.module}: the files of height ${height} would begin at ${from.first}, not a block at or below it`);
+    }
+    return from;
   }
 
   async #startSubmodule(registration: SubmoduleRegistration, height: number, read: RowRead): Promise<void> {
@@ -525,9 +608,18 @@ export class SyncModuleCore {
     const { id, builder } = registration;
     let started: BuilderStarted;
     try {
-      const folder = join(this.folder, id);
+      const folder = join(this.#folder, id);
       await mkdir(folder, { recursive: true });
-      started = await builder.start({ module: this.module, height, genesis: this.genesis, read, reads: options.reads, folder, windowHeights: this.#windowHeights });
+      started = await builder.start({
+        module: this.module,
+        height,
+        first: this.#from!,
+        genesis: this.genesis,
+        read,
+        reads: options.reads,
+        folder,
+        windowHeights: this.#windowHeights,
+      });
     } catch (error) {
       this.#notRunning.set(id, `its start failed: ${messageOf(error)}`);
       this.#log(`${this.module}: ${id} is absent: its start failed: ${messageOf(error)}`);
@@ -571,6 +663,10 @@ export class SyncModuleCore {
     // In the module's read: the chain's facts, the submodules' blocks and the date map's step. The tables prepare after
     // it ends: a build a block waits for reads its sources with reads of their own.
     const done = await options.reads.read(async (read) => {
+      // A height whose files begin elsewhere (a new ledger era), or where nothing is served, is not published here.
+      const from = await this.#filesFrom(height, read);
+      if ("none" in from) return { again: `nothing is served at height ${height}: ${from.none}` };
+      if (from.first !== this.#from) return { again: `the files of height ${height} begin at block ${from.first}, not ${this.#from}` };
       const facts = await options.chain.block(height, read);
       const extra = await this.#topFields(height, read);
       const results = new Map<string, BuilderBlockResult>();
@@ -601,7 +697,7 @@ export class SyncModuleCore {
       if (isPresent(presence, DATE_MAP_NAME)) {
         try {
           if (this.#dateMap === undefined) {
-            this.#dateMap = await ModuleDateMap.open(join(this.folder, DATE_MAP_NAME), { windowHeights: this.#windowHeights });
+            this.#dateMap = await ModuleDateMap.open(join(this.#folder, DATE_MAP_NAME), { windowHeights: this.#windowHeights }, this.#from);
             await this.#dateMap.catchUp(height - 1, this.#dateMapSources(), read);
           }
           await this.#dateMap.block(height, facts.time, this.#dateMapSources(), read);
@@ -615,6 +711,12 @@ export class SyncModuleCore {
       }
       return { facts, extra, results, submodules, changes, presence, dateMapMs: now() - d };
     });
+    if ("again" in done) {
+      // Not a failure: what is served stops, and the module starts again at the committed height.
+      this.#restart = true;
+      this.#log(`${this.module}: starts again: ${done.again}`);
+      return;
+    }
     const { facts, extra, results, submodules, changes, presence, dateMapMs } = done;
     const p = now();
     const prepared = await follower.prepare(height, changes);
@@ -732,8 +834,8 @@ export class SyncModuleCore {
     const globalTtl = await this.#options.chain.globalTtl(height, read);
     if (this.module !== "mod-dust") return { globalTtl };
     const dust = this.#options.chain.dust;
-    if (dust === undefined) throw new Error("mod-dust's chain facts give no era and Dust parameters");
-    return { globalTtl, dust: await dust(height, read) };
+    if (dust === undefined) throw new Error("mod-dust's chain facts give no Dust parameters");
+    return { globalTtl, dust: { eraFirstHeight: this.#from!, parameters: await dust(height, read) } };
   }
 
   /**
@@ -861,7 +963,7 @@ export class SyncModuleCore {
   }
 
   async #writeRecord(height: number, hash: string): Promise<void> {
-    await writeModuleRecord(this.folder, { module: this.module, genesis: this.genesis, height, hash });
+    await writeModuleRecord(this.#folder, { module: this.module, genesis: this.genesis, first: this.#from!, height, hash });
   }
 
   /** Every name of the module with whether it is published now. */
@@ -884,6 +986,7 @@ export class SyncModuleCore {
     this.#replaceReads(new StateReads());
     this.#manifests = [];
     this.#first = undefined;
+    this.#from = undefined;
     const follower = this.#follower;
     this.#follower = undefined;
     follower?.close();
@@ -912,7 +1015,9 @@ export class SyncModuleCore {
     const absent = report.names
       .filter(missing)
       .map((n) => `${n.name} ${n.present ? "without its table" : "absent"}${n.reason === undefined ? "" : ` (${n.reason})`}`);
-    const line = `${this.module}: ${report.state}${report.published === undefined ? "" : ` at ${report.published.height}`}; ${
+    const line = `${this.module}: ${report.state}${report.waiting === undefined ? "" : ` (${report.waiting})`}${
+      report.from === undefined || report.from === 0 ? "" : ` from block ${report.from}`
+    }${report.published === undefined ? "" : ` at ${report.published.height}`}; ${
       absent.length === 0 ? "every name present" : absent.join("; ")
     }`;
     // The height moves at every block: a line is written when anything else changed.

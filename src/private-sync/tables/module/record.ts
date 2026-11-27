@@ -1,23 +1,25 @@
 /**
- * A sync module's record in its folder, `module.json`: the chain its files are of and the height they were last
- * published at, with that block's hash. Written after each publication, to a temporary file renamed over it, so a
- * crash leaves the old record or the new one.
+ * A sync module's record in its folder, `module.json`: the chain its files are of, the block they begin at, and the
+ * height they were last published at, with that block's hash. Written after each publication, to a temporary file
+ * renamed over it, so a crash leaves the old record or the new one.
  *
  * ```json
- * {"format":1,"module":"mod-shielded","genesis":"…","height":3605000,"hash":"…"}
+ * {"format":1,"module":"mod-dust","genesis":"…","first":3346139,"height":3605000,"hash":"…"}
  * ```
  *
  * The folder is the module's own, but a module removes only what it owns in it ({@link ownedEntries}): its record, the
  * window's folder, the folders of the names it writes itself and each registered submodule's folder. At a start at
- * height c ({@link checkFolder}):
+ * height c whose files begin at block f ({@link checkFolder}):
  *
- * - what it owns is emptied when its record is of another genesis, names a height above c (a database restored from an
- *   earlier backup), or a hash that is not the stored block's at its height (another chain), or when the folder holds
- *   no record that can be read and nothing but what the module owns (a first start cut short);
+ * - what it owns is emptied when its record is of another genesis, begins at another block than f, names a height
+ *   above c (a database restored from an earlier backup), or a hash that is not the stored block's at its height
+ *   (another chain), or when the folder holds no record that can be read and nothing but what the module owns (a first
+ *   start cut short);
  * - the start is refused, and nothing is removed, when the folder holds another module's record, or no record that
  *   can be read and anything the module does not own: an operator's data, or another program's.
  *
- * The public files' own records then decide how far each file is from c.
+ * The public files' own records then decide how far each file is from c. (`mod-dust` opens a folder per ledger era,
+ * so a new era never empties the folder of the one before.)
  */
 
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -50,6 +52,8 @@ export interface ModuleRecord {
   readonly module: SyncModule;
   /** 64 lower-case hex digits. */
   readonly genesis: string;
+  /** The block the files begin at: 0, or the first block of the ledger era (`mod-dust`). */
+  readonly first: number;
   readonly height: number;
   /** The block's hash at `height`, 64 lower-case hex digits. */
   readonly hash: string;
@@ -73,8 +77,10 @@ export async function readModuleRecord(folder: string): Promise<ModuleRecord | u
       (value.module === "mod-shielded" || value.module === "mod-dust") &&
       typeof value.genesis === "string" &&
       HEX.test(value.genesis) &&
+      Number.isSafeInteger(value.first) &&
+      (value.first as number) >= 0 &&
       Number.isSafeInteger(value.height) &&
-      (value.height as number) >= 0 &&
+      (value.height as number) >= (value.first as number) &&
       typeof value.hash === "string" &&
       HEX.test(value.hash);
     return fine ? (value as unknown as ModuleRecord) : undefined;
@@ -85,7 +91,14 @@ export async function readModuleRecord(folder: string): Promise<ModuleRecord | u
 
 /** Writes the record, durably enough for a start to trust: a temporary file renamed over it. */
 export async function writeModuleRecord(folder: string, record: Omit<ModuleRecord, "format">): Promise<void> {
-  const full: ModuleRecord = { format: MODULE_RECORD_FORMAT, module: record.module, genesis: record.genesis, height: record.height, hash: record.hash };
+  const full: ModuleRecord = {
+    format: MODULE_RECORD_FORMAT,
+    module: record.module,
+    genesis: record.genesis,
+    first: record.first,
+    height: record.height,
+    hash: record.hash,
+  };
   await writeFile(join(folder, RECORD_TEMPORARY), JSON.stringify(full));
   await rename(join(folder, RECORD_TEMPORARY), join(folder, MODULE_RECORD));
 }
@@ -109,14 +122,15 @@ export type FolderCheck =
 const NAMED = 5;
 
 /**
- * Checks the module's folder at a start at `height` on the chain `genesis` (see the module comment). `owned` is what
- * the module owns in it ({@link ownedEntries}); `hashAt` gives the stored block's hash at a height at or below
- * `height`. An absent or empty folder is kept.
+ * Checks the module's folder at a start at `height` on the chain `genesis`, its files beginning at block `first` (see
+ * the module comment). `owned` is what the module owns in it ({@link ownedEntries}); `hashAt` gives the stored block's
+ * hash at a height at or below `height`. An absent or empty folder is kept.
  */
 export async function checkFolder(
   folder: string,
   module: SyncModule,
   genesis: string,
+  first: number,
   height: number,
   hashAt: (height: number) => Promise<string>,
   owned: ReadonlySet<string>,
@@ -138,6 +152,7 @@ export async function checkFolder(
   }
   if (record.module !== module) return { kind: "refuse", why: `it holds ${record.module}'s record: each sync module needs a folder of its own` };
   if (record.genesis !== genesis) return { kind: "empty", why: "the folder's files are of another genesis" };
+  if (record.first !== first) return { kind: "empty", why: `the folder's files begin at block ${record.first}, not ${first}` };
   if (record.height > height) return { kind: "empty", why: `the folder's files were published at height ${record.height}, above the start at ${height}` };
   if ((await hashAt(record.height)) !== record.hash) return { kind: "empty", why: `the folder's files were published at height ${record.height} of another chain` };
   return { kind: "keep" };

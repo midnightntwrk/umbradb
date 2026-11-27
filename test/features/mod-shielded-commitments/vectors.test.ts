@@ -240,6 +240,7 @@ describe.each(BACKENDS)("the commitments file's vectors from the builder on $nam
           builder.start({
             module: "mod-shielded",
             height,
+            first: 0,
             genesis: "00".repeat(32),
             read: read as unknown as RowRead,
             reads: readsOf(database.db),
