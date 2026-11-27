@@ -1508,7 +1508,7 @@ mod take_back_tests {
         let mut x = first.clone();
         let result = server.take_back(&read, &mut x, &twice);
         if cfg!(debug_assertions) {
-            let e = result.err().expect("refused").to_string();
+            let e = result.expect_err("refused").to_string();
             assert!(e.contains("row 2, column 5 is named twice"), "{e}");
             assert_eq!(x, first);
         } else {
