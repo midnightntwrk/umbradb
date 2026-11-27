@@ -2,9 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { DUST_GENERATIONS_ITEM } from "../../../src/backbone/core-dust-generations/core-dust-generations.js";
-import { coreDustSpends, type DustSpendRow } from "../../../src/backbone/core-dust-spends/core-dust-spends.js";
-import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../../src/backbone/core-ledger-state/core-ledger-state.js";
-import { UMBRADB_VERSION } from "../../../src/config/build.js";
 import { modDustFirstCoins } from "../../../src/features/mod-dust-first-coins/mod-dust-first-coins.js";
 import { modDustGenerationPaths } from "../../../src/features/mod-dust-generation-paths/mod-dust-generation-paths.js";
 import { modDustPaths } from "../../../src/features/mod-dust-paths/mod-dust-paths.js";
@@ -24,8 +21,9 @@ import { core, entryOf, startProcess, testBuild } from "../../runner/process-bui
 import { FirstCoinChain } from "../mod-dust-first-coins/chain.js";
 import { GenerationChain } from "../mod-dust-generation-paths/generation-chain.js";
 import { ledgerHash } from "../mod-dust-paths/dust-chain.js";
+import { dustSpendsOfWorld, ledgerStateStandIn } from "../mod-dust-spends/core-stand-ins.js";
 import { type DustWorld, dustWorld, fieldBytes, type NightSpent, SpendFile, WORLD_FIRST, WORLD_HEAD, walkChain, worldCheck } from "../mod-dust-spends/fixture-world.js";
-import { blockTime, filesAfter, type StoredDust } from "../mod-dust-spends/stored-spends.js";
+import { blockTime, filesAfter } from "../mod-dust-spends/stored-spends.js";
 import { GENESIS_MS, hex, parametersProvider, standInDust } from "./harness.js";
 
 /**
@@ -102,64 +100,6 @@ function commitmentsOfWorld(): TreeRows & { readonly roots: ReadonlyMap<number, 
     },
   };
 }
-
-/** A stand-in for `core-ledger-state`: no ledger events, and the world's two Dust tree counts after each block. */
-function ledgerStateStandIn(chain: StoredDust): ModuleDeclaration {
-  return {
-    id: "core-ledger-state",
-    version: UMBRADB_VERSION,
-    side: "public",
-    requires: ["block-header"],
-    provides: [
-      { name: LEDGER_EVENTS_ITEM, lifetimes: ["block"] },
-      { name: LEDGER_STATE_ITEM, lifetimes: ["process"] },
-    ],
-    startsMidChain: false,
-    configSchema: z.object({}),
-    migrations: [
-      {
-        id: "001",
-        sql: `CREATE TABLE core_ledger_state.states (height bigint PRIMARY KEY, dust_commitment_first_free bigint NOT NULL,
-  dust_generation_first_free bigint NOT NULL)`,
-      },
-    ],
-    points: {
-      async "on-start-db"(p) {
-        p.publish(LEDGER_STATE_ITEM, Object.freeze({}));
-      },
-      async "on-compute"(_p, _b, _read, out) {
-        out.put(LEDGER_EVENTS_ITEM, Object.freeze([]));
-      },
-      async "on-db-write"(_p, b, w) {
-        const counts = chain.countsAt(Number(b.height));
-        if (counts === undefined) return;
-        await w.execute("INSERT INTO core_ledger_state.states (height, dust_commitment_first_free, dust_generation_first_free) VALUES ($1, $2, $3)", [
-          b.height,
-          BigInt(counts.commitmentFirstFree),
-          BigInt(counts.generationFirstFree),
-        ]);
-      },
-    },
-  } as ModuleDeclaration;
-}
-
-/** `core-dust-spends` given the world's rows of each block. */
-const dustSpendsOfWorld = (chain: StoredDust): ModuleDeclaration =>
-  coreDustSpends({
-    rowsOf: (b) =>
-      chain.rowsAt(Number(b.height)).map(
-        (row): DustSpendRow => ({
-          kind: "spend",
-          transaction: row.txIndex,
-          eventIndex: row.eventIndex,
-          nullifier: row.nullifier,
-          declaredTime: BigInt(row.declaredTime),
-          fee: row.fee,
-          commitment: row.commitment,
-          commitmentIndex: BigInt(row.position),
-        }),
-      ),
-  }) as ModuleDeclaration;
 
 /** A provider of `dust-generations`, which the first-coins submodule requires; its rows come from the chain. */
 function generationsProvider(): ModuleDeclaration {
