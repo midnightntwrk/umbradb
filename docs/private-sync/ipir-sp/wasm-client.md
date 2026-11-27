@@ -28,8 +28,8 @@ import { instantiateIpirClient } from "./src/private-sync/ipir-sp/client/index.j
 const bytes = await (await fetch("/ipir-sp-client.wasm")).arrayBuffer();
 const ipir = await instantiateIpirClient(bytes);
 
-// The table's shape and masks come from the manifest of the height being read, its masks fetched with that
-// manifest's etag (below, "What decoding checks").
+// The table's shape and masks come from the manifest of the height being read, each block's masks fetched at
+// that height (GET …/<height>/masks/…, with no If-Match: the route has no ETag; below, "What decoding checks").
 const table = ipir.client({ rows: 2048, cols: 4096, masks });
 const { bytes: request, state } = table.request(1234); // 40,228 bytes
 try {
@@ -152,9 +152,11 @@ both cases. So decoded cells are unauthenticated until the caller checks them, a
 
 - check every row it uses against something it trusts: a path against the manifest's root, a record against what the
   wallet already knows;
-- name the height in each call, and decode an answer with the masks of that height: fetch the masks with the
-  manifest's `etag` and pair them with the answer's generation, so that masks kept from an earlier height never meet a
-  newer answer (that requirement is the table layer's and the sync modules', not this client's);
+- name the height in each call, and decode an answer with the masks of that height: fetch each block's masks at the
+  height the call names (`GET …/<height>/masks/<name>/<table>/<block>`), with no `If-Match`, since the masks route
+  has no `ETag` and answers one naming a tag with `412`; the height in the path is what pairs the masks with the
+  answer, so that masks kept from an earlier height never meet a newer answer (that requirement is the table layer's
+  and the sync modules', not this client's);
 - not let a server observe how its answers are checked: an application must not expose secret-dependent
   response-validation behaviour to a malicious server (upstream's words). A rejection that depends on the decoded
   cells, made visible to the server by a retry or a timing, tells it something about the secret.
