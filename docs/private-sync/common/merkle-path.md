@@ -111,7 +111,10 @@ the 32 of the check: 224 node hashes at 10,392 positions (Mainnet's generation t
 In every tree:
 
 - The lower siblings change only when the coin's group was still open at the older height, or, in the generation tree,
-  when its group is marked changed: read the group's record again by PIR then.
+  when its group is marked changed. Read the group's record again by PIR at every refresh all the same, in a padded
+  call, whether the group was full or open, changed or not: a read made only when the record changed would tell the
+  server which group was open at the older height (or which changed group is the coin's), and so place the coin. A
+  full group's record read again in a commitment tree must equal the one held.
 - The new path must lead to the newer manifest's root. Keep a node only once the path it was hashed for led to that
   root: a node hashed from a damaged closed root would make every later path fail.
 
