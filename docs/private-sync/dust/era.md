@@ -56,4 +56,4 @@ name left out of the earlier era's manifests after a failure is back in the new 
 
 `test/private-sync/vectors/dust-generations/era.json`: a test chain whose ledger changes from 8 to 9 at height 10,
 served from its first block: per height from 7 to 13, `not-ready` or the manifest's canonical text, with E and T0.
-`test/private-sync/tables/module/era-vectors.test.ts` writes and checks it.
+`test/private-sync/tables/module/era-vectors.test.ts` checks it, and writes it again under `UMBRADB_WRITE_VECTORS=1`.

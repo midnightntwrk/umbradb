@@ -58,10 +58,11 @@ describe("the era vector", () => {
   it("is what the core gives: not ready before the fork, then manifests of the era from its first block", async () => {
     const vector = await made();
     const text = `${JSON.stringify(vector, null, 2)}\n`;
-    if (WRITE || !existsSync(FILE)) {
+    if (WRITE) {
       mkdirSync(new URL(".", FILE), { recursive: true });
       writeFileSync(FILE, text);
     }
+    expect(existsSync(FILE), `${FILE.pathname} is missing; UMBRADB_WRITE_VECTORS=1 writes it`).toBe(true);
     expect(readFileSync(FILE, "utf8")).toBe(text);
     for (const h of vector.heights) {
       if ("notReady" in h) {
