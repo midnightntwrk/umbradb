@@ -101,6 +101,9 @@ In the two commitment trees:
   that tree of that chain and ledger era only (a new era's Dust commitment tree starts again from empty).
 - The siblings to the right change only in the subtree that holds the open group: recompute them from the closed roots
   appended since (the file's entries from the count held) and the newer manifest's open root.
+- A full group's record never changes either. A coin whose group was full when the wallet read its record has its path
+  assembled against the root of any newer height from the record held, that height's closed roots and its open root,
+  with no read: every part but the record is public. Only a group still open at the older height has a new record.
 
 In the generation tree a rewrite changes its group's root, and so every node above that group. Any upper sibling, left
 or right, changes when a group under it is marked changed: keep none of them, and recompute the upper siblings from the
@@ -111,10 +114,12 @@ the 32 of the check: 224 node hashes at 10,392 positions (Mainnet's generation t
 In every tree:
 
 - The lower siblings change only when the coin's group was still open at the older height, or, in the generation tree,
-  when its group is marked changed. Recommended: read the group's record again by PIR at every refresh, in a padded
-  call, whether the group was full or open, changed or not, since a read made only when the record changed shows the
-  server which group was open at the older height (or which changed group is the coin's), and so places the coin. A
-  full group's record read again in a commitment tree must equal the one held.
+  when its group is marked changed. When a wallet reads a group's record is each tree's page's: a shielded coin's group
+  once it is full, at a time of the wallet's own ([../shielded/path.md](../shielded/path.md#when-a-wallet-reads-its-group));
+  the two Dust trees' groups in every sync's call ([../dust/commitment-path.md](../dust/commitment-path.md#refreshing),
+  [../dust/generation-path.md](../dust/generation-path.md#reading-a-group-and-checking-the-wallets-slot)). A read made
+  only when the record changed shows the server which group was open at the older height (or which changed group is
+  the coin's), and so places the coin. A full group's record read again in a commitment tree must equal the one held.
 - The new path must lead to the newer manifest's root. Keep a node only once the path it was hashed for led to that
   root: a node hashed from a damaged closed root would make every later path fail.
 
