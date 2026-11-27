@@ -227,6 +227,9 @@ three to warm up, at 2,048 columns; making an instance of the module took 0.4 ms
 | 2,048 | 2.4 ms | 7.5 ms (7.3 to 7.8) | 0.05 ms |
 | 32,768 | 2.6 ms | 30.8 ms (30.6 to 31.3) | 0.03 ms |
 
+These times were measured before two changes to the steps they time: `client_new` now draws from the host's random
+source twice before it opens the table, and a decode that succeeds now frees its request's state.
+
 A request's time grows with the rows (one query coefficient a row). Building a request also computes its share of the
 decoding, so a decode is quick; it grows with the columns.
 
