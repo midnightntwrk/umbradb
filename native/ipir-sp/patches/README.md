@@ -273,13 +273,15 @@ packing setup's, the same for every block of one table at every height; a state 
 words in the mapping, where a compile on an AVX-512 VBMI host would bit-pack it to 27 or 28 bits (the answers are the
 same; the state takes 33.6 MB there instead of about 28.3 MB).
 
-**Cost.** On an Apple M4 Max (16 cores, 2026-11-26, `../checks/examples/chosen_state_time.rs`, medians of 9): an answer
-at an earlier state with 100,000 cells taken back and 1 or 3 blocks packed with chosen states took 5.0 to 5.2 ms at
-8,192 × 20,480 against 4.6 ms for the current state, and 11.6 to 11.7 ms at 14,336 × 34,816 against 11.2 ms; the
-difference is the taking back, and packing with chosen states costs what packing with the table's own does. A block's
-state: written to bytes in 104 ms (upstream's writer: `to_compiled`, then a word at a time), its file read in 6 ms cold
-and 2.7 ms warm, made a state again in 59 ms, of which 57.5 ms is the SHA-256 (the `sha2` crate hashes in software on
-aarch64 unless its `asm` feature is on; on x86-64 it uses the SHA instructions it finds).
+**Cost.** On an Apple M4 Max (16 cores, a shared machine at a load average of 6 to 8, 2026-11-26,
+`../checks/examples/chosen_state_time.rs`, medians of 9, with the label and the refusal of a changed block's own state):
+an answer at an earlier state with 100,000 cells taken back and 1 or 3 blocks packed with chosen states took
+4.8 to 4.9 ms at 8,192 × 20,480 against 4.4 ms for the current state, and 11.4 to 11.5 ms at 14,336 × 34,816 against
+11.1 ms; the difference is the taking back, and packing with chosen states costs what packing with the table's own does.
+A block's state: written to bytes in 98 to 105 ms (upstream's writer: `to_compiled`, then a word at a time), its file
+read in 6 ms cold and 2.8 ms warm, made a state again in 56 to 58 ms, of which 54 to 56 ms is the SHA-256 of the header
+and the payload (the `sha2` crate hashes in software on aarch64 unless its `asm` feature is on; on x86-64 it uses the
+SHA instructions it finds).
 
 **Not in it.** Which blocks differ at a height, the files on disk and their cache, the window of heights and the
 refusal of a height outside it belong to the table layer; the add-on's interface to these calls is its own.
