@@ -173,6 +173,30 @@ describe("mod-dust-generation-paths under mod-dust's core with the first coins, 
     await forced.core.close();
   }, 120_000);
 
+  it("after a restart, a stored leaf changed under a full group fails that group's load at its first rewrite: generation-paths is absent, the first coins stay", async () => {
+    const chain = generationChain("generation paths group load", fakeHash());
+    const at = folder();
+    const first = generationCore({ chain, folder: at, profile: SMALL });
+    first.core.head(chain.head, 3);
+    await first.core.idle();
+    await follow(first.core, 4, 8);
+    await first.core.close();
+    // Group 1 (full since 7) is restored from its root alone; its leaf 260 now differs in the stored rows.
+    chain.forcedLeaves.set("260", valueAt(260));
+    const run = generationCore({ chain, folder: at, profile: SMALL });
+    run.core.head(chain.head, 8);
+    await run.core.idle();
+    expect((await served(run.core)).names).toEqual(expect.arrayContaining([NAME]));
+    expect(run.builder.tree!.hasRecord(1)).toBe(false);
+    await follow(run.core, 9, 9);
+    const at9 = await served(run.core);
+    expect(at9.manifest.height).toBe(9);
+    expect(at9.names).toEqual(["first-coins", "first-coins-changes"]);
+    expect(run.logs.some((line) => /group 1's stored leaves as at height 8 do not hash to its root/.test(line))).toBe(true);
+    chain.forcedLeaves.clear();
+    await run.core.close();
+  }, 120_000);
+
   it("a late start and restarts at three heights give the file and roots of one run at every height after them", async () => {
     const chain = generationChain("generation paths restarts", fakeHash());
     const one = generationCore({ chain, folder: folder(), profile: SMALL });
