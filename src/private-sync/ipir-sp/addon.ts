@@ -33,7 +33,7 @@ export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ip
 export const BUILD_COMMAND = "npm run build:native";
 
 /** The add-on's interface version this layer speaks. */
-export const ADDON_ABI = 6;
+export const ADDON_ABI = 7;
 
 /** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
 export const DEFAULT_ANSWERS_IN_FLIGHT = 64;

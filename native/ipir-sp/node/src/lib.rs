@@ -70,7 +70,7 @@ mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
-const ABI: u32 = 6;
+const ABI: u32 = 7;
 
 /// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
 /// the pool is idle, so that `pools()` never waits for the pool's threads, and makes, on the JavaScript thread, the

@@ -195,6 +195,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   is given no state is refused; an answer takes its states and opens their files when it is called, so it finishes
   whatever is released or removed after. The add-on's interface version is now 6: build it again (`npm run
   build:native`). `docs/private-sync/ipir-sp/server-addon.md` says what a caller may rely on.
+- Answers at an earlier height of a table on the GPU are made on the CPU, from the cells and compiled states the table
+  keeps on the host, on the main pool (never on a thread for device calls); they carry no device time and no change of
+  placement (`deviceMs` and `placement` null), and leave the table's placement as it is. The add-on has the answer
+  backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
+  built with either alone is refused: build it again (`npm run build:native`).
 - The private sync tables answer every height of a window: the heights published since the follower started, up to
   the last 20 (`window: { folder, heights?, loadedBytes? }` of the follower; without it, the latest height alone).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
