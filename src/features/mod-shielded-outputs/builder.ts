@@ -52,7 +52,7 @@ export class OutputsBuilder implements SubmoduleBuilder {
     const records = recordsOf(await outputsBetween(read, height, height), before);
     const after = await treeSizeAfter(read, height);
     if (before + records.length !== after) {
-      throw new Error(`mod-shielded-outputs: block ${height} holds outputs ${before} to ${before + records.length - 1}, and the chain's tree holds ${after} after it`);
+      throw new Error(`mod-shielded-outputs: block ${height} gives ${records.length} outputs from position ${before}, and the chain's tree holds ${after} after it`);
     }
     return records.length === 0 ? {} : { changes: { [OUTPUTS_NAME]: { appended: records } } };
   }
