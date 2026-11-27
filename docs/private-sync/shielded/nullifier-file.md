@@ -38,8 +38,10 @@ coin. It is written by the submodule `mod-shielded-nullifiers`. Its table, which
   coin: for a wallet of 100 coins against 10 million entries, about once in 70 million syncs.
 - **To be certain, or to show where the coin was spent**, the wallet reads the records at all its matching positions
   and keeps the one whose 25 bytes complete its nullifier (`settleNullifier`,
-  [nullifier-record.md](nullifier-record.md)). If none does, and no record is to be read again (cells that are no
-  record), every matching entry was another nullifier's, and the file does not show the coin spent.
+  [nullifier-record.md](nullifier-record.md)). If none does and no position was given back (cells that are no
+  record), every matching entry was another nullifier's, and the file does not show the coin spent. If a position was
+  given back, the coin stays as the file shows it, spent, until the wallet's next read of the table, made when it
+  reads anyway: it sends no call because a read failed.
 
 For example (`test/private-sync/vectors/nullifier-file/entries.json`): a file of 8 entries in which a spent coin's
 nullifier matches entries 1 and 3, entry 1 being another nullifier with the same first 7 bytes: the coin is taken as
