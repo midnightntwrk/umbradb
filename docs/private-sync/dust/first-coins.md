@@ -67,9 +67,9 @@ and cuts columns 640 to 671 (`recordOfRow`).
 
 ### The masks to hold, and `changed`
 
-- A wallet downloads the masks of **every block holding records** of `first-coins` at the height it reads
-  (`masksToDownload(manifest, ["first-coins"])`), whichever records it reads: the list names no key, so it is the same
-  for every wallet ([../common/masks.md](../common/masks.md)). The client's masks file for the IPIR+SP client is the
+- A wallet downloads the masks of **every block the route serves** of `first-coins` at the height it reads, blocks 0
+  to `cols` / `ring` − 1 of every table (`masksToDownload(manifest, ["first-coins"])`), whichever records it reads: the
+  list names no key, so it is the same for every wallet ([../common/masks.md](../common/masks.md)). The client's masks file for the IPIR+SP client is the
   profile's header, then every block's first mask in block order, then every block's second mask
   ([../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md)).
 - `first-coins.changed` gives, per table and served block, the last height any record of the block changed: an
