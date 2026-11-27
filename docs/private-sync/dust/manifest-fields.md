@@ -14,11 +14,13 @@ The top fields `mod-dust`'s manifest has beside the fields every manifest has ([
   time, which the ledger accepts within `dustGracePeriodSeconds` of the time of the block that holds the spend: the
   limit that binds a Dust spend's declared time ([../common/parameters.md](../common/parameters.md), "What the Dust
   parameters are for").
-- **`globalTtl`**: how long a Dust path's root stays accepted. A Dust spend is checked against the Dust roots of the
-  last `global_ttl` seconds, so a path read at the manifest's height can be used until a block more than `globalTtl`
-  seconds after its `blockTime`; an older path is read again ([../common/parameters.md](../common/parameters.md),
-  "What `shieldedRootTtl` and `globalTtl` mean for a path"). It is 1,209,600 s (14 days) on Mainnet, Preprod and
-  Preview.
+- **`globalTtl`**: how long the ledger keeps each Dust tree's past roots, and the longest an intent may live
+  ([../common/parameters.md](../common/parameters.md)). It is 1,209,600 s (14 days) on Mainnet, Preprod and Preview.
+  It is not how long a Dust path stays usable: the ledger checks a Dust spend against each tree's root in force at
+  the time the spend declares, and that time may be at most `dustGracePeriodSeconds` before the block that holds the
+  spend. So a spend built from the paths of the manifest's height declares a time at or after its `blockTime` and
+  before the next height that changed a root; past the grace period the paths are read again at a newer height. The
+  grace period (10,800 s on those networks) binds long before `globalTtl` does.
 - The parameters change only by governance, at a height; the manifest of that height and every later one carries the
   new values. The fee prices and the other ledger parameters are not in the manifest: read them from the parameters
   route ([../common/parameters.md](../common/parameters.md), "The route").
