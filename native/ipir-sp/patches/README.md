@@ -56,7 +56,10 @@ The patch must not weaken what the server learns.
   tables only. Upstream says the same: every served snapshot needs its own certificate. A wide table's first block has
   the one-block table's noise, so columns added later do not change a block's bound.
 - **The project's position.** Tables as served rely on the recorded margin: at the recorded tables, at least 32 bits
-  past 2^-128 in the query term and 44 bits in the whole bound.
+  past 2^-128 in the query term and 44 bits in the whole bound. A column block compiled as the chain follows (0003)
+  carries no noise analysis of its own, so nothing compares its packing weights with those the recorded tables showed.
+  An analysed block compile (upstream's `NativePreprocessed::build_two_mask_analyzed_with_screens` on one block's hints,
+  its weights compared with a recorded envelope) is an open item, beside the independent review of check 5.
 
 The checks, in `../checks/` (its `README.md` says how to run them):
 
