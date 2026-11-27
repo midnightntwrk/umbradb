@@ -1,15 +1,14 @@
-import { GROUP_SIZE, GroupedTree, NODE_BYTES, type TreeHash } from "../../../src/private-sync/merkle/index.js";
-import type { ReadSource, RowRead } from "../../../src/private-sync/tables/module/index.js";
-import type { StoredOutput, StoredTree, ZswapRows } from "../../../src/features/mod-shielded-paths/rows.js";
-import { valueAt } from "../../private-sync/merkle/fake-hash.js";
+import { GROUP_SIZE, GroupedTree, NODE_BYTES, type TreeHash } from "../../../../../src/private-sync/merkle/index.js";
+import type { ReadSource, RowRead, StoredOutput, StoredTree, TreeRows } from "../../../../../src/private-sync/tables/module/index.js";
+import { valueAt } from "../../../merkle/fake-hash.js";
 
 /**
- * A stand-in for the stored rows `mod-shielded-paths` reads, without a database: a chain of blocks, each with its
- * shielded outputs (commitments drawn from a seed, positions in order), and the tree after each block (its size, and
- * its root by the hash given, through the Merkle library's tree fed the same commitments). A test can change what a
- * height stores (a root, an output's position) to see the submodule refuse it, and counts the reads made.
+ * A stand-in for a tree's stored rows, as the module library's path builder reads them, without a database: a chain of
+ * blocks, each with its outputs (commitments drawn from a seed, positions in order), and the tree after each block (its
+ * size, and its root by the hash given, through the Merkle library's tree fed the same commitments). A test can change
+ * what a height stores (a root, an output's position) to see the builder refuse it, and counts the reads made.
  */
-export class StandInRows implements ZswapRows {
+export class StandInRows implements TreeRows {
   readonly hash: TreeHash;
   readonly seed: number;
   /** Outputs per block, from block 0. */

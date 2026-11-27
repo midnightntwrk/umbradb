@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 
-import { PathsBuilder, type PathsBuilderOptions } from "../../../src/features/mod-shielded-paths/builder.js";
-import type { ZswapRows } from "../../../src/features/mod-shielded-paths/rows.js";
 import type { TreeHash } from "../../../src/private-sync/merkle/index.js";
 import type { TableEngine } from "../../../src/private-sync/tables/follow/index.js";
-import { placeRecord, type Profile, recordOfRow } from "../../../src/private-sync/tables/index.js";
-import { type ChainFacts, type ReadSource, SubmoduleRegistry, SyncModuleCore } from "../../../src/private-sync/tables/module/index.js";
-import { StandInEngine, type StandInTable } from "../../private-sync/tables/follow/stand-in-engine.js";
+import type { Profile } from "../../../src/private-sync/tables/index.js";
+import {
+  type ChainFacts,
+  PathsBuilder,
+  type PathsBuilderOptions,
+  type ReadSource,
+  SubmoduleRegistry,
+  SyncModuleCore,
+  type TreeRows,
+} from "../../../src/private-sync/tables/module/index.js";
+import { StandInEngine } from "../../private-sync/tables/follow/stand-in-engine.js";
 import { CommitmentsStandIn } from "./commitments-stand-in.js";
 
 /**
@@ -26,7 +32,7 @@ export const CHAIN: ChainFacts = Object.freeze({
 });
 
 export interface PathsCoreSetup {
-  readonly rows: ZswapRows;
+  readonly rows: TreeRows;
   readonly hash: TreeHash;
   readonly folder: string;
   readonly reads: ReadSource;
@@ -53,7 +59,7 @@ export interface PathsCore {
 export function pathsCore(setup: PathsCoreSetup): PathsCore {
   const registry = new SubmoduleRegistry("mod-shielded");
   const commitments = new CommitmentsStandIn(setup.rows);
-  const paths = new PathsBuilder({ hash: () => setup.hash, rows: setup.rows, ...setup.builder });
+  const paths = new PathsBuilder({ id: "mod-shielded-paths", name: "paths", hash: () => setup.hash, rows: setup.rows, ...setup.builder });
   if (setup.withoutCommitments !== true) registry.register(commitments.registration);
   if (setup.withoutPaths !== true) registry.register({ id: "mod-shielded-paths", names: { paths: ["file", "table"] }, builder: paths });
   const engine = setup.engine ?? new StandInEngine({ profile: setup.profile });
@@ -82,25 +88,4 @@ export async function follow(core: SyncModuleCore, from: number, to: number, eac
     await core.idle();
     await each?.(h);
   }
-}
-
-/**
- * The cells of `row` across a stand-in table's served blocks, as a decoded answer gives them: what a wallet's decoding
- * yields, read from the engine (the stand-in's answer is drawn from the same cells and carries none of them).
- */
-export function rowCells(table: StandInTable, profile: Profile, row: number): Uint16Array {
-  const out = new Uint16Array(table.served * profile.ring);
-  for (let b = 0; b < table.served; b++) {
-    const cells = table.cellsOf(b);
-    for (let c = 0; c < profile.ring; c++) out[b * profile.ring + c] = cells[c * table.rows + row]!;
-  }
-  return out;
-}
-
-/** Group `group`'s record from the `paths` table the core's follower serves now. */
-export function groupRecord(core: SyncModuleCore, profile: Profile, group: number): Uint8Array {
-  const view = core.follower!.view("paths");
-  const place = placeRecord(profile, 8192, { rows: view.rows, tables: view.tables }, group);
-  const table = core.follower!.name("paths").table(place.table)!.table as StandInTable;
-  return recordOfRow(profile, 8192, { rows: view.rows, tables: view.tables }, group, rowCells(table, profile, place.row));
 }

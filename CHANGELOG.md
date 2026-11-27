@@ -271,8 +271,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   tree's `root` and the open group's `openRoot` in each manifest; `paths` is published only beside `commitments`. It
   holds the tree in memory with the ledger's hash (the vendored `v9` package, loaded on the main thread), reads the
   shielded outputs and roots `core-ledger-state` stored, refuses a block or a start whose root is not the stored one
-  (`paths` then leaves the manifest), and keeps no table. The client document is
-  `docs/private-sync/shielded/path.md`, with its vectors in `test/private-sync/vectors/shielded-path/`.
+  (`paths` then leaves the manifest), and keeps no table. Its builder, the tree with its file of group roots and its
+  table's source over a tree's stored rows, is the module library's (`src/private-sync/tables/module/paths/`), for
+  the other trees that only grow; the module gives it the Zswap tree's rows and the ledger's hash. The client document
+  is `docs/private-sync/shielded/path.md`, with its vectors in `test/private-sync/vectors/shielded-path/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

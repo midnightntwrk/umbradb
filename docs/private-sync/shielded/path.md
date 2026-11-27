@@ -120,7 +120,8 @@ current at each sync, never only its own group's.
 
 `mod-shielded-paths` (`src/features/mod-shielded-paths/`) holds the tree in memory with the ledger's own hash (the
 vendored `v9` package, loaded once on the main thread) and reads the shielded outputs `core-ledger-state` stored. It
-keeps no table in the database.
+keeps no table in the database. What follows is the module library's path builder
+(`src/private-sync/tables/module/paths/`), given the Zswap tree's rows.
 
 - **A block**: its outputs are appended at the tree's next positions, the tree's size and root must equal those stored
   for the height, the roots of the groups it closed are appended to `file/paths`, and its commitments go to the group

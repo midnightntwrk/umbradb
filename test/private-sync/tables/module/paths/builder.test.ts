@@ -2,17 +2,17 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PathsBuilder, type PathsBuilderOptions } from "../../../src/features/mod-shielded-paths/builder.js";
-import { GROUP_SIZE, groupRootOf, NODE_BYTES, type TreeHash } from "../../../src/private-sync/merkle/index.js";
-import { AppendOnlyFile } from "../../../src/private-sync/tables/files/index.js";
-import type { BuilderStarted } from "../../../src/private-sync/tables/module/index.js";
-import { fakeHash, hex, naiveRoot, ZERO } from "../../private-sync/merkle/fake-hash.js";
-import { tempFolder } from "../../private-sync/tables/module/harness.js";
+import { GROUP_SIZE, groupRootOf, NODE_BYTES, type TreeHash } from "../../../../../src/private-sync/merkle/index.js";
+import { AppendOnlyFile } from "../../../../../src/private-sync/tables/files/index.js";
+import { type BuilderStarted, PathsBuilder, type PathsBuilderOptions } from "../../../../../src/private-sync/tables/module/index.js";
+import { fakeHash, hex, naiveRoot, ZERO } from "../../../merkle/fake-hash.js";
+import { tempFolder } from "../harness.js";
 import { countedReads, NO_READ, StandInRows } from "./stand-in-rows.js";
 
 /**
- * The builder of `paths` over stand-in rows and the Merkle library's stand-in hash: its start (an empty folder, a file at
- * the height, a file behind, a stop in the middle), the checks that tie its file to the chain, and its blocks.
+ * The module library's builder of a tree's paths, here for a name `paths`, over stand-in rows and the Merkle library's
+ * stand-in hash: its start (an empty folder, a file at the height, a file behind, a stop in the middle), the checks
+ * that tie its file to the chain, and its blocks.
  */
 
 const folders: { done(): void }[] = [];
@@ -44,7 +44,7 @@ function expectedFields(rows: StandInRows, size: number): { root: string; openRo
 }
 
 async function startAt(rows: StandInRows, at: string, height: number, options: Partial<PathsBuilderOptions> = {}): Promise<{ builder: PathsBuilder; started: BuilderStarted }> {
-  const builder = new PathsBuilder({ hash: () => rows.hash, rows, ...options });
+  const builder = new PathsBuilder({ id: "test-paths", name: "paths", hash: () => rows.hash, rows, ...options });
   const started = await builder.start({ module: "mod-shielded", height, genesis: GENESIS, read: NO_READ, reads: countedReads(), folder: at, windowHeights: 20 });
   return { builder, started };
 }

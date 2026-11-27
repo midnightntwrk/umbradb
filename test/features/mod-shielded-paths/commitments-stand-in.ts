@@ -1,18 +1,19 @@
-import { commitmentsOf, type ZswapRows } from "../../../src/features/mod-shielded-paths/rows.js";
 import { AppendOnlyFile } from "../../../src/private-sync/tables/files/index.js";
 import type { RecordSource, SourcePiece } from "../../../src/private-sync/tables/follow/index.js";
-import type {
-  BuilderBlock,
-  BuilderBlockResult,
-  BuilderStart,
-  BuilderStarted,
-  RowRead,
-  SubmoduleBuilder,
-  SubmoduleRegistration,
+import {
+  type BuilderBlock,
+  type BuilderBlockResult,
+  type BuilderStart,
+  type BuilderStarted,
+  commitmentsOf,
+  type RowRead,
+  type SubmoduleBuilder,
+  type SubmoduleRegistration,
+  type TreeRows,
 } from "../../../src/private-sync/tables/module/index.js";
 
 /**
- * A stand-in for both parts of `commitments` (the file of pull request 23's submodule, the table of pull request 24's),
+ * A stand-in for both parts of `commitments` (the commitments file's submodule and the commitments table's),
  * read from the same rows as `mod-shielded-paths`, so that `paths`, whose tree size is `commitments.entries`, can be
  * published in the tests: entry p of its file is the commitment at position p and 4 zero bytes (36 bytes), record p of
  * its table the commitment's first 16 bytes and zeros (98 bytes). Neither is the real format; only the counts matter
@@ -35,13 +36,13 @@ export const recordOf = (commitment: Uint8Array): Uint8Array => {
 };
 
 export class CommitmentsStandIn implements SubmoduleBuilder {
-  readonly rows: ZswapRows;
+  readonly rows: TreeRows;
   readonly id: string;
   file: AppendOnlyFile | undefined;
   /** Fails its block at this height. */
   failAt: number | undefined;
 
-  constructor(rows: ZswapRows, id = "test-commitments") {
+  constructor(rows: TreeRows, id = "test-commitments") {
     this.rows = rows;
     this.id = id;
   }
@@ -58,16 +59,17 @@ export class CommitmentsStandIn implements SubmoduleBuilder {
     const file = await AppendOnlyFile.open(start.folder, "commitments", { windowHeights: start.windowHeights });
     const held = file.size / ENTRY_BYTES;
     const size = (await this.rows.tree(start.read, start.height)).size;
-    const { commitments } = await commitmentsOf(this.rows, start.read, { first: held, end: size, height: start.height });
+    const { commitments } = await commitmentsOf(this.rows, start.read, { first: held, end: size, height: start.height }, this.id);
     if (file.height === undefined || file.height < start.height) await file.append(start.height, concat(commitments.map(entryOf)));
     this.file = file;
     const rows = this.rows;
+    const id = this.id;
     const reads = start.reads;
     const source: RecordSource = {
       count: (height) => reads.read(async (read) => (await rows.tree(read, height)).size),
       read: (height, first, end): AsyncIterable<SourcePiece> => ({
         async *[Symbol.asyncIterator]() {
-          if (end > first) yield (await reads.read((read) => commitmentsOf(rows, read, { first, end, height }))).commitments.map(recordOf);
+          if (end > first) yield (await reads.read((read) => commitmentsOf(rows, read, { first, end, height }, id))).commitments.map(recordOf);
         },
       }),
     };

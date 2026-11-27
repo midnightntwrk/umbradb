@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PathsBuilder } from "../../../src/features/mod-shielded-paths/builder.js";
-import type { RecordSource } from "../../../src/private-sync/tables/follow/index.js";
-import { fakeHash, hex } from "../../private-sync/merkle/fake-hash.js";
-import { tempFolder } from "../../private-sync/tables/module/harness.js";
+import type { RecordSource } from "../../../../../src/private-sync/tables/follow/index.js";
+import { PathsBuilder } from "../../../../../src/private-sync/tables/module/index.js";
+import { fakeHash, hex } from "../../../merkle/fake-hash.js";
+import { tempFolder } from "../harness.js";
 import { countedReads, NO_READ, StandInRows } from "./stand-in-rows.js";
 
 /**
- * The source of the `paths` table: the tree's size at a height, and the commitments of a range of positions as at a
- * height, read from the stored rows in pieces, each piece its own read.
+ * The source of a path builder's table, here for a name `paths`: the tree's size at a height, and the commitments of a
+ * range of positions as at a height, read from the stored rows in pieces, each piece its own read.
  */
 
 const folders: { done(): void }[] = [];
@@ -19,7 +19,7 @@ afterEach(() => {
 async function sourceOf(rows: StandInRows, height: number, sourcePiece?: number): Promise<{ source: RecordSource; reads: ReturnType<typeof countedReads>; close(): Promise<void> }> {
   const f = tempFolder();
   folders.push(f);
-  const builder = new PathsBuilder({ hash: () => rows.hash, rows, ...(sourcePiece === undefined ? {} : { sourcePiece }) });
+  const builder = new PathsBuilder({ id: "test-paths", name: "paths", hash: () => rows.hash, rows, ...(sourcePiece === undefined ? {} : { sourcePiece }) });
   const reads = countedReads();
   const started = await builder.start({ module: "mod-shielded", height, genesis: "00".repeat(32), read: NO_READ, reads, folder: f.path, windowHeights: 20 });
   return { source: started.sources!.paths!, reads, close: () => builder.close() };

@@ -10,10 +10,11 @@ import type { ModuleApiServer } from "../../../src/runner/api-socket.js";
 import { hex, ZERO } from "../../private-sync/merkle/fake-hash.js";
 import type { StandInEngine, StandInTable } from "../../private-sync/tables/follow/stand-in-engine.js";
 import { bytesOf, tempFolder } from "../../private-sync/tables/module/harness.js";
+import { standInDecode } from "../../private-sync/tables/module/paths/group-table.js";
 import { follow, type PathsCore, pathsCore } from "./core.js";
 import { ROWS_BACKENDS, type RowsDatabase } from "./databases.js";
 import { LedgerChain, ledgerHash } from "./ledger-chain.js";
-import { PathWallet, serve, STAND_IN_SCHEME, standInDecode } from "./wallet.js";
+import { PathWallet, serve, STAND_IN_SCHEME } from "./wallet.js";
 
 /**
  * The acceptance of `mod-shielded-paths` in the default run: `mod-shielded`'s core with this submodule's builder and the

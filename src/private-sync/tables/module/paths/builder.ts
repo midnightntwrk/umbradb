@@ -1,13 +1,13 @@
 /**
- * The builder `mod-shielded-paths` registers with `mod-shielded`: both parts of the name `paths`, the public file of
- * the full groups' roots and the PIR table of groups of 256 commitments (layout C′,
- * `docs/private-sync/shielded/path.md`).
+ * The builder of a name whose file is a tree's full groups' roots and whose table is the tree's groups of 256
+ * commitments (layout C′): what a sync module's path submodule registers for both parts of its name. The submodule
+ * gives it the tree's hash, its stored rows ({@link TreeRows}), its own id and the name.
  *
- * - **The tree.** A `GroupedTree` with the ledger's hash, append-only, held while the builder is started. It keeps the
+ * - **The tree.** A `GroupedTree` with the hash given, append-only, held while the builder is started. It keeps the
  *   full groups' roots and the open group's values; the full groups' records are not kept (the table holds them, and
  *   its source reads them from the stored rows).
- * - **The file** `paths`: 32 bytes a full group, entry g the root of group g, appended when a block closes a group. A
- *   block that closes none is given to it all the same, and writes nothing to disk.
+ * - **The file**: 32 bytes a full group, entry g the root of group g, appended when a block closes a group. A block
+ *   that closes none is given to it all the same, and writes nothing to disk.
  * - **A start** at height h opens the file and reads the tree's size N and root at h. The file holds F roots and
  *   ⌊N / 256⌋ full groups are needed: F more is a file that is not this chain's (the start fails); F fewer is a
  *   first start, or a file behind, and the missing groups are hashed one at a time from the stored rows, their roots
@@ -15,35 +15,23 @@
  *   group (a stop continues from the file). The tree is then restored from the file's roots and the open group's
  *   commitments, and its root must be the stored root at h: that is what ties the file to the chain; a difference
  *   fails the start, naming both roots.
- * - **A block** at height h: its shielded outputs, in chain order, each at the tree's next position, appended; the
- *   changes hashed; the tree's size and root must be those stored for h; the roots of the groups the block closed
- *   appended to the file. It gives the follower the block's commitments as leaves, and `root` and `openRoot`. A root
- *   that differs or a position out of order is thrown: the sync module drops the submodule, and `paths` leaves the
- *   manifest; a wrong path is never published. The result of the last block is kept, so the same height given again
- *   (after a failure that was not this submodule's) returns it without touching the tree or the file.
+ * - **A block** at height h: its outputs, in chain order, each at the tree's next position, appended; the changes
+ *   hashed; the tree's size and root must be those stored for h; the roots of the groups the block closed appended to
+ *   the file. It gives the follower the block's commitments as leaves, and `root` and `openRoot`. A root that differs
+ *   or a position out of order is thrown: the sync module drops the submodule, and the name leaves the manifest; a
+ *   wrong path is never published. The result of the last block is kept, so the same height given again (after a
+ *   failure that was not this submodule's) returns it without touching the tree or the file.
  * - **The source** of the table: `count(h)` is the tree's size stored for h, `read(h, first, end)` the commitments of
  *   those positions from the stored rows, in pieces of at most `sourcePiece` positions, each its own short read.
  *
- * Imports nothing of the core but the module library's types: the rows come through {@link ZswapRows}.
+ * Its errors begin with the submodule's id.
  */
 
-import { GROUP_RECORD_BYTES, GROUP_SIZE, GroupedTree, groupRootOf, NODE_BYTES, type TreeHash } from "../../private-sync/merkle/index.js";
-import { AppendOnlyFile } from "../../private-sync/tables/files/index.js";
-import type { RecordSource, SourcePiece } from "../../private-sync/tables/follow/index.js";
-import type {
-  BuilderBlock,
-  BuilderBlockResult,
-  BuilderStart,
-  BuilderStarted,
-  NameFields,
-  ReadSource,
-  RowRead,
-  SubmoduleBuilder,
-} from "../../private-sync/tables/module/index.js";
-import { commitmentsOf, heightHolding, STORED_ZSWAP_ROWS, type ZswapRows } from "./rows.js";
-
-/** The name this submodule gives, both its file and its table. */
-export const PATHS_NAME = "paths";
+import { GROUP_RECORD_BYTES, GROUP_SIZE, GroupedTree, groupRootOf, NODE_BYTES, type TreeHash } from "../../../merkle/index.js";
+import { AppendOnlyFile } from "../../files/index.js";
+import type { RecordSource, SourcePiece } from "../../follow/index.js";
+import type { BuilderBlock, BuilderBlockResult, BuilderStart, BuilderStarted, NameFields, ReadSource, RowRead, SubmoduleBuilder } from "../builder.js";
+import { commitmentsOf, heightHolding, type TreeRows } from "./rows.js";
 
 /** The most full groups a start hashes before it appends their roots: a piece's roots, 8 KiB. */
 export const START_PIECE_GROUPS = 256;
@@ -53,10 +41,14 @@ export const SOURCE_PIECE = 65_536;
 
 /** How the builder is made. */
 export interface PathsBuilderOptions {
+  /** The submodule's id, which its errors begin with. */
+  readonly id: string;
+  /** The name it gives, both its file and its table. */
+  readonly name: string;
   /** The tree's hash, asked at each start (the module loads it once). */
   readonly hash: () => TreeHash | Promise<TreeHash>;
-  /** The stored rows: `core-ledger-state`'s tables by default. */
-  readonly rows?: ZswapRows;
+  /** The tree's stored rows. */
+  readonly rows: TreeRows;
   /** The most full groups a start hashes before it appends their roots: {@link START_PIECE_GROUPS} by default. */
   readonly startPieceGroups?: number;
   /** The most positions one read of the source gives: {@link SOURCE_PIECE} by default. */
@@ -100,10 +92,12 @@ function fieldsOf(tree: GroupedTree): NameFields {
   return { root: hex(tree.root()), openRoot: hex(tree.openRoot()) };
 }
 
-/** The builder of `paths` (see the module comment). */
+/** The builder of a tree's name: its file of group roots and its table of groups (see the module comment). */
 export class PathsBuilder implements SubmoduleBuilder {
+  readonly #id: string;
+  readonly #name: string;
   readonly #hash: PathsBuilderOptions["hash"];
-  readonly #rows: ZswapRows;
+  readonly #rows: TreeRows;
   readonly #startPieceGroups: number;
   readonly #sourcePiece: number;
   #file: AppendOnlyFile | undefined;
@@ -115,8 +109,10 @@ export class PathsBuilder implements SubmoduleBuilder {
   #blockReport: PathsBlockReport | undefined;
 
   constructor(options: PathsBuilderOptions) {
+    this.#id = options.id;
+    this.#name = options.name;
     this.#hash = options.hash;
-    this.#rows = options.rows ?? STORED_ZSWAP_ROWS;
+    this.#rows = options.rows;
     this.#startPieceGroups = positive(options.startPieceGroups ?? START_PIECE_GROUPS, "a start's piece of groups");
     this.#sourcePiece = positive(options.sourcePiece ?? SOURCE_PIECE, "a source's piece of positions");
   }
@@ -132,31 +128,31 @@ export class PathsBuilder implements SubmoduleBuilder {
   }
 
   async start(start: BuilderStart): Promise<BuilderStarted> {
-    if (this.#file !== undefined) throw new Error("mod-shielded-paths is started already: close it first");
+    if (this.#file !== undefined) throw new Error(`${this.#id} is started already: close it first`);
     const began = performance.now();
     const hash = await this.#hash();
     const { height, read } = start;
-    const file = await AppendOnlyFile.open(start.folder, PATHS_NAME, { windowHeights: start.windowHeights });
+    const file = await AppendOnlyFile.open(start.folder, this.#name, { windowHeights: start.windowHeights });
     try {
-      if (file.size % NODE_BYTES !== 0) throw new Error(`mod-shielded-paths: its file has ${file.size} bytes, not whole roots of ${NODE_BYTES}`);
+      if (file.size % NODE_BYTES !== 0) throw new Error(`${this.#id}: its file has ${file.size} bytes, not whole roots of ${NODE_BYTES}`);
       if (file.height !== undefined && file.height > height) {
-        throw new Error(`mod-shielded-paths: its file was written at height ${file.height}, past the start's height ${height}`);
+        throw new Error(`${this.#id}: its file was written at height ${file.height}, past the start's height ${height}`);
       }
       const stored = await this.#rows.tree(read, height);
       const full = Math.floor(stored.size / GROUP_SIZE);
       const rootsInFile = file.size / NODE_BYTES;
       if (rootsInFile > full) {
-        throw new Error(`mod-shielded-paths: its file holds ${rootsInFile} group roots, and the tree at height ${height} has ${full} full groups`);
+        throw new Error(`${this.#id}: its file holds ${rootsInFile} group roots, and the tree at height ${height} has ${full} full groups`);
       }
       const groupsHashed = await this.#catchUp(hash, file, read, height, full);
       const openFirst = full * GROUP_SIZE;
-      const open = await commitmentsOf(this.#rows, read, { first: openFirst, end: stored.size, height });
+      const open = await commitmentsOf(this.#rows, read, { first: openFirst, end: stored.size, height }, this.#id);
       const openValues = new Uint8Array(open.commitments.length * NODE_BYTES);
       open.commitments.forEach((c, i) => openValues.set(c, i * NODE_BYTES));
       const tree = GroupedTree.restore(hash, { size: stored.size, closedRoots: await file.read(0, full * NODE_BYTES), openValues });
       const root = tree.root();
       if (!equal(root, stored.root)) {
-        throw new Error(`mod-shielded-paths: the tree restored at height ${height} has the root ${hex(root)}, and the stored root is ${hex(stored.root)}`);
+        throw new Error(`${this.#id}: the tree restored at height ${height} has the root ${hex(root)}, and the stored root is ${hex(stored.root)}`);
       }
       if (file.height === undefined || file.height < height) await file.append(height, new Uint8Array(0));
       this.#file = file;
@@ -164,7 +160,7 @@ export class PathsBuilder implements SubmoduleBuilder {
       this.#height = height;
       this.#last = undefined;
       this.#startReport = Object.freeze({ height, size: stored.size, groupsHashed, rootsInFile, ms: performance.now() - began });
-      return { files: { [PATHS_NAME]: file }, sources: { [PATHS_NAME]: this.#source(start.reads) }, fields: { [PATHS_NAME]: fieldsOf(tree) } };
+      return { files: { [this.#name]: file }, sources: { [this.#name]: this.#source(start.reads) }, fields: { [this.#name]: fieldsOf(tree) } };
     } catch (error) {
       await file.close();
       throw error;
@@ -183,9 +179,9 @@ export class PathsBuilder implements SubmoduleBuilder {
     while (have < full) {
       const wanted = Math.min(full, have + this.#startPieceGroups);
       // The piece ends at the block holding its last position, and takes every group that block closes.
-      const last = await heightHolding(this.#rows, read, wanted * GROUP_SIZE - 1, low, height);
+      const last = await heightHolding(this.#rows, read, wanted * GROUP_SIZE - 1, low, height, this.#id);
       const closed = Math.min(full, Math.floor((await this.#rows.tree(read, last)).size / GROUP_SIZE));
-      const { commitments } = await commitmentsOf(this.#rows, read, { first: have * GROUP_SIZE, end: closed * GROUP_SIZE, height: last, low });
+      const { commitments } = await commitmentsOf(this.#rows, read, { first: have * GROUP_SIZE, end: closed * GROUP_SIZE, height: last, low }, this.#id);
       const roots = new Uint8Array((closed - have) * NODE_BYTES);
       const record = new Uint8Array(GROUP_RECORD_BYTES);
       for (let g = 0; g < closed - have; g++) {
@@ -194,7 +190,7 @@ export class PathsBuilder implements SubmoduleBuilder {
         await yieldToLoop();
       }
       if (file.height !== undefined && file.height >= last) {
-        throw new Error(`mod-shielded-paths: its file was written at height ${file.height}, and group ${have} closes at height ${last}`);
+        throw new Error(`${this.#id}: its file was written at height ${file.height}, and group ${have} closes at height ${last}`);
       }
       await file.append(last, roots);
       have = closed;
@@ -208,30 +204,30 @@ export class PathsBuilder implements SubmoduleBuilder {
     if (this.#last?.height === height) return this.#last.result;
     const tree = this.#tree;
     const file = this.#file;
-    if (tree === undefined || file === undefined || this.#height === undefined) throw new Error("mod-shielded-paths is not started");
-    if (height !== this.#height + 1) throw new Error(`mod-shielded-paths: block ${height} given after height ${this.#height}`);
+    if (tree === undefined || file === undefined || this.#height === undefined) throw new Error(`${this.#id} is not started`);
+    if (height !== this.#height + 1) throw new Error(`${this.#id}: block ${height} given after height ${this.#height}`);
     const began = performance.now();
     const outputs = await this.#rows.outputs(read, height, height);
     const closedBefore = tree.fullGroups;
     const appended: Uint8Array[] = [];
     for (const output of outputs) {
       if (output.position !== tree.size) {
-        throw new Error(`mod-shielded-paths: block ${height} has an output at position ${output.position}, where the tree's next position is ${tree.size}`);
+        throw new Error(`${this.#id}: block ${height} has an output at position ${output.position}, where the tree's next position is ${tree.size}`);
       }
       tree.append(output.commitment);
       appended.push(output.commitment);
     }
     const { hashes } = tree.commit();
     const stored = await this.#rows.tree(read, height);
-    if (stored.size !== tree.size) throw new Error(`mod-shielded-paths: after block ${height} the tree has ${tree.size} positions, and the stored size is ${stored.size}`);
+    if (stored.size !== tree.size) throw new Error(`${this.#id}: after block ${height} the tree has ${tree.size} positions, and the stored size is ${stored.size}`);
     const root = tree.root();
     if (!equal(root, stored.root)) {
-      throw new Error(`mod-shielded-paths: after block ${height} the tree's root is ${hex(root)}, and the stored root is ${hex(stored.root)}`);
+      throw new Error(`${this.#id}: after block ${height} the tree's root is ${hex(root)}, and the stored root is ${hex(stored.root)}`);
     }
     await file.append(height, tree.closedRoots(closedBefore, tree.fullGroups));
     const result: BuilderBlockResult = Object.freeze({
-      changes: { [PATHS_NAME]: { appended } },
-      fields: { [PATHS_NAME]: fieldsOf(tree) },
+      changes: { [this.#name]: { appended } },
+      fields: { [this.#name]: fieldsOf(tree) },
     });
     this.#height = height;
     this.#last = { height, result };
@@ -252,6 +248,7 @@ export class PathsBuilder implements SubmoduleBuilder {
   #source(reads: ReadSource): RecordSource {
     const rows = this.#rows;
     const most = this.#sourcePiece;
+    const who = this.#id;
     return {
       count: (height: number) => reads.read(async (read) => (await rows.tree(read, height)).size),
       read: (height: number, first: number, end: number): AsyncIterable<SourcePiece> => ({
@@ -260,7 +257,7 @@ export class PathsBuilder implements SubmoduleBuilder {
           let low = 0;
           while (at < end) {
             const stop = Math.min(end, at + most);
-            const piece = await reads.read((read) => commitmentsOf(rows, read, { first: at, end: stop, height, low }));
+            const piece = await reads.read((read) => commitmentsOf(rows, read, { first: at, end: stop, height, low }, who));
             yield piece.commitments;
             low = piece.last;
             at = stop;

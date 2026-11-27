@@ -17,7 +17,8 @@ import { STORED_ZSWAP_ROWS } from "../../../../src/features/mod-shielded-paths/r
 import { GROUP_SIZE, merklePath, NODE_BYTES } from "../../../../src/private-sync/merkle/index.js";
 import { IPIR_SP_1, pathOf, recordOfRow, treeSize } from "../../../../src/private-sync/tables/index.js";
 import type { StandInTable } from "../../tables/follow/stand-in-engine.js";
-import { follow, pathsCore, rowCells } from "../../../features/mod-shielded-paths/core.js";
+import { rowCells } from "../../tables/module/paths/group-table.js";
+import { follow, pathsCore } from "../../../features/mod-shielded-paths/core.js";
 import { ROWS_BACKENDS } from "../../../features/mod-shielded-paths/databases.js";
 import { LedgerChain, ledgerHash } from "../../../features/mod-shielded-paths/ledger-chain.js";
 

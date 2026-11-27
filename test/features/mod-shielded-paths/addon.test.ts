@@ -8,6 +8,7 @@ import { hex } from "../../private-sync/merkle/fake-hash.js";
 import { addonOrSkip } from "../../private-sync/ipir-sp/helpers.js";
 import { scriptedRandom, wasmBytes } from "../../private-sync/ipir-sp/client/vectors.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
+import { clientMasks } from "../../private-sync/tables/module/paths/group-table.js";
 import { follow, pathsCore } from "./core.js";
 import { ROWS_BACKENDS } from "./databases.js";
 import { LedgerChain, ledgerHash } from "./ledger-chain.js";
@@ -56,8 +57,7 @@ describe.skipIf(addon === undefined)(`mod-shielded-paths over the add-on${skip}`
         const probe = await addon!.build({ rows: entry.rows!, capacity: 1, cells: new Uint16Array(entry.rows! * IPIR_SP_1.ring) });
         const header = probe.table.publishedMasks().bytes.subarray(0, IPIR_SP_1.headerBytes);
         probe.table.release();
-        const halves = (first: boolean) => blocks.map((b) => (first ? b.subarray(0, b.length / 2) : b.subarray(b.length / 2)));
-        const masks = Buffer.concat([header, ...halves(true), ...halves(false)]);
+        const masks = clientMasks(header, blocks);
         const ipir = await instantiateIpirClient(wasmBytes(), { random: scriptedRandom(`paths over the add-on at ${h}`).source });
         const client = ipir.client({ rows: entry.rows!, cols: entry.cols!, masks });
         try {

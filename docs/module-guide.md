@@ -1390,7 +1390,9 @@ the PIR table of groups of 256 commitments. It shows the submodule pattern: no r
 setting of its own; it requires `mod-shielded-registry` and the items of the tables it reads (`ledger-state`,
 `ledger-events`), and from its `on-start-api` registers both parts of `paths` and its builder, which `mod-shielded`
 calls at its start and at each height. Its tree is in memory, hashed with the ledger's own hash, and checked against
-the root `core-ledger-state` stored at every height.
+the root `core-ledger-state` stored at every height. The builder is the module library's `PathsBuilder`
+(`src/private-sync/tables/module/paths/`), which any tree that only grows can use: the submodule gives it the tree's
+stored rows (`TreeRows`), its hash, its own id and the name, which stay in the submodule's own folder.
 
 ## Appendix A. Reference
 

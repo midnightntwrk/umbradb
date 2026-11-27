@@ -1,20 +1,20 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../../src/backbone/core-ledger-state/core-ledger-state.js";
-import { PathsBuilder } from "../../../src/features/mod-shielded-paths/builder.js";
 import { shieldedTreeHash } from "../../../src/features/mod-shielded-paths/hash.js";
 import { MOD_SHIELDED_PATHS, MOD_SHIELDED_PATHS_ID, modShieldedPaths } from "../../../src/features/mod-shielded-paths/mod-shielded-paths.js";
 import { MOD_SHIELDED_REGISTRY_ITEM } from "../../../src/features/mod-shielded/mod-shielded.js";
 import { GROUP_SIZE, groupRootOf, NODE_BYTES } from "../../../src/private-sync/merkle/index.js";
-import { SubmoduleRegistry } from "../../../src/private-sync/tables/module/index.js";
+import { PathsBuilder, SubmoduleRegistry } from "../../../src/private-sync/tables/module/index.js";
 import { fakeHash, hex, ZERO } from "../../private-sync/merkle/fake-hash.js";
 import type { TestChain } from "../../private-sync/tables/follow/chain.js";
 import { SMALL } from "../../private-sync/tables/follow/chain.js";
 import { expectFollowedEqualsWhole } from "../../private-sync/tables/follow/harness.js";
 import { bytesOf, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { recordOf } from "./commitments-stand-in.js";
-import { follow, groupRecord, pathsCore } from "./core.js";
-import { countedReads, StandInRows } from "./stand-in-rows.js";
+import { groupRecord } from "../../private-sync/tables/module/paths/group-table.js";
+import { countedReads, StandInRows } from "../../private-sync/tables/module/paths/stand-in-rows.js";
+import { follow, pathsCore } from "./core.js";
 
 /**
  * The module `mod-shielded-paths`: its declaration and registration, and its builder under `mod-shielded`'s core over the

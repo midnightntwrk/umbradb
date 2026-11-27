@@ -9,8 +9,9 @@
  *   (`docs/private-sync/shielded/path.md`). `paths` is published only while `commitments`, whose `entries` is the
  *   tree's size, is published too.
  * - **Nothing of its own is served or stored**: no route, no topic, no table, no migration. It registers its builder
- *   (`./builder.ts`) with `mod-shielded`'s registry from `on-start-api`; `mod-shielded` calls it and serves what it
- *   gives. Its state is its file in `mod-shielded`'s folder and the tree in memory, restored at each start.
+ *   (the module library's `PathsBuilder`, `src/private-sync/tables/module/paths/`, over the Zswap tree's rows of
+ *   `./rows.ts`) with `mod-shielded`'s registry from `on-start-api`; `mod-shielded` calls it and serves what it gives.
+ *   Its state is its file in `mod-shielded`'s folder and the tree in memory, restored at each start.
  * - **The hash** is the ledger's, from the vendored `v9` package loaded on the main thread at its first start
  *   (`./hash.ts`). {@link modShieldedPaths} takes another, so a test passes a stand-in.
  * - **Requires** `mod-shielded-registry` (so it runs only with `mod-shielded`), and the tables it reads:
@@ -25,20 +26,23 @@ import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../backbone/core-ledge
 import { UMBRADB_VERSION } from "../../config/build.js";
 import { type DefinedModule, defineModule, type ModuleDeclaration } from "../../modules/declaration.js";
 import type { TreeHash } from "../../private-sync/merkle/index.js";
+import { PathsBuilder, type TreeRows } from "../../private-sync/tables/module/index.js";
 import { MOD_SHIELDED_REGISTRY_ITEM, shieldedRegistryOf } from "../mod-shielded/mod-shielded.js";
-import { PATHS_NAME, PathsBuilder } from "./builder.js";
 import { shieldedTreeHash } from "./hash.js";
-import type { ZswapRows } from "./rows.js";
+import { STORED_ZSWAP_ROWS } from "./rows.js";
 
 /** The module's id. */
 export const MOD_SHIELDED_PATHS_ID = "mod-shielded-paths";
+
+/** The name this submodule gives, both its file and its table. */
+export const PATHS_NAME = "paths";
 
 /** What {@link modShieldedPaths} may be given in place of its defaults (tests). */
 export interface ModShieldedPathsOptions {
   /** The tree's hash: the ledger's from the `v9` package by default. */
   readonly hash?: () => TreeHash | Promise<TreeHash>;
   /** The stored rows: `core-ledger-state`'s tables by default. */
-  readonly rows?: ZswapRows;
+  readonly rows?: TreeRows;
 }
 
 /** `mod-shielded-paths` with the hash and rows given (see the module comment). */
@@ -55,7 +59,7 @@ export function modShieldedPaths(options: ModShieldedPathsOptions = {}): Defined
     migrations: [],
     points: {
       async "on-start-api"(p) {
-        const builder = new PathsBuilder({ hash, ...(options.rows === undefined ? {} : { rows: options.rows }) });
+        const builder = new PathsBuilder({ id: MOD_SHIELDED_PATHS_ID, name: PATHS_NAME, hash, rows: options.rows ?? STORED_ZSWAP_ROWS });
         shieldedRegistryOf(p).register({ id: MOD_SHIELDED_PATHS_ID, names: { [PATHS_NAME]: ["file", "table"] }, builder });
       },
     },

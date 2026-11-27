@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import type { ReadHandle } from "../../../src/db/api.js";
 import { type AnyBinaryRoute, RouteError } from "../../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../../src/runner/api-socket.js";
@@ -25,9 +23,7 @@ import {
   treeSize,
 } from "../../../src/private-sync/tables/index.js";
 import { fileRoute, heightManifestRoute, manifestRoute, type SyncModuleCore } from "../../../src/private-sync/tables/module/index.js";
-import type { StandInTable } from "../../private-sync/tables/follow/stand-in-engine.js";
-import { filler, standInScheme } from "../../private-sync/tables/stand-in.js";
-import { rowCells } from "./core.js";
+import { standInScheme } from "../../private-sync/tables/stand-in.js";
 
 /**
  * The test wallet's half of a shielded spend's path, over HTTP through UmbraDB's own listener: the manifest of a height,
@@ -156,25 +152,3 @@ export class PathWallet {
 
 /** The stand-in's scheme behind the wallet's seam: a request of the row in the clear. */
 export const STAND_IN_SCHEME = standInScheme;
-
-const sha = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-
-/**
- * The stand-in's "decoding" of an answer (it carries no cells, only a digest of them): the row's cells as the table
- * held them at the manifest's height (its cells now, the blocks served then, the leaves past the tree's size then
- * zero), accepted only when the answer is the one the stand-in gives for those cells and this request. A row holding
- * one group only (the tests' shapes).
- */
-export function standInDecode(table: StandInTable, profile: Profile, manifest: Manifest, read: { place: PathPlace; request: { bytes: Uint8Array }; answer: Uint8Array }): Uint16Array {
-  const entry = manifest.names.paths!;
-  const blocks = entry.cols! / profile.ring;
-  const now = rowCells(table, profile, read.place.place.row).subarray(0, blocks * profile.ring);
-  const cells = Uint16Array.from(now);
-  const size = treeSize(manifest, "paths");
-  const filled = Math.min(GROUP_SIZE, Math.max(0, size - read.place.group * GROUP_SIZE));
-  const cellsPerLeaf = NODE_BYTES / profile.cellBytes;
-  cells.fill(0, read.place.place.firstColumn + filled * cellsPerLeaf, read.place.place.firstColumn + GROUP_SIZE * cellsPerLeaf);
-  const want = filler(`answer/${sha(new Uint8Array(cells.buffer))}/${sha(read.request.bytes)}`, read.answer.byteLength);
-  if (!Buffer.from(want).equals(Buffer.from(read.answer))) throw new Error("the stand-in's answer is not the one these cells give");
-  return cells;
-}
