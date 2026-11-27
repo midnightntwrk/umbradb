@@ -21,7 +21,7 @@ file already tells a spend. A wallet that keeps no history downloads none of its
 
 1. **When**: at a time of the wallet's own, when its history is opened, not when the spend arrives: a read the moment
    a spend arrives would show the server that this wallet had a coin spent just then.
-2. **The masks**: at the height it reads, every block holding records of every nullifier table
+2. **The masks**: at the height it reads, every block the route serves of every nullifier table
    (`nullifierReadMasks(manifest)`), never only those of its records' blocks. It keeps none after the read: a block's
    masks change when a record is written to it ([../common/masks.md](../common/masks.md)).
 3. **The call**: one request for the row of each matching position, in a full call to `nullifiers` (padded with
@@ -37,10 +37,12 @@ file already tells a spend. A wallet that keeps no history downloads none of its
    31, and gives its position, height and transaction index. Cells that are no record (the last of their 34 bytes is
    not zero, which only a wrong answer gives) count as a record that does not complete the nullifier, and their
    position is given to `unread`. When a record completes the nullifier, the coin is settled all the same. When none
-   does and a position was given to `unread`, the wallet reads that position again, in another call, before it
-   decides. When none does and none was unread, every matching entry was another nullifier's with the same first 7
-   bytes, and the file does not show the coin spent. Two records that both complete it are refused: the ledger spends
-   a nullifier once, so the answer is wrong, and the wallet reads again at another height.
+   does and a position was given to `unread`, the coin stays as the file shows it, spent, with no place yet. When none
+   does and none was unread, every matching entry was another nullifier's with the same first 7 bytes, and the file
+   does not show the coin spent. Two records that both complete it are refused: the ledger spends a nullifier once, so
+   the answer is wrong, and the coin stays as the file shows it. In both cases the wallet sends no call because of it
+   (a call made after a failed read would show the server that the read failed): its next read of the table, made
+   when it reads anyway, reads every matching position again in that read's one full call.
 
 ## What a wallet can rely on
 
