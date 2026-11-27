@@ -1,0 +1,111 @@
+# Reaching a server
+
+Where a client finds a sync server, what it asks first, and how it checks that the server serves the chain it
+expects. Everything here but the address holds for any server that runs both sync modules.
+
+## The address
+
+**Address:** `not published`
+
+No public Preprod server is published yet: who runs it, its host name, its port and certificate, and what it keeps
+are not decided. Until an address is given here, a client is built against a server of its own
+([below](#a-server-of-ones-own)). No other page of these documents names a host.
+
+## The base URL and the routes
+
+A client reaches a server over TLS: the base URL is `https://<host>` (with `:<port>` when it is not 443), and every
+route below is the base URL followed by the route. UmbraDB's own listener (`listen.api`) speaks plain HTTP/1.1, so a
+deployment puts TLS in front of it.
+
+| Route | Answers | Its page |
+|---|---|---|
+| `GET /mod-shielded/manifest`, `GET /mod-dust/manifest` | The latest manifest of each module | [common/generations.md](common/generations.md#the-routes) |
+| `GET /<module>/<height>/manifest` | The manifest of a height of the window | [common/window.md](common/window.md) |
+| `GET /<module>/file/<name>` | A public file, whole or by `Range`, with `If-Match` | [common/public-files.md](common/public-files.md) |
+| `GET /<module>/<height>/masks/<name>/<table>/<block>?genesis=…` | One column block's masks | [common/masks.md](common/masks.md#the-route) |
+| `POST /<module>/<height>/query/<name>?genesis=…` | A call to a name's tables | [common/calls.md](common/calls.md#the-route) |
+| `mod-shielded.generations`, `mod-dust.generations` | The topic of each module, over the module API's WebSocket | [common/generations-topic.md](common/generations-topic.md#subscribing) |
+| `GET /core-ledger-parameters/v1/parameters` | The ledger parameters, the fee prices among them | [common/parameters.md](common/parameters.md#the-route) |
+
+`<module>` is `mod-shielded` or `mod-dust`. A module the server does not run answers `404` on every route
+([common/refusals.md](common/refusals.md#umbradbs-own-errors-on-these-routes)).
+
+## The headers every answer carries
+
+Every answer of a route, a refusal included, carries `X-Umbra-View: finalized`, `X-Umbra-Height` and `X-Umbra-Hash`
+(the database's committed height and its block's hash), and UmbraDB's listener adds `X-Umbra-Version`
+([common/binary-routes.md](common/binary-routes.md#what-every-answer-carries)). `X-Umbra-Height` is not a sync
+module's height: a client reads heights from the manifest and from a refusal's `latest`
+([common/refusals.md](common/refusals.md#umbradbs-own-errors-on-these-routes)).
+
+## The genesis check
+
+Every manifest names the chain it serves, `genesis`: its genesis block's hash, 64 lower-case hex digits without `0x`.
+For Preprod:
+
+**Preprod genesis:** `df831b09a8baa92badf47762ce5ac439b7e47e3ed3d39600cfdd44fad552361b`
+
+(read from block 0 of a recorded Preprod chain and from an UmbraDB database synced on Preprod; UmbraDB's own list of
+networks, `src/ledger/networks.json`, holds the same hash.)
+
+- A client compares the manifest's `genesis` with the chain it expects before it uses anything of the server. A
+  manifest of another genesis is another chain's: a client does not mix its files with its own.
+- Every query and masks request carries the wallet's genesis as `genesis=<64 hex digits>`. A server of another chain
+  answers `410` with the code `chain-changed`; a request without it is `400 invalid-request`
+  ([common/refusals.md](common/refusals.md#what-a-client-does)).
+
+## Preprod's Dust era
+
+`mod-dust` serves the current ledger era only ([dust/era.md](dust/era.md)). On Preprod it starts at height
+**3,348,434**, the first block of ledger 9, which a Preprod server's `mod-dust` manifest gives as `eraFirstHeight`.
+
+## First contact
+
+A client's first requests to a server, with `$BASE` the base URL and `$GENESIS` the genesis it expects. Each states
+the answer a server gives; the test below runs the same sequence.
+
+1. `GET $BASE/mod-shielded/manifest`: `200`, `Content-Type: application/json`, an `ETag`. The manifest parses
+   ([common/manifest.md](common/manifest.md#what-a-client-refuses)): `format` 1, `profile.name` `ipir-sp-1`, and
+   `genesis` is `$GENESIS`. Its `height` is `H`.
+2. `GET $BASE/mod-dust/manifest`: the same, its `height` `D`; on Preprod its `eraFirstHeight` is 3,348,434.
+3. `GET $BASE/core-ledger-parameters/v1/parameters`: `200`, JSON with `height`, `globalTtl`, `shieldedRootTtl`, `dust`,
+   `feePrices` and `parameters` ([common/parameters.md](common/parameters.md#the-route)).
+4. `GET $BASE/mod-shielded/H/manifest`: `200`, the manifest of `H`. `410 height-gone` when `H` left the window
+   meanwhile: start again at 1.
+5. `GET $BASE/mod-shielded/file/date-map` with `If-Match: "<date-map.etag>"` of the manifest of 1: `200`, the whole
+   date map, whose SHA-256 is that `etag` and whose days are `date-map.entries`
+   ([common/date-map.md](common/date-map.md#format)). `412` when a block changed it since: start again at 1.
+6. `GET $BASE/mod-shielded/H/masks/<name>/0/0?genesis=$GENESIS`, `<name>` the first name a wallet queries at a sync
+   whose table holds records: `200`, 14,848 bytes, no `ETag` ([common/masks.md](common/masks.md#the-route)).
+7. The same with another genesis: `410`, the code `chain-changed`, and a body with `latest` and `manifest`.
+8. `POST $BASE/mod-shielded/H/query/<name>?genesis=<another genesis>` with an empty body: `410`, `chain-changed`; the
+   height is checked before the body.
+9. The masks request of 6 without `genesis`: `400`, `invalid-request` in UmbraDB's envelope.
+10. Steps 4 to 9 for `mod-dust` at `D`, with its first name queried at a sync whose table holds records.
+
+A client then syncs as the index's "By task" says ([README.md](README.md#by-task)).
+
+**The check.** `test/private-sync/first-contact.test.ts` runs this sequence against a test listener of both sync
+modules over a recorded test chain, and, when `UMBRADB_PRIVATE_SYNC_SERVER` holds a base URL, against that server with
+Preprod's genesis and era:
+
+```sh
+UMBRADB_PRIVATE_SYNC_SERVER=https://<host> npx vitest run test/private-sync/first-contact.test.ts
+```
+
+## A server of one's own
+
+Until a Preprod address is published, a client is built against a server of its own, run against a Preprod node:
+
+- UmbraDB from a clone of this repository, its database synced from height 0 with the core modules
+  `core-ledger-state` and `core-ledger-parameters` ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded));
+- the IPIR+SP add-on built on that machine with `npm run build:native`, which needs a Rust toolchain
+  ([operator guide](../operator-guide.md#the-ipirsp-add-on-private-sync));
+- both sync modules enabled with every submodule: `mod-shielded` with `mod-shielded-commitments`,
+  `mod-shielded-outputs`, `mod-shielded-nullifiers` and `mod-shielded-paths`; `mod-dust` with `mod-dust-spends`,
+  `mod-dust-first-coins`, `mod-dust-paths` and `mod-dust-generation-paths`
+  ([operator guide](../operator-guide.md#private-dust-sync-mod-dust));
+- the module API listening (`listen.api`) behind TLS.
+
+The modules start once the database is within their `startWithin` of the chain's head; until then every route
+answers `503 not-ready` ([common/refusals.md](common/refusals.md#the-refusals)).
