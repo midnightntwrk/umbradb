@@ -36,8 +36,10 @@ One message per generation published: `{ height, entries }`.
 - **Every height published has its message**, one that added nothing with every name's bytes empty.
 - **The frame it arrives in**: a generation is published after its block is stored, and a module emits only while
   the indexer writes a later block, so a generation's message arrives in a later frame than its block's: the next
-  one, when the module keeps up. Several generations published between two frames arrive together, in order. The
-  height a module starts at has no message: a wallet reads its files then.
+  one, when the module keeps up, about one block later. Several generations published between two frames arrive
+  together, in order. The height a module starts at has no message: a wallet reads its files then.
+- **A message is sent once a frame carries it and commits**: when the indexer's write of a block fails and is made
+  again, the messages it would have carried come in the frame that commits.
 - **Every subscriber gets the same bytes** for the same topics: a message names no wallet, and depends on the chain
   alone.
 

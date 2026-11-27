@@ -228,7 +228,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   empties what the module owns there (its record, `date-map/`, `window/`, its submodules' folders) when the folder is
   of another chain at a start, and nothing else; a folder that holds another module's record, or no record and
   anything the module does not own, refuses the start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
-  (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published. The
+  (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published, sent in a
+  later block's frame and kept until a frame that carried it commits. The
   client documents `docs/private-sync/common/generations.md` and `generations-topic.md`, with their vectors in
   `test/private-sync/vectors/generations/`.
 - `mod-shielded` (`MOD_SHIELDED`), private shielded sync, a public module off by default: a generation at every

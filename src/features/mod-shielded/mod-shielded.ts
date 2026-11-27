@@ -15,7 +15,7 @@
  * - **The work is behind the callbacks.** `on-after-db-write` tells the committed height and returns; the module's core
  *   (`src/private-sync/tables/module/`) starts once the height is within `startWithin` of the head `on-finalized`
  *   announced, then publishes every height in order in a read of its own (the `db` item). `on-db-write` emits the
- *   messages of the generations published since. It writes no table and has no migration: its state is its folder of
+ *   messages of the generations published since, which leave the core's queue once that block has committed. It writes no table and has no migration: its state is its folder of
  *   files and its tables in memory, built again at each start.
  * - **The add-on.** At `on-start-db` it loads the IPIR+SP add-on (`npm run build:native`); without it the process is
  *   refused with the add-on's message. {@link modShielded} takes the engine, so a test passes another.
@@ -165,8 +165,8 @@ export function modShielded(engine: () => TableEngine): DefinedModule<ModuleDecl
       async "on-finalized"(p, head, read) {
         coreOf(p).head(Number(head.height), read.height === null ? undefined : Number(read.height));
       },
-      async "on-db-write"(p, _b, _w, topics) {
-        for (const message of coreOf(p).takeMessages()) topics.emit(MOD_SHIELDED_GENERATIONS, message);
+      async "on-db-write"(p, b, _w, topics) {
+        for (const message of coreOf(p).messagesFor(Number(b.height))) topics.emit(MOD_SHIELDED_GENERATIONS, message);
       },
       async "on-after-db-write"(p, b) {
         coreOf(p).tell(Number(b.height));

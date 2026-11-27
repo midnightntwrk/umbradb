@@ -25,6 +25,8 @@
  *   took it after from the new one: a file the new state no longer serves (its submodule dropped, or the module
  *   stopping) is closed once the reads that took the old state have ended. The manifest of a height that left the window is dropped; a manifest's bytes are
  *   fixed at its publication. Then h's message is queued for the `generations` topic and the module's record written.
+ *   The message goes out in the frame of a later block, whose `on-db-write` takes it ({@link SyncModuleCore.messagesFor}),
+ *   and leaves the queue once that frame has committed: a block write that rolls back loses no message.
  * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
  *   default): the follower keeps them, its past blocks' files in the folder's `window/` (`../window-folder.ts`). Its
  *   oldest height is each manifest's `oldestHeight`; the manifests of its heights are served, each with the bytes it was
@@ -250,7 +252,8 @@ export class SyncModuleCore {
   #manifests: PublishedManifest[] = [];
   #state: PublishedState;
   #publishedAt: string | undefined;
-  #messages: GenerationsMessage[] = [];
+  /** The messages queued, in order, each with the last frame that carried it, until a frame that carried it commits. */
+  #messages: { readonly message: GenerationsMessage; frame?: number }[] = [];
   #lastFailure: SyncModuleReport["lastFailure"];
   #timings: HeightTimings | undefined;
   #lastLine: string | undefined;
@@ -299,18 +302,32 @@ export class SyncModuleCore {
     else this.tell(committed);
   }
 
-  /** A committed height (from `on-after-db-write`, or `on-finalized`'s read): returns at once; the work runs behind. */
+  /**
+   * A committed height (from `on-after-db-write`, or `on-finalized`'s read): returns at once; the work runs behind. The
+   * frames up to it committed, so the messages they carried leave the queue.
+   */
   tell(height: number): void {
     whole(height, "a committed height");
+    this.#messages = this.#messages.filter((queued) => queued.frame === undefined || queued.frame > height);
     if (this.#phase === "closed") return;
     if (this.#target === undefined || height > this.#target) this.#target = height;
     this.#kick();
   }
 
-  /** The messages of the generations published since the last call, in order: `on-db-write` emits them. */
-  takeMessages(): GenerationsMessage[] {
-    const messages = this.#messages;
-    this.#messages = [];
+  /**
+   * The messages for the frame of block `height`, which the indexer is writing (`on-db-write` emits them), in order:
+   * every message queued but those a frame below `height` carried, whose block may still commit. A message leaves the
+   * queue only once a frame that carried it commits ({@link tell}): a write that rolls back loses none, and the write
+   * made again carries them again.
+   */
+  messagesFor(height: number): GenerationsMessage[] {
+    whole(height, "a block's height");
+    const messages: GenerationsMessage[] = [];
+    for (const queued of this.#messages) {
+      if (queued.frame !== undefined && queued.frame < height) continue;
+      queued.frame = height;
+      messages.push(queued.message);
+    }
     return messages;
   }
 
@@ -603,7 +620,7 @@ export class SyncModuleCore {
       const bytes = holder === undefined ? undefined : results.get(holder)?.message?.[name];
       if (bytes !== undefined) added[name] = bytes;
     }
-    this.#messages.push(generationsMessage(height, added));
+    this.#messages.push({ message: generationsMessage(height, added) });
     this.#timings = Object.freeze({ height, submodules: Object.freeze(submodules), dateMapMs, prepareMs, serveMs, totalMs: now() - started });
     await this.#closeDropped();
     try {

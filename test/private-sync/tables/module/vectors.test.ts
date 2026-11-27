@@ -51,7 +51,7 @@ async function made(): Promise<{ timeline: Timeline; messages: Messages }> {
   await core.idle();
   record();
   await follow(core, START + 1, LAST, record);
-  const messages = core.takeMessages();
+  const messages = core.messagesFor(LAST + 1);
   await core.close();
   return {
     timeline: {

@@ -6,7 +6,8 @@
  * module's `on-db-write`; so a generation's message goes out in a later height's frame (the next block's, when the
  * module keeps up): `{ "type": "height", "height": h + 1, …, "messages": [{ "topic": "mod-shielded.generations",
  * "value": { "height": h, "entries": { … } } }] }`. Every height published has its message, one that added nothing
- * with every name's bytes empty; heights published together go out together, in order.
+ * with every name's bytes empty; heights published together go out together, in order. A message stays queued until a
+ * frame that carried it commits: a block write that rolls back takes none away.
  */
 
 import { z } from "zod";

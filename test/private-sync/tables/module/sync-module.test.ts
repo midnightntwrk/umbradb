@@ -127,7 +127,7 @@ describe("a sync module's start", () => {
     expect(core.report()).toMatchObject({ state: "serving", head: 30, committed: 20, published: { height: 20, oldest: 20 } });
     await expectGeneration(core, model, 20);
     // The start's height has no message: a wallet reads the files.
-    expect(core.takeMessages()).toEqual([]);
+    expect(core.messagesFor(21)).toEqual([]);
     await core.close();
     expect(sub.closed).toBe(1);
     expect(core.published().latest).toBeUndefined();
@@ -192,7 +192,7 @@ describe("a generation at every height", () => {
     core.tell(16);
     await core.idle();
     expect(sub.blocks).toEqual([11, 12, 13, 14, 15, 16]);
-    expect(core.takeMessages().map((m) => m.height)).toEqual([11, 12, 13, 14, 15, 16]);
+    expect(core.messagesFor(17).map((m) => m.height)).toEqual([11, 12, 13, 14, 15, 16]);
     await expectGeneration(core, model, 16, 10);
     await core.close();
   });
@@ -222,7 +222,7 @@ describe("a generation at every height", () => {
     core.head(30, 10);
     await core.idle();
     await follow(core, 11, 25);
-    const messages = core.takeMessages();
+    const messages = core.messagesFor(26);
     expect(messages.map((m) => m.height)).toEqual(Array.from({ length: 15 }, (_, i) => 11 + i));
     for (const m of messages) {
       const [o0, o1] = model.outputs(m.height);
@@ -233,7 +233,38 @@ describe("a generation at every height", () => {
       expect(m.entries.commitments).toBe(Buffer.from(model.fileBytes("commitments", m.height).subarray(o0 * 36)).toString("hex"));
     }
     expect(messages.some((m) => m.entries.commitments === "" && m.entries.nullifiers === "")).toBe(true);
-    expect(core.takeMessages()).toEqual([]);
+    // Block 26's frame committed: the messages it carried are sent, and 26's own is queued.
+    core.tell(26);
+    await core.idle();
+    expect(core.messagesFor(27).map((m) => m.height)).toEqual([26]);
+    await core.close();
+  });
+
+  it("keeps a message queued until a frame that carried it commits: a block write rolled back loses none", async () => {
+    const model = new ChainModel("rolled back");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    core.head(30, 10);
+    await core.idle();
+    await follow(core, 11, 13);
+    const heights = (h: number): number[] => core.messagesFor(h).map((m) => m.height);
+    // The write of block 14 carries 11 to 13, and rolls back: the write made again carries them again.
+    expect(heights(14)).toEqual([11, 12, 13]);
+    expect(heights(14)).toEqual([11, 12, 13]);
+    // It commits: they leave the queue, and 14's message is queued.
+    core.tell(14);
+    await core.idle();
+    expect(heights(15)).toEqual([14]);
+    // Block 15's frame carries 14; the write of block 16 that follows it, before 15 is told committed, carries
+    // nothing again, and a write of 15 made again carries 14 again.
+    expect(heights(16)).toEqual([]);
+    expect(heights(15)).toEqual([14]);
+    core.tell(15);
+    await core.idle();
+    expect(heights(16)).toEqual([15]);
+    // A committed height told by on-finalized's read sends what the frames up to it carried, too.
+    core.head(30, 16);
+    await core.idle();
+    expect(heights(17)).toEqual([16]);
     await core.close();
   });
 });
@@ -303,7 +334,7 @@ describe("absent names", () => {
     await core.idle();
     await follow(core, 11, 13);
     expect(core.published().latest!.manifest).toMatchObject({ height: 13, names: {} });
-    expect(core.takeMessages().map((m) => [m.height, m.entries])).toEqual([
+    expect(core.messagesFor(14).map((m) => [m.height, m.entries])).toEqual([
       [11, {}],
       [12, {}],
       [13, {}],
