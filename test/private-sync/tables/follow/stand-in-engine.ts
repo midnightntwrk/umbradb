@@ -38,7 +38,8 @@ import { filler, isStandInRequest, requestRow } from "../stand-in.js";
  * the cells by `store`), and `answerPast` answers as a table built whole at the earlier height would: the current
  * cells of the blocks served then, the cells named taken back, each block given a state "packed" with it. A block
  * whose state's cells are not its cells then gives other bytes, as the scheme's packing would; a block that changed but
- * is given no state is refused, as the add-on refuses it. Its states are taken, and its files read, when it is called.
+ * is given no state is refused, as the add-on refuses it. Its states are taken, and its files read, when it is called;
+ * a state read from its file stays loaded, as the add-on keeps it, until it is unloaded again.
  */
 
 /** An error of a kind, as the add-on's layer gives them. */
@@ -82,6 +83,8 @@ export class StandInEngine implements TableEngine {
   readonly past = new Set<StandInPastBlock>();
   /** Answers at earlier heights, in order: the blocks answered and the states and cells given. */
   readonly pastAnswers: { readonly table: number; readonly blocks: number; readonly states: number; readonly cells: number }[] = [];
+  /** Replaced blocks' files read by answers. */
+  pastReads = 0;
   #tables = 0;
   #prepared = 0;
 
@@ -350,8 +353,8 @@ export class StandInTable implements EngineTable {
 
 /**
  * A block a stand-in serve replaced: its cells stand for its compiled state. `store` writes the label's SHA-256 and the
- * cells to a file; `unload` lets the cells go (an answer then reads the file); `load` reads them back, refused under
- * another label or cut short.
+ * cells to a file; `unload` lets the cells go (the next answer reads the file and keeps the cells read); `load` reads
+ * them back, refused under another label or cut short.
  */
 export class StandInPastBlock implements EnginePastBlock {
   readonly block: number;
@@ -362,6 +365,8 @@ export class StandInPastBlock implements EnginePastBlock {
   #whole = true;
   #file: { readonly path: string; readonly label: string } | undefined;
   #released = false;
+  /** Times an answer read its file. */
+  reads = 0;
 
   constructor(engine: StandInEngine, table: StandInTable, block: number, cells: Uint16Array, masks: Uint8Array) {
     this.#engine = engine;
@@ -423,18 +428,21 @@ export class StandInPastBlock implements EnginePastBlock {
     return held;
   }
 
-  /** Its cells for an answer, now: in memory, or read from its file. */
+  /** Its cells for an answer, now: in memory, or read from its file and kept in memory, as the add-on keeps them. */
   take(): Uint16Array {
     this.#live();
     if (this.#cells !== undefined) return this.#cells;
     const file = this.#file!;
     let bytes: Buffer;
+    this.reads++;
+    this.#engine.pastReads++;
     try {
       bytes = readFileSync(file.path);
     } catch (error) {
       throw new StandInError("failed", `its file cannot be read: ${error instanceof Error ? error.message : String(error)}`);
     }
-    return this.#parse(bytes, file.label, "failed");
+    this.#cells = this.#parse(bytes, file.label, "failed");
+    return this.#cells;
   }
 
   info(): { readonly loaded: boolean; readonly stored: boolean; readonly whole: boolean; readonly bytes: number } {

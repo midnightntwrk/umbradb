@@ -11,8 +11,9 @@
  *   written after g are merged, each once with its value after g's publication, the earliest kept;
  * - **the blocks each height replaced** (a serve hands them back): the replaced block's masks and its compiled state,
  *   valid from the height it was compiled at to the height before its replacement. The state is written to a file of
- *   the window's folder after the publication and the newest stay loaded within a byte budget; an answer that needs
- *   another reads its file;
+ *   the window's folder after the publication and stays loaded within a byte budget, the least recently used (stored
+ *   or answered with) unloaded first; an answer that needs an unloaded one reads its file, and the engine keeps the
+ *   state read, counted in the budget again, so the next answers at that height read no file;
  * - **the blocks served and the records held before each height**, so the shape at g is known.
  *
  * An answer at g < latest: the first pass over the current cells of the blocks served at g, the cells written since
@@ -31,7 +32,7 @@ export const DEFAULT_WINDOW_HEIGHTS = 20;
 
 /**
  * The bytes of replaced blocks' compiled states kept loaded, per follower, unless told otherwise: 512 MiB, about 15
- * blocks of 33.6 MB. A first value, to be set again from measurements.
+ * blocks of 33.6 MB, the least recently used unloaded first. A first value, to be set again from measurements.
  */
 export const DEFAULT_LOADED_BYTES = 512 * 2 ** 20;
 
@@ -249,14 +250,15 @@ export class LayoutHistory {
 
 /**
  * The replaced blocks' files and the loaded budget of one follower: a replaced block's state is written to the
- * folder after its publication and kept loaded, the states stored longest ago unloaded past the budget; a block that
- * left is released and its file removed (once its store has ended, if it was running).
+ * folder after its publication and kept loaded, the least recently used states (stored or answered with) unloaded past
+ * the budget; a state an answer read from its file, which the engine keeps loaded, is counted again; a block that left
+ * is released and its file removed (once its store has ended, if it was running).
  */
 export class PastFiles {
   readonly folder: WindowFolder;
   readonly budget: number;
   readonly #tell: (error: unknown) => void;
-  /** Blocks whose state is loaded and counted, oldest first. */
+  /** Blocks whose state is loaded and counted, the least recently stored or answered with first. */
   readonly #loaded: ReplacedBlock[] = [];
   #loadedBytes = 0;
   /** Blocks with a file, by its name. */
@@ -322,7 +324,35 @@ export class PastFiles {
     this.#track(storing);
   }
 
-  /** Unloads the states stored longest ago until the loaded ones fit the budget. */
+  /**
+   * After an answer with `blocks`' states, ended or failed: each stored one becomes the most recently used, and one
+   * the answer read from its file, which the engine keeps loaded, is counted again; then the loaded ones are fitted to
+   * the budget. Never throws.
+   */
+  used(blocks: Iterable<ReplacedBlock>): void {
+    if (this.#closed) return;
+    for (const block of blocks) {
+      if (block.left || block.storing || block.file === undefined) continue;
+      try {
+        if (block.counted) {
+          const at = this.#loaded.indexOf(block);
+          if (at >= 0) this.#loaded.splice(at, 1);
+          this.#loaded.push(block);
+          continue;
+        }
+        const info = block.state.info();
+        if (!info.loaded) continue;
+        block.counted = true;
+        this.#loaded.push(block);
+        this.#loadedBytes += info.bytes;
+      } catch (error) {
+        this.#tell(error);
+      }
+    }
+    this.#fit();
+  }
+
+  /** Unloads the least recently used states until the loaded ones fit the budget. */
   #fit(): void {
     while (this.#loadedBytes > this.budget && this.#loaded.length > 0) {
       const oldest = this.#loaded.shift()!;

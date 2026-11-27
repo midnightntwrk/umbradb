@@ -199,8 +199,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
   shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
   each height wrote with their values before, the blocks each height replaced (their states written to the window's
-  folder, `windowFolder(path)`, the newest kept loaded within a byte budget, 512 MiB by default) and the shape before
-  each height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
+  folder, `windowFolder(path)`, kept loaded within a byte budget, 512 MiB by default, the least recently used
+  unloaded first; a state an answer reads from its file stays loaded for the next calls) and the shape before each
+  height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
   of the window, `window()` what the window keeps. The client document `docs/private-sync/common/window.md`, with the

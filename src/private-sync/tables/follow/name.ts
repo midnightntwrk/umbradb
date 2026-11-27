@@ -425,13 +425,18 @@ export class FollowedName {
       answered = await table.answer(requests);
     } else {
       const plan = set.history.planAt(k, g, set.served);
-      answered = await table.answerPast(requests, {
-        blocks: plan.blocks,
-        states: [...plan.states.values()].map((r) => r.state),
-        rows: plan.rows,
-        cols: plan.cols,
-        before: plan.before,
-      });
+      try {
+        answered = await table.answerPast(requests, {
+          blocks: plan.blocks,
+          states: [...plan.states.values()].map((r) => r.state),
+          rows: plan.rows,
+          cols: plan.cols,
+          before: plan.before,
+        });
+      } finally {
+        // The states it read from their files stay loaded: counted in the budget, the least recently used unloaded.
+        this.#files?.used(plan.states.values());
+      }
     }
     if (answered.generation !== generation) throw new HeightLeft(`the tables of ${this.name} changed while the call was processed`);
     return answered.answers;

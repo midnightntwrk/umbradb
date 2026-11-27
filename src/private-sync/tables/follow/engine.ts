@@ -13,7 +13,8 @@
  * as the table was at an earlier height from the cells written since (each once, with its value then) and, for each
  * block that changed since, the replaced block valid then; a replaced block's compiled state is stored to a file and
  * read back under a label, and an answer that took a state or opened its file finishes whatever is released or removed
- * after.
+ * after; an answer that read an unloaded state from its file keeps the state read loaded (`info().loaded`), until it is
+ * unloaded again.
  */
 
 /** The pools a full build runs on: `main`, where answers and a block's compile run, or `build`, at a lower priority. */
@@ -78,7 +79,7 @@ export interface EnginePastBlock {
   readonly masks: Uint8Array;
   /** Writes its compiled state to `path` under `label`, off the JavaScript thread, and keeps only that state in memory. */
   store(path: string, label: string): Promise<unknown>;
-  /** Lets its state go from memory (it was stored); answers then read its file. */
+  /** Lets its state go from memory (it was stored); the next answer reads its file and keeps the state read loaded. */
   unload(): boolean;
   info(): { readonly loaded: boolean; readonly stored: boolean; readonly bytes: number };
   /** Frees it; an answer that took its state keeps it until it ends. Its file is the caller's. */

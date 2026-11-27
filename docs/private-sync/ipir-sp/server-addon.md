@@ -77,9 +77,10 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
 - **A past block's state is stored and read back under a label.** `store(path, label)` writes its compiled state to
   `path` in patch 0005's stored form (33,587,488 bytes a block under `ipir-sp-1`), off the JavaScript thread, reads it
   back from the bytes written, and keeps only that state in memory, the cells let go. `unload()` lets the state go
-  too (refused for a block never stored); answers then read the file. `load(path, label)` reads a stored state back,
-  refused (`invalid`) when it is of another row count or setup, of another label (the label names the table, the block
-  and the heights), cut short or damaged. The file is the caller's to remove.
+  too (refused for a block never stored); the next answer reads the file and keeps the state it read in memory
+  (`info().loaded`), so the answers after it read no file until `unload()` again. `load(path, label)` reads a stored
+  state back, refused (`invalid`) when it is of another row count or setup, of another label (the label names the
+  table, the block and the heights), cut short or damaged. The file is the caller's to remove.
 - **`answerPast(call, { blocks, states, rows, cols, before })`** answers a call as the table was at an earlier height:
   the first pass over the current cells of the first `blocks` blocks, the cells named taken back to their values then,
   each block given a state packed with it and the others with their state now. The answers are those of a table

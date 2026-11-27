@@ -10,8 +10,8 @@ import { addonOrSkip, rowOf, tableCells, wallet } from "./helpers.js";
  * The add-on's answers at earlier heights, through its TypeScript layer: a preparation gives the cells its runs
  * replaced, a serve hands back the blocks it replaced, and a call answered with them and the cells written since is
  * byte-equal to a table built whole as it was, and decodes to its rows; a replaced block stored to a file, unloaded and
- * read back answers the same; what does not belong is refused. Skipped without the add-on unless
- * `UMBRADB_IPIR_SP_REQUIRED=1`.
+ * read back answers the same, and the state an answer read stays loaded; what does not belong is refused. Skipped
+ * without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1`.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -92,16 +92,21 @@ describe.skipIf(addon === undefined)(`the add-on's answers at earlier heights${s
     expect(stored.bytes).toBe(statSync(file).size);
     expect(stored.bytes).toBe(33_587_488);
     expect(old.info()).toMatchObject({ whole: false, loaded: true, stored: true });
+    const kept = old.info().bytes;
     expect(old.unload()).toBe(true);
     expect(old.info()).toMatchObject({ loaded: false, bytes: 0 });
     const fromFile = await table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes });
     expect(Buffer.from(fromFile.answers).equals(Buffer.from(expected))).toBe(true);
-    // A call made, then its file removed while it runs: answered.
+    // The state the answer read stays loaded: the next calls read no file.
+    expect(old.info()).toMatchObject({ whole: false, loaded: true, stored: true, bytes: kept });
+    // Unloaded again, a call made, then its file removed while it runs: answered.
+    expect(old.unload()).toBe(true);
     const running = table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes });
     const bytes = readFileSync(file);
     rmSync(file);
     expect(Buffer.from((await running).answers).equals(Buffer.from(expected))).toBe(true);
-    // Removed before the call: the server's failure.
+    // Unloaded, its file removed before the call: the server's failure.
+    expect(old.unload()).toBe(true);
     await expect(table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes })).rejects.toMatchObject({ kind: "failed" });
     // Read back under its label; under another, or cut short, refused.
     writeFileSync(file, bytes);

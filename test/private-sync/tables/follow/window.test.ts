@@ -5,11 +5,15 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import {
   DEFAULT_WINDOW_HEIGHTS,
+  type EnginePastBlock,
   type EngineTable,
   type ModuleFollower,
   type NameView,
   PAST_FILE_EXTENSION,
+  PastFiles,
+  type ReplacedBlock,
   type TableEngine,
+  type WindowFolder,
   windowOf,
 } from "../../../../src/private-sync/tables/follow/index.js";
 import { HeightLeft, type Profile } from "../../../../src/private-sync/tables/index.js";
@@ -273,6 +277,32 @@ describe("the window of past heights", () => {
     expect(existsSync(path.join(dir.path, "notes.txt"))).toBe(true);
   }, 120_000);
 
+  it("keeps a state an answer read from its file loaded within the budget: the next calls at its height read no file", async () => {
+    const chain = new TestChain("window/reads", DUST, 100).grow(10);
+    const engine = new StandInEngine({ profile: p });
+    const budget = 6 * p.packingBytes;
+    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), heights: 10, loadedBytes: budget } });
+    for (let h = 101; h <= chain.height; h++) await follow(follower, chain, h);
+    await follower.settled();
+    const unloaded = [...engine.past].find((b) => !b.info().loaded && b.file !== undefined);
+    expect(unloaded).toBeDefined();
+    const [, name, , table, , , to] = /^(.+)\.(\d+)\.(\d+)\.(\d+)\.(\d+)-(\d+)\.past$/.exec(path.basename(unloaded!.file!))!;
+    const at = { name: name!, table: Number(table), height: Number(to) };
+    const call = requestsFor(p, follower.view(at.name, at.height).rows);
+    const first = await follower.answer(at, call);
+    expect(unloaded!.reads).toBe(1);
+    expect(unloaded!.info().loaded).toBe(true);
+    const reads = engine.pastReads;
+    for (let i = 0; i < 3; i++) expect(same(await follower.answer(at, call), first)).toBe(true);
+    expect(engine.pastReads).toBe(reads);
+    expect(unloaded!.reads).toBe(1);
+    // Counted in the budget again: the loaded states stay within it.
+    expect(follower.window().loadedBytes).toBeLessThanOrEqual(budget);
+    const loaded = [...engine.past].filter((b) => b.info().loaded).reduce((sum, b) => sum + b.info().bytes, 0);
+    expect(loaded).toBe(follower.window().loadedBytes);
+    follower.close();
+  });
+
   it("finishes an answer whose height leaves while it runs, and refuses a call processed after it left", async () => {
     const chain = new TestChain("window/in-flight", SHIELDED, 10).grow(8);
     let hold: ReturnType<typeof deferred<void>> | undefined;
@@ -457,5 +487,52 @@ describe("the window of past heights", () => {
     expect(dir.files()).toEqual([]);
     expect(one.oldest).toBe(13);
     one.close();
+  });
+});
+
+describe("the replaced blocks' files", () => {
+  /** A folder that writes nothing: the states below are kept in memory. */
+  const nowhere: WindowFolder = { path: (name) => name, clear: async () => {}, clearNow: () => {}, remove: async () => {} };
+
+  /** A replaced block of `bytes` whose state an answer can read back from its file (`read`). */
+  function replaced(block: number, bytes: number): { block: ReplacedBlock; read: () => void } {
+    let loaded = true;
+    const state: EnginePastBlock = {
+      block,
+      masks: new Uint8Array(),
+      store: async () => ({ bytes }),
+      unload: () => {
+        const was = loaded;
+        loaded = false;
+        return was;
+      },
+      info: () => ({ loaded, stored: true, bytes: loaded ? bytes : 0 }),
+      release: () => {},
+    };
+    const b: ReplacedBlock = { name: "n", layout: 0, table: 0, block, from: 1, to: 1, masks: new Uint8Array(), state, fileBytes: 0, counted: false, storing: false, left: false };
+    return { block: b, read: () => (loaded = true) };
+  }
+
+  it("unloads the least recently used state past the budget, and counts again a state an answer read from its file", async () => {
+    const files = new PastFiles(nowhere, 200, (error) => {
+      throw error;
+    });
+    const [a, b, c] = [replaced(0, 100), replaced(1, 100), replaced(2, 100)];
+    for (const r of [a, b, c]) files.keep(r.block);
+    await files.settled();
+    const loaded = () => [a, b, c].filter((r) => r.block.state.info().loaded).map((r) => r.block.block);
+    expect(loaded()).toEqual([1, 2]);
+    // b answered with: c, stored after it, is now the least recently used.
+    files.used([b.block]);
+    // An answer reads a's file; the engine keeps it loaded, and it is counted again: c is unloaded.
+    a.read();
+    files.used([a.block]);
+    expect(loaded()).toEqual([0, 1]);
+    expect(files.report().loadedBytes).toBe(200);
+    expect([a, b, c].map((r) => r.block.counted)).toEqual([true, true, false]);
+    // A state not read stays unloaded and uncounted.
+    files.used([c.block]);
+    expect(loaded()).toEqual([0, 1]);
+    expect(files.report().loadedBytes).toBe(200);
   });
 });

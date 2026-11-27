@@ -33,7 +33,8 @@
 //! **Answers at earlier heights.** `prepareBlock` gives the cells each run replaced; `serveBlocks` registers each block
 //! it replaced as a past block, by handle: its masks, and its cells and compiled state as they were served.
 //! `storePast` writes its state to a file under a label (patch 0005's stored form) and keeps only that state in
-//! memory, `unloadPast` lets it go (answers then read the file), `loadPast` reads one back, `releasePast` frees it.
+//! memory, `unloadPast` lets it go (the next answer reads the file and keeps the state read in memory, which
+//! `pastInfo` reports as loaded), `loadPast` reads one back, `releasePast` frees it.
 //! `respondPast` answers a call as a table was at an earlier height: the blocks it served then, the cells written
 //! since with their values then, and for each block that changed since, the past block valid then. It takes the
 //! table's served blocks, the past blocks' states and an open handle on each file it reads when it is called, so an
@@ -1563,8 +1564,8 @@ pub fn release_past(handle: u32) -> bool {
     past_blocks().remove(&handle).is_some()
 }
 
-/// Lets a stored past block's state go from memory; answers then read its file. Refused (`[invalid]`) for a block never
-/// stored. Returns whether anything was let go.
+/// Lets a stored past block's state go from memory; the next answer reads its file and keeps the state read in memory.
+/// Refused (`[invalid]`) for a block never stored. Returns whether anything was let go.
 #[napi]
 pub fn unload_past(handle: u32) -> Result<bool> {
     let past = past(handle)?;

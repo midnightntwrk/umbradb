@@ -2,7 +2,7 @@
 //! block's edge, into a new block, cells changed in place, then changed again) answers every earlier height with the
 //! bytes a table built whole at that height gives, and with the bytes patch 0005's `respond_earlier` gives on
 //! upstream's server over the current cells with the same changes and states; the replaced blocks' states are used
-//! whole, stored and kept, and read from their files.
+//! whole, stored and kept, and read from their files; a state read from its file stays loaded for the next answers.
 
 mod common;
 
@@ -394,14 +394,16 @@ fn a_stored_state_is_refused_for_another_block_and_a_removed_file_fails_the_answ
     let call = two_requests(4);
     let (whole, _) = Table::build(ROWS, 1, blocks(ROWS, t.served_cells(0)), cpu()).unwrap();
     let expected = whole.respond(&call).unwrap().bytes;
-    // Taken (the file opened), then removed: the answer still reads it.
+    // Taken (the file opened), then removed: the answer still reads it, and keeps the state it read.
     let taken = t.past_call(0);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(
         t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
         expected
     );
-    // Removed before it is taken: the call fails as the server's failure.
+    assert!(past.info().loaded);
+    // Unloaded, and removed before it is taken: the call fails as the server's failure.
+    assert!(past.unload().unwrap());
     let error = past.take().err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Failed);
     // A file cut short after it was opened fails the answer, never other bytes.
@@ -413,6 +415,91 @@ fn a_stored_state_is_refused_for_another_block_and_a_removed_file_fails_the_answ
     std::fs::write(&path, &bytes[..1000]).unwrap();
     let error = t.table.respond_past(&snapshot, &call, taken).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Failed, "{error}");
+    // A state not read keeps nothing in memory.
+    assert!(!past.info().loaded && past.info().bytes == 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
+    let mut t = Followed::start();
+    t.height(&[(3, 1000, run_cells(49, 1))]);
+    t.height(&[(3, 1010, run_cells(4, 2))]);
+    let dir = folder("reads");
+    let label = b"commitments/0/0/0-0";
+    for (h, path) in [(1, dir.join("1.past")), (2, dir.join("2.past"))] {
+        let (_, past) = &t.heights[h].replaced[0];
+        past.store(&path, label).unwrap();
+        assert!(past.unload().unwrap());
+        let info = past.info();
+        assert!(
+            !info.loaded && info.bytes == 0 && info.reads == 0,
+            "{info:?}"
+        );
+    }
+    let snapshot = t.table.snapshot();
+    let call = two_requests(6);
+    let (whole, _) = Table::build(ROWS, 1, blocks(ROWS, t.served_cells(0)), cpu()).unwrap();
+    let expected = whole.respond(&call).unwrap().bytes;
+    let answer = |t: &Followed| {
+        t.table
+            .respond_past(&snapshot, &call, t.past_call(0))
+            .unwrap()
+            .bytes
+    };
+    let past = &t.heights[1].replaced[0].1;
+
+    // The first answer reads the file once and keeps the state it read; the next ones read no file.
+    assert_eq!(answer(&t), expected);
+    let info = past.info();
+    assert!(
+        info.loaded && info.stored && !info.whole && info.bytes > 0,
+        "{info:?}"
+    );
+    assert_eq!(info.reads, 1);
+    for _ in 0..3 {
+        assert_eq!(answer(&t), expected);
+    }
+    assert_eq!(
+        past.info().reads,
+        1,
+        "the answers after the first read no file"
+    );
+    // The state of another block is not taken: the block of height 2 was never answered.
+    assert_eq!(t.heights[2].replaced[0].1.info().reads, 0);
+
+    // Unloaded again: the next answer reads the file again, once.
+    assert!(past.unload().unwrap());
+    assert_eq!(answer(&t), expected);
+    assert_eq!(answer(&t), expected);
+    assert_eq!(past.info().reads, 2);
+
+    // Two answers that opened the file before either read it: both read it, and one state stays.
+    assert!(past.unload().unwrap());
+    let (first, second) = (t.past_call(0), t.past_call(0));
+    assert_eq!(
+        t.table.respond_past(&snapshot, &call, first).unwrap().bytes,
+        expected
+    );
+    assert_eq!(
+        t.table
+            .respond_past(&snapshot, &call, second)
+            .unwrap()
+            .bytes,
+        expected
+    );
+    assert_eq!(past.info().reads, 4);
+    assert!(past.info().loaded);
+
+    // A block let go after an answer opened its file: the answer reads it and keeps nothing.
+    assert!(past.unload().unwrap());
+    let taken = t.past_call(0);
+    let (_, let_go) = t.heights[1].replaced.remove(0);
+    drop(let_go);
+    assert_eq!(
+        t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
+        expected
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

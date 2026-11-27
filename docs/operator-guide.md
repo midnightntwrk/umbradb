@@ -544,8 +544,9 @@ tables of the add-on, built at a start and changed at each chain block.
   the option the follower answers the latest height alone. A restart starts the window again at one height.
   - **What an answer at an earlier height costs.** The add-on answers it from the current tables: the first pass over
     the current cells of the blocks served then, one multiply-add a cell written since, and each block that changed
-    since packed with its compiled state of then, on the CPU (whatever answers the latest height) on the main pool. A
-    state not loaded is read from its file first. No such answer has been timed yet.
+    since packed with its compiled state of then, on the CPU (whatever answers the latest height, a GPU included) on
+    the main pool. A state not loaded is read from its file first, and stays loaded within the budget below. No such
+    answer has been timed yet.
   - **The folder** holds the compiled state of every column block a publication replaced, one file a block (`*.past`,
     33,587,488 bytes each under `ipir-sp-1`), written after the publication off the JavaScript thread and removed when
     the last height it served leaves the window. When every chain block changes one block of each table, a table has
@@ -554,9 +555,10 @@ tables of the add-on, built at a start and changed at each chain block.
     process is read) and when it closes, and touches nothing else. Two followers given one folder remove each other's
     files.
   - **The loaded budget** (`window.loadedBytes`, 512 MiB a follower by default, about 15 blocks' states): the states
-    stored most recently stay in memory; the others are read from their files when an answer needs them, so a call at
-    one of the oldest heights waits for a read of 34 MB a block that changed. A first value, to be set again from
-    measured calls.
+    stored or answered with most recently stay in memory, the least recently used unloaded first. An answer that needs
+    a state not loaded reads its file and keeps the state read within the budget, so the first call at one of the
+    oldest heights waits for a read of 34 MB a block that changed, and the calls after it at that height read no file
+    while the budget holds the state. A first value, to be set again from measured calls.
   - **Memory.** Beside the current tables: the cells each height of the window wrote, with their values before (a few
     kilobytes a height); a replaced block whole (its cells and compiled state, about 100 MB at 16,384 rows) from its
     publication until its file is written; the loaded states within the budget; and after a rebuild or a split, the old

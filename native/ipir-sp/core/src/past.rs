@@ -1,6 +1,7 @@
 //! Answers at earlier heights. A serve hands back the compiled blocks it replaced ([`crate::ServedSet::previous`]); a
 //! [`PastBlock`] keeps one of them for the answers at the heights it served: its masks, and its compiled state, in
-//! memory or written to a file and read back. [`crate::Table::respond_past`] answers a call as the table was before
+//! memory or written to a file and read back (an answer that reads the file keeps the state read in memory, until the
+//! caller unloads it again). [`crate::Table::respond_past`] answers a call as the table was before
 //! the cells written since: the first pass over the current cells of the blocks served then, those cells taken back,
 //! each block that changed packed with its state of then and the others with the current one.
 //!
@@ -15,12 +16,13 @@ use reinspiring::native::NativePreprocessed;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// A column block a serve replaced, kept for answers at the heights it served. It starts whole: the block as it was
 /// served, its cells and its compiled state. [`PastBlock::store`] writes its compiled state to a file and keeps only
-/// that state in memory, the cells let go; [`PastBlock::unload`] lets the state go too, and an answer then reads the
-/// file; [`PastBlock::load`] reads it back.
+/// that state in memory, the cells let go; [`PastBlock::unload`] lets the state go too, and the next answer reads the
+/// file and keeps the state it read in memory, so the answers after it read no file until the block is unloaded again;
+/// [`PastBlock::load`] reads it back.
 pub struct PastBlock {
     table: u64,
     index: usize,
@@ -28,7 +30,8 @@ pub struct PastBlock {
     setup: Arc<NativePublicSetup>,
     masks: Vec<u8>,
     cells_bytes: usize,
-    kept: Mutex<Kept>,
+    /// Shared with the answers that opened its file ([`Source::File`]), which put the state they read back.
+    kept: Arc<Mutex<Kept>>,
 }
 
 #[derive(Default)]
@@ -39,6 +42,12 @@ struct Kept {
     loaded: Option<Arc<NativePreprocessed>>,
     /// The file its state was stored to or loaded from, and the label it was written under.
     file: Option<(PathBuf, Vec<u8>)>,
+    /// Times an answer read its state from its file.
+    reads: usize,
+}
+
+fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
+    kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What a [`PastBlock`] holds now.
@@ -51,17 +60,22 @@ pub struct PastInfo {
     pub rows: usize,
     /// Its cells and compiled state are in memory (it was not stored yet).
     pub whole: bool,
-    /// Its compiled state is in memory: whole, or stored and not unloaded, or loaded.
+    /// Its compiled state is in memory: whole, or stored and not unloaded, or loaded, or read from its file by an answer
+    /// since it was unloaded.
     pub loaded: bool,
     /// It has a file: stored, or loaded from one.
     pub stored: bool,
     /// Bytes it holds in memory: the cells and the compiled state while whole, the compiled state once stored, none
     /// once unloaded.
     pub bytes: usize,
+    /// Times an answer read its state from its file: once after each unload while it is answered, as the state read
+    /// stays in memory.
+    pub reads: usize,
 }
 
 /// A replaced block's compiled state as an answer takes it when it is asked for ([`PastBlock::take`]): in memory, or
-/// its file, opened then, so that the file's removal afterwards does not reach the answer.
+/// its file, opened then, so that the file's removal afterwards does not reach the answer. The state read from a file
+/// is put back into its block, if the block is still kept, stands for that file and holds no state.
 pub struct PastState {
     pub(crate) table: u64,
     pub(crate) index: usize,
@@ -77,6 +91,8 @@ enum Source {
         path: PathBuf,
         label: Vec<u8>,
         setup: Arc<NativePublicSetup>,
+        /// The block's kept state, unless the block was let go since.
+        block: Weak<Mutex<Kept>>,
     },
 }
 
@@ -102,7 +118,9 @@ impl PastState {
     }
 
     /// The state in memory, its file read if it is one: a file that cannot be read, or whose bytes are not a state of
-    /// this block's label and setup, is a failure (`Failed`), never another state.
+    /// this block's label and setup, is a failure (`Failed`), never another state. A state read from its file is kept
+    /// in its block, as [`PastBlock::load`] keeps one, when the block is still kept, stands for that file and holds no
+    /// state: the answers after this one read no file until the block is unloaded again.
     pub(crate) fn hold(self) -> Result<HeldState, Error> {
         match self.source {
             Source::Whole(block) => Ok(HeldState::Whole(block)),
@@ -112,7 +130,12 @@ impl PastState {
                 path,
                 label,
                 setup,
+                block,
             } => {
+                let block = block.upgrade();
+                if let Some(kept) = &block {
+                    lock(kept).reads += 1;
+                }
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes).map_err(|e| {
                     Error::failed(format!(
@@ -128,7 +151,18 @@ impl PastState {
                         path.display()
                     ))
                 })?;
-                Ok(HeldState::Loaded(Arc::new(state)))
+                let state = Arc::new(state);
+                if let Some(kept) = &block {
+                    let mut kept = lock(kept);
+                    let same = kept
+                        .file
+                        .as_ref()
+                        .is_some_and(|(at, under)| *at == path && *under == label);
+                    if same && kept.whole.is_none() && kept.loaded.is_none() {
+                        kept.loaded = Some(state.clone());
+                    }
+                }
+                Ok(HeldState::Loaded(state))
             }
         }
     }
@@ -145,17 +179,15 @@ impl PastBlock {
             setup,
             masks: block.masks().to_vec(),
             cells_bytes,
-            kept: Mutex::new(Kept {
+            kept: Arc::new(Mutex::new(Kept {
                 whole: Some(block),
                 ..Kept::default()
-            }),
+            })),
         }
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.kept)
     }
 
     /// The block's index in its table.
@@ -188,6 +220,7 @@ impl PastBlock {
             loaded: kept.whole.is_some() || kept.loaded.is_some(),
             stored: kept.file.is_some(),
             bytes,
+            reads: kept.reads,
         }
     }
 
@@ -259,8 +292,9 @@ impl PastBlock {
         Ok(bytes.len())
     }
 
-    /// Lets the block's state go from memory; answers then read its file. Refused for a block never stored, whose state
-    /// would be lost. Returns whether anything was let go. An answer that took the state keeps it until it ends.
+    /// Lets the block's state go from memory; the next answer reads its file and keeps the state read. Refused for a
+    /// block never stored, whose state would be lost. Returns whether anything was let go. An answer that took the
+    /// state keeps it until it ends.
     pub fn unload(&self) -> Result<bool, Error> {
         let mut kept = self.kept();
         if kept.file.is_none() {
@@ -275,7 +309,8 @@ impl PastBlock {
         Ok(held)
     }
 
-    /// The state an answer asked now packs with: in memory, or its file, opened now.
+    /// The state an answer asked now packs with: in memory, or its file, opened now (the answer keeps the state it
+    /// reads in this block).
     pub fn take(&self) -> Result<PastState, Error> {
         let kept = self.kept();
         let source = match (&kept.loaded, &kept.whole, &kept.file) {
@@ -292,6 +327,7 @@ impl PastBlock {
                 path: path.clone(),
                 label: label.clone(),
                 setup: self.setup.clone(),
+                block: Arc::downgrade(&self.kept),
             },
             (None, None, None) => {
                 unreachable!("a past block is whole until stored, and keeps its file after")
