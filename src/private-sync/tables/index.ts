@@ -13,6 +13,7 @@ export * from "./capacity.js";
 export * from "./manifest.js";
 export * from "./derive.js";
 export * from "./shielded.js";
+export * from "./dust-spends.js";
 export * from "./changes.js";
 export * from "./call.js";
 export * from "./refusals.js";

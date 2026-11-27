@@ -1,0 +1,221 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import {
+  decodeSpendChunk,
+  decodeSpendChunks,
+  encodeSpendChunk,
+  findSpendPrefix,
+  SPEND_CHUNK_ENTRIES,
+  SPEND_MAX_FEE,
+  spendChunkEnd,
+  spendChunkEntry,
+  spendChunkLayout,
+  type SpendFileEntry,
+  spendEntryOf,
+  spendIndexEntry,
+  spendIndexStarts,
+  spendPrefixOf,
+  spendPrefixOfElement,
+} from "../../../src/private-sync/tables/index.js";
+import { generatedSpends } from "./spend-entries.js";
+
+/**
+ * The Dust spend file's chunk (`src/private-sync/tables/dust-spends.ts`) against its vector,
+ * `test/private-sync/vectors/dust-spends/chunks.json`, whose bytes are the proof of concept's encoder's: the encoder
+ * gives those bytes for the same entries, the decoder gives the entries back, every part's size is the vector's, and
+ * the decoder refuses each of the vector's refusals; then the cases the format stores apart and the prefix search.
+ */
+
+interface VectorEntry {
+  readonly prefix: string;
+  readonly declaredTime: number;
+  readonly fee: string;
+  readonly position: number;
+}
+interface VectorChunk {
+  readonly name: string;
+  readonly first: number;
+  readonly firstHeight: number;
+  readonly count: number;
+  readonly entries: readonly VectorEntry[];
+  readonly bytes: string;
+  readonly sha256: string;
+  readonly layout: Record<string, number>;
+  readonly rows?: readonly { readonly height: number; readonly nullifier: string }[];
+}
+interface ChunksVector {
+  readonly chunks: readonly VectorChunk[];
+  readonly fullChunk: {
+    readonly stream: string;
+    readonly start: { readonly position: number };
+    readonly first: number;
+    readonly firstHeight: number;
+    readonly count: number;
+    readonly bytesLength: number;
+    readonly sha256: string;
+    readonly layout: Record<string, number>;
+  };
+  readonly refusals: readonly { readonly name: string; readonly bytes: string; readonly refusedByProofOfConcept: boolean }[];
+}
+
+const VECTOR = JSON.parse(readFileSync(new URL("../vectors/dust-spends/chunks.json", import.meta.url), "utf8")) as ChunksVector;
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+const fromHex = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "hex"));
+const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+const entryOf = (e: VectorEntry): SpendFileEntry => ({ prefix: fromHex(e.prefix), declaredTime: e.declaredTime, fee: BigInt(e.fee), position: e.position });
+const textOf = (e: SpendFileEntry): VectorEntry => ({ prefix: hex(e.prefix), declaredTime: e.declaredTime, fee: e.fee.toString(), position: e.position });
+const entriesOf = (chunk: ReturnType<typeof decodeSpendChunk>): VectorEntry[] => Array.from({ length: chunk.count }, (_, i) => textOf(spendChunkEntry(chunk, i)));
+
+describe("the spend chunk's vector", () => {
+  it.each(VECTOR.chunks.map((c) => [c.name, c] as const))("%s: encodes to the proof of concept's bytes and decodes back", (_, c) => {
+    const bytes = encodeSpendChunk(c.first, c.firstHeight, c.entries.map(entryOf));
+    expect(hex(bytes)).toBe(c.bytes);
+    expect(sha256(bytes)).toBe(c.sha256);
+    const chunk = decodeSpendChunk(fromHex(c.bytes));
+    expect([chunk.first, chunk.firstHeight, chunk.count]).toEqual([c.first, c.firstHeight, c.count]);
+    expect(entriesOf(chunk)).toEqual(c.entries);
+    expect(spendChunkLayout(bytes)).toEqual(c.layout);
+    expect(spendChunkEnd(bytes, 0)).toEqual({ first: c.first, count: c.count, firstHeight: c.firstHeight, end: bytes.length });
+  });
+
+  it("holds the Preprod spends' prefixes as the first 4 bytes of their stored nullifiers", () => {
+    const preprod = VECTOR.chunks.find((c) => c.name === "preprod era start")!;
+    expect(preprod.rows).toHaveLength(144);
+    preprod.rows!.forEach((row, i) => expect(hex(spendPrefixOf(fromHex(row.nullifier)))).toBe(preprod.entries[i]!.prefix));
+  });
+
+  it("the full chunk: 4,096 generated entries give the vector's length and SHA-256", () => {
+    const f = VECTOR.fullChunk;
+    const entries = generatedSpends(f.stream, f.count, f.start).map((s) => spendEntryOf(s.nullifier, s.declaredTime, s.fee, s.position));
+    const bytes = encodeSpendChunk(f.first, f.firstHeight, entries);
+    expect([bytes.length, sha256(bytes)]).toEqual([f.bytesLength, f.sha256]);
+    expect(spendChunkLayout(bytes)).toEqual(f.layout);
+    expect(entriesOf(decodeSpendChunk(bytes))).toEqual(entries.map(textOf));
+  });
+
+  it.each(VECTOR.refusals.map((r) => [r.name, r] as const))("refuses %s", (_, r) => {
+    expect(r.refusedByProofOfConcept).toBe(true);
+    expect(() => decodeSpendChunk(fromHex(r.bytes))).toThrow(RangeError);
+  });
+});
+
+describe("a spend chunk", () => {
+  const worked = VECTOR.chunks.find((c) => c.name === "worked")!;
+  const one: SpendFileEntry = { prefix: Uint8Array.of(1, 2, 3, 4), declaredTime: 10, fee: 1n, position: 5 };
+
+  it("depends on its entries, its first entry's number and its first height alone", () => {
+    const entries = worked.entries.map(entryOf);
+    expect(hex(encodeSpendChunk(0, 103, entries))).toBe(hex(encodeSpendChunk(0, 103, entries.map((e) => ({ ...e, prefix: e.prefix.slice() })))));
+    expect(hex(encodeSpendChunk(1, 103, entries))).not.toBe(worked.bytes);
+    expect(hex(encodeSpendChunk(0, 104, entries))).not.toBe(worked.bytes);
+  });
+
+  it("keeps a time earlier than the one before, a position jump, fee 0 and the largest fee", () => {
+    const entries: SpendFileEntry[] = [
+      { prefix: Uint8Array.of(1, 1, 1, 1), declaredTime: 1000, fee: 5n, position: 7 },
+      { prefix: Uint8Array.of(2, 2, 2, 2), declaredTime: 400, fee: SPEND_MAX_FEE, position: 8 },
+      { prefix: Uint8Array.of(3, 3, 3, 3), declaredTime: 12_000, fee: 0n, position: 1_000_000 },
+    ];
+    expect(entriesOf(decodeSpendChunk(encodeSpendChunk(0, 0, entries)))).toEqual(entries.map(textOf));
+  });
+
+  it("stores a fee that repeats once in the list and by its place, and a fee that occurs once in full", () => {
+    const same = Array.from({ length: 200 }, (_, i): SpendFileEntry => ({ prefix: Uint8Array.of(i, 0, 0, 0), declaredTime: 1000 + i, fee: 641_409_709_129_482n, position: i }));
+    const layout = spendChunkLayout(encodeSpendChunk(0, 0, same));
+    expect([layout.listedFees, layout.feesByPlace, layout.fees, layout.times, layout.positions, layout.prefixes]).toEqual([1, 200, 202, 202, 202, 800]);
+    const unique = Array.from({ length: 50 }, (_, i): SpendFileEntry => ({ prefix: Uint8Array.of(i, 0, 0, 0), declaredTime: 1000, fee: 300_000_000_000_000n + BigInt(i), position: i }));
+    const full = spendChunkLayout(encodeSpendChunk(0, 0, unique));
+    expect([full.listedFees, full.feesByPlace, full.fees]).toEqual([0, 0, 50 * 8 + 2]);
+  });
+
+  it("is the same bytes whatever follows it in the file", () => {
+    const spends = generatedSpends("chunk stability", 2 * SPEND_CHUNK_ENTRIES + 10).map((s) => spendEntryOf(s.nullifier, s.declaredTime, s.fee, s.position));
+    const a = encodeSpendChunk(SPEND_CHUNK_ENTRIES, 50, spends.slice(SPEND_CHUNK_ENTRIES, 2 * SPEND_CHUNK_ENTRIES));
+    const b = encodeSpendChunk(SPEND_CHUNK_ENTRIES, 50, spends.slice(SPEND_CHUNK_ENTRIES, 2 * SPEND_CHUNK_ENTRIES));
+    expect(hex(a)).toBe(hex(b));
+    expect(hex(encodeSpendChunk(SPEND_CHUNK_ENTRIES, 50, spends.slice(SPEND_CHUNK_ENTRIES, 2 * SPEND_CHUNK_ENTRIES - 1)))).not.toBe(hex(a));
+  });
+
+  it("refuses entries it cannot hold", () => {
+    expect(() => encodeSpendChunk(0, 0, [])).toThrow(/at least one entry/);
+    expect(() => encodeSpendChunk(0, 0, [one, { ...one, position: 5 }])).toThrow(/does not rise/);
+    expect(() => encodeSpendChunk(0, 0, [{ ...one, fee: SPEND_MAX_FEE + 1n }])).toThrow(/2\^128/);
+    expect(() => encodeSpendChunk(0, 0, [{ ...one, fee: -1n }])).toThrow(/2\^128/);
+    expect(() => encodeSpendChunk(0, 0, [{ ...one, declaredTime: -1 }])).toThrow(/declared time/);
+    expect(() => encodeSpendChunk(0, 0, [{ ...one, declaredTime: 1.5 }])).toThrow(/declared time/);
+    expect(() => encodeSpendChunk(0, 0, [{ ...one, prefix: Uint8Array.of(1, 2) }])).toThrow(/prefix/);
+    expect(() => encodeSpendChunk(0, 0, Array.from({ length: SPEND_CHUNK_ENTRIES + 1 }, (_, i) => ({ ...one, position: i })))).toThrow(/at most 4096/);
+  });
+
+  it("refuses a decoding past its parts: a first entry with a difference, a fee beyond its list, an integer past 128 bits", () => {
+    const bytes = fromHex(worked.bytes);
+    const layout = spendChunkLayout(bytes);
+    const columns = layout.magicAndHeader + layout.prefixes + layout.feeList;
+    // The time column: its length (5), then the first entry's step, set to 2 (zigzag 1).
+    const stepped = bytes.slice();
+    stepped[columns + 1] = 2;
+    expect(() => decodeSpendChunk(stepped)).toThrow(/first entry carries a difference/);
+    // The fee column: its length, then the first entry's code 1 (the list's one fee), set to 2.
+    const fees = bytes.slice();
+    fees[columns + layout.times + 1] = 2;
+    expect(() => decodeSpendChunk(fees)).toThrow(/names fee 2 of a list of 1/);
+    const wide = encodeSpendChunk(0, 0, [{ ...one, fee: SPEND_MAX_FEE }]);
+    // The fee in full is the fee column's last 19 bytes, before the position column's two (its length, and 0).
+    const widened = wide.slice();
+    widened[wide.length - 3] = 0x7f;
+    expect(() => decodeSpendChunk(widened)).toThrow(RangeError);
+  });
+
+  it("decodes chunks one after another, as a range from a chunk's start holds them, and refuses a gap between them", () => {
+    const spends = generatedSpends("two chunks", 6000).map((s) => spendEntryOf(s.nullifier, s.declaredTime, s.fee, s.position));
+    const first = encodeSpendChunk(0, 10, spends.slice(0, SPEND_CHUNK_ENTRIES));
+    const second = encodeSpendChunk(SPEND_CHUNK_ENTRIES, 11, spends.slice(SPEND_CHUNK_ENTRIES));
+    const chunks = decodeSpendChunks(Uint8Array.from([...first, ...second]));
+    expect(chunks.map((c) => [c.first, c.count, c.firstHeight])).toEqual([
+      [0, 4096, 10],
+      [4096, 1904, 11],
+    ]);
+    expect(spendChunkEnd(Uint8Array.from([...first, ...second]), first.length).end).toBe(first.length + second.length);
+    const gap = encodeSpendChunk(SPEND_CHUNK_ENTRIES + 1, 11, spends.slice(SPEND_CHUNK_ENTRIES + 1));
+    expect(() => decodeSpendChunks(Uint8Array.from([...first, ...gap]))).toThrow(/begins at entry 4097/);
+    expect(() => spendChunkEnd(first.subarray(0, 100), 0)).toThrow(/ends before/);
+  });
+});
+
+describe("a spend's prefix and the search", () => {
+  it("is the first 4 bytes of the nullifier's little-endian encoding, from its bytes or its field element", () => {
+    const element = 257155665760788300841043065854322383933872265012001313587136265781717650284n;
+    const bytes = new Uint8Array(32);
+    for (let i = 0, rest = element; i < 32; i++, rest >>= 8n) bytes[i] = Number(rest & 0xffn);
+    expect(hex(spendPrefixOf(bytes))).toBe(hex(bytes.subarray(0, 4)));
+    expect(hex(spendPrefixOfElement(element))).toBe(hex(bytes.subarray(0, 4)));
+    expect(() => spendPrefixOf(bytes.subarray(1))).toThrow(/32 bytes/);
+    expect(spendEntryOf(bytes, 5n, 7n, 9n)).toEqual({ prefix: bytes.subarray(0, 4), declaredTime: 5, fee: 7n, position: 9 });
+  });
+
+  it("finds every entry with the prefix from a given entry on, not only the first", () => {
+    const spends = generatedSpends("search", 300).map((s) => spendEntryOf(s.nullifier, s.declaredTime, s.fee, s.position));
+    const wanted = Uint8Array.of(0xde, 0xad, 0xbe, 0xef);
+    for (const i of [40, 41, 250]) spends[i] = { ...spends[i]!, prefix: wanted };
+    const chunk = decodeSpendChunk(encodeSpendChunk(0, 0, spends));
+    expect(findSpendPrefix(chunk, wanted)).toEqual([40, 41, 250]);
+    expect(findSpendPrefix(chunk, wanted, 41)).toEqual([41, 250]);
+    expect(findSpendPrefix(chunk, wanted, 251)).toEqual([]);
+    expect(findSpendPrefix(chunk, Uint8Array.of(0, 0, 0, 0))).toEqual([]);
+    expect(() => findSpendPrefix(chunk, wanted.subarray(1))).toThrow(/4 bytes/);
+  });
+});
+
+describe("the index, spends-chunks", () => {
+  it("is 8 bytes a chunk, its start little-endian, rising from 0", () => {
+    expect(hex(spendIndexEntry(0))).toBe("0000000000000000");
+    expect(hex(spendIndexEntry(46_901))).toBe("35b7000000000000");
+    expect(spendIndexStarts(Uint8Array.from([...spendIndexEntry(0), ...spendIndexEntry(46_901), ...spendIndexEntry(93_000)]))).toEqual([0, 46_901, 93_000]);
+    expect(spendIndexStarts(new Uint8Array(0))).toEqual([]);
+    expect(() => spendIndexStarts(new Uint8Array(7))).toThrow(/whole entries/);
+    expect(() => spendIndexStarts(spendIndexEntry(5))).toThrow(/does not follow/);
+    expect(() => spendIndexStarts(Uint8Array.from([...spendIndexEntry(0), ...spendIndexEntry(0)]))).toThrow(/does not follow/);
+  });
+});
