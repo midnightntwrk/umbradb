@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { changesSince, type Manifest, type MaskPart, tablesFor } from "../../../src/private-sync/tables/index.js";
+import { changesSince, type Manifest, type MaskPart, nullifierReadMasks, tablesFor } from "../../../src/private-sync/tables/index.js";
 import { dustMainnet, type Patch, patched, shielded50Million, shieldedMainnet } from "./manifests.js";
 
 const h = (label: string): string => createHash("sha256").update(label).digest("hex");
@@ -296,6 +296,24 @@ describe("what changed since the wallet's copy", () => {
     const copy = shieldedMainnet();
     const now = at(copy, H + 1, { nullifiers: { entries: 38_060, tables: 2, rows: 4096, cols: 2048 } });
     expect(changesSince(copy, now).names.map((n) => [n.name, n.why, n.file?.kind, n.masks.length])).toEqual([["nullifiers", "updated", "entries", 0]]);
+  });
+
+  it("a wallet that reads its history, syncs, then reads it again: no step lists nullifier masks, and the second read downloads every block holding records at its own height, the block written since the first read among them", () => {
+    // One nullifier table of 2,048 rows: 245,760 records a block.
+    const table = (entries: number, cols: number) => ({ nullifiers: { entries, tables: 1, rows: 2048, cols } });
+    const first = at(shieldedMainnet(), 1000, table(100, 2048));
+    const sync = at(first, 1010, table(245_760, 2048));
+    const second = at(sync, 1020, table(245_765, 4096));
+    // The first read downloads block 0, holding 100 records.
+    expect(nullifierReadMasks(first)).toEqual(masks(1000, "nullifiers/0/0"));
+    // Its sync, then its return: the file's new entries, never a nullifier mask.
+    for (const [copy, now] of [[first, sync], [sync, second], [first, second]] as const) {
+      const n = changesSince(copy, now).names.find((x) => x.name === "nullifiers")!;
+      expect(n.masks).toEqual([]);
+      expect(n.file).toEqual({ ...entries(7, [copy.names.nullifiers!.entries!, now.names.nullifiers!.entries!]), ifMatch: now.names.nullifiers!.etag });
+    }
+    // Block 0 gained 245,660 records since the first read; the second read takes its masks again, at height 1,020.
+    expect(nullifierReadMasks(second)).toEqual(masks(1020, "nullifiers/0/0", "nullifiers/0/1"));
   });
 
   it("a rebuild (rows change): every block of the new shape, whatever was appended", () => {

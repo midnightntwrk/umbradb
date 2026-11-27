@@ -11,7 +11,7 @@
  *   queries at a sync. The list depends on the manifest alone, never on a key: asking only for the blocks its records
  *   are in would tell the server where they are. The nullifier table is not queried at a sync (the 7-byte file tells
  *   a spend); a wallet that shows where a coin was spent downloads then the masks of every block holding records of
- *   its tables.
+ *   its tables, at the height it reads, and keeps none of them after the read.
  * - **Halves of a group.** A group's 8,192-byte record spans two column blocks, its halves side by side: leaves 0 to
  *   127 in the first, 128 to 255 in the second. A new leaf at position p changes cells of one block, the first when
  *   p mod 256 < 128 and the second otherwise, so leaves added to a group table change, per table, only the halves
@@ -175,7 +175,9 @@ export function masksToDownload(manifest: Manifest, names: readonly string[] = s
 /**
  * The masks a wallet downloads to read where a coin was spent, at the height of the manifest it reads: every block
  * holding records of every nullifier table (none while there is no nullifier). It takes no nullifier, so it tells
- * nothing of which one the wallet reads.
+ * nothing of which one the wallet reads. The wallet keeps none of them after the read: a block's masks change when a
+ * record is written to it, and `changesSince` lists none of this table's, so a later read downloads them again at its
+ * own height.
  */
 export function nullifierReadMasks(manifest: Manifest): MaskPart[] {
   return masksOf(manifest, "nullifiers");

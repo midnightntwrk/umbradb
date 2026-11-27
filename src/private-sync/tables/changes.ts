@@ -3,10 +3,9 @@
  * again. It depends on the two manifests alone, never on which records are the wallet's.
  *
  * - **Files.** From the count it holds to `entries` (a group-roots file: to the full groups). The Dust spend file from
- *   the start of the chunk holding its next entry. The date
- *   map, whose entries vary in size, whole when its `etag` changed. `generation-paths`, whose roots change in place,
- *   also gives back the roots of each changed unit: entries u × P × N to (u + 1) × P × N − 1, every table's records
- *   of unit u, cut at the full groups.
+ *   the start of the chunk holding its next entry. The date map, whose entries vary in size, whole when its `etag`
+ *   changed. `generation-paths`, whose roots change in place, also gives back the roots of each changed unit: entries
+ *   u × P × N to (u + 1) × P × N − 1, every table's records of unit u, cut at the full groups.
  * - **Masks of a table whose records are appended** (`commitments`, both `paths`): per table, the blocks holding the
  *   records that changed. For `commitments` those are the new records. For a group table, the halves of the groups
  *   holding the new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128
@@ -19,8 +18,10 @@
  *   held none in the copy, every block of them, though a record may have written only one (a new group unit's second
  *   half has no leaf until its group passes 128). The wallet ends with the masks a fresh wallet downloads: every block
  *   holding records.
- * - **No masks of `nullifiers`**: a match on the nullifier file's 7 bytes is a spend, so the table is not read at a
- *   sync. A wallet that shows where a coin was spent downloads its masks then (`nullifierReadMasks`).
+ * - **No masks of `nullifiers`**, whatever changed in it: a match on the nullifier file's 7 bytes is a spend, so the
+ *   table is not read at a sync, and a wallet keeps none of its masks between reads. A wallet that shows where a coin
+ *   was spent downloads them at the height it reads (`nullifierReadMasks`) and drops them after the read, so it never
+ *   decodes a record with masks of a block written since.
  * - **Everything of a name again** when its `rows`, `tables` or the profile changed (a rebuild or a split moves every
  *   record), and **everything of the module** when `genesis` changed, or, for Dust, `eraFirstHeight` (a new chain or
  *   ledger era: the wallet drops its files). A name the copy did not have is read whole; a name gone is dropped.

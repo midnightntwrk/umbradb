@@ -132,9 +132,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   block of a unit new to it, so that it ends with the masks a fresh wallet downloads. The public nullifier file,
   `nullifiers`, holds 7 bytes a nullifier in chain order (a match being a spend), and the 33-byte nullifier record
   (bytes 7 to 31 of the nullifier, the height and the transaction's index) is read by its entry's position; the
-  nullifier table is read only for a wallet's history, so a sync downloads none of its masks. The client document
-  `docs/private-sync/common/manifest.md` is written from the code and the vectors by
-  `scripts/private-sync/manifest-document.ts`, with its vectors in `test/private-sync/vectors/manifest/`.
+  nullifier table is read only for a wallet's history, so a sync downloads none of its masks, and a wallet keeps none
+  of them between two reads of its history. The client document `docs/private-sync/common/manifest.md` is written
+  from the code and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
+  `test/private-sync/vectors/manifest/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

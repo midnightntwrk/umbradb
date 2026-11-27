@@ -197,6 +197,43 @@ describe("records, blocks and masks of each name", () => {
     expect(() => nullifierReadMasks(dustMainnet())).toThrow(/has no name nullifiers/);
   });
 
+  it("gives a nullifier read every block holding records, with several tables and at block edges, the block of every record among them", () => {
+    const base = shieldedMainnet();
+    let edges = 0;
+    for (const tables of [1, 2, 3, 5]) {
+      for (const rows of [2048, 4096]) {
+        // 120 records of 17 cells in a row of a block.
+        const perBlock = rows * 120;
+        for (const blocks of [0, 1, 2]) {
+          for (const step of [-tables - 1, -tables, -1, 0, 1, tables - 1, tables]) {
+            const entries = Math.max(0, blocks * perBlock * tables + step);
+            // Table k holds the keys k, k + N, k + 2N, … below `entries`; its blocks are those its last key reaches.
+            const held: string[] = [];
+            for (let k = 0; k < tables; k++) {
+              const count = entries > k ? Math.floor((entries - 1 - k) / tables) + 1 : 0;
+              for (let b = 0; b * perBlock < count; b++) held.push(`${k}/${b}`);
+            }
+            const fullest = entries > 0 ? Math.floor((entries - 1) / tables) + 1 : 0;
+            const cols = Math.max(1, Math.ceil(fullest / perBlock)) * 2048;
+            const m = patched(base, { names: { nullifiers: { entries, tables, rows, cols } } });
+            const read = nullifierReadMasks(m);
+            expect(read.map((p) => `${p.table}/${p.block}`), `${entries} in ${tables} × ${rows}`).toEqual(held);
+            expect(read.every((p) => p.name === "nullifiers" && p.route === maskRoute(m.height, "nullifiers", p.table, p.block))).toBe(true);
+            // The record of every key near a block's edge lies in a block of the read: key i is index ⌊i / N⌋ of table i mod N.
+            for (const key of [0, perBlock * tables - 1, perBlock * tables, entries - 1].filter((i) => i >= 0 && i < entries)) {
+              const at = placeKey(m, "nullifiers", key);
+              const block = `${key % tables}/${Math.floor(Math.floor(key / tables) / perBlock)}`;
+              expect(`${at.table}/${at.firstBlock}`).toBe(block);
+              expect(held).toContain(block);
+              edges++;
+            }
+          }
+        }
+      }
+    }
+    expect(edges).toBeGreaterThan(300);
+  });
+
   /**
    * Every block holding records of every name read at a sync, written from the manifest's fields alone: per table k,
    * blocks 0 to ⌈⌈(records − k) / N⌉ / P⌉ × S − 1, records being `entries` or the groups of the tree.
