@@ -7,11 +7,15 @@
  *   entry's position in `file/nullifiers`). A group table (`paths`, `generation-paths`): the groups of its tree,
  *   ⌈tree size / 256⌉, the tree size being the shielded `commitments.entries`, the Dust `paths.leaves` or
  *   `first-coins.entries`.
- * - **Masks.** At a sync a wallet downloads the masks of every block holding records, in every table of every name it
- *   queries at a sync. The list depends on the manifest alone, never on a key: asking only for the blocks its records
- *   are in would tell the server where they are. The nullifier table is not queried at a sync (the 7-byte file tells
- *   a spend); a wallet that shows where a coin was spent downloads then the masks of every block holding records of
- *   its tables, at the height it reads, and keeps none of them after the read.
+ * - **Masks.** At a sync a wallet downloads the masks of every block the masks route serves, blocks 0 to `cols` /
+ *   `ring` − 1, in every table of every name it queries at a sync that holds records. Every table of a name serves the
+ *   fullest table's blocks, a block no record reached holding zeros, and every answer is `cols` wide, so a client
+ *   decodes a table's answers only with the masks of all of them: a table whose records stop a block short of table
+ *   0's still needs that block's masks. The list depends on the manifest alone, never on a key: asking only for the
+ *   blocks its records are in would tell the server where they are. An empty name (no record) lists none. The
+ *   nullifier table is not queried at a sync (the 7-byte file tells a spend); a wallet that shows where a coin was
+ *   spent downloads then the masks of every block of its tables, at the height it reads, and keeps none of them after
+ *   the read.
  * - **Halves of a group.** A group's 8,192-byte record spans two column blocks, its halves side by side: leaves 0 to
  *   127 in the first, 128 to 255 in the second. A new leaf at position p changes cells of one block, the first when
  *   p mod 256 < 128 and the second otherwise, so leaves added to a group table change, per table, only the halves
@@ -143,12 +147,22 @@ const maskPart = (height: number, name: string, table: number, block: number): M
   route: maskRoute(height, name, table, block),
 });
 
-/** Every block holding records in every table of `name`, table by table. */
+/**
+ * The column blocks of each table of `name` whose masks a wallet downloads: every block the masks route serves,
+ * `cols` / `ring`, the same in every table (each serves the fullest table's blocks, and each answer is `cols` wide);
+ * 0 for a name with no record, whose table a wallet has nothing to decode in.
+ */
+export function blocksToDownload(manifest: Manifest, name: string): number {
+  const t = tablesOf(manifest, name);
+  return t.records === 0 ? 0 : t.cols / manifest.profile.ring;
+}
+
+/** The masks of every block a wallet downloads in every table of `name` ({@link blocksToDownload}), table by table. */
 export function masksOf(manifest: Manifest, name: string): MaskPart[] {
   const t = tablesOf(manifest, name);
+  const blocks = blocksToDownload(manifest, name);
   const parts: MaskPart[] = [];
   for (let k = 0; k < t.tables; k++) {
-    const blocks = blocksHolding(manifest, name, k);
     for (let b = 0; b < blocks; b++) parts.push(maskPart(manifest.height, name, k, b));
   }
   return parts;
@@ -165,8 +179,9 @@ export function syncNames(manifest: Manifest): string[] {
 }
 
 /**
- * The masks a wallet downloads at the manifest's height: every block holding records, in every table of every name
- * it queries (by default the names it queries at a sync). It takes no key: the list is the same for every wallet.
+ * The masks a wallet downloads at the manifest's height: every block the route serves, in every table of every name
+ * it queries that holds records (by default the names it queries at a sync). It takes no key: the list is the same
+ * for every wallet.
  */
 export function masksToDownload(manifest: Manifest, names: readonly string[] = syncNames(manifest)): MaskPart[] {
   return names.flatMap((name) => masksOf(manifest, name));
@@ -174,7 +189,7 @@ export function masksToDownload(manifest: Manifest, names: readonly string[] = s
 
 /**
  * The masks a wallet downloads to read where a coin was spent, at the height of the manifest it reads: every block
- * holding records of every nullifier table (none while there is no nullifier). It takes no nullifier, so it tells
+ * the route serves of every nullifier table (none while there is no nullifier). It takes no nullifier, so it tells
  * nothing of which one the wallet reads. The wallet keeps none of them after the read: a block's masks change when a
  * record is written to it, and `changesSince` lists none of this table's, so a later read downloads them again at its
  * own height.
@@ -237,8 +252,8 @@ export function leavesPerBlock(profile: Profile): number {
  * The column blocks holding leaves [first, end) of a group table's tree, per table, in order: for each group holding
  * some of them, only the half or halves they fall in (a leaf at position p is in its group record's first block when
  * p mod 256 < 128, the second otherwise). These are the blocks a server compiles again when those leaves arrive. A
- * wallet whose copy ended at `first` downloads their masks again, and every block of a unit its copy held no record
- * of (`changesSince`): a fresh wallet holds both blocks of every group unit holding records.
+ * wallet whose copy ended at `first` downloads their masks again, and every block served since its copy
+ * (`changesSince`): a fresh wallet holds both blocks of every group unit served, in every table.
  */
 export function blocksOfLeaves(manifest: Manifest, name: string, [first, end]: Range): MaskPart[] {
   const size = treeSize(manifest, name);
