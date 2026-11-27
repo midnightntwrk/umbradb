@@ -215,6 +215,18 @@ adheres to [Semantic Versioning](https://semver.org/).
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
+- What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
+  does not export): a registry their submodules register with, each giving a name's file, its table or both and a
+  builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);
+  a start within a distance of the chain's head, after which a generation is published at every height behind the
+  after-commit callback, in order, each in one read: the submodules' blocks, the date map's step, the tables
+  prepared, then the tables served and the module's state replaced in one synchronous turn, so a request is answered
+  from one generation whole. A submodule that fails is dropped with the names that depend on it; any other failure
+  publishes nothing and the height is tried again. The module's record in its folder (`module.json`) empties a folder
+  of another chain at a start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
+  (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published. The
+  client documents `docs/private-sync/common/generations.md` and `generations-topic.md`, with their vectors in
+  `test/private-sync/vectors/generations/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

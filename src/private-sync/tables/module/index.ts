@@ -13,3 +13,4 @@ export * from "./record.js";
 export * from "./date-map.js";
 export * from "./topic.js";
 export * from "./sync-module.js";
+export * from "./routes.js";
