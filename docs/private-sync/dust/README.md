@@ -13,8 +13,10 @@ What a wallet reads of `mod-dust` to find, check and spend its Dust, in the orde
    `file/spends-chunks`; how a wallet reads them and follows its chains through them.
 5. [first-coins.md](first-coins.md): the first-coins map, the first-coin record read by PIR, the change log
    `first-coins-changes`, and how a candidate is settled.
-6. [commitment-path.md](commitment-path.md): `paths`, a Dust coin's group of 256 commitments by PIR: the check of a
-   chain's last coin, and its commitment path to pay a fee.
-7. [generation-path.md](generation-path.md): `generation-paths`, a Night's generation record's group by PIR, its
-   leaves rewritten in place, and the path a fee needs with the commitment path.
+6. [commitment-path.md](commitment-path.md): `paths`, a Dust coin's group of 256 commitments by PIR: the check of
+   where each chain ends, every coin its walk reached read in the sync's one padded call, and the commitment path a
+   fee takes from that read.
+7. [generation-path.md](generation-path.md): `generation-paths`, a Night's generation record's group by PIR, read at
+   every sync in the same step as `paths`, never only before a fee; its leaves rewritten in place, and the path a fee
+   needs with the commitment path.
 8. [generations-topic.md](generations-topic.md): the names `mod-dust`'s topic messages carry.
