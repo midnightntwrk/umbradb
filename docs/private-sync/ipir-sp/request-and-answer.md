@@ -105,6 +105,10 @@ send(request.bytes());
 let cells: Vec<u64> = request.decode_prepared(&published, &answer)?;
 ```
 
+A row decoded without an error is not authenticated by its decoding: a forged or stale answer, or masks with the
+table's header and other contents (another height's), decode to other cells with no error (`wasm-client.md`, "What
+decoding checks"). A wallet checks every row it uses against something it trusts.
+
 A request's secret, key and query come from 32 random bytes (the key of a ChaCha20 stream,
 `NativeRequest::generate_with_rng`); the vectors give those bytes so that a client written from this document can
 check its requests byte for byte.
