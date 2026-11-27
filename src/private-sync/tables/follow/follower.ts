@@ -32,12 +32,13 @@
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
  * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes) stops following at the
  *   height its records stop fitting: that is reported through `onBuildError` once and in `view(name).stopped`, its
- *   calls are refused (`not-following`), and the other names go on. Nothing throws after a height is served: what the
- *   publication's end finds is reported, not thrown.
+ *   calls and masks reads are refused at every height with the table layer's `NoTable` (its routes answer them as for
+ *   an absent name, 404), and the other names go on. Nothing throws after a height is served: what the publication's
+ *   end finds is reported, not thrown.
  * - `close()` releases every table.
  */
 
-import { BadRequest, type BlockAt, HeightLeft, type MasksSource, type TableAnswerer, type TableAt } from "../routes.js";
+import { BadRequest, type BlockAt, HeightLeft, type MasksSource, NoTable, type TableAnswerer, type TableAt } from "../routes.js";
 import { MAX_CALL_TABLES } from "../call.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { isBusy, isRefused, type EnginePool, type TableEngine } from "./engine.js";
@@ -448,7 +449,10 @@ function report(onBuildError: ((name: string, error: unknown) => void) | undefin
   }
 }
 
-/** The refusal of a call to a name that stopped following. */
-function notFollowing(name: FollowedName): FollowError {
-  return new FollowError("not-following", `${name.name} stopped following at height ${name.stopped!.height}`, { cause: name.stopped!.error });
+/**
+ * The refusal of a call or a masks read to a name that stopped following, at any height: the heights before its stop
+ * list its table in their manifests, and the routes answer it as a name they do not list.
+ */
+function notFollowing(name: FollowedName): NoTable {
+  return new NoTable(`${name.name} stopped following at height ${name.stopped!.height}`, { cause: name.stopped!.error });
 }

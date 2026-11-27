@@ -47,6 +47,13 @@ A table rebuilt with room for more records, or a name split into more tables, ch
   keeps the rows the two heights' full calls have one length, and the server cannot tell them apart: a wallet builds
   its call from the manifest of the height it names, never from another's.
 
+## When a name stops being served inside the window
+
+A name whose table the server stops serving (its records no longer fit the tables a call can reach) is left out of
+the manifests from that height on. Its query and masks routes answer `404 not-found` at every height from then, the
+heights of the window before it included, whose manifests still list its table: a wallet treats the name as absent
+and reads the latest manifest.
+
 ## What a wallet does when its height has left
 
 `410 height-gone`, with the latest height and its manifest's route in the body (refusals.md): the wallet reads the

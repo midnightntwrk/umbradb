@@ -178,7 +178,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its next layout (a
   new chunk, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one height; a
   build that fails is reported and tried again after a backoff by height.
-  A name no layout of 8 tables or fewer holds stops following, reported, and the others go on. The follower fills the
+  A name no layout of 8 tables or fewer holds stops following, reported, and the others go on; its query and masks
+  routes answer 404 at every height, the window's heights before its stop included (`NoTable`). The follower fills the
   query and masks routes' seams for the height it serves: a call enters when it is made, and one processed after its
   height left is refused as gone; its errors have a kind (`FollowError`), the add-on's `busy` among them. A record's
   bytes as a table's cells, and the runs of cells a change writes, are pure functions of the table layer (`cells.ts`),

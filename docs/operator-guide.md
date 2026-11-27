@@ -535,8 +535,9 @@ tables of the add-on, built at a start and changed at each chain block.
   later, at most 128 apart.
 - **A name no allowed layout holds.** A name has at most 8 tables, the most a call takes. When its next layout would
   need more, that is reported and the name goes on while its tables hold its records. At the chain block they no longer
-  hold, the name stops following: that is reported once, its tables are released, its calls are refused, and the
-  module's other names go on. A start in that state starts the other names.
+  hold, the name stops following: that is reported once, its tables are released, its calls and masks reads are
+  answered `404 not-found` at every height (those of the window before the stop included), and the module's other
+  names go on. A start in that state starts the other names.
 - **The window of past heights.** A module's follower answers every height published since the process started, up to
   the last 20 (about 2 minutes at 6-second blocks): the latest and the 19 before it, the manifests' `oldestHeight` to
   `height` (`docs/private-sync/common/window.md`). A module turns it on with the follower's option `window: { folder:

@@ -183,6 +183,64 @@ describe("the window of 20 heights through the routes", () => {
   });
 });
 
+describe("a name that stops following inside the window through the routes", () => {
+  it("answers its query and masks 404, as for an absent name, at the heights before its stop that list its table", async () => {
+    // 39,000 records of 98 bytes in 8 tables of 5,120; at 41,000 they no longer fit 8 tables: it stops at height 4.
+    const names: readonly NameSpec[] = [{ name: "commitments", layout: "records", recordBytes: 98, initial: 39_000, appended: [0, 0] }];
+    const chain = new TestChain("stopped", names, 1);
+    const dir = mkdtempSync(path.join(tmpdir(), "window-routes-stopped-"));
+    folders.push(dir);
+    const follower = await startFollower(chain, new StandInEngine({ profile: SPLIT }), SPLIT, {
+      sizing: { commitments: { chunk: 1500, margin: 700 } },
+      window: { folder: windowFolder(dir) },
+      onBuildError: () => {},
+    });
+    const hex = (byte: string): string => byte.repeat(32);
+    const manifestNow = (): Manifest => {
+      const v = follower.view("commitments");
+      const json = {
+        format: 1,
+        genesis: hex("9b"),
+        height: follower.height,
+        blockHash: hex("b5"),
+        blockTime: "2026-11-26T12:00:00Z",
+        oldestHeight: follower.oldest,
+        globalTtl: 3600,
+        profile: { name: SPLIT.name, ring: SPLIT.ring, cellBytes: SPLIT.cellBytes, maxRows: SPLIT.maxRows, maxCells: SPLIT.maxCells, callRequests: SPLIT.callRequests },
+        // A name with no table is left out.
+        ...(v.tables === 0 ? {} : { commitments: { fileBytes: 36, tableBytes: 98, entries: v.count, tables: v.tables, rows: v.rows, cols: v.cols, etag: hex("c1") } }),
+      };
+      return parseManifest("mod-shielded", JSON.stringify(json), [SPLIT]);
+    };
+    const module = new Module(SPLIT, follower, manifestNow);
+    const { server, base } = await listen(module);
+    const wallet = client(base, module.state.manifest(1)!.genesis);
+    const manifests = new Map<number, Manifest>([[1, module.state.manifest(1)!]]);
+    for (const [h, n] of [[2, 1000], [3, 500], [4, 500], [5, 10]] as const) {
+      chain.push({ commitments: { appended: Array.from({ length: n }, (_, i) => new Uint8Array(98).fill((h * 7 + i) & 0xff)) } });
+      await follow(follower, chain, h);
+      module.published();
+      manifests.set(h, module.state.manifest(h)!);
+      await follower.settled();
+    }
+    expect(follower.view("commitments").stopped?.height).toBe(4);
+    expect([module.state.oldest, module.state.latest]).toEqual([1, 5]);
+    for (const g of [1, 2, 3]) {
+      // Its manifest still lists the table, and a call built from it reaches the follower.
+      expect(tablesOf(manifests.get(g)!, "commitments").tables).toBe(8);
+      const body = await wallet.call(manifests.get(g)!, "commitments");
+      for (const answer of [await wallet.query(g, "commitments", body), await wallet.masks(g, "commitments", 0, 0)]) {
+        expect(answer.status, `height ${g}`).toBe(404);
+        expect(answer.json()).toMatchObject({ error: { code: "not-found" } });
+      }
+    }
+    // From the stop on, the manifests leave it out: 404 before the follower is asked.
+    for (const g of [4, 5]) expect((await wallet.masks(g, "commitments", 0, 0)).status).toBe(404);
+    await server.close();
+    follower.close();
+  }, 120_000);
+});
+
 describe("a split inside the window through the routes", () => {
   it("answers each height with its own call size, refuses one height's call at the other, and releases the old layout", async () => {
     // `commitments` alone (a group record does not fit a table of 2^18 cells): a manifest of the one name.

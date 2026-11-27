@@ -56,8 +56,9 @@ export interface BlockAt extends TableAt {
 /**
  * The server's seam to the IPIR+SP scheme: `requests` is R requests to table `at.table` of `at.name`, laid end to
  * end, to be answered as that table was at `at.height`; it resolves to their R answers laid end to end, in the same
- * order. It may reject with {@link BadRequest} (the scheme refuses a request: `400 bad-call`) or {@link HeightLeft}
- * (the height left the window while the answer ran: `410 height-gone`). Any other rejection is a failure of the server.
+ * order. It may reject with {@link BadRequest} (the scheme refuses a request: `400 bad-call`), {@link HeightLeft}
+ * (the height left the window while the answer ran: `410 height-gone`) or {@link NoTable} (the name has no table at
+ * that height any more: `404 not-found`). Any other rejection is a failure of the server.
  */
 export interface TableAnswerer {
   answer(at: TableAt, requests: Uint8Array): Promise<Uint8Array>;
@@ -65,7 +66,7 @@ export interface TableAnswerer {
 
 /**
  * The server's seam to a table's masks: one column block's masks at `at.height`, `blockMasksBytes(profile)` bytes
- * with no header. It may reject with {@link HeightLeft}.
+ * with no header. It may reject with {@link HeightLeft} or {@link NoTable}.
  */
 export interface MasksSource {
   masks(at: BlockAt): Promise<Uint8Array>;
@@ -79,6 +80,14 @@ export class BadRequest extends Error {
 /** The height asked left the window while an answer or a read ran. */
 export class HeightLeft extends Error {
   override readonly name = "HeightLeft";
+}
+
+/**
+ * The name has no table at the height asked, though that height's manifest lists one: it stopped following since.
+ * Both routes answer it as a name the manifest does not list, `404 not-found`.
+ */
+export class NoTable extends Error {
+  override readonly name = "NoTable";
 }
 
 /** Turns a refusal into the error the core answers with (a `RouteError` in a sync module). */
@@ -181,11 +190,13 @@ function checkProfile(manifest: Manifest, profile: Profile): void {
 }
 
 /**
- * The error for a seam's rejection: `height-gone` with the state read again for `HeightLeft`, `onBadRequest`'s refusal
- * for `BadRequest` when given, the rejection itself (a failure of the server) otherwise.
+ * The error for a seam's rejection: `height-gone` with the state read again for `HeightLeft`, `not-found` for the name
+ * at the request's `state` for `NoTable`, `onBadRequest`'s refusal for `BadRequest` when given, the rejection itself
+ * (a failure of the server) otherwise.
  */
-function seamError(reason: unknown, served: Served, toError: ToError, options: RouteOptions, onBadRequest?: () => RouteRefusal): unknown {
+function seamError(reason: unknown, state: ServedState, served: Served, toError: ToError, options: RouteOptions, onBadRequest?: () => RouteRefusal): unknown {
   if (reason instanceof BadRequest && onBadRequest !== undefined) return toError(onBadRequest());
+  if (reason instanceof NoTable) return toError(notFound(state, "name"));
   if (reason instanceof HeightLeft) {
     const now = served.current();
     return toError(now.latest === undefined ? notReady(now, options.retryAfter) : heightGone(now));
@@ -233,7 +244,7 @@ export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToE
         ),
       );
       const failed = settled.find((outcome) => outcome.status === "rejected");
-      if (failed !== undefined) throw seamError(failed.reason, served, toError, options, () => badCall(state));
+      if (failed !== undefined) throw seamError(failed.reason, state, served, toError, options, () => badCall(state));
       return servedBytes(joinAnswers(split.layout, settled.map((outcome) => (outcome as PromiseFulfilledResult<Uint8Array>).value)));
     },
   });
@@ -259,7 +270,7 @@ export function masksRoute(served: Served, masks: MasksSource, toError: ToError,
       try {
         bytes = await masks.masks({ name: input.name, table: input.table, block: input.block, height: manifest.height });
       } catch (error) {
-        throw seamError(error, served, toError, options);
+        throw seamError(error, state, served, toError, options);
       }
       const size = blockMasksBytes(manifest.profile);
       if (!(bytes instanceof Uint8Array) || bytes.byteLength !== size) {
