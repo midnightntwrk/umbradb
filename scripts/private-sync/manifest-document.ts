@@ -153,7 +153,7 @@ function candidatesSection(): string {
   const rows: string[][] = [
     ["`mod-shielded` `commitments`", `${COMMITMENT_TAG_BYTES} bytes of an output's element 0`, "The wallet's first pad for the entry's point", chance(COMMITMENT_TAG_BYTES), "The output's read record: the coin decrypted, its commitment recomputed", "[scan.md](../shielded/scan.md)"],
     ["`mod-shielded` `nullifiers`", `A nullifier's first ${NULLIFIER_ENTRY_BYTES} bytes`, "Each of the wallet's coins' nullifiers", chance(NULLIFIER_ENTRY_BYTES), "A match is taken as a spend; the nullifier record at each matching position settles it (`nullifierMatches`, `settleNullifier`)", "[nullifier-file.md](../shielded/nullifier-file.md)"],
-    ["`mod-dust` `spends`", `A spent coin's nullifier's first ${SPEND_PREFIX_BYTES} bytes`, "The nullifier of the coin a chain is at", chance(SPEND_PREFIX_BYTES), "The check of the chain's last coin in `paths` (`findSpendPrefix`)", "[spend-file.md](../dust/spend-file.md)"],
+    ["`mod-dust` `spends`", `A spent coin's nullifier's first ${SPEND_PREFIX_BYTES} bytes`, "The nullifier of the coin a chain is at", chance(SPEND_PREFIX_BYTES), "The check of every coin the walk reaches, in the sync's one call to `paths` (`findSpendPrefix`)", "[spend-file.md](../dust/spend-file.md)"],
     ["`mod-dust` `first-coins`", `The owner's Dust public key's first ${FIRST_COIN_MAP_ENTRY_BYTES} bytes`, "Each of the wallet's Dust keys", chance(FIRST_COIN_MAP_ENTRY_BYTES), "The first coin's record: its commitment computed and found in `paths` (`firstCoinMatches`)", "[first-coins.md](../dust/first-coins.md)"],
   ];
   return [
