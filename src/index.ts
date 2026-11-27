@@ -13,7 +13,7 @@
  *   `retainedStatesOf`.
  * - **Public modules**: {@link TOKEN_METADATA}, MIP-0018 token metadata in its tables, and the errors its refused
  *   starts carry ({@link TokenMetadataStartAfterDatabase}, {@link TokenMetadataRevisionGap}); {@link TOKEN_METADATA_API},
- *   the route over them.
+ *   the route over them; {@link MOD_SHIELDED}, private shielded sync (its submodules give its names).
  * - **Contract logs**: {@link contractLogsItemOf} and {@link unresolvedLogSitesOf}, a module's reads of the
  *   `contract-logs` item (its logs and its unresolved log sites), with their types.
  * - **A host program**: {@link startUmbraDB}, UmbraDB run in the host's own process, with its options, its handle and
@@ -61,6 +61,7 @@ export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
 export type { CoreVersion } from "./config/build.js";
 export { TOKEN_METADATA, TokenMetadataRevisionGap, TokenMetadataStartAfterDatabase } from "./features/token-metadata/token-metadata.js";
 export { TOKEN_METADATA_API } from "./features/token-metadata-api/token-metadata-api.js";
+export { MOD_SHIELDED } from "./features/mod-shielded/mod-shielded.js";
 export { hexBytes } from "./config/core-settings.js";
 export { coreEntry, defineConfig, type Entry, type UmbraConfig, versionEntry } from "./config/entries.js";
 export type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "./db/api.js";

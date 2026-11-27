@@ -1,0 +1,242 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+
+import { MOD_SHIELDED } from "../../../src/features/mod-shielded/mod-shielded.js";
+import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/index.js";
+import { inMemoryBlock } from "../../../src/runner/in-memory-source.js";
+import { addonOrSkip } from "../../private-sync/ipir-sp/helpers.js";
+import { standInRequest } from "../../private-sync/tables/stand-in.js";
+import { expectedDateMap, sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
+import { ALL_NAMES, ChainModel, ModelSubmodule } from "../../private-sync/tables/module/model.js";
+import { PROCESS_BACKENDS } from "../../runner/process-backends.js";
+import { cursorReaches, manifestReaches, type Run, startRun, TEST_GLOBAL_TTL } from "./harness.js";
+
+/**
+ * `mod-shielded` in the process, on both backends, over the in-memory chain and test submodules: a generation per
+ * block, published whole; its routes through the module API's listener; an absent submodule's names answering 404;
+ * the `generations` topic; and its refusals at a start.
+ */
+
+const CHUNKS = { commitments: 2000, nullifiers: 2000, paths: 8 };
+const HEAD = 40;
+
+const folders: { done(): void }[] = [];
+afterAll(() => {
+  for (const f of folders.splice(0)) f.done();
+});
+const folder = (): string => {
+  const f = tempFolder();
+  folders.push(f);
+  return f.path;
+};
+
+async function get(url: string, init: RequestInit = {}): Promise<{ status: number; bytes: Uint8Array; json: any; headers: Headers }> {
+  const response = await fetch(url, init);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let json: unknown;
+  try {
+    json = JSON.parse(Buffer.from(bytes).toString("utf8"));
+  } catch {
+    json = undefined;
+  }
+  return { status: response.status, bytes, json, headers: response.headers };
+}
+
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+/** Whether `error` or one of its causes has a message matching `pattern`. */
+function caused(error: unknown, pattern: RegExp): boolean {
+  for (let at = error, n = 0; at !== undefined && at !== null && n < 10; at = (at as { cause?: unknown }).cause, n++) {
+    if (pattern.test(String((at as { message?: unknown }).message))) return true;
+  }
+  return false;
+}
+
+describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
+  beforeAll(() => backend.start(), 120_000);
+  afterAll(() => backend.stop(), 60_000);
+
+  /** What a run served at the head, for the backends' comparison. */
+  const served: Record<string, Uint8Array> = {};
+
+  it("publishes a generation per block and serves it: the manifest, its files, a call and a block's masks", async () => {
+    const model = new ChainModel("module");
+    const db = await backend.database();
+    const run: Run = await startRun(db, {
+      head: HEAD,
+      folder: folder(),
+      serve: true,
+      settings: { chunks: CHUNKS },
+      submodules: [new ModelSubmodule(model, { id: "test-shielded-all", names: ALL_NAMES })],
+    });
+    try {
+      await cursorReaches(run.handle, BigInt(HEAD));
+      const origin = run.origin!;
+      const manifest = await manifestReaches(origin, HEAD);
+      expect(Object.keys(manifest).slice(0, 8)).toEqual(["format", "genesis", "height", "blockHash", "blockTime", "oldestHeight", "globalTtl", "profile"]);
+      expect(manifest).toMatchObject({
+        genesis: hex(inMemoryBlock(0n).hash),
+        blockHash: hex(inMemoryBlock(BigInt(HEAD)).hash),
+        blockTime: "2026-01-02T16:00:00Z",
+        oldestHeight: HEAD,
+        globalTtl: Number(TEST_GLOBAL_TTL),
+      });
+      expect(Object.keys(manifest).slice(8)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+      for (const name of ["commitments", "nullifiers", "paths"] as const) {
+        const file = await get(`${origin}/mod-shielded/file/${name}`);
+        expect(file.status, name).toBe(200);
+        expect(hex(file.bytes), name).toBe(hex(model.fileBytes(name, HEAD)));
+        expect(manifest[name].etag).toBe(sha256(file.bytes));
+        served[name] = file.bytes;
+      }
+      const dateMap = await get(`${origin}/mod-shielded/file/date-map`);
+      expect(hex(dateMap.bytes)).toBe(hex(await expectedDateMap(model, HEAD)));
+      served["date-map"] = dateMap.bytes;
+      const latest = await get(`${origin}/mod-shielded/manifest`);
+      expect(latest.headers.get("etag")).toBe(`"${sha256(latest.bytes)}"`);
+      served.manifest = latest.bytes;
+      // A wallet's call: a stand-in request for each of the call's requests to the nullifier table.
+      const rows = manifest.nullifiers.rows as number;
+      const one = standInRequest(IPIR_SP_1, rows, 0);
+      const call = Buffer.concat(Array.from({ length: requestsPerTable(IPIR_SP_1, manifest.nullifiers.tables) }, () => one));
+      const genesis = manifest.genesis as string;
+      const answer = await get(`${origin}/mod-shielded/${HEAD}/query/nullifiers?genesis=${genesis}`, { method: "POST", body: call });
+      expect(answer.status).toBe(200);
+      expect(answer.bytes.byteLength).toBeGreaterThan(0);
+      const masks = await get(`${origin}/mod-shielded/${HEAD}/masks/commitments/0/0?genesis=${genesis}`);
+      expect(masks.status).toBe(200);
+      expect(masks.bytes.byteLength).toBe(14_848);
+      // The window is the height served.
+      expect((await get(`${origin}/mod-shielded/${HEAD - 1}/manifest`)).json).toMatchObject({ code: "height-gone", latest: HEAD });
+      expect((await get(`${origin}/mod-shielded/${HEAD}/manifest`)).bytes).toEqual(latest.bytes);
+    } finally {
+      await run.handle.stop();
+    }
+  }, 180_000);
+
+  it("leaves out an absent submodule's names: their file, query and masks routes answer 404", async () => {
+    const model = new ChainModel("module absent");
+    const db = await backend.database();
+    const run = await startRun(db, {
+      head: 12,
+      folder: folder(),
+      serve: true,
+      settings: { chunks: CHUNKS },
+      submodules: [new ModelSubmodule(model, { id: "test-shielded-nullifiers", names: { nullifiers: ["file", "table"] } })],
+    });
+    try {
+      const origin = run.origin!;
+      const manifest = await manifestReaches(origin, 12);
+      expect(Object.keys(manifest).filter((k) => !["format", "genesis", "height", "blockHash", "blockTime", "oldestHeight", "globalTtl", "profile"].includes(k))).toEqual(["nullifiers"]);
+      for (const [path, method] of [
+        ["/file/commitments", "GET"],
+        ["/file/date-map", "GET"],
+        [`/12/query/commitments?genesis=${manifest.genesis}`, "POST"],
+        [`/12/masks/paths/0/0?genesis=${manifest.genesis}`, "GET"],
+      ] as const) {
+        const got = await get(`${origin}/mod-shielded${path}`, { method, ...(method === "POST" ? { body: new Uint8Array(8) } : {}) });
+        expect(got.status, path).toBe(404);
+        expect(got.json, path).toMatchObject({ error: { code: "not-found" } });
+      }
+    } finally {
+      await run.handle.stop();
+    }
+  }, 120_000);
+
+  it("sends each generation's message on mod-shielded.generations, the same bytes to every subscriber", async () => {
+    const model = new ChainModel("module topic");
+    const db = await backend.database();
+    const run = await startRun(db, {
+      head: 10,
+      folder: folder(),
+      serve: true,
+      settings: { chunks: CHUNKS },
+      submodules: [new ModelSubmodule(model, { id: "test-shielded-all", names: ALL_NAMES })],
+    });
+    const sockets: WebSocket[] = [];
+    try {
+      const origin = run.origin!;
+      await manifestReaches(origin, 10);
+      const frames: string[][] = [[], []];
+      for (const i of [0, 1]) {
+        const socket = new WebSocket(origin.replace("http", "ws"));
+        sockets.push(socket);
+        await new Promise((resolve, reject) => {
+          socket.once("open", resolve);
+          socket.once("error", reject);
+        });
+        socket.on("message", (data) => frames[i]!.push(String(data)));
+        socket.send(JSON.stringify({ type: "subscribe", topics: ["mod-shielded.generations"] }));
+      }
+      while (frames.some((f) => f.length === 0)) await new Promise((resolve) => setTimeout(resolve, 10));
+      // A block every time the last one's generation is published, as a chain's blocks come seconds apart.
+      for (let h = 11; h <= 16; h++) {
+        run.source.finalize(BigInt(h));
+        await manifestReaches(origin, h);
+      }
+      const messages = (): { height: number; entries: Record<string, string> }[] =>
+        frames[0]!.flatMap((text) => {
+          const frame = JSON.parse(text) as { type: string; messages?: { topic: string; value: { height: number; entries: Record<string, string> } }[] };
+          return frame.type === "height" ? frame.messages!.map((m) => m.value) : [];
+        });
+      const until = Date.now() + 30_000;
+      // A generation's message arrives in a later height's frame: the last one waits for a block after it.
+      while (!messages().some((m) => m.height === 15) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20));
+      // Generations published before the next block's frame (those of the start's catch-up) arrive together in it.
+      const got = messages();
+      const heights = got.map((m) => m.height);
+      expect(heights.filter((h) => h >= 11)).toEqual([11, 12, 13, 14, 15]);
+      expect(heights).toEqual(Array.from({ length: heights.length }, (_, i) => heights[0]! + i));
+      for (const m of got) {
+        const [o0, o1] = model.outputs(m.height);
+        expect(m.entries.commitments).toBe(hex(model.fileBytes("commitments", m.height).subarray(o0 * 36, o1 * 36)));
+        expect(Object.keys(m.entries)).toEqual(["commitments", "nullifiers"]);
+      }
+      expect(frames[1]!.slice(1)).toEqual(frames[0]!.slice(1));
+    } finally {
+      for (const socket of sockets) socket.close();
+      await run.handle.stop();
+    }
+  }, 120_000);
+
+  it("is refused on a database whose first height is not 0", async () => {
+    const db = await backend.database();
+    const refused = await startRun(db, { head: 8, start: 5, folder: folder() }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(caused(refused, /this database's first height is 5/)).toBe(true);
+  }, 120_000);
+
+  afterAll(() => {
+    const kept = (globalThis as { modShieldedServed?: Record<string, Record<string, Uint8Array>> }).modShieldedServed ?? {};
+    kept[backend.kind] = served;
+    (globalThis as { modShieldedServed?: unknown }).modShieldedServed = kept;
+  });
+});
+
+describe("the two backends", () => {
+  it("served byte-equal files, date map and manifests at the head", () => {
+    const kept = (globalThis as { modShieldedServed?: Record<string, Record<string, Uint8Array>> }).modShieldedServed ?? {};
+    const runs = Object.values(kept);
+    if (runs.length < 2) return;
+    for (const name of ["commitments", "nullifiers", "paths", "date-map", "manifest"]) expect(hex(runs[1]![name]!), name).toBe(hex(runs[0]![name]!));
+  });
+});
+
+const { addon, skip } = addonOrSkip();
+
+describe.skipIf(addon !== undefined)(`mod-shielded without the add-on built${skip === "" ? "" : ""}`, () => {
+  const backend = PROCESS_BACKENDS.find((b) => b.kind === "pglite")!;
+  beforeAll(() => backend.start());
+  afterAll(() => backend.stop());
+
+  it("refuses to start, with the add-on's message naming the command that builds it", async () => {
+    const db = await backend.database();
+    const refused = await startRun(db, { head: 3, folder: folder(), module: MOD_SHIELDED }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(caused(refused, /npm run build:native/)).toBe(true);
+  }, 60_000);
+});

@@ -24,7 +24,7 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
   values: Object.freeze([
     "CORE_BLOCK_PARSED", "CORE_CHAIN_EVENTS", "CORE_CONTRACT_LOGS_FAST", "CORE_CONTRACT_LOGS_FULL",
     "CORE_CONTRACT_STATES", "CORE_DUST_GENERATIONS", "CORE_DUST_SPENDS", "CORE_LEDGER_PARAMETERS",
-    "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "InMemoryBlockSource", "POINTS", "RouteError", "TOKEN_METADATA",
+    "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "InMemoryBlockSource", "MOD_SHIELDED", "POINTS", "RouteError", "TOKEN_METADATA",
     "TOKEN_METADATA_API", "TokenMetadataRevisionGap", "TokenMetadataStartAfterDatabase", "UmbraError",
     "answerChainData", "bigintText", "binaryData", "chainDataHeaders", "contentsHash", "contractLogsItemOf",
     "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute", "defineConfig", "defineModule",
