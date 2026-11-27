@@ -348,6 +348,11 @@ export class SyncModuleCore {
       });
   }
 
+  /** Whether `close()` was asked: read through a call, since a close may come during any await. */
+  #isClosed(): boolean {
+    return this.#phase === "closed";
+  }
+
   /** Whether there is work to do now. */
   #due(): boolean {
     if (this.#phase === "closed" || this.#target === undefined) return false;
@@ -369,6 +374,7 @@ export class SyncModuleCore {
       if (this.#restart) {
         this.#restart = false;
         await this.#stopAll();
+        if (this.#isClosed()) return;
         this.#phase = "waiting";
         this.#logChange();
       }
@@ -442,10 +448,11 @@ export class SyncModuleCore {
       await this.#writeRecord(height, facts.hash);
     } catch (error) {
       await this.#stopAll();
-      this.#phase = "waiting";
+      if (!this.#isClosed()) this.#phase = "waiting";
       throw error;
     }
-    this.#phase = "serving";
+    // A close asked during the start waits for it, then stops what it started.
+    if (!this.#isClosed()) this.#phase = "serving";
     this.#logChange();
   }
 

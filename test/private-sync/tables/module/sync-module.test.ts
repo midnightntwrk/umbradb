@@ -79,6 +79,24 @@ describe("a sync module's start", () => {
     expect(core.published().latest).toBeUndefined();
   });
 
+  it("a close asked while the start builds waits for it, then stops what it started", async () => {
+    const model = new ChainModel("close while starting");
+    const gate = deferred<void>();
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core } = makeCore({ model, submodules: [sub], folder: folder(), engineOptions: { buildHook: () => gate.promise } });
+    core.head(20, 10);
+    while (core.report().state !== "starting") await new Promise((resolve) => setImmediate(resolve));
+    const closing = core.close();
+    gate.resolve();
+    await closing;
+    expect(core.report().state).toBe("closed");
+    expect(core.published().latest).toBeUndefined();
+    expect(sub.closed).toBe(1);
+    core.tell(12);
+    await core.idle();
+    expect(core.report().state).toBe("closed");
+  });
+
   it("a restart's first committed height, told before any head, starts nothing; the head then starts it at the cursor", async () => {
     const model = new ChainModel("restart-order");
     const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
