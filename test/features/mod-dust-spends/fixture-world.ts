@@ -239,9 +239,11 @@ export class SpendFile {
 /**
  * Follows a chain from its first coin through `file`: from the first entry whose position is above the coin's, every
  * entry matching the coin's nullifier's 4 bytes is a candidate; the next coin is derived from each, and the walk goes
- * on from the entry after it. A branch ends where no entry matches its coin; its last coin is checked (`check`: is its
- * commitment the one at its position?), and a branch whose end the check refuses is dropped. The branch kept is the
- * one the check confirms (with a false match nearly never more than one); none means the first coin is unspent.
+ * on from the entry after it. A wallet checks every coin the walk reaches, in the sync's one call, and its chain ends
+ * at the coin, reached through coins that passed, from which no coin passed. Here `check` (is the coin's commitment the
+ * one at its position?) stands for that call's outcome: it is asked of a coin with no match after it and of a coin
+ * whose derived coins all fail (so a last coin matched by another owner's later entry is kept); the branch kept is the
+ * one confirmed (with a false match nearly never more than one), and none means the chain ends at its first coin.
  */
 export function walkChain(world: Pick<DustWorld, "secretKey" | "parameters">, file: SpendFile, chain: Pick<WorldChain, "coin" | "generation">, check: (coin: Coin) => boolean): WalkedChain {
   const dropped: number[] = [];
