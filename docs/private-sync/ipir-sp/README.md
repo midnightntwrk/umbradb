@@ -33,11 +33,13 @@ the server does.
 ## The server's side
 
 4. [origin.md](origin.md): where the scheme's code comes from, its licences, and the five patches applied to it.
-5. [server-notes.md](server-notes.md): how the server compiles a table one column block at a time, and why the faster
-   compile gives the same masks and answers.
+5. [server-notes.md](server-notes.md): how the server compiles a table one column block at a time, why the faster
+   compile gives the same masks and answers, and why every answer backend (the server's cores or a GPU) gives the same
+   bytes.
 6. [server-addon.md](server-addon.md): what the code that calls the server's add-on may rely on: the arrays a call is
-   given, compiles, pools, answers at earlier heights, generations, and errors.
+   given, compiles, pools, answers at earlier heights (made on the CPU whatever backend answers the table), the answer
+   backend and a table's placement on it, generations, and errors.
 7. [answer-at-a-height.md](answer-at-a-height.md): what a wallet may assume of an answer at an earlier height of the
-   window, and how the server makes it.
+   window, and how the server makes it, on its CPU.
 8. [The patches' list](../../../native/ipir-sp/patches/README.md): what each patch to the copied crates changes, and
    why.
