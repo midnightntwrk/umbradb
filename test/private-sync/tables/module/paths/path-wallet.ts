@@ -192,10 +192,10 @@ export class PathWallet {
 
   /**
    * Refreshes the path of `position`, last read at `held.manifest`'s height, at `height`: the newer manifest, the new
-   * entries of `file/paths`, the masks of every block of `paths` holding records, and the coin's group read again in a
-   * padded call whether it was full or still filling at the older height. A read made only for a group still filling
-   * would tell the server that group, group ⌊size / 256⌋ of the older height, and so place the coin in it. A group that
-   * was full then must come back with the record held: a full group's record never changes.
+   * entries of `file/<name>`, the masks of every block of the name holding records, and the position's group read again
+   * in a padded call whether it was full or still filling at the older height. A read made only for a group still
+   * filling would tell the server that group, group ⌊size / 256⌋ of the older height, and so place the coin in it. A
+   * group that was full then must come back with the record held: a full group's record never changes.
    */
   async refresh<R extends BuiltRequest>(
     height: number,
@@ -209,7 +209,7 @@ export class PathWallet {
     await this.refreshRoots(manifest);
     await this.downloadMasks(manifest);
     const { record } = await this.readGroup(manifest, position, scheme, decoder(manifest));
-    const wasFull = Math.floor(position / GROUP_SIZE) < Math.floor(treeSize(held.manifest, "paths") / GROUP_SIZE);
+    const wasFull = Math.floor(position / GROUP_SIZE) < Math.floor(treeSize(held.manifest, this.name) / GROUP_SIZE);
     if (wasFull && !Buffer.from(record).equals(Buffer.from(held.record))) throw new Error(`the record of full group ${Math.floor(position / GROUP_SIZE)} changed`);
     return { manifest, path: this.assemble(manifest, position, record, own) };
   }
