@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { STORED_ZSWAP_ROWS } from "../../../src/features/mod-shielded-paths/rows.js";
-import { GROUP_SIZE, groupRootOf, NODE_BYTES, type TreeHash, UpperMemo } from "../../../src/private-sync/merkle/index.js";
+import { GROUP_SIZE, groupRootOf, type MerklePath, NODE_BYTES, type TreeHash, UpperMemo } from "../../../src/private-sync/merkle/index.js";
 import { AppendOnlyFile } from "../../../src/private-sync/tables/files/index.js";
 import { IPIR_SP_1, type Manifest, masksToDownload } from "../../../src/private-sync/tables/index.js";
 import type { ModuleApiServer } from "../../../src/runner/api-socket.js";
@@ -23,7 +23,8 @@ import { type Asked, PathWallet, serve, STAND_IN_SCHEME } from "./wallet.js";
  * count it holds, the masks of every block of `paths` served, and its coin's group in a padded call; cuts the
  * record from the decoded row, checks its slot, assembles the path against the manifest's `root`; and the chain state
  * takes the spend built from that path alone. At every height of the window, for a coin in a full group and one in the
- * group still filling; refreshed at a newer height; a coin received in the last block; the roots and the file at every
+ * group still filling; refreshed at a newer height; assembled with no call at later heights from a full group's record
+ * held; a coin received in the last block; the roots and the file at every
  * height; one column block changed per half; a failure at a block; absence; two servers; and what a read shows.
  */
 
@@ -208,6 +209,54 @@ describe.each(ROWS_BACKENDS)("mod-shielded-paths on $name, a wallet's path accep
       `GET ${chain.head}/masks/paths/0/1`,
       `POST ${chain.head}/query/paths`,
     ]);
+  });
+
+  it("rebuilds with no call the path of a coin whose group was full when read, against the root of any later height, from the record held and that height's public roots; the ledger takes it once the read's root has left its history", async () => {
+    // Height 4: group 0 full, group 1 holding 9 positions. By the head groups 1 and 2 have filled and group 3 holds 41.
+    const h1 = 4;
+    const position = chain.ownedIn(0, 100, GROUP_SIZE);
+    const own = chain.coins[position]!.commitment;
+    const wallet = new PathWallet(http.base, IPIR_SP_1, ledgerHash);
+    const first = await wallet.manifest(h1);
+    await wallet.refreshRoots(first);
+    await wallet.downloadMasks(first);
+    const { record } = await wallet.readGroup(first, position, STAND_IN_SCHEME, decoder(first));
+    const read = wallet.assemble(first, position, record, own);
+    expect(hex(read.root)).toBe(hex(chain.roots[h1]!));
+
+    // At each later height: that height's manifest and the file's new entries, both public, and the record held.
+    const before = wallet.asked.length;
+    const rebuilt = new Map<number, MerklePath>();
+    for (let h = h1 + 1; h <= chain.head; h++) {
+      const manifest = await wallet.manifest(h);
+      await wallet.refreshRoots(manifest);
+      const path = wallet.assemble(manifest, position, record, own);
+      expect(hex(path.root), `the path rebuilt at ${h}`).toBe(hex(chain.roots[h]!));
+      expect(() => chain.spend(path), `the spend rebuilt at ${h}`).not.toThrow();
+      rebuilt.set(h, path);
+    }
+    const sent = wallet.asked.slice(before);
+    const calls = sent.filter((q) => q.method === "POST");
+    expect(calls).toEqual([]);
+    expect(new Set(sent.map((q) => q.path.replace(/^\d+\//, "")))).toEqual(new Set(["manifest", "file/paths"]));
+
+    // The same path as a wallet that reads the group at the head; it spends after the read's root has expired.
+    const reader = new PathWallet(http.base, IPIR_SP_1, ledgerHash);
+    const head = await reader.manifest(chain.head);
+    await reader.refreshRoots(head);
+    const fresh = await reader.readGroup(head, position, STAND_IN_SCHEME, decoder(head));
+    expect(Buffer.from(fresh.record).equals(Buffer.from(record))).toBe(true);
+    const atHeadPath = rebuilt.get(chain.head)!;
+    expect(atHeadPath.siblings.map(hex)).toEqual(reader.assemble(head, position, fresh.record, own).siblings.map(hex));
+    const expired = chain.later(600, 60n);
+    expect(() => chain.spend(read, expired)).toThrow(/unknown coin tree root/);
+    expect(() => chain.spend(atHeadPath, expired)).not.toThrow();
+
+    // A coin whose group was still filling at the read: once the group took more positions, the record held no longer
+    // hashes to its group's root, and the group is read again.
+    const filling = chain.ownedIn(0, GROUP_SIZE, chain.sizes[h1]!);
+    const early = await wallet.readGroup(first, filling, STAND_IN_SCHEME, decoder(first));
+    expect(() => wallet.assemble(head, filling, early.record, chain.coins[filling]!.commitment)).toThrow(/does not hash to its published root/);
   });
 
   it("refreshes with a memo of the full groups left of the path: fewer hashes, the same path", async () => {
