@@ -764,11 +764,16 @@ impl NativeServer {
             .collect()
     }
 
-    // Whether a table of this profile is re-tiled for the host's scan, as `build_internal` decides.
+    // Whether a table of this profile is re-tiled for the host's scan, as `build_internal` decides. The patch's tests
+    // can force either layout on any host, so the re-tiling below runs where the host would not pick it.
     fn interleaves(p: &NativeProfile) -> bool {
-        p.rows().is_multiple_of(4)
-            && p.cols().is_multiple_of(16)
-            && reinspiring::native_kernel::PreparedU16Query::supports_interleaved()
+        #[cfg(test)]
+        let tiles = compile_one_block_tests::FORCED_LAYOUT
+            .get()
+            .unwrap_or_else(reinspiring::native_kernel::PreparedU16Query::supports_interleaved);
+        #[cfg(not(test))]
+        let tiles = reinspiring::native_kernel::PreparedU16Query::supports_interleaved();
+        p.rows().is_multiple_of(4) && p.cols().is_multiple_of(16) && tiles
     }
 }
 
@@ -781,6 +786,12 @@ mod compile_one_block_tests {
     // UmbraDB patch 0003: a table compiled block by block equals one compiled whole.
     use super::*;
     use reinspiring::native::{NativeParams, SecretDistribution};
+    use std::cell::Cell;
+
+    thread_local! {
+        // The scan layout `NativeServer::interleaves` gives on this test's thread: forced, or the host's (`None`).
+        pub(super) static FORCED_LAYOUT: Cell<Option<bool>> = const { Cell::new(None) };
+    }
 
     fn profile(cols: usize) -> NativeProfile {
         let pack = NativeParams::new(16, 54, 16, 19, 2, SecretDistribution::Gaussian).unwrap();
@@ -895,5 +906,79 @@ mod compile_one_block_tests {
             [5; 32],
         );
         assert!(NativeServer::compile_block(&narrow, vec![256; 32 * d]).is_err());
+    }
+
+    // A whole build whose cells are laid out again in the layout asked for, whatever the host picked: its packing
+    // state does not depend on the layout.
+    fn whole_in_layout(blocks: usize, all: &[u16], tiles: bool) -> NativeServer {
+        let setup = NativePublicSetup::new_without_columns(profile(blocks * 16), [3; 32], [5; 32]);
+        let mut server = NativeServer::build(setup, all.to_vec()).unwrap();
+        let mut db = all.to_vec();
+        if tiles {
+            db.par_chunks_mut(32 * 16)
+                .for_each(|band| <u16 as DatabaseEntry>::interleave(band, 32));
+        }
+        server.db = NativeDatabase::U16(db);
+        server.interleaved = tiles;
+        server
+    }
+
+    // In both scan layouts, whichever the host would pick: blocks put together, a block replaced and a block added
+    // are laid out as a whole build laid out in that layout, and answer as it does.
+    #[test]
+    fn blocks_go_into_a_table_in_either_layout() {
+        let (d, rows) = (16, 32);
+        let one = NativePublicSetup::new_without_columns(profile(d), [3; 32], [5; 32]);
+        let request = |blocks: usize| {
+            let setup = NativePublicSetup::new_without_columns(profile(blocks * d), [3; 32], [5; 32]);
+            let mut rng = <rand_chacha::ChaCha20Rng as rand_chacha::rand_core::SeedableRng>::from_seed([7; 32]);
+            NativeRequest::generate_with_rng(&setup, 9, &mut rng).unwrap()
+        };
+        for tiles in [false, true] {
+            FORCED_LAYOUT.set(Some(tiles));
+            let mut all = cells(3 * d, 21);
+            let compiled: Vec<_> = all
+                .chunks_exact(d * rows)
+                .map(|c| NativeServer::compile_block(&one, c.to_vec()).unwrap())
+                .collect();
+            let wide = NativePublicSetup::new_without_columns(profile(3 * d), [3; 32], [5; 32]);
+            let mut table = NativeServer::from_blocks(wide, compiled).unwrap();
+            assert_eq!(table.interleaved, tiles);
+            assert_eq!(table.stored_cells() == Some(&all[..]), !tiles);
+            let whole = whole_in_layout(3, &all, tiles);
+            assert_same(&table, &whole);
+            let asked = request(3);
+            assert_eq!(
+                table.respond(asked.bytes()).unwrap().0,
+                whole.respond(asked.bytes()).unwrap().0
+            );
+
+            let other = cells(d, 23);
+            all[2 * d * rows..].copy_from_slice(&other);
+            table
+                .replace_block(2, NativeServer::compile_block(&one, other).unwrap())
+                .unwrap();
+            let whole = whole_in_layout(3, &all, tiles);
+            assert_same(&table, &whole);
+            assert_eq!(
+                table.respond(asked.bytes()).unwrap().0,
+                whole.respond(asked.bytes()).unwrap().0
+            );
+
+            let extra = cells(d, 25);
+            let wider = NativePublicSetup::new_without_columns(profile(4 * d), [3; 32], [5; 32]);
+            table
+                .push_block(wider, NativeServer::compile_block(&one, extra.clone()).unwrap())
+                .unwrap();
+            all.extend_from_slice(&extra);
+            let whole = whole_in_layout(4, &all, tiles);
+            assert_same(&table, &whole);
+            let asked = request(4);
+            assert_eq!(
+                table.respond(asked.bytes()).unwrap().0,
+                whole.respond(asked.bytes()).unwrap().0
+            );
+        }
+        FORCED_LAYOUT.set(None);
     }
 }

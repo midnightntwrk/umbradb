@@ -85,7 +85,8 @@ The benchmark's own unit tests of each new routine are carried inside the patch 
 | `blocks_of_another_setup_are_refused` | Another row count, a block count that does not match the width, upstream's `new` setup (its identifier hashes the width), a setup two blocks wider, an index out of range and a block of the wrong length are refused |
 
 The patch carries its own test as well (`compile_one_block_tests` in `ipir-sp/src/native.rs`, a small one-mask profile;
-it runs with `ipir-sp`'s feature `native-reinspiring`).
+it runs with `ipir-sp`'s feature `native-reinspiring`), which also puts blocks into a table, replaces one and adds
+one in both scan layouts, forced on any host; these checks use the layout the host picks.
 
 ## Timing one block's compile
 

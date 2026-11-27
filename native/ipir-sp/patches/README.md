@@ -144,6 +144,13 @@ column count gives the same identifier, query polynomials and packing setup at e
 identifier hashes the width, so `from_blocks` refuses a block compiled for another width and `push_block` refuses the
 wider setup. The patch's own test uses `NativePreprocessed::matrix()` from 0002, so 0003 needs 0002 to build.
 
+The re-tiling in `from_blocks`, `replace_block` and `push_block` runs only where the host's scan uses tiles (x86-64
+with AVX-512 VNNI). So that it runs on every host, the patch's own test forces each layout in turn on its thread (a
+switch in `NativeServer::interleaves` compiled for tests only): blocks put together, a block replaced and a block added
+are laid out as a whole build laid out in that layout, and answer as it does. Read against
+`PreparedU16Query::interleave_columns`, a block is a whole number of 16-column bands, so re-tiling its region equals
+re-tiling the table.
+
 ## Taking the copy again from a newer upstream
 
 1. Put the new commit in `apply.sh` and in `../vendor/ORIGIN.md`.
