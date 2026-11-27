@@ -209,6 +209,20 @@ describe("a block of the first-coins builder", () => {
     await d.builder.close();
   });
 
+  it("takes a block of 150,000 first coins at a start and at a block, in pieces", async () => {
+    const chain = new FirstCoinChain("first coins many", 1);
+    chain.add({ coins: 150_000 }, { coins: 0 }, { coins: 150_000, spends: [3, 149_999] });
+    const builder = new FirstCoinsBuilder({ rows: chain, pieceBytes: 100_000 });
+    const started = await builder.start(startOf(chain, 1, folder()));
+    const files = started.files as Record<string, PublicFile>;
+    await builder.block({ height: 2, read: NO_READ });
+    const many = await builder.block({ height: 3, read: NO_READ });
+    expect(many.changes![FIRST_COINS_NAME]!.appended!.length).toBe(150_000);
+    expect(many.message![FIRST_COINS_NAME]!.length).toBe(600_000);
+    await expectFiles({ files }, chain, 3);
+    await builder.close();
+  });
+
   it("refuses a block before its start, and a second start", async () => {
     const chain = chainOf();
     const builder = new FirstCoinsBuilder({ rows: chain });

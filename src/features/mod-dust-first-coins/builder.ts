@@ -145,7 +145,8 @@ class Pieces {
     const length = bytes.reduce((n, b) => n + b.length, 0);
     if (length === 0) return;
     if (this.#bytes > 0 && this.#bytes + length > this.#most) await this.flush();
-    this.#parts.push(...bytes);
+    // One at a time: a block of many first coins passes the most arguments a call takes.
+    for (const part of bytes) this.#parts.push(part);
     this.#bytes += length;
     this.#end = height;
   }
