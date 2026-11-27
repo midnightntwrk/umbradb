@@ -375,4 +375,7 @@ jobs:
         run: npm run build:native
 
       - name: The TypeScript tests of the answer backends on the software adapter
-        run: npx vitest run test/private-sync/ipir-sp/backends.test.ts test/private-sync/ipir-sp/shapes.test.ts
+        # The answer backends, every default shape, and the tables following a test chain on each backend.
+        run: >-
+          npx vitest run test/private-sync/ipir-sp/backends.test.ts test/private-sync/ipir-sp/shapes.test.ts
+          test/private-sync/tables/follow/backends.test.ts
