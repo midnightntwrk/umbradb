@@ -80,10 +80,11 @@ It never keeps an upper node between reads: with exactly these, every index's pa
 
 ## Reading a group and checking the wallet's slot
 
-A wallet reads `generation-paths` at every sync, in the same step as the check of its chains in `paths`
+Recommended: a wallet reads `generation-paths` at every sync, in the same step as the check of its chains in `paths`
 ([commitment-path.md](commitment-path.md), "The check of a chain's last coin") and at the same height: the groups of
 the generation leaves of the Dust it may spend (the first coins backing its chains), in one padded call, whether or not
-it will pay a fee. It never reads them only to pay a fee ("What a read shows the server", below).
+it will pay a fee. The server requires no read at any time; what a read made only to pay a fee shows is in "What a
+read shows the server", below.
 
 1. **Where the group lies**: `pathOf(manifest, "generation-paths", i)` gives group ⌊i / 256⌋, its table, row and two
    column blocks, and the slot i mod 256 ([../common/table-layout.md](../common/table-layout.md)).
@@ -91,7 +92,9 @@ it will pay a fee. It never reads them only to pay a fee ("What a read shows the
    every table. A client's masks file for a table two blocks wide or more is the header, then every block's first
    mask, then every block's second mask ([../common/masks.md](../common/masks.md)).
 3. **The call**: the groups' rows in the sync's one padded call to `POST /mod-dust/<height>/query/generation-paths`
-   ([../common/calls.md](../common/calls.md)); a wallet with no group to read sends a call of the same size.
+   ([../common/calls.md](../common/calls.md)), a full call; a wallet with no group to read sends a call of the same
+   size. A short call shows how many groups the wallet reads, and a second call that it reads more groups in one table
+   than a call holds ([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)).
 4. **The record**: cut from the decoded row (`recordOfRow`): slot s is the leaf at index 256·g + s, zeros past the
    size.
 5. **The check**: slot i mod 256 must hold the leaf the wallet hashes from its own first-coin record of that height and
@@ -132,12 +135,13 @@ with the path"). A wallet whose Night was spent after that height uses that heig
 A read shows its height and that a wallet read `generation-paths` then, never which group: the call's size is the same
 for any groups and for none, and the masks downloaded are every block's (or every changed block's), never only its own.
 
-**When a wallet reads it: at every sync, never only before a fee.** Every Dust spend needs a generation path. A
-`generation-paths` call made only to pay a fee would tell the server, by its time, that a Dust spend follows: a call
-from one connection at height h, then a transaction whose Dust spend declares a time matching h, links the two, and the
-`paths` read at every sync does not hide it. So a wallet reads `generation-paths` at every sync, in the same step as
-`paths`, in a padded call, whether it then pays a fee or not; the fee's generation path comes from the last sync's
-read. A read then says nothing of a fee, at the cost of one more padded call per sync for every Dust wallet.
+**When a wallet reads it: recommended, at every sync.** Every Dust spend needs a generation path; when to read it is
+the wallet's choice. A `generation-paths` call made only to pay a fee shows the server, by its time, that a Dust spend
+follows: a call from one connection at height h, then a transaction whose Dust spend declares a time matching h, links
+the two, and the `paths` read at every sync does not hide it. A wallet that reads `generation-paths` at every sync, in
+the same step as `paths`, in a padded call, whether it then pays a fee or not, takes the fee's generation path from
+the last sync's read: its read then says nothing of a fee, at the cost of one more padded call per sync for every Dust
+wallet.
 
 ## On the server
 
