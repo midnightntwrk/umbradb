@@ -1,0 +1,458 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { parseManifest, queryNames, tablesOf } from "../../../../src/private-sync/tables/index.js";
+import { blockTimeText, lastHeights, MODULE_RECORD, readModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
+import { deferred } from "../follow/harness.js";
+import { bytesOf, ChainModel, expectedDateMap, follow, makeCore, sha256, tempFolder } from "./harness.js";
+import { ALL_NAMES, ModelSubmodule, TEST_PROFILE } from "./model.js";
+
+/**
+ * A sync module's core over the stand-in engine and test submodules: a start within the distance of the head, a
+ * generation published at every height with its manifest, files and tables of that height, the state replaced in one
+ * turn, absent names, failures, the module's record, the date map, and the window of manifests behind its seam.
+ */
+
+const folders: { done(): void }[] = [];
+const folder = (): string => {
+  const f = tempFolder();
+  folders.push(f);
+  return f.path;
+};
+afterEach(() => {
+  for (const f of folders.splice(0)) f.done();
+});
+
+const NAMES = ["commitments", "nullifiers", "paths"] as const;
+
+/** Checks the state the core serves at `height` against the model. */
+async function expectGeneration(core: ReturnType<typeof makeCore>["core"], model: ChainModel, height: number, oldest = height): Promise<void> {
+  const state = core.published();
+  const published = state.latest!;
+  const m = published.manifest;
+  expect(m.height).toBe(height);
+  expect(m.blockHash).toBe((await model.chain().block(height, null as never)).hash);
+  expect(m.blockTime).toBe(blockTimeText((await model.chain().block(height, null as never)).time));
+  expect(m.oldestHeight).toBe(oldest);
+  expect(m.globalTtl).toBe(1_209_600);
+  expect(parseManifest("mod-shielded", new TextDecoder().decode(published.bytes), [TEST_PROFILE])).toEqual(m);
+  expect(published.etag).toBe(sha256(published.bytes));
+  for (const name of NAMES) {
+    const bytes = await bytesOf(state.file(name));
+    expect(Buffer.from(bytes).equals(Buffer.from(model.fileBytes(name, height))), `${name}'s file at ${height}`).toBe(true);
+    expect(m.names[name]!.etag).toBe(sha256(bytes));
+  }
+  expect(m.names.commitments!.entries).toBe(model.outputsBefore(height + 1));
+  expect(m.names.nullifiers!.entries).toBe(model.nullifiersBefore(height + 1));
+  expect(m.names.paths!.root).toBe(model.roots(model.outputsBefore(height + 1)).root);
+  for (const name of NAMES) {
+    const view = core.follower!.view(name);
+    expect({ tables: m.names[name]!.tables, rows: m.names[name]!.rows, cols: m.names[name]!.cols }).toEqual({ tables: view.tables, rows: view.rows, cols: view.cols });
+    expect(view.height).toBe(height);
+  }
+  expect(tablesOf(m, "paths").records).toBe(Math.ceil(model.outputsBefore(height + 1) / 256));
+}
+
+describe("a sync module's start", () => {
+  it("waits for a head, starts once a committed height is within the distance, and answers not-ready before", async () => {
+    const model = new ChainModel("start");
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core } = makeCore({ model, submodules: [sub], folder: folder(), startWithin: 10 });
+    core.tell(5);
+    await core.idle();
+    expect(core.report().state).toBe("waiting");
+    core.head(30, 19);
+    await core.idle();
+    expect(sub.starts).toBe(0);
+    expect(core.published().latest).toBeUndefined();
+    expect(core.published().served.latest).toBeUndefined();
+    core.tell(20);
+    await core.idle();
+    expect(sub.starts).toBe(1);
+    expect(core.report()).toMatchObject({ state: "serving", head: 30, committed: 20, published: { height: 20, oldest: 20 } });
+    await expectGeneration(core, model, 20);
+    // The start's height has no message: a wallet reads the files.
+    expect(core.takeMessages()).toEqual([]);
+    await core.close();
+    expect(sub.closed).toBe(1);
+    expect(core.published().latest).toBeUndefined();
+  });
+
+  it("a restart's first committed height, told before any head, starts nothing; the head then starts it at the cursor", async () => {
+    const model = new ChainModel("restart-order");
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core } = makeCore({ model, submodules: [sub], folder: folder() });
+    core.tell(12);
+    await core.idle();
+    expect(sub.starts).toBe(0);
+    core.head(12, 12);
+    await core.idle();
+    expect(core.published().latest!.manifest.height).toBe(12);
+    await core.close();
+  });
+});
+
+describe("a generation at every height", () => {
+  it("publishes every height after the start with its block, files, entries, tables and the parameters' globalTtl", async () => {
+    const model = new ChainModel("every height");
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core } = makeCore({ model, submodules: [sub], folder: folder() });
+    core.head(60, 10);
+    await core.idle();
+    await follow(core, 11, 50, (h) => expectGeneration(core, model, h));
+    expect(sub.blocks).toEqual(Array.from({ length: 40 }, (_, i) => 11 + i));
+    // A wallet queries the names whose tables are served; nullifiers among them, read for a history.
+    expect(queryNames(core.published().latest!.manifest)).toEqual(["commitments", "nullifiers", "paths"]);
+    await core.close();
+  });
+
+  it("publishes every missing height in order when told a later one, and nothing for a height told again", async () => {
+    const model = new ChainModel("gaps");
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core } = makeCore({ model, submodules: [sub], folder: folder() });
+    core.head(40, 10);
+    await core.idle();
+    core.tell(16);
+    await core.idle();
+    expect(sub.blocks).toEqual([11, 12, 13, 14, 15, 16]);
+    core.tell(14);
+    core.tell(16);
+    await core.idle();
+    expect(sub.blocks).toEqual([11, 12, 13, 14, 15, 16]);
+    expect(core.takeMessages().map((m) => m.height)).toEqual([11, 12, 13, 14, 15, 16]);
+    await expectGeneration(core, model, 16);
+    await core.close();
+  });
+
+  it("gives the same files and manifests whether heights are told one by one or late and together", async () => {
+    const model = new ChainModel("late");
+    const one = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    const late = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    for (const { core } of [one, late]) {
+      core.head(40, 10);
+      await core.idle();
+    }
+    await follow(one.core, 11, 30);
+    for (const h of [13, 19, 27, 30]) late.core.tell(h);
+    await late.core.idle();
+    const a = one.core.published();
+    const b = late.core.published();
+    expect(Buffer.from(b.latest!.bytes).equals(Buffer.from(a.latest!.bytes))).toBe(true);
+    for (const name of [...NAMES, "date-map"]) expect(Buffer.from(await bytesOf(b.file(name))).equals(Buffer.from(await bytesOf(a.file(name))))).toBe(true);
+    await one.core.close();
+    await late.core.close();
+  });
+
+  it("queues one message per generation, in order, each with the bytes its files gained, empty when they gained none", async () => {
+    const model = new ChainModel("messages");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    core.head(30, 10);
+    await core.idle();
+    await follow(core, 11, 25);
+    const messages = core.takeMessages();
+    expect(messages.map((m) => m.height)).toEqual(Array.from({ length: 15 }, (_, i) => 11 + i));
+    for (const m of messages) {
+      const [o0, o1] = model.outputs(m.height);
+      const [n0, n1] = model.nullifiers(m.height);
+      expect(Object.keys(m.entries)).toEqual(["commitments", "nullifiers"]);
+      expect(m.entries.commitments!.length).toBe((o1 - o0) * 72);
+      expect(m.entries.nullifiers!.length).toBe((n1 - n0) * 14);
+      expect(m.entries.commitments).toBe(Buffer.from(model.fileBytes("commitments", m.height).subarray(o0 * 36)).toString("hex"));
+    }
+    expect(messages.some((m) => m.entries.commitments === "" && m.entries.nullifiers === "")).toBe(true);
+    expect(core.takeMessages()).toEqual([]);
+    await core.close();
+  });
+});
+
+describe("the state replaced in one turn", () => {
+  it("answers from the height before, whole, while a height's tables are prepared", async () => {
+    const model = new ChainModel("one turn");
+    const hold = { gate: undefined as ReturnType<typeof deferred<void>> | undefined };
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core } = makeCore({
+      model,
+      submodules: [sub],
+      folder: folder(),
+      engineOptions: {
+        compileHook: async () => {
+          await hold.gate?.promise;
+        },
+      },
+    });
+    core.head(40, 10);
+    await core.idle();
+    await follow(core, 11, 20);
+    let h = 21;
+    while (model.outputs(h)[1] === model.outputs(h)[0]) h++;
+    await follow(core, 21, h - 1);
+    const before = core.published();
+    const beforeBytes = await bytesOf(before.file("commitments"));
+    hold.gate = deferred<void>();
+    core.tell(h);
+    // Block h is written to the files, and its tables compile: the state is still h − 1's, whole.
+    while (sub.blocks.at(-1) !== h) await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const during = core.published();
+    expect(during).toBe(before);
+    expect(during.latest!.manifest.height).toBe(h - 1);
+    expect(sub.files.commitments!.size).toBeGreaterThan(beforeBytes.byteLength);
+    expect(Buffer.from(await bytesOf(during.file("commitments"))).equals(Buffer.from(beforeBytes))).toBe(true);
+    hold.gate.resolve();
+    await core.idle();
+    expect(core.published().latest!.manifest.height).toBe(h);
+    // The snapshot taken before still reads the height it was taken at.
+    expect(Buffer.from(await bytesOf(before.file("commitments"))).equals(Buffer.from(beforeBytes))).toBe(true);
+    await core.close();
+  });
+});
+
+describe("absent names", () => {
+  it("leaves out a name with one part only and the names that depend on it; the others are served", async () => {
+    const model = new ChainModel("absent");
+    const files = new ModelSubmodule(model, { id: "files", names: { commitments: ["file"], nullifiers: ["file", "table"] } });
+    const { core } = makeCore({ model, submodules: [files], folder: folder() });
+    core.head(20, 10);
+    await core.idle();
+    await follow(core, 11, 15);
+    const state = core.published();
+    expect(Object.keys(state.latest!.manifest.names)).toEqual(["nullifiers"]);
+    expect(state.file("commitments")).toBeUndefined();
+    expect(state.file("date-map")).toBeUndefined();
+    expect(core.report().names.find((n) => n.name === "commitments")!.reason).toBe("no submodule gives its table");
+    await core.close();
+  });
+
+  it("publishes a manifest with no name at every height when no submodule registered", async () => {
+    const model = new ChainModel("none");
+    const { core } = makeCore({ model, submodules: [], folder: folder() });
+    core.head(20, 10);
+    await core.idle();
+    await follow(core, 11, 13);
+    expect(core.published().latest!.manifest).toMatchObject({ height: 13, names: {} });
+    expect(core.takeMessages().map((m) => [m.height, m.entries])).toEqual([
+      [11, {}],
+      [12, {}],
+      [13, {}],
+    ]);
+    await core.close();
+  });
+
+  it("a submodule whose start throws is absent with its reason; the other names are served", async () => {
+    const model = new ChainModel("failed start");
+    const broken = new ModelSubmodule(model, { id: "nullifier-files", names: { nullifiers: ["file", "table"] }, failStart: true });
+    const rest = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
+    const { core, logs } = makeCore({ model, submodules: [broken, rest], folder: folder() });
+    core.head(20, 10);
+    await core.idle();
+    await follow(core, 11, 12);
+    expect(Object.keys(core.published().latest!.manifest.names)).toEqual(["commitments", "paths"]);
+    expect(core.report().submodules["nullifier-files"]).toEqual({ running: false, reason: "its start failed: nullifier-files fails its start on purpose" });
+    expect(logs.some((l) => l.includes("nullifier-files is absent"))).toBe(true);
+    expect(broken.blocks).toEqual([]);
+    await core.close();
+  });
+
+  it("drops a submodule that throws at a block with the names that depend on it, and publishes the height without them", async () => {
+    const model = new ChainModel("dropped");
+    const nullifiers = new ModelSubmodule(model, { id: "nullifier-files", names: { nullifiers: ["file", "table"] }, failAt: 14 });
+    const outputs = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
+    const { core } = makeCore({ model, submodules: [nullifiers, outputs], folder: folder() });
+    core.head(30, 10);
+    await core.idle();
+    await follow(core, 11, 13);
+    expect(Object.keys(core.published().latest!.manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    await follow(core, 14, 16);
+    expect(core.published().latest!.manifest.height).toBe(16);
+    expect(Object.keys(core.published().latest!.manifest.names)).toEqual(["commitments", "paths"]);
+    expect(nullifiers.closed).toBe(1);
+    expect(nullifiers.blocks).toEqual([11, 12, 13, 14]);
+    expect(core.report().submodules["nullifier-files"]!.reason).toMatch(/^dropped at block 14: nullifier-files fails at block 14 on purpose/);
+    await core.close();
+  });
+
+  it("keeps a name's file when its table is not served, and leaves the table out of what a wallet queries", async () => {
+    const model = new ChainModel("stopped");
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    // One table at most, and a chunk of commitments that needs two: the tables never follow commitments.
+    const { core } = makeCore({ model, submodules: [sub], folder: folder(), maxTables: 1, chunks: { commitments: 40_000, nullifiers: 2000, paths: 8 } });
+    core.head(20, 10);
+    await core.idle();
+    await follow(core, 11, 14);
+    const m = core.published().latest!.manifest;
+    expect(Object.keys(m.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
+    expect(Object.keys(m.names.commitments!)).toEqual(["fileBytes", "entries", "etag"]);
+    expect(queryNames(m)).toEqual(["nullifiers", "paths"]);
+    expect(Buffer.from(await bytesOf(core.published().file("commitments"))).equals(Buffer.from(model.fileBytes("commitments", 14)))).toBe(true);
+    expect(core.report().names[0]).toMatchObject({ name: "commitments", present: true, table: false });
+    expect(core.report().names[0]!.reason).toMatch(/^its table is not served: commitments stopped following at height 10/);
+    await core.close();
+  });
+});
+
+describe("failures that are not one submodule's", () => {
+  it("publish nothing; the same height given again is published, with no file written twice", async () => {
+    const model = new ChainModel("prepare fails");
+    const fail = { next: false };
+    const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });
+    const { core, logs } = makeCore({
+      model,
+      submodules: [sub],
+      folder: folder(),
+      engineOptions: {
+        compileHook: () => {
+          if (fail.next) {
+            fail.next = false;
+            throw new Error("a compile fails on purpose");
+          }
+        },
+      },
+    });
+    core.head(40, 10);
+    await core.idle();
+    let h = 11;
+    while (model.outputs(h)[1] === model.outputs(h)[0]) h++;
+    await follow(core, 11, h - 1);
+    fail.next = true;
+    core.tell(h);
+    await core.idle();
+    expect(core.published().latest!.manifest.height).toBe(h - 1);
+    expect(core.report().lastFailure).toMatchObject({ height: h, message: "a compile fails on purpose" });
+    expect(logs.some((l) => l.includes(`height ${h} not published: a compile fails on purpose`))).toBe(true);
+    // The height is tried again at the next height told.
+    core.tell(h);
+    await core.idle();
+    await expectGeneration(core, model, h);
+    expect(sub.blocks.filter((b) => b === h)).toHaveLength(2);
+    await core.close();
+  });
+});
+
+describe("the module's record and a restart", () => {
+  it("continues the files from their records at a restart: they equal one run's, and the window starts again", async () => {
+    const model = new ChainModel("restart");
+    const path = folder();
+    const first = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    first.core.head(50, 10);
+    await first.core.idle();
+    await follow(first.core, 11, 30);
+    await first.core.close();
+    expect(await readModuleRecord(path)).toMatchObject({ module: "mod-shielded", genesis: model.genesis, height: 30 });
+    const second = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path, window: lastHeights(20) });
+    second.core.head(50, 34);
+    await second.core.idle();
+    await follow(second.core, 35, 40);
+    await expectGeneration(second.core, model, 40, 34);
+    expect(Buffer.from(await bytesOf(second.core.published().file("date-map"))).equals(Buffer.from(await expectedDateMap(model, 40)))).toBe(true);
+    // A height from before the restart is not in the window.
+    expect(second.core.published().manifestAt(30)).toBeUndefined();
+    await second.core.close();
+  });
+
+  it("empties a folder of another genesis, or one published above the start", async () => {
+    const model = new ChainModel("other folder");
+    const path = folder();
+    mkdirSync(join(path, "all"), { recursive: true });
+    writeFileSync(join(path, "all", "commitments"), "not this chain's");
+    writeFileSync(join(path, MODULE_RECORD), JSON.stringify({ format: 1, module: "mod-shielded", genesis: "ab".repeat(32), height: 5, hash: "cd".repeat(32) }));
+    const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    a.core.head(20, 10);
+    await a.core.idle();
+    expect(a.logs.some((l) => l.includes("is emptied: the folder's files are of another genesis"))).toBe(true);
+    await expectGeneration(a.core, model, 10);
+    await follow(a.core, 11, 15);
+    await a.core.close();
+    const b = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    b.core.head(20, 12);
+    await b.core.idle();
+    expect(b.logs.some((l) => l.includes("published at height 15, above the start at 12"))).toBe(true);
+    await expectGeneration(b.core, model, 12);
+    await b.core.close();
+  });
+});
+
+describe("the date map", () => {
+  it("equals a writer fed every block from genesis, after a start and block by block", async () => {
+    const model = new ChainModel("date map");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    core.head(80, 30);
+    await core.idle();
+    expect(Buffer.from(await bytesOf(core.published().file("date-map"))).equals(Buffer.from(await expectedDateMap(model, 30)))).toBe(true);
+    await follow(core, 31, 75, async (h) => {
+      const bytes = await bytesOf(core.published().file("date-map"));
+      expect(Buffer.from(bytes).equals(Buffer.from(await expectedDateMap(model, h))), `the date map at ${h}`).toBe(true);
+      expect(core.published().latest!.manifest.names["date-map"]!.entries).toBe(Math.floor(h / 24) + 1);
+    });
+    await core.close();
+  });
+
+  it("is absent when a column's owner is", async () => {
+    const model = new ChainModel("one column");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"] } })], folder: folder() });
+    core.head(30, 10);
+    await core.idle();
+    expect(core.report().names.find((n) => n.name === "date-map")).toMatchObject({ present: false, reason: "its column nullifiers is absent" });
+    await core.close();
+  });
+});
+
+describe("two servers", () => {
+  it("started at different heights serve byte-equal files and date map; their manifests may differ only in shapes and oldestHeight", async () => {
+    const model = new ChainModel("two servers");
+    const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(20) });
+    const b = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(20) });
+    a.core.head(60, 10);
+    b.core.head(60, 25);
+    await a.core.idle();
+    await b.core.idle();
+    await follow(a.core, 11, 40);
+    await follow(b.core, 26, 40);
+    for (const name of [...NAMES, "date-map"]) {
+      expect(Buffer.from(await bytesOf(a.core.published().file(name))).equals(Buffer.from(await bytesOf(b.core.published().file(name)))), name).toBe(true);
+    }
+    const ma = a.core.published().latest!.manifest;
+    const mb = b.core.published().latest!.manifest;
+    expect([ma.oldestHeight, mb.oldestHeight]).toEqual([21, 25]);
+    const without = (m: typeof ma) => ({ ...m, oldestHeight: 0, names: Object.fromEntries(Object.entries(m.names).map(([n, e]) => [n, { ...e, tables: 0, rows: 0, cols: 0 }])) });
+    expect(without(mb)).toEqual(without(ma));
+    await a.core.close();
+    await b.core.close();
+  });
+});
+
+describe("the window of manifests behind its seam", () => {
+  it("keeps the manifests of the window, each with the bytes it was published with, and drops a height that left", async () => {
+    const model = new ChainModel("window");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder(), window: lastHeights(20) });
+    core.head(80, 10);
+    await core.idle();
+    const kept = new Map<number, Uint8Array>();
+    await follow(core, 11, 45, (h) => {
+      kept.set(h, core.published().latest!.bytes);
+      const state = core.published();
+      const oldest = Math.max(10, h - 19);
+      expect(state.served.oldest).toBe(oldest);
+      expect(state.latest!.manifest.oldestHeight).toBe(oldest);
+      expect(state.manifestAt(oldest)).toBeDefined();
+      expect(state.manifestAt(oldest - 1)).toBeUndefined();
+    });
+    const state = core.published();
+    for (let h = 26; h <= 45; h++) expect(Buffer.from(state.manifestAt(h)!.bytes).equals(Buffer.from(kept.get(h)!))).toBe(true);
+    // An earlier height's manifest keeps the oldestHeight it was published with.
+    expect(state.manifestAt(30)!.manifest.oldestHeight).toBe(11);
+    await core.close();
+  });
+
+  it("with the follower of this branch, the window is the height served alone", async () => {
+    const model = new ChainModel("served only");
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    core.head(40, 10);
+    await core.idle();
+    await follow(core, 11, 14);
+    const state = core.published();
+    expect([state.served.oldest, state.served.latest]).toEqual([14, 14]);
+    expect(state.manifestAt(13)).toBeUndefined();
+    await core.close();
+  });
+});
