@@ -57,7 +57,8 @@ A manifest's bytes are fixed when it is published: the manifest of an earlier he
 - **Every height of the window is served as it was**: its manifest at `GET /<module>/<height>/manifest`, and a call or
   a block's masks at that height answered by the tables as they were then, with that height's `tables`, `rows` and
   `cols`. A wallet builds each call from the manifest of the height it names: across a rebuild or a split two heights'
-  calls can have one length, and the server cannot tell them apart ([window.md](window.md)).
+  calls can have one length, and the server cannot tell them apart ([window.md](window.md)). The files are served at
+  the latest height only ([window.md](window.md#files-at-an-earlier-height)).
 - A height that left the window, or one from before the server's start, is `410 height-gone` on every route that
   names it, with the latest height and its manifest's route in the body.
 - A restart starts the window again at the height the module starts at: a height from before the restart is
