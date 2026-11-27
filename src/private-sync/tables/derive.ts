@@ -25,7 +25,9 @@
  *   spend file is read by chunk, from its start in `spends-chunks` (8 bytes, little-endian, per chunk).
  * - **A nullifier's entry and record.** Entry i of `file/nullifiers` is the nullifier's bytes 0 to 6; record i of its
  *   table, 33 bytes, is its bytes 7 to 31, the height it was spent at and the transaction's index in that block, both
- *   u32 little-endian. A wallet whose coin's nullifier matched entry i reads record i and checks its 25 bytes.
+ *   u32 little-endian. Two nullifiers can share their first 7 bytes: a wallet collects every entry its coin's
+ *   nullifier matches, reads the records at all their positions, and keeps the one whose 25 bytes complete it; when
+ *   none does, the file does not show the coin spent.
  * - **Date map.** Pointer j is the sum of the pairs 0 to j, j = ⌊(date − T0) / 86,400⌋ kept within 0 and
  *   `entries` − 1, less a step back in days the wallet draws at each first sync (never below 0); a map with no pair
  *   gives the start, positions 0 and 0.
@@ -433,11 +435,12 @@ export interface NullifierSpend {
 }
 
 /**
- * Where `nullifier` was spent, from `record`: the record a wallet read at the position of the entry its nullifier
- * matched, as its 33 bytes or as the 34 bytes its 17 cells decode to, whose last byte is zero. `undefined` when the
- * record's first 25 bytes are not bytes 7 to 31 of the nullifier: the entry matched another nullifier's first 7 bytes,
- * and the record says nothing of this one (the wallet keeps the spend the file told it, details unknown). Throws for
- * a record of another length, or whose 34th byte is not zero, which the format never writes.
+ * Where `nullifier` was spent, from `record`: the record a wallet read at the position of one of the entries its
+ * nullifier matched, as its 33 bytes or as the 34 bytes its 17 cells decode to, whose last byte is zero. `undefined`
+ * when the record's first 25 bytes are not bytes 7 to 31 of the nullifier: that entry is another nullifier's with the
+ * same first 7 bytes, and the record says nothing of this one. A wallet reads the records at every position its
+ * nullifier matched and settles the coin from all of them ({@link settleNullifier}). Throws for a record of another
+ * length, or whose 34th byte is not zero, which the format never writes.
  */
 export function readNullifierRecord(record: Uint8Array, nullifier: Uint8Array): NullifierSpend | undefined {
   checkNullifier(nullifier);
@@ -451,6 +454,63 @@ export function readNullifierRecord(record: Uint8Array, nullifier: Uint8Array): 
   if (!record.subarray(first, end).every((b, i) => b === kept[i])) return undefined;
   const view = new DataView(record.buffer, record.byteOffset, size);
   return { height: view.getUint32(NULLIFIER_RECORD.height[0], true), transactionIndex: view.getUint32(NULLIFIER_RECORD.transactionIndex[0], true) };
+}
+
+/**
+ * Every entry of a range of `file/nullifiers` equal to `nullifier`'s first 7 bytes: their positions, in order.
+ * `entries` is the range's bytes, whole entries, its first being entry `first` of the file. Two nullifiers can share
+ * their first 7 bytes, so a wallet collects every match, never only the first: a match is taken as a spend of its
+ * coin, and the records at all the positions settle it ({@link settleNullifier}).
+ */
+export function nullifierMatches(entries: Uint8Array, nullifier: Uint8Array, first = 0): number[] {
+  checkNullifier(nullifier);
+  checkCount(first, "an entry");
+  if (entries.length % NULLIFIER_ENTRY_BYTES !== 0) {
+    throw new RangeError(`a range of file/nullifiers is whole entries of ${NULLIFIER_ENTRY_BYTES} bytes, got ${entries.length} bytes`);
+  }
+  const matches: number[] = [];
+  for (let at = 0, i = first; at < entries.length; at += NULLIFIER_ENTRY_BYTES, i++) {
+    let equal = true;
+    for (let b = 0; b < NULLIFIER_ENTRY_BYTES && equal; b++) equal = entries[at + b] === nullifier[b];
+    if (equal) matches.push(i);
+  }
+  return matches;
+}
+
+/** The record a wallet read at a position whose entry matched its nullifier: its 33 bytes, or the 34 of its cells. */
+export interface NullifierRecordAt {
+  readonly position: number;
+  readonly record: Uint8Array;
+}
+
+/** Where a coin was spent: the position of its nullifier's entry, and its record's height and transaction. */
+export interface NullifierSpendAt extends NullifierSpend {
+  readonly position: number;
+}
+
+/**
+ * A coin settled from the records at every position its nullifier's 7 bytes matched ({@link nullifierMatches}): the
+ * one record whose 25 bytes complete the nullifier gives where it was spent. `undefined` when none does: every
+ * matching entry is another nullifier's, and the file does not show the coin spent (no match at all gives the same).
+ * Throws when two records complete the nullifier, which the ledger never writes (a nullifier is spent once), and for a
+ * position given twice or a record the format never writes ({@link readNullifierRecord}).
+ */
+export function settleNullifier(nullifier: Uint8Array, records: readonly NullifierRecordAt[]): NullifierSpendAt | undefined {
+  checkNullifier(nullifier);
+  const seen = new Set<number>();
+  let spent: NullifierSpendAt | undefined;
+  for (const { position, record } of records) {
+    checkCount(position, "a position");
+    if (seen.has(position)) throw new RangeError(`the record at position ${position} is given twice`);
+    seen.add(position);
+    const spend = readNullifierRecord(record, nullifier);
+    if (spend === undefined) continue;
+    if (spent !== undefined) {
+      throw new RangeError(`the records at positions ${spent.position} and ${position} both complete the nullifier, which is spent once`);
+    }
+    spent = { position, ...spend };
+  }
+  return spent;
 }
 
 /** The Dust spend file's chunks and its index, `spends-chunks`. */

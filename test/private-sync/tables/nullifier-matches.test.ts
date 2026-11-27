@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+import {
+  NULLIFIER_RECORD,
+  nullifierEntry,
+  nullifierMatches,
+  nullifierRecord,
+  readNullifierRecord,
+  settleNullifier,
+} from "../../../src/private-sync/tables/index.js";
+
+/**
+ * A wallet's side of the nullifier file and table: two nullifiers can share their first 7 bytes, so a wallet collects
+ * every entry its coin's nullifier matches (`nullifierMatches`), reads the records at all their positions, and keeps
+ * the one whose 25 bytes complete its nullifier (`settleNullifier`); when none does, the file does not show the coin
+ * spent. The vectors `test/private-sync/vectors/nullifier-file/entries.json` hold nullifiers with their entries and
+ * records, and a file whose entries share 7 bytes; `UMBRADB_WRITE_VECTORS=1` writes them again, otherwise the
+ * functions must give them.
+ */
+
+const DIR = new URL("../vectors/nullifier-file/", import.meta.url);
+const WRITE = process.env.UMBRADB_WRITE_VECTORS === "1";
+const STREAM = "nullifier entries";
+
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+const fromHex = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "hex"));
+/** 32 bytes drawn from `label`. */
+const drawn = (label: string): Uint8Array => Uint8Array.from(createHash("sha256").update(`${STREAM}/${label}`).digest());
+/** `nullifier`'s first 7 bytes with 25 bytes drawn from `label`: another nullifier with the same entry. */
+const sharing = (nullifier: Uint8Array, label: string): Uint8Array => Uint8Array.from([...nullifier.subarray(0, 7), ...drawn(label).subarray(7)]);
+
+interface Spent {
+  readonly label: string;
+  readonly nullifier: string;
+  readonly height: number;
+  readonly transactionIndex: number;
+  readonly entry: string;
+  readonly record: string;
+}
+
+interface Coin {
+  readonly label: string;
+  readonly nullifier: string;
+  readonly matches: readonly number[];
+  readonly spent: { readonly position: number; readonly height: number; readonly transactionIndex: number } | null;
+}
+
+interface Vectors {
+  readonly about: string;
+  readonly stream: string;
+  /** Nullifiers in chain order, the file's entries: the nullifier, where it was spent, its entry and its record. */
+  readonly spent: readonly Spent[];
+  /** `file/nullifiers` of those nullifiers, hex. */
+  readonly file: string;
+  /** A wallet's coins: the positions their nullifiers match in the file, and where the records settle them spent. */
+  readonly coins: readonly Coin[];
+}
+
+/** The chain of the vectors: its nullifiers in order, two pairs sharing 7 bytes with a coin's nullifier. */
+function made(): Vectors {
+  const wallet = drawn("wallet coin spent");
+  const twice = drawn("wallet coin unspent, its 7 bytes in the file twice");
+  const never = drawn("wallet coin unspent");
+  const chain: { label: string; nullifier: Uint8Array; height: number; transactionIndex: number }[] = [
+    { label: "a", nullifier: drawn("a"), height: 3, transactionIndex: 0 },
+    { label: "another nullifier with the spent coin's 7 bytes", nullifier: sharing(wallet, "shares the spent coin's"), height: 3, transactionIndex: 1 },
+    { label: "b", nullifier: drawn("b"), height: 5, transactionIndex: 0 },
+    { label: "the wallet's spent coin", nullifier: wallet, height: 8, transactionIndex: 2 },
+    { label: "c", nullifier: drawn("c"), height: 8, transactionIndex: 2 },
+    { label: "one of two nullifiers with an unspent coin's 7 bytes", nullifier: sharing(twice, "first"), height: 9, transactionIndex: 0 },
+    { label: "two of two nullifiers with an unspent coin's 7 bytes", nullifier: sharing(twice, "second"), height: 12, transactionIndex: 4_294_967_295 },
+    { label: "d", nullifier: drawn("d"), height: 4_294_967_295, transactionIndex: 0 },
+  ];
+  const spent = chain.map((s) => ({
+    label: s.label,
+    nullifier: hex(s.nullifier),
+    height: s.height,
+    transactionIndex: s.transactionIndex,
+    entry: hex(nullifierEntry(s.nullifier)),
+    record: hex(nullifierRecord(s.nullifier, s.height, s.transactionIndex)),
+  }));
+  const file = Buffer.concat(chain.map((s) => nullifierEntry(s.nullifier)));
+  const records = chain.map((s) => nullifierRecord(s.nullifier, s.height, s.transactionIndex));
+  const coins = [
+    { label: "spent, its 7 bytes shared with an earlier entry", nullifier: wallet },
+    { label: "unspent, its 7 bytes in two entries of other nullifiers", nullifier: twice },
+    { label: "unspent, no entry", nullifier: never },
+  ].map((coin) => {
+    const matches = nullifierMatches(file, coin.nullifier);
+    const settled = settleNullifier(coin.nullifier, matches.map((position) => ({ position, record: records[position]! })));
+    return { label: coin.label, nullifier: hex(coin.nullifier), matches, spent: settled ?? null };
+  });
+  return {
+    about:
+      "Shielded nullifiers with their entry of file/nullifiers (bytes 0 to 6) and their 33-byte record (bytes 7 to 31, height and transaction index, u32 little-endian); the file of those entries in chain order; and a wallet's coins: every position whose entry matches the coin's nullifier, and where the records at all of them settle it spent (null: the file does not show it spent). Written by test/private-sync/tables/nullifier-matches.test.ts.",
+    stream: STREAM,
+    spent,
+    file: hex(file),
+    coins,
+  };
+}
+
+describe("the vectors of the nullifier file's entries", () => {
+  it("are what the functions give, byte for byte", () => {
+    const vectors = made();
+    const path = new URL("entries.json", DIR);
+    const text = `${JSON.stringify(vectors, null, 2)}\n`;
+    if (WRITE) {
+      mkdirSync(DIR, { recursive: true });
+      writeFileSync(path, text);
+    }
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe(text);
+  });
+
+  it("hold entries and records cut from the nullifier by hand, and the matches a reader finds by hand", () => {
+    const vectors = JSON.parse(readFileSync(new URL("entries.json", DIR), "utf8")) as Vectors;
+    const u32 = (n: number): string => hex(Uint8Array.from([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, n >>> 24]));
+    for (const s of vectors.spent) {
+      expect(s.entry).toBe(s.nullifier.slice(0, 14));
+      expect(s.record).toBe(s.nullifier.slice(14) + u32(s.height) + u32(s.transactionIndex));
+    }
+    expect(vectors.file).toBe(vectors.spent.map((s) => s.entry).join(""));
+    for (const coin of vectors.coins) {
+      const byHand = vectors.spent.flatMap((s, i) => (s.entry === coin.nullifier.slice(0, 14) ? [i] : []));
+      expect(coin.matches, coin.label).toEqual(byHand);
+      const own = vectors.spent.findIndex((s) => s.nullifier === coin.nullifier);
+      expect(coin.spent, coin.label).toEqual(own < 0 ? null : { position: own, height: vectors.spent[own]!.height, transactionIndex: vectors.spent[own]!.transactionIndex });
+    }
+    // The three cases: a spent coin with another entry sharing its 7 bytes; an unspent coin with two; one with none.
+    expect(vectors.coins.map((c) => [c.matches.length, c.spent === null])).toEqual([
+      [2, false],
+      [2, true],
+      [0, true],
+    ]);
+  });
+});
+
+describe("nullifierMatches", () => {
+  const n = drawn("n");
+  const other = sharing(n, "other");
+  const file = Buffer.concat([drawn("x"), other, drawn("y"), n].map(nullifierEntry));
+
+  it("gives every entry equal to the nullifier's first 7 bytes, not only the first", () => {
+    expect(nullifierMatches(file, n)).toEqual([1, 3]);
+    expect(nullifierMatches(file, other)).toEqual([1, 3]);
+    expect(nullifierMatches(file, drawn("absent"))).toEqual([]);
+  });
+
+  it("numbers the matches from the range's first entry", () => {
+    expect(nullifierMatches(file.subarray(14), n, 2)).toEqual([3]);
+    expect(nullifierMatches(file.subarray(7, 21), n, 1)).toEqual([1]);
+    expect(nullifierMatches(new Uint8Array(0), n, 40)).toEqual([]);
+  });
+
+  it("refuses a range of part entries, a nullifier of another length and a first entry that is not a count", () => {
+    expect(() => nullifierMatches(file.subarray(0, 13), n)).toThrow(/whole entries of 7 bytes, got 13/);
+    expect(() => nullifierMatches(file, n.subarray(0, 7))).toThrow(/a nullifier is 32 bytes, got 7/);
+    expect(() => nullifierMatches(file, n, -1)).toThrow(/an entry/);
+    expect(() => nullifierMatches(file, n, 0.5)).toThrow(/an entry/);
+  });
+});
+
+describe("settleNullifier", () => {
+  const mine = drawn("mine");
+  const other = sharing(mine, "other");
+  const third = sharing(mine, "third");
+
+  it("takes the one record whose 25 bytes complete the nullifier, whatever its place among the matches", () => {
+    const records = [
+      { position: 4, record: nullifierRecord(other, 10, 0) },
+      { position: 9, record: nullifierRecord(mine, 12, 3) },
+      { position: 11, record: nullifierRecord(third, 15, 1) },
+    ];
+    expect(settleNullifier(mine, records)).toEqual({ position: 9, height: 12, transactionIndex: 3 });
+    expect(settleNullifier(mine, [...records].reverse())).toEqual({ position: 9, height: 12, transactionIndex: 3 });
+  });
+
+  it("says the file does not show the coin spent when no record completes it, or nothing matched", () => {
+    const records = [
+      { position: 4, record: nullifierRecord(other, 10, 0) },
+      { position: 11, record: nullifierRecord(third, 15, 1) },
+    ];
+    expect(records.map((r) => readNullifierRecord(r.record, mine))).toEqual([undefined, undefined]);
+    expect(settleNullifier(mine, records)).toBeUndefined();
+    expect(settleNullifier(mine, [])).toBeUndefined();
+  });
+
+  it("takes a record as the 34 bytes of its cells, the last one zero", () => {
+    const cells = new Uint8Array(NULLIFIER_RECORD.cellsBytes);
+    cells.set(nullifierRecord(mine, 7, 1));
+    expect(settleNullifier(mine, [{ position: 2, record: cells }])).toEqual({ position: 2, height: 7, transactionIndex: 1 });
+    cells[33] = 1;
+    expect(() => settleNullifier(mine, [{ position: 2, record: cells }])).toThrow(/last cell/);
+  });
+
+  it("refuses two records that both complete the nullifier, and a position given twice", () => {
+    expect(() =>
+      settleNullifier(mine, [
+        { position: 1, record: nullifierRecord(mine, 3, 0) },
+        { position: 6, record: nullifierRecord(mine, 4, 0) },
+      ]),
+    ).toThrow(/positions 1 and 6 both complete the nullifier/);
+    expect(() =>
+      settleNullifier(mine, [
+        { position: 1, record: nullifierRecord(other, 3, 0) },
+        { position: 1, record: nullifierRecord(other, 3, 0) },
+      ]),
+    ).toThrow(/position 1 is given twice/);
+    expect(() => settleNullifier(mine, [{ position: -2, record: nullifierRecord(other, 3, 0) }])).toThrow(/a position/);
+    expect(() => settleNullifier(mine, [{ position: 0, record: new Uint8Array(32) }])).toThrow(/a nullifier record is 33 bytes/);
+  });
+});

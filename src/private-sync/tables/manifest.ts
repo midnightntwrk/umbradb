@@ -23,7 +23,7 @@
  *   JSON parsers differ on which value it holds. White space and key order are free.
  * - **The nullifier file.** `nullifiers` holds each nullifier's first 7 bytes, in chain order. A wallet compares them
  *   with its coins' nullifiers to learn a spend, so the nullifier table is not read at a sync: only when a wallet
- *   shows where a coin was spent, record i for entry i.
+ *   shows where a coin was spent, the records at every position its coin's nullifier matched (record i for entry i).
  * - **A table not served.** A name whose table the server stopped serving (no layout of the tables a call takes holds
  *   its records) keeps its file: its entry then has its file's fields only, the table's ({@link TABLE_FIELDS}) absent
  *   together. A name is otherwise whole or absent.
