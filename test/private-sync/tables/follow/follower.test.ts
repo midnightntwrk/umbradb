@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { AnswerGate, FollowError, isBusy, isFollowError, isRefused, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
+import { FollowError, isBusy, isFollowError, isRefused, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
 import { BadRequest, changesSince, HeightLeft, type Manifest, masksToDownload, requestBytes } from "../../../../src/private-sync/tables/index.js";
 import { SMALL, TestChain } from "./chain.js";
 import { DUST_NAMES, expectFollowedEqualsWhole, follow, manifestOf, requestsFor, SHIELDED_NAMES, startFollower } from "./harness.js";
@@ -309,7 +309,6 @@ describe("the seams of the query and masks routes", () => {
     await expect(ModuleFollower.start({ engine, profile: p, names: [{ ...names[0]!, chunk: 0 }] }, 30)).rejects.toThrow(/chunk/);
     await expect(ModuleFollower.start({ engine, profile: p, names: [{ ...names[0]!, margin: 1.5 }] }, 30)).rejects.toThrow(/margin/);
     await expect(ModuleFollower.start({ engine, profile: p, names }, -1)).rejects.toThrow(/height/);
-    expect(() => new AnswerGate({ limit: 0 })).toThrow(RangeError);
   });
 
   it("releases the tables built when a start fails", async () => {

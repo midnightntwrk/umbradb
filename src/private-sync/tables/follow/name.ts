@@ -349,14 +349,11 @@ export class FollowedName {
     };
   }
 
-  /**
-   * The table that answers table k now, its generation, and its backend read now (a device's table whose device
-   * failed is answered by the CPU from then on); `undefined` past the tables.
-   */
-  table(k: number): { readonly table: EngineTable; readonly generation: number; readonly backend: string } | undefined {
+  /** The table that answers table k now, and its generation; `undefined` past the tables. */
+  table(k: number): { readonly table: EngineTable; readonly generation: number } | undefined {
     const set = this.#current;
     const table = set.engineTables[k];
-    return table === undefined ? undefined : { table, generation: set.generations[k]!, backend: table.info().backend };
+    return table === undefined ? undefined : { table, generation: set.generations[k]! };
   }
 
   /** A served block's masks now, from memory; `undefined` past the tables or the served blocks. */

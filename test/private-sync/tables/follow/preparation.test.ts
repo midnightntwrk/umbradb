@@ -317,7 +317,6 @@ describe("closing while a height is prepared", () => {
     follower.close();
     hold.resolve();
     await expect(preparing).rejects.toMatchObject({ kind: "closed" });
-    expect(follower.gate.state().blocks).toBe(0);
     expect(engine.tableCount()).toBe(0);
   });
 

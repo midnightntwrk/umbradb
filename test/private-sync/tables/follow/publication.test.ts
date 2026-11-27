@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AnswerGate, type ModuleFollower, type NameView } from "../../../../src/private-sync/tables/follow/index.js";
+import type { EngineBuildInput, EngineBuilt, EngineTable, ModuleFollower, NameView, TableEngine } from "../../../../src/private-sync/tables/follow/index.js";
 import { HeightLeft } from "../../../../src/private-sync/tables/index.js";
 import { seeded } from "../random.js";
 import { SMALL, TestChain } from "./chain.js";
@@ -8,10 +8,9 @@ import { deferred, follow, requestsFor, SHIELDED_NAMES, startFollower, wholeTabl
 import { StandInEngine } from "./stand-in-engine.js";
 
 /**
- * One publication for a module, and the gate in front of the CPU's answers: every call is answered with the tables of
- * the height it read, never a mix of two heights; a call made while a height is prepared waits and is answered as the
- * height before; the gate keeps the calls inside the engine to its limit and holds new ones while a block is
- * prepared, except for a table a device answers.
+ * One publication for a module, and the calls beside it: a call enters when it is made, with nothing holding,
+ * ordering or limiting it, and is answered with the tables of the height it read, never a mix of two heights; a call
+ * processed when its height is no longer served is refused as gone (`HeightLeft`), the outcome of a height that left.
  */
 
 const p = SMALL;
@@ -31,11 +30,48 @@ async function referenceAnswers(chain: TestChain, views: ReadonlyMap<string, Nam
 
 const viewsOf = (follower: ModuleFollower): Map<string, NameView> => new Map(follower.names.map((n) => [n, follower.view(n)]));
 
+/**
+ * An engine whose tables process a call only when the test lets it (`next()`), as an engine that queues its calls: the
+ * call takes the table's served blocks when it is processed, not when it is made.
+ */
+class QueuedEngine implements TableEngine {
+  readonly queue: (() => void)[] = [];
+  constructor(readonly inner: StandInEngine) {}
+
+  async build(input: EngineBuildInput): Promise<EngineBuilt> {
+    const built = await this.inner.build(input);
+    const table = built.table;
+    const queue = this.queue;
+    const queued: EngineTable = {
+      rows: table.rows,
+      capacity: table.capacity,
+      prepareBlock: (block, edits) => table.prepareBlock(block, edits),
+      serve: (prepared) => table.serve(prepared),
+      discard: (prepared) => table.discard(prepared),
+      answer: async (call) => {
+        await new Promise<void>((resolve) => queue.push(resolve));
+        return table.answer(call);
+      },
+      masks: (block) => table.masks(block),
+      info: () => table.info(),
+      release: () => table.release(),
+    };
+    return { ...built, table: queued };
+  }
+
+  /** Processes the oldest call waiting. */
+  next(): void {
+    this.queue.shift()!();
+  }
+}
+
 describe("one publication for a module", () => {
-  it("answers every call made during 30 heights with the tables of the height it read, or refuses it as gone", async () => {
+  it("answers every call made during 30 heights with the tables of the height it read, and refuses as gone exactly those processed after it left", async () => {
     const chain = new TestChain("publication", SHIELDED_NAMES, 40).grow(30);
     // Every interleaving is forced: calls before a height's preparation, while its blocks compile (held), and after its
-    // publication; some answers held inside the engine across the publication. The choices come from a seeded stream.
+    // publication; some answers held inside the engine across the publication; some calls made only after the next
+    // publication, for the height read before it, as a route whose handler reads the module's state in one turn and
+    // calls in a later one. The choices come from a seeded stream.
     const draw = seeded(0x18f0110);
     let compiles = deferred();
     let compiling = deferred();
@@ -49,24 +85,29 @@ describe("one publication for a module", () => {
       answerHook: () => (draw.next() < 0.5 ? undefined : new Promise<void>((resolve) => heldAnswers.push(resolve))),
     });
     compiles.resolve();
-    const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 3 }) });
+    const follower = await startFollower(chain, engine, p);
     const call = requestsFor(p, 256);
     const views = new Map<number, Map<string, NameView>>([[40, viewsOf(follower)]]);
-    const results: Promise<{ height: number; key: string; answer?: string; gone?: boolean }>[] = [];
+    type Result = { height: number; key: string; answer?: string; gone?: boolean; left: boolean };
+    const results: Promise<Result>[] = [];
+    const afterPublication: (() => void)[] = [];
+    /** A call to table 0 of `name` for `height`; `left` says whether that height was no longer served when it was made. */
+    const answer = (name: string, height: number): Promise<Result> => {
+      const left = follower.height !== height;
+      return follower.answer({ name, table: 0, height }, call).then(
+        (bytes) => ({ height, key: `${name}/0`, answer: Buffer.from(bytes).toString("hex"), left }),
+        (error: unknown) => {
+          if (!(error instanceof HeightLeft)) throw error;
+          return { height, key: `${name}/0`, gone: true, left };
+        },
+      );
+    };
     const ask = (): void => {
       for (const name of follower.names) {
         for (let n = draw.int(0, 2); n > 0; n--) {
-          // The module's state read and the call made in one turn, as the query route's handler does.
           const height = follower.height;
-          results.push(
-            follower.answer({ name, table: 0, height }, call).then(
-              (answer) => ({ height, key: `${name}/0`, answer: Buffer.from(answer).toString("hex") }),
-              (error: unknown) => {
-                if (!(error instanceof HeightLeft)) throw error;
-                return { height, key: `${name}/0`, gone: true };
-              },
-            ),
-          );
+          if (draw.next() < 0.3) results.push(new Promise<Result>((resolve, reject) => afterPublication.push(() => void answer(name, height).then(resolve, reject))));
+          else results.push(answer(name, height));
         }
       }
     };
@@ -81,255 +122,90 @@ describe("one publication for a module", () => {
       compiles.resolve();
       follower.publish(await preparing);
       views.set(h, viewsOf(follower));
+      for (const made of afterPublication.splice(0)) made();
       for (const release of heldAnswers.splice(0)) release();
       ask();
       await tick();
     }
-    for (const release of heldAnswers.splice(0)) release();
+    for (const made of afterPublication.splice(0)) made();
+    for (let i = 0; i < 10 && heldAnswers.length > 0; i++) {
+      for (const release of heldAnswers.splice(0)) release();
+      await tick();
+    }
     const settled = await Promise.all(results);
     const answered = settled.filter((r) => r.answer !== undefined);
     expect(answered.length).toBeGreaterThan(100);
-    expect(settled.some((r) => r.gone === true)).toBe(true);
+    // A call is gone exactly when its height had left as it was processed; every other one is answered.
+    expect(settled.filter((r) => r.gone === true).length).toBeGreaterThan(10);
+    for (const r of settled) expect(r.gone === true, `${r.key} read at ${r.height}`).toBe(r.left);
     const heights = new Set(answered.map((r) => r.height));
     expect(heights.size).toBe(31);
     for (const height of heights) {
       const reference = await referenceAnswers(chain, views.get(height)!, height, call);
-      for (const r of answered.filter((a) => a.height === height)) expect(r.answer, `${r.key} read at ${height}`).toBe(reference.get(r.key));
+      for (const r of answered.filter((a) => a.height === height)) expect(r.answer, `${r.key} read at ${r.height}`).toBe(reference.get(r.key));
     }
     follower.close();
   });
 
-  it("answers a call made while a height is prepared as the height before", async () => {
+  it("answers a call made while a height's blocks compile at once, with the tables of the height before", async () => {
     const chain = new TestChain("before", SHIELDED_NAMES, 40).grow(1);
     const hold = deferred();
-    let holding = false;
-    const engine = new StandInEngine({ profile: p, compileHook: () => (holding ? hold.promise : undefined) });
-    const follower = await startFollower(chain, engine, p);
-    const call = requestsFor(p, 256);
-    const before = await referenceAnswers(chain, viewsOf(follower), 40, call);
-    holding = true;
-    const preparing = follower.prepare(41, chain.changesAt(41));
-    await tick();
-    const answer = follower.answer({ name: "commitments", table: 0, height: 40 }, call);
-    let settled = false;
-    void answer.finally(() => {
-      settled = true;
-    });
-    await tick();
-    // The compiles are held: the call waits at the gate.
-    expect(settled).toBe(false);
-    expect(follower.gate.state()).toMatchObject({ waiting: 1, blocks: 1 });
-    hold.resolve();
-    follower.publish(await preparing);
-    expect(Buffer.from(await answer).toString("hex")).toBe(before.get("commitments/0"));
-    await expect(follower.answer({ name: "commitments", table: 0, height: 40 }, call)).rejects.toBeInstanceOf(HeightLeft);
-    follower.close();
-  });
-});
-
-describe("the gate in front of the CPU's answers", () => {
-  it("keeps no more calls inside the engine than its limit", async () => {
-    const chain = new TestChain("limit", SHIELDED_NAMES, 1);
-    let inside = 0;
-    let most = 0;
-    const held: (() => void)[] = [];
-    const engine = new StandInEngine({
-      profile: p,
-      answerHook: async () => {
-        most = Math.max(most, ++inside);
-        await new Promise<void>((resolve) => held.push(resolve));
-        inside--;
-      },
-    });
-    const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 2 }) });
-    const call = requestsFor(p, 256);
-    const calls = Promise.all(Array.from({ length: 12 }, () => follower.answer({ name: "commitments", table: 0, height: 1 }, call)));
-    // Let the calls go one hold at a time: two are inside at every step.
-    for (let answered = 0; answered < 12; answered++) {
-      await tick();
-      expect(inside).toBe(Math.min(2, 12 - answered));
-      held.shift()!();
-    }
-    await calls;
-    expect(most).toBe(2);
-    expect(follower.gate.state()).toEqual({ limit: 2, inside: 0, waiting: 0, blocks: 0 });
-    follower.close();
-  });
-
-  it("holds new calls while a block is prepared and lets them in, in order, when its compiles end", async () => {
-    const chain = new TestChain("hold", SHIELDED_NAMES, 1).grow(1);
-    const hold = deferred();
-    let holding = false;
-    const entered: number[] = [];
-    let entering = 0;
-    const engine = new StandInEngine({
-      profile: p,
-      compileHook: () => (holding ? hold.promise : undefined),
-      answerHook: () => void entered.push(entering++),
-    });
-    const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 1 }) });
-    const call = requestsFor(p, 256);
-    holding = true;
-    const preparing = follower.prepare(2, chain.changesAt(2));
-    await tick();
-    const order: number[] = [];
-    const calls = Array.from({ length: 4 }, (_, i) => follower.answer({ name: "commitments", table: 0, height: 1 }, call).then(() => void order.push(i)));
-    await tick();
-    // The compiles are held: no call went in.
-    expect(entered).toEqual([]);
-    hold.resolve();
-    const prepared = await preparing;
-    await Promise.all(calls);
-    expect(order).toEqual([0, 1, 2, 3]);
-    expect(entered).toEqual([0, 1, 2, 3]);
-    follower.publish(prepared);
-    follower.close();
-  });
-
-  it("keeps its limit at a publication: the calls inside answer the height they read, the waiting ones are refused as gone", async () => {
-    const chain = new TestChain("admit", SHIELDED_NAMES, 1).grow(1);
-    const compile = deferred();
     const compiling = deferred();
     let holding = false;
-    const slow = deferred();
-    let inside = 0;
-    let most = 0;
     const engine = new StandInEngine({
       profile: p,
-      compileHook: () => {
-        if (!holding) return undefined;
-        compiling.resolve();
-        return compile.promise;
-      },
-      answerHook: async () => {
-        most = Math.max(most, ++inside);
-        await slow.promise;
-        inside--;
-      },
-    });
-    const gate = new AnswerGate({ limit: 2 });
-    const follower = await startFollower(chain, engine, p, { gate });
-    const call = requestsFor(p, 256);
-    const before = await referenceAnswers(chain, viewsOf(follower), 1, call);
-    const outcome = (answer: Promise<Uint8Array>): Promise<string> =>
-      answer.then(
-        (bytes) => Buffer.from(bytes).toString("hex"),
-        (error: unknown) => (error instanceof HeightLeft ? "gone" : `failed: ${String(error)}`),
-      );
-    const first = outcome(follower.answer({ name: "commitments", table: 0, height: 1 }, call));
-    holding = true;
-    const preparing = follower.prepare(2, chain.changesAt(2));
-    await compiling.promise;
-    const waiting = Array.from({ length: 4 }, () => outcome(follower.answer({ name: "commitments", table: 0, height: 1 }, call)));
-    expect(gate.state()).toEqual({ limit: 2, inside: 1, waiting: 4, blocks: 1 });
-    compile.resolve();
-    const prepared = await preparing;
-    // The compiles' end let one more in, to the limit.
-    expect(gate.state()).toEqual({ limit: 2, inside: 2, waiting: 3, blocks: 0 });
-    follower.publish(prepared);
-    expect(gate.state()).toEqual({ limit: 2, inside: 2, waiting: 0, blocks: 0 });
-    slow.resolve();
-    expect(await first).toBe(before.get("commitments/0"));
-    expect(await Promise.all(waiting)).toEqual([before.get("commitments/0"), "gone", "gone", "gone"]);
-    expect(most).toBe(2);
-    follower.close();
-  });
-
-  it("does not hold a table a device answers", async () => {
-    const chain = new TestChain("device", SHIELDED_NAMES, 1).grow(1);
-    const hold = deferred();
-    let holding = false;
-    let entered = 0;
-    const engine = new StandInEngine({
-      profile: p,
-      backend: "device",
-      compileHook: () => (holding ? hold.promise : undefined),
-      answerHook: () => void entered++,
-    });
-    const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 1 }) });
-    holding = true;
-    const preparing = follower.prepare(2, chain.changesAt(2));
-    await tick();
-    const call = requestsFor(p, 256);
-    await Promise.all(Array.from({ length: 3 }, () => follower.answer({ name: "commitments", table: 0, height: 1 }, call)));
-    expect(entered).toBe(3);
-    expect(follower.gate.state()).toMatchObject({ inside: 0, waiting: 0, blocks: 1 });
-    hold.resolve();
-    follower.publish(await preparing);
-    follower.close();
-  });
-
-  it("reads a table's backend at each call: a table whose device failed goes through the gate", async () => {
-    const chain = new TestChain("device-lost", SHIELDED_NAMES, 1).grow(1);
-    let backend = "device";
-    const hold = deferred();
-    const compiling = deferred();
-    let holding = false;
-    let entered = 0;
-    const engine = new StandInEngine({
-      profile: p,
-      get backend() {
-        return backend;
-      },
       compileHook: () => {
         if (!holding) return undefined;
         compiling.resolve();
         return hold.promise;
       },
-      answerHook: () => void entered++,
     });
-    const follower = await startFollower(chain, engine, p, { gate: new AnswerGate({ limit: 1 }) });
-    holding = true;
-    const preparing = follower.prepare(2, chain.changesAt(2));
-    await compiling.promise;
+    const follower = await startFollower(chain, engine, p);
     const call = requestsFor(p, 256);
-    await follower.answer({ name: "commitments", table: 0, height: 1 }, call);
-    expect(entered).toBe(1);
-    // The device failed: the CPU answers the table from now on, so its calls wait at the gate while a block compiles.
-    backend = "cpu";
-    const waiting = follower.answer({ name: "commitments", table: 0, height: 1 }, call);
-    await tick();
-    expect(entered).toBe(1);
-    expect(follower.gate.state()).toMatchObject({ waiting: 1, blocks: 1 });
+    const before = await referenceAnswers(chain, viewsOf(follower), 40, call);
+    holding = true;
+    const preparing = follower.prepare(41, chain.changesAt(41));
+    await compiling.promise;
+    // The compiles are held: the call is answered all the same.
+    const answer = await follower.answer({ name: "commitments", table: 0, height: 40 }, call);
+    expect(Buffer.from(answer).toString("hex")).toBe(before.get("commitments/0"));
     hold.resolve();
     follower.publish(await preparing);
-    await waiting;
-    expect(entered).toBe(2);
+    await expect(follower.answer({ name: "commitments", table: 0, height: 40 }, call)).rejects.toBeInstanceOf(HeightLeft);
     follower.close();
   });
 
-  it("is one gate for both sync modules: at one's publication its calls go in up to the limit while the other compiles", async () => {
-    const gate = new AnswerGate({ limit: 2 });
-    const a = {};
-    const b = {};
-    // Module b's block compiles: nobody goes in.
-    gate.blockStarted();
-    const order: string[] = [];
-    const hold = deferred();
-    const one = gate.run(a, async () => {
-      order.push("a1");
-      await hold.promise;
-    });
-    const two = gate.run(b, async () => void order.push("b1"));
-    const three = gate.run(a, () => {
-      throw new Error("at once");
-    });
-    const four = gate.run(a, async () => void order.push("a3"));
-    expect(gate.state()).toEqual({ limit: 2, inside: 0, waiting: 4, blocks: 1 });
-    // Module a publishes: its first two go in (the second throws at once and leaves), the third is refused.
-    gate.published(a, () => new Error("gone"));
-    expect(order).toEqual(["a1"]);
-    await expect(three).rejects.toThrow(/at once/);
-    await expect(four).rejects.toThrow(/gone/);
-    expect(gate.state()).toEqual({ limit: 2, inside: 1, waiting: 1, blocks: 1 });
-    gate.published(a, () => new Error("never"));
-    gate.blockEnded();
-    await two;
-    expect(order).toEqual(["a1", "b1"]);
-    hold.resolve();
-    await one;
-    await tick();
-    expect(gate.state()).toEqual({ limit: 2, inside: 0, waiting: 0, blocks: 0 });
-    expect(() => gate.blockEnded()).toThrow(/had not started/);
+  it("refuses as gone a call for a height served when it was made and no longer served when it is processed", async () => {
+    const chain = new TestChain("gone-when-processed", SHIELDED_NAMES, 40);
+    chain.push({ commitments: { appended: [new Uint8Array(98).fill(1)] } });
+    chain.push({ commitments: { appended: [new Uint8Array(98).fill(2)] } });
+    const engine = new QueuedEngine(new StandInEngine({ profile: p }));
+    const follower = await startFollower(chain, engine, p);
+    // Row 240 holds records 1,200 and 1,201 of `commitments` (5 a row), appended at 41 and 42.
+    const call = requestsFor(p, 256, [240]);
+    const before = await referenceAnswers(chain, viewsOf(follower), 40, call);
+    const outcome = (answer: Promise<Uint8Array>): Promise<string> =>
+      answer.then(
+        (bytes) => Buffer.from(bytes).toString("hex"),
+        (error: unknown) => (error instanceof HeightLeft ? "gone" : `failed: ${String(error)}`),
+      );
+    // A route read height 40 and calls only after 41 was published: the follower refuses it, the engine never sees it.
+    const read = follower.height;
+    await follow(follower, chain, 41);
+    expect(await outcome(follower.answer({ name: "commitments", table: 0, height: read }, call))).toBe("gone");
+    expect(engine.queue).toHaveLength(0);
+    // Calls for 41 enter at once; the engine processes the first before 42 is published and the other two after.
+    const first = outcome(follower.answer({ name: "commitments", table: 0, height: 41 }, call));
+    const others = [0, 1].map(() => outcome(follower.answer({ name: "commitments", table: 0, height: 41 }, call)));
+    expect(engine.queue).toHaveLength(3);
+    const at41 = await referenceAnswers(chain, viewsOf(follower), 41, call);
+    engine.next();
+    expect(await first).toBe(at41.get("commitments/0"));
+    await follow(follower, chain, 42);
+    engine.next();
+    engine.next();
+    expect(await Promise.all(others)).toEqual(["gone", "gone"]);
+    expect(at41.get("commitments/0")).not.toBe(before.get("commitments/0"));
+    follower.close();
   });
 });

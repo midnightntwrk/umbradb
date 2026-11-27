@@ -512,18 +512,15 @@ tables of the add-on, built at a start and changed at each chain block.
   the module is served at once, so a call is answered with the tables of the height it read. A height whose work takes
   longer than its budget is published late, never skipped. A module prepares one height at a time, and publishes or
   discards it before it prepares the next.
-- **Calls during a chain block.** One gate per process, shared by both sync modules, keeps at most 2 calls inside the
-  add-on at once for tables the CPU answers (`new AnswerGate({ limit })`), and lets no new call in while a chain
-  block's blocks compile: calls already running finish, and the waiting ones go in, in order, when the compiles end.
-  When a module publishes its next height, its calls still waiting go in while fewer than the limit are inside, and
-  are answered with the tables of the height they read; the others are answered `410 height-gone` with the new height,
-  and the wallet asks again. Tables a device answers do not go through the gate.
-- **What bounds the calls.** For tables the CPU answers, the gate. Otherwise the core's read pool (10 sessions by
-  default): every route handler runs inside a read and makes one add-on call per table of the name, so a name of N
-  tables a device answers can have 10 × N calls in flight, past the add-on's bound of 64 answers in flight when N is 7
-  or more. A call refused by that bound (`busy`) reaches the query route as a failure of the server (500) until the
-  route has a refusal for it (503 with `Retry-After`). Each call waiting at the gate holds one of those read sessions,
-  which every other route of the indexer shares.
+- **Calls during a chain block.** The follower holds, orders and limits no call: a call enters when it is made, also
+  while a chain block's blocks compile (on the same pool), and is answered with the tables of the height served. When
+  a module publishes its next height, a call already processed is answered with the tables of the height it read; a
+  call processed after, for the height before, is answered `410 height-gone` with the new height, and the wallet asks
+  again.
+- **What bounds the calls.** The core's read pool (10 sessions by default): every route handler runs inside a read and
+  makes one add-on call per table of the name, so a name of N tables can have 10 × N calls in flight, past the add-on's
+  bound of 64 answers in flight when N is 7 or more. A call refused by that bound (`busy`) reaches the query route as a
+  failure of the server (500) until the route has a refusal for it (503 with `Retry-After`).
 - **When a table is rebuilt or split.** When a name's room left falls under its margin, its next layout is built in
   the background on the build pool from the database at the height just published: a new chunk at a larger shape, or
   one more table when no shape within 2^30 cells holds the records. The chain goes on meanwhile on the current tables;
@@ -572,10 +569,11 @@ tables of the add-on, built at a start and changed at each chain block.
   compile one after another, the tables beside each other, so a height costs about its busiest table's compiles.
   Serving a height took 1 to 15 ms, placing its records under 10 ms. Only the last Dust case goes over 1 s: 12 blocks of
   `first-coins` one after another; it needs the blocks built on the GPU. The calls meanwhile took 666 ms (`mod-shielded`)
-  and 797 ms (`mod-dust`) at the median, at most 3.4 and 4.1 s, those held at the gate behind a block's compiles. A
-  start built `mod-shielded`'s tables in 15.3 s (2.88 GiB: `commitments` 1.41, `nullifiers` 0.91, `paths` 0.56) and
-  `mod-dust`'s in 8.4 s (2.33 GiB: `paths` 0.75, `first-coins` 1.02, `generation-paths` 0.56), on the main pool. Run the
-  script on the server itself to see what its cores do.
+  and 797 ms (`mod-dust`) at the median, at most 3.4 and 4.1 s, those held behind a block's compiles at the gate the
+  follower then had (at most 2 calls inside the add-on, none let in while a block compiled); that gate is gone, and the
+  calls beside a chain block have not been timed since. A start built `mod-shielded`'s tables in 15.3 s (2.88 GiB:
+  `commitments` 1.41, `nullifiers` 0.91, `paths` 0.56) and `mod-dust`'s in 8.4 s (2.33 GiB: `paths` 0.75, `first-coins`
+  1.02, `generation-paths` 0.56), on the main pool. Run the script on the server itself to see what its cores do.
 
 ## Backups
 

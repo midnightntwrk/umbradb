@@ -36,7 +36,7 @@ import { IPIR_SP_1, NAMED_TABLES, NULLIFIER_RECORD, planBuild, recordGeometry, r
  *   served block of `first-coins` and every half of `generation-paths` rewritten in one chain block.
  *
  * The same cases run again beside a steady stream of calls of 32 pseudo-random requests (`--rate` a second, open
- * loop, through the follower and its gate). The gate of this run: the usual block and the crossing block of each
+ * loop, through the follower). The gate of this run: the usual block and the crossing block of each
  * module under 1 s (the budget). Every case's samples, median and largest, the split of a block's work (hints, packing,
  * the whole compile, the serve), the event loop's longest stall, each full build's time and the bytes the tables hold
  * are written to `--out`, with the machine, the date and the load before and after.

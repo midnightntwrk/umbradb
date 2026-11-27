@@ -16,11 +16,11 @@
  *   takes longer than its budget is published when its work ends; nothing is skipped. Every name is checked first: a
  *   preparation that is not the one waiting, or whose names no longer serve the state it was planned on, is refused
  *   (`stale`) and discarded, nothing served, and the follower goes on.
- * - **The seams.** `answer(at, requests)`: table `at.table` of `at.name` answers when `at.height` is the height served,
- *   with the blocks served when the call is made (through the process's gate for a table the CPU answers); a request
- *   the scheme refuses is `BadRequest`; any other height, an answer the tables changed under, or a call still waiting
- *   at the gate past its limit when the height is published, is `HeightLeft`; the engine's bound of answers in flight
- *   is `FollowError` of kind `busy`, which a route answers with 503 and `Retry-After`; any other failure is rethrown, a
+ * - **The seams.** `answer(at, requests)`: a call enters when it is made; the follower holds, orders or limits no call.
+ *   When it is processed, table `at.table` of `at.name` answers if `at.height` is the height served, with the blocks
+ *   served then; a height no longer served, or an answer the tables changed under, is `HeightLeft`, the outcome of a
+ *   height that left; a request the scheme refuses is `BadRequest`; the engine's bound of answers in flight is
+ *   `FollowError` of kind `busy`, which a route answers with 503 and `Retry-After`; any other failure is rethrown, a
  *   failure of the server. `masks(at)`: the block's masks from memory, or `HeightLeft`.
  *   This follower answers the height it serves only: a module run on it alone publishes a window of one height.
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
@@ -38,7 +38,6 @@ import { IPIR_SP_1, type Profile } from "../profile.js";
 import { isBusy, isRefused, type EnginePool, type TableEngine } from "./engine.js";
 import { FollowError } from "./errors.js";
 import { now } from "./fill.js";
-import { AnswerGate } from "./gate.js";
 import { FollowedName, type NameOptions, type NameTiming, type NameView, type PreparedName } from "./name.js";
 import type { BlockChanges } from "./source.js";
 
@@ -49,8 +48,6 @@ export interface FollowerOptions {
   readonly names: readonly NameOptions[];
   /** `ipir-sp-1` by default. */
   readonly profile?: Profile;
-  /** The process's gate, shared by both sync modules; one of its own when not given. */
-  readonly gate?: AnswerGate;
   /**
    * The pool of the start's builds. `main` (the default) uses every core, for the first sync module of a process
    * before any route answers. Pass `build` for a start beside other answers (the second sync module of a process, or
@@ -98,7 +95,6 @@ export interface FollowerMemory {
 
 export class ModuleFollower implements TableAnswerer, MasksSource {
   readonly profile: Profile;
-  readonly gate: AnswerGate;
   readonly #names: Map<string, FollowedName>;
   #height: number;
   #preparing = false;
@@ -110,13 +106,11 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
 
   private constructor(
     profile: Profile,
-    gate: AnswerGate,
     names: Map<string, FollowedName>,
     height: number,
     onBuildError: ((name: string, error: unknown) => void) | undefined,
   ) {
     this.profile = profile;
-    this.gate = gate;
     this.#names = names;
     this.#height = height;
     this.#onBuildError = onBuildError;
@@ -145,7 +139,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       for (const name of names.values()) name.close();
       throw error;
     }
-    return new ModuleFollower(profile, options.gate ?? new AnswerGate(), names, height, options.onBuildError);
+    return new ModuleFollower(profile, names, height, options.onBuildError);
   }
 
   /** The height served. */
@@ -199,8 +193,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     let prepared: PreparedName[];
     try {
       // Placing may wait for a build a block needs; every name's placement ends before the preparation goes on or
-      // fails, so a build a placement waits for is never left behind. The gate holds new calls only while the blocks
-      // compile.
+      // fails, so a build a placement waits for is never left behind.
       const placings = await Promise.allSettled(names.map((n) => n.place(height, changes[n.name] ?? {})));
       const placed = placings.flatMap((s, i) => (s.status === "fulfilled" ? [{ name: names[i]!, placed: s.value }] : []));
       const refused = placings.find((s) => s.status === "rejected");
@@ -208,13 +201,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
         for (const p of placed) p.name.drop(p.placed);
         throw refused?.reason ?? new FollowError("closed", `the follower was closed while height ${height} was prepared`);
       }
-      let settled: PromiseSettledResult<PreparedName>[];
-      this.gate.blockStarted();
-      try {
-        settled = await Promise.allSettled(placed.map((p) => p.name.compile(p.placed)));
-      } finally {
-        this.gate.blockEnded();
-      }
+      const settled = await Promise.allSettled(placed.map((p) => p.name.compile(p.placed)));
       const failed = settled.find((s) => s.status === "rejected");
       prepared = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
       if (failed !== undefined || this.#closed) {
@@ -236,9 +223,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
   }
 
   /**
-   * Serves a prepared height, synchronously: the calls still waiting at the gate for this module go in first, up to the
-   * gate's limit (they read the height before; the others are refused as `HeightLeft`), then every table of every name
-   * is served. A background build may start after. Refused
+   * Serves a prepared height, synchronously: every table of every name. A background build may start after. Refused
    * (`stale`), with nothing served and the preparation discarded, when it is not the height prepared and waiting, or a
    * name no longer serves the state it was planned on.
    */
@@ -256,8 +241,6 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     }
     this.#waiting = undefined;
     const started = now();
-    const before = this.#height;
-    this.gate.published(this, () => new HeightLeft(`height ${before} was replaced by ${prepared.height} while the call waited at the gate`));
     try {
       for (const p of prepared.prepared) this.#name(p.name).serve(p);
     } catch (error) {
@@ -285,33 +268,29 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     return { height: prepared.height, prepareMs: prepared.prepareMs, serveMs, totalMs: now() - prepared.startedAt, names: prepared.names };
   }
 
-  /** `TableAnswerer`: R requests to table `at.table` of `at.name`, answered at `at.height` (the height served). */
-  answer(at: TableAt, requests: Uint8Array): Promise<Uint8Array> {
-    try {
-      this.#usable();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    if (at.height !== this.#height) return Promise.reject(new HeightLeft(`height ${at.height} is not served; ${this.#height} is`));
+  /**
+   * `TableAnswerer`: R requests to table `at.table` of `at.name`, answered at `at.height` when that is the height served
+   * as the call is processed; otherwise `HeightLeft`.
+   */
+  async answer(at: TableAt, requests: Uint8Array): Promise<Uint8Array> {
+    this.#usable();
+    if (at.height !== this.#height) throw new HeightLeft(`height ${at.height} is not served; ${this.#height} is`);
     const name = this.#names.get(at.name);
-    if (name?.stopped !== undefined) return Promise.reject(notFollowing(name));
+    if (name?.stopped !== undefined) throw notFollowing(name);
     const table = name?.table(at.table);
-    if (table === undefined) return Promise.reject(new Error(`${at.name} has no table ${at.table} followed`));
-    const call = async (): Promise<Uint8Array> => {
-      let answered;
-      try {
-        answered = await table.table.answer(requests);
-      } catch (error) {
-        if (isRefused(error)) throw new BadRequest("the scheme refused a request of the call", { cause: error });
-        if (isBusy(error)) {
-          throw new FollowError("busy", `${at.name} table ${at.table}: the engine has as many answers in flight as it takes; ask again later`, { cause: error });
-        }
-        throw error;
+    if (table === undefined) throw new Error(`${at.name} has no table ${at.table} followed`);
+    let answered;
+    try {
+      answered = await table.table.answer(requests);
+    } catch (error) {
+      if (isRefused(error)) throw new BadRequest("the scheme refused a request of the call", { cause: error });
+      if (isBusy(error)) {
+        throw new FollowError("busy", `${at.name} table ${at.table}: the engine has as many answers in flight as it takes; ask again later`, { cause: error });
       }
-      if (answered.generation !== table.generation) throw new HeightLeft(`the tables of ${at.name} changed while the call waited`);
-      return answered.answers;
-    };
-    return table.backend === "cpu" ? this.gate.run(this, call) : call();
+      throw error;
+    }
+    if (answered.generation !== table.generation) throw new HeightLeft(`the tables of ${at.name} changed while the call was processed`);
+    return answered.answers;
   }
 
   /** `MasksSource`: a served block's masks at `at.height` (the height served), from memory. */

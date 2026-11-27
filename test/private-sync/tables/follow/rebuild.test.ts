@@ -80,10 +80,8 @@ describe("a capacity step in the background", () => {
       done = true;
     });
     await new Promise((resolve) => setImmediate(resolve));
-    // The build is held: the height waits for it.
+    // The build is held: the height waits for it, and a call made meanwhile is answered at the height served.
     expect(done).toBe(false);
-    // Waiting for the build is not a block's compile: the gate lets calls through meanwhile.
-    expect(follower.gate.state().blocks).toBe(0);
     await follower.answer({ name: "commitments", table: 0, height: 2 }, requestsFor(p, follower.view("commitments").rows));
     expect(done).toBe(false);
     release.resolve();

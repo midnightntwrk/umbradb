@@ -1,7 +1,6 @@
 import { expect } from "vitest";
 
 import {
-  AnswerGate,
   type EngineTable,
   ModuleFollower,
   type NameOptions,
@@ -59,10 +58,10 @@ export function startFollower(
   chain: TestChain,
   engine: TableEngine,
   profile: Profile,
-  options: { readonly sizing?: Readonly<Record<string, { chunk: number; margin?: number }>>; readonly gate?: AnswerGate; readonly onBuildError?: (name: string, error: unknown) => void } = {},
+  options: { readonly sizing?: Readonly<Record<string, { chunk: number; margin?: number }>>; readonly onBuildError?: (name: string, error: unknown) => void } = {},
 ): Promise<ModuleFollower> {
   return ModuleFollower.start(
-    { engine, profile, names: namesOf(chain, options.sizing), ...(options.gate === undefined ? {} : { gate: options.gate }), ...(options.onBuildError === undefined ? {} : { onBuildError: options.onBuildError }) },
+    { engine, profile, names: namesOf(chain, options.sizing), ...(options.onBuildError === undefined ? {} : { onBuildError: options.onBuildError }) },
     chain.start,
   );
 }
