@@ -96,7 +96,7 @@ export function spendPrefixOf(nullifier: Uint8Array): Uint8Array {
   if (!(nullifier instanceof Uint8Array) || nullifier.length !== DUST_NULLIFIER_BYTES) {
     throw new RangeError(`a Dust nullifier is ${DUST_NULLIFIER_BYTES} bytes, got ${describe(nullifier)}`);
   }
-  return nullifier.slice(0, SPEND_PREFIX_BYTES);
+  return Uint8Array.from(nullifier.subarray(0, SPEND_PREFIX_BYTES));
 }
 
 /** The first 4 bytes of a Dust nullifier given as its field element (the ledger package's `dustNullifier`). */
