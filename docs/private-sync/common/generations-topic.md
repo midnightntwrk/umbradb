@@ -6,7 +6,8 @@ the module API's topics. The server's side is `src/private-sync/tables/module/to
 ## Subscribing
 
 Each sync module declares one topic, `generations`, served as `mod-shielded.generations` and `mod-dust.generations`.
-A wallet opens one WebSocket to the module API and subscribes to both:
+A wallet opens one WebSocket to the module API, at the server's base URL with `wss://` in place of `https://`
+(UmbraDB's listener takes the upgrade at any path), and subscribes to both:
 
 ```json
 { "type": "subscribe", "topics": ["mod-shielded.generations", "mod-dust.generations"] }
