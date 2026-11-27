@@ -2,8 +2,8 @@
  * Writes `groups.json` and `check.json` beside it, from the tests' Dust chain (`test/features/mod-dust-paths/dust-chain.ts`:
  * first coins and spends made with the vendored `v9` ledger package, its stored roots the ledger's own) served by
  * `mod-dust`'s core with `mod-dust-paths` over its rows in the core modules' tables (PGlite) and the stand-in engine at
- * `ipir-sp-1`. The chain is the same at every run (fixed test keys, drawn values from a fixed stream), so the files
- * change only when the format or the chain does. Run by hand: `npx tsx test/private-sync/vectors/dust-commitment-path/write-vectors.ts`.
+ * `ipir-sp-1`. The chain is the same at every run (its owners' keys from fixed seeds, drawn values from a fixed
+ * stream), so the files change only when the format or the chain does. Run by hand: `npx tsx test/private-sync/vectors/dust-commitment-path/write-vectors.ts`.
  * The test that reads them is `test/features/mod-dust-paths/vectors.test.ts`.
  *
  * - `groups.json`: at heights 10 and 13, the manifest as published and `file/paths`; for a position in a full group (one
