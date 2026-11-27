@@ -1,0 +1,115 @@
+import { createHash } from "node:crypto";
+
+import { CORE_LEDGER_STATE_MIGRATIONS, EVENTS_TABLE, insertEvents, STATES_TABLE } from "../../../src/backbone/core-ledger-state/sql.js";
+import type { Database } from "../../../src/db/api.js";
+import type { LedgerEvent } from "../../../src/ledger/types.js";
+import { commitmentEntry } from "../../../src/private-sync/tables/index.js";
+import type { ReadSource, RowRead } from "../../../src/private-sync/tables/module/index.js";
+import type { ChainModel } from "../../private-sync/tables/module/model.js";
+
+/**
+ * Stored shielded outputs for the tests of `mod-shielded-commitments` without a ledger: the `zswap-output` rows of
+ * `core_ledger_state.events` and the `zswap_first_free` of `core_ledger_state.states` that `core-ledger-state` would
+ * store for a chain, written into a database that holds only `core-ledger-state`'s tables (its migrations). The
+ * outputs' count per block and their positions are a `ChainModel`'s (`test/private-sync/tables/module/model.ts`), so
+ * the sync module's test submodules give the other parts consistently; each output's ciphertext starts with the model's
+ * 36-byte entry, its other 188 bytes drawn, except every `noneEvery`-th output, which has no ciphertext (evidence
+ * `none`): its entry is zeros.
+ */
+
+/** `core-ledger-state`'s tables, as its migrations create them. */
+export const LEDGER_TABLES_SQL = `CREATE SCHEMA core_ledger_state;\n${CORE_LEDGER_STATE_MIGRATIONS.map((m) => m.sql).join("\n")}`;
+
+const drawn = (label: string, length: number): Uint8Array => {
+  const out = new Uint8Array(length);
+  for (let at = 0, i = 0; at < length; i++, at += 32) out.set(createHash("sha256").update(`${label}/${i}`).digest().subarray(0, Math.min(32, length - at)), at);
+  return out;
+};
+
+/** One stored output. */
+export interface StoredOutputRow {
+  readonly height: number;
+  readonly position: number;
+  readonly ciphertext: Uint8Array | null;
+}
+
+/** How rows are written wrong, for the failures. */
+export interface Damage {
+  /** This position is left out (a gap). */
+  readonly skip?: number;
+  /** The state of this height stores a tree size one more than the outputs. */
+  readonly wrongSize?: number;
+}
+
+/** A chain's stored outputs (see the module comment). */
+export class StoredChain {
+  readonly model: ChainModel;
+  readonly noneEvery: number;
+
+  constructor(model: ChainModel, options: { readonly noneEvery?: number } = {}) {
+    this.model = model;
+    this.noneEvery = options.noneEvery ?? 5;
+  }
+
+  /** The outputs of block `height`, in chain order. */
+  outputs(height: number): StoredOutputRow[] {
+    const [first, end] = this.model.outputs(height);
+    const rows: StoredOutputRow[] = [];
+    for (let p = first; p < end; p++) {
+      const none = this.noneEvery > 0 && p % this.noneEvery === this.noneEvery - 1;
+      const ciphertext = none ? null : Uint8Array.from([...this.model.commitmentEntry(p), ...drawn(`${this.model.stream}/ciphertext/${p}`, 188)]);
+      rows.push({ height, position: p, ciphertext });
+    }
+    return rows;
+  }
+
+  /** The entries block `height` adds to the file. */
+  added(height: number): Uint8Array {
+    return Buffer.concat(this.outputs(height).map((o) => commitmentEntry(o.ciphertext)));
+  }
+
+  /** The file after block `height`: every output's entry, in tree order. */
+  fileAfter(height: number): Uint8Array {
+    return Buffer.concat(Array.from({ length: height + 1 }, (_, h) => this.added(h)));
+  }
+
+  /** Writes the rows of the blocks `from` to `to` into `db`, in one transaction. */
+  async write(db: Database, from: number, to: number, damage: Damage = {}): Promise<void> {
+    await db.transaction(async (tx) => {
+      for (let h = from; h <= to; h++) {
+        const outputs = this.outputs(h).filter((o) => o.position !== damage.skip);
+        const events: LedgerEvent[] = outputs.map((o, i) => ({
+          transaction: i,
+          logicalSegment: 0,
+          physicalSegment: 0,
+          bytes: Uint8Array.of(h & 0xff, i),
+          nullifier: null,
+          commitment: drawn(`${this.model.stream}/commitment/${o.position}`, 32),
+          treeIndex: BigInt(o.position),
+          contractAddress: null,
+          dust: null,
+          kind: "zswap-output",
+          evidence: o.ciphertext === null ? "none" : "ciphertext",
+          ciphertext: o.ciphertext,
+        }));
+        if (events.length > 0) await insertEvents(tx, BigInt(h), events, events.map(() => 0n));
+        const size = this.model.outputsBefore(h + 1) + (damage.wrongSize === h ? 1 : 0);
+        const key = drawn(`${this.model.stream}/state/${h}`, 32);
+        await tx.execute(
+          `INSERT INTO ${STATES_TABLE} (height, state_key, state_root, zswap_first_free, zswap_root, dust_commitment_first_free,
+             dust_commitment_root, dust_generation_first_free, dust_generation_root) VALUES ($1, $2, $2, $3, $2, 0, $2, 0, $2)`,
+          [BigInt(h), key, BigInt(size)],
+        );
+      }
+    });
+  }
+}
+
+/** A database's reads as the sync module's `ReadSource`. */
+export const readsOf = (db: Database): ReadSource => ({ read: <T>(body: (read: RowRead) => Promise<T>) => db.read((read) => body(read as unknown as RowRead)) });
+
+/** How many `zswap-output` rows `db` holds. */
+export async function storedOutputCount(db: Database): Promise<number> {
+  const [row] = await db.read((read) => read.query(`SELECT count(*)::int AS n FROM ${EVENTS_TABLE} WHERE kind = 'zswap-output'`));
+  return Number(row!.n);
+}
