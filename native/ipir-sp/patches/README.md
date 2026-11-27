@@ -91,9 +91,9 @@ the scratch-row ring FFT stage) is compiled with the feature only.
 - **Both builds are tested.** Upstream's tests of `reinspiring`, `ipir-native-client` and `ipir-sp` run without and
   with `--features reinspiring/fast-block-compile`. The benchmark's new tests compare each new routine word for word
   with the code it replaces: `lazy_ntt`'s transforms with spiral-rs's, the reconstructions with the division formula,
-  `public_dot` with spiral-rs's path at production shapes (these run with the feature); `decompose` with the `i128`
-  definition for every admitted profile, `tau_coeffs` with the general loop, and the ring FFT's handling of a longer row
-  (these run in both builds). `../checks/tests/pack_digest.rs` hashes every word of one column block's compile at
+  `public_dot` with spiral-rs's path at production shapes, `decompose` with the `i128` definition for every admitted
+  profile, and `tau_coeffs` with the general loop (these run with the feature: without it each function is the code it
+  would be compared with); and the ring FFT's handling of a longer row, against fixed values (in both builds). `../checks/tests/pack_digest.rs` hashes every word of one column block's compile at
   2,048 to 32,768 rows and three cell streams, and both builds must give the digests the build without the feature
   wrote (`../checks/expected/pack-digests.json`).
 - **What the server's compile handles.** The table's cells (public data the server built), the public setup and the

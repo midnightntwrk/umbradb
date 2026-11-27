@@ -1492,9 +1492,10 @@ fn validate_poly(a: &[u64], p: &NativeParams) -> Result<(), ReinspiringError> {
     }
 }
 
-// UmbraDB patch 0002: runs in both builds; with the feature `fast-block-compile` it
-// checks the i64 digits, without it upstream's i128 ones.
-#[cfg(test)]
+// UmbraDB patch 0002 (feature `fast-block-compile`): checks the i64 digits against
+// the i128 definition. Without the feature `decompose` is that definition, so the
+// test runs with the feature only.
+#[cfg(all(test, feature = "fast-block-compile"))]
 mod decompose_fast_path_tests {
     use super::*;
     use rand::{Rng, SeedableRng};

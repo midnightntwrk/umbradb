@@ -133,11 +133,10 @@
              a.par_chunks_mut(len).with_min_len(4).for_each(|block| {
                  let (left, right) = block.split_at_mut(half);
                  left.par_iter_mut()
-@@ -361,6 +439,45 @@
-                             u[i] = u[i].wrapping_add(t) & mask;
+@@ -362,6 +440,45 @@
                          }
                      });
-+            });
+             });
 +            // UmbraDB patch 0002 (feature `fast-block-compile`): the new v goes to a reused scratch row.
 +            #[cfg(feature = "fast-block-compile")]
 +            a.par_chunks_mut(len).with_min_len(4).for_each(|block| {
@@ -176,9 +175,10 @@
 +                            }
 +                        },
 +                    );
-             });
++            });
              len *= 2;
          }
+         return;
 @@ -387,6 +504,14 @@
      }
  }
@@ -194,14 +194,15 @@
  fn rotate_by_x_power(p: &[u64], exp_mod_2d: usize, q: u64) -> Vec<u64> {
      let d = p.len();
      let e = exp_mod_2d % (2 * d);
-@@ -417,3 +542,58 @@
+@@ -417,3 +542,59 @@
      ring_fft_inplace(&mut a, q);
      a
  }
 +
-+// UmbraDB patch 0002: runs in both builds; with the feature `fast-block-compile` it
-+// checks the direct path, without it upstream's loop.
-+#[cfg(test)]
++// UmbraDB patch 0002 (feature `fast-block-compile`): checks the direct path against
++// the general loop. Without the feature `tau_coeffs` is that loop, so the test runs
++// with the feature only.
++#[cfg(all(test, feature = "fast-block-compile"))]
 +mod tau_fast_path_tests {
 +    use super::*;
 +    use rand::{Rng, SeedableRng};
@@ -1019,10 +1020,13 @@
          let blocks: Result<Vec<_>, _> = (0..p.ell)
              .into_par_iter()
              .map(|j| {
-@@ -990,6 +1007,29 @@
-                 }
-             })
-             .collect();
+@@ -987,6 +1004,29 @@
+                     Ok(PackingMatrix::zero(d, d, q))
+                 } else {
+                     compile_fast(&ts, &exponents, q)
++                }
++            })
++            .collect();
 +        // UmbraDB patch 0002 (feature `fast-block-compile`): each limb's digit
 +        // polynomials, in chain order, move to its compilation.
 +        #[cfg(feature = "fast-block-compile")]
@@ -1043,12 +1047,9 @@
 +                    Ok(PackingMatrix::zero(d, d, q))
 +                } else {
 +                    compile_fast_owned(ts, &exponents, q)
-+                }
-+            })
-+            .collect();
-         let h = NativeMatrix::from_blocks(blocks?)?;
-         let analysis = if analyze {
-             Some(if let Some(last) = &last {
+                 }
+             })
+             .collect();
 @@ -1136,11 +1176,20 @@
      pub fn other_mask(&self) -> Option<&[u64]> {
          self.a_other.as_deref()
@@ -1070,10 +1071,15 @@
  pub fn decompose(a: &[u64], p: &NativeParams) -> Result<Vec<Vec<u64>>, ReinspiringError> {
      validate_poly(a, p)?;
      let mut out = vec![vec![0; p.d]; p.ell];
-@@ -1160,9 +1209,45 @@
-     Ok(out)
- }
- 
+@@ -1155,6 +1204,40 @@
+             let digit = (x + z / 2).rem_euclid(z) - z / 2;
+             limb[i] = digit.rem_euclid(p.q as i128) as u64;
+             x = (x - digit) / z;
++        }
++    }
++    Ok(out)
++}
++
 +/// Signed approximate gadget digits, least significant retained limb first.
 +/// Nearest rounding discards `dropped_bits`; ties round upward. Reconstruction
 +/// uses weights 2^(dropped_bits+j*bits), not the full-decomposition weights.
@@ -1103,11 +1109,10 @@
 +            let digit = ((x + z / 2) & (z - 1)) - z / 2;
 +            limb[i] = digit as u64 & (p.q - 1);
 +            x = (x - digit) >> p.bits;
-+        }
-+    }
-+    Ok(out)
-+}
-+
+         }
+     }
+     Ok(out)
+@@ -1163,6 +1246,8 @@
  // D.2 transposed ring FFT over *integers*. Intermediate coefficients need more
  // than u64: d*q is 2^65 at the paper parameters. Integer lifts preserve the
  // exact D.1 floor division; reducing mod q before dividing would be incorrect.
@@ -1116,10 +1121,22 @@
  fn aggregate_masks(masks: &[Vec<u64>], q: u64) -> Result<Vec<Vec<u64>>, ReinspiringError> {
      let d = masks.len();
      // Each destination gets exactly one input here. Row-wise filling avoids
-@@ -1233,6 +1318,64 @@
-         })
-         .collect())
- }
+@@ -1221,6 +1306,64 @@
+     }
+     let mut wide: Vec<Vec<i128>> = polys
+         .into_iter()
++        .map(|poly| poly.into_iter().map(i128::from).collect())
++        .collect();
++    integer_ring_fft_wide(&mut wide, len);
++    Ok(wide
++        .into_par_iter()
++        .map(|poly| {
++            poly.into_iter()
++                .map(|x| ((x >> shift) as u64) & (q - 1))
++                .collect()
++        })
++        .collect())
++}
 +// D.2 transposed ring FFT over *integers*. Intermediate coefficients need more
 +// than u64: d*q is 2^65 at the paper parameters. Integer lifts preserve the
 +// exact D.1 floor division; reducing mod q before dividing would be incorrect.
@@ -1166,21 +1183,9 @@
 +    }
 +    let mut wide: Vec<Vec<i128>> = polys
 +        .into_par_iter()
-+        .map(|poly| poly.into_iter().map(i128::from).collect())
-+        .collect();
-+    integer_ring_fft_wide(&mut wide, len);
-+    Ok(wide
-+        .into_par_iter()
-+        .map(|poly| {
-+            poly.into_iter()
-+                .map(|x| ((x >> shift) as u64) & (q - 1))
-+                .collect()
-+        })
-+        .collect())
-+}
- fn bit_reverse_rows<T>(a: &mut [T]) {
-     let n = a.len();
-     let mut j = 0;
+         .map(|poly| poly.into_iter().map(i128::from).collect())
+         .collect();
+     integer_ring_fft_wide(&mut wide, len);
 @@ -1248,6 +1391,8 @@
          }
      }
@@ -1255,13 +1260,14 @@
  
  fn invalid(s: &str) -> ReinspiringError {
      ReinspiringError::InvalidParams(s.into())
-@@ -1289,7 +1492,73 @@
+@@ -1289,6 +1492,73 @@
      }
  }
  
-+// UmbraDB patch 0002: runs in both builds; with the feature `fast-block-compile` it
-+// checks the i64 digits, without it upstream's i128 ones.
- #[cfg(test)]
++// UmbraDB patch 0002 (feature `fast-block-compile`): checks the i64 digits against
++// the i128 definition. Without the feature `decompose` is that definition, so the
++// test runs with the feature only.
++#[cfg(all(test, feature = "fast-block-compile"))]
 +mod decompose_fast_path_tests {
 +    use super::*;
 +    use rand::{Rng, SeedableRng};
@@ -1325,10 +1331,9 @@
 +    }
 +}
 +
-+#[cfg(test)]
+ #[cfg(test)]
  mod oracle_tests {
      use super::*;
-     use std::{
 --- a/reinspiring/src/native_matrix.rs
 +++ b/reinspiring/src/native_matrix.rs
 @@ -89,6 +89,8 @@

@@ -543,9 +543,10 @@ pub fn ring_fft_eval_pow2(polys: &[Vec<u64>], q: u64) -> Vec<Vec<u64>> {
     a
 }
 
-// UmbraDB patch 0002: runs in both builds; with the feature `fast-block-compile` it
-// checks the direct path, without it upstream's loop.
-#[cfg(test)]
+// UmbraDB patch 0002 (feature `fast-block-compile`): checks the direct path against
+// the general loop. Without the feature `tau_coeffs` is that loop, so the test runs
+// with the feature only.
+#[cfg(all(test, feature = "fast-block-compile"))]
 mod tau_fast_path_tests {
     use super::*;
     use rand::{Rng, SeedableRng};
