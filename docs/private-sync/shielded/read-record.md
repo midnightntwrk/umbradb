@@ -108,9 +108,12 @@ With the position, the coin (nonce, token type, value) is what the wallet spends
   root of `paths` shows it, and the ledger accepts a spend only against a root of its own history.
 - **A failed check does not prove the entry is not the wallet's**: a decoded PIR answer is not authenticated, so a
   forged or stale answer, or masks of another height, give wrong cells that fail it too. A call names its height and
-  the masks must be those of the same height. **After a failure**, read the position once more at the latest height,
-  with that height's manifest and masks read again; after a second failure, the entry is another's and is dropped. A
-  false match costs one more request, and a stale or mixed answer does not lose a coin.
+  the masks must be those of the same height. **After a failure** the candidate is dropped at this sync, and no call
+  is made for it: a wallet sends the same calls whatever it found, and a call made after a failure would show the
+  server that a check failed. A wallet that wants to tell wrong cells from another's coin reads the position again only
+  inside the next sync's own calls, among that sync's candidates, with that height's manifest and masks. A false match
+  costs no request of its own; a stale or mixed answer leaves the coin to the next sync, and a server that always
+  answers wrong still hides it.
 - **What a wallet cannot detect**: a server that answers with other cells on purpose, beyond the failed check, or that
   leaves an entry out of the commitments file: the wallet then misses a coin. Two servers serve the same records at one
   height, so a wallet can compare.
