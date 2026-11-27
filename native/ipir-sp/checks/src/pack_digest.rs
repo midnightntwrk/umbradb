@@ -8,14 +8,23 @@
 //! (x86-64), and stores them as `i32` elsewhere. A committed digest would then hold on one kind of host only. This
 //! digest hashes the matrix's signed width instead (the smallest width holding every centered word, a function of the
 //! words alone), and [`storage_follows_width`] checks the storage the host chose against that width.
+//!
+//! Beside the benchmark's list (the production profile with random cells), a few cases the benchmark leaves out
+//! ([`DIGEST_CASES`]): cells of all zeros and all `0xFFFF`, and a one-mask profile, where the packing state has a final
+//! mask and a leftover and the server's answer and the wallet's decoding go through the two-prime reconstruction that
+//! the faster compile changes. Their digest also covers a request built from fixed randomness (its packing keys are
+//! made through `tau_coeffs`, which the faster compile changes too) and a whole build's answer to it.
 
-use crate::{setup, RING};
+use crate::{profile, setup, RING, ZERO};
+use ipir_sp::native::{NativeProfile, NativePublicSetup, NativeRequest, NativeServer};
 use rand_chacha::{
     rand_core::{RngCore, SeedableRng},
     ChaCha20Rng,
 };
 use rayon::prelude::*;
-use reinspiring::{lift_ntt::LiftContext, matrix::PackingMatrix, native::NativePreprocessed};
+use reinspiring::{
+    lift_ntt::LiftContext, matrix::PackingMatrix, native::NativePreprocessed, prepared_native,
+};
 use sha2::{Digest, Sha256};
 
 /// The row counts the digests are taken at (the benchmark's list). At 32,768 rows the hints take the three-prime path.
@@ -45,10 +54,19 @@ pub struct BlockCompile {
 /// Compiles the block of `cells` (`rows` × 2,048, column-major) of a table of `rows` rows of the production profile,
 /// setup without the column count, zero seed and snapshot.
 pub fn compile_block_parts(rows: usize, cells: &[u16]) -> BlockCompile {
-    assert_eq!(cells.len(), rows * RING);
     let setup = setup(rows, RING);
+    assert!(
+        setup.profile().is_two_mask(),
+        "the production profile has two masks"
+    );
+    compile_parts(&setup, cells)
+}
+
+/// Compiles one column block of `cells` for a one-block `setup`, two masks or one.
+fn compile_parts(setup: &NativePublicSetup, cells: &[u16]) -> BlockCompile {
     let p = setup.profile();
-    assert!(p.is_two_mask(), "the production profile has two masks");
+    let rows = p.rows();
+    assert_eq!(cells.len(), rows * RING);
     let (d, q) = (p.packing().d(), p.packing().q());
     let lift = LiftContext::new(d, q).unwrap();
     let public = lift
@@ -64,7 +82,11 @@ pub fn compile_block_parts(rows: usize, cells: &[u16]) -> BlockCompile {
             lift.public_dot(&public, &coeffs).unwrap()
         })
         .collect();
-    let pre = NativePreprocessed::build_two_mask(setup.packing_setup(), &hints).unwrap();
+    let pre = if p.is_two_mask() {
+        NativePreprocessed::build_two_mask(setup.packing_setup(), &hints).unwrap()
+    } else {
+        NativePreprocessed::build(setup.packing_setup(), &hints).unwrap()
+    };
     BlockCompile { hints, pre }
 }
 
@@ -149,6 +171,161 @@ pub fn pack_digest(rows: usize, stream: u64) -> PackDigest {
     compile_block_parts(rows, &digest_cells(rows, stream)).digest()
 }
 
+/// The cells of one of [`DIGEST_CASES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaseCells {
+    /// The benchmark's cells of one stream ([`digest_cells`]).
+    Stream(u64),
+    /// Every cell 0.
+    Zeros,
+    /// Every cell `0xFFFF`, the largest the profile stores.
+    Max,
+}
+
+impl CaseCells {
+    /// How the committed file names them.
+    pub fn name(self) -> String {
+        match self {
+            Self::Stream(stream) => format!("stream {stream}"),
+            Self::Zeros => "all 0".to_string(),
+            Self::Max => "all 0xFFFF".to_string(),
+        }
+    }
+
+    /// One column block of `rows` rows of these cells, column-major.
+    pub fn cells(self, rows: usize) -> Vec<u16> {
+        match self {
+            Self::Stream(stream) => digest_cells(rows, stream),
+            Self::Zeros => vec![0; rows * RING],
+            Self::Max => vec![u16::MAX; rows * RING],
+        }
+    }
+}
+
+/// One case beside the benchmark's list: a one-block table of `rows` rows, the production profile (`masks` 2) or the
+/// same parameters with one mask (`masks` 1), setup without the column count, zero seed and snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DigestCase {
+    pub rows: usize,
+    pub masks: u32,
+    pub cells: CaseCells,
+}
+
+/// The cases beside the benchmark's list, in the committed file's order.
+pub const DIGEST_CASES: [DigestCase; 5] = [
+    DigestCase {
+        rows: 2048,
+        masks: 2,
+        cells: CaseCells::Zeros,
+    },
+    DigestCase {
+        rows: 2048,
+        masks: 2,
+        cells: CaseCells::Max,
+    },
+    DigestCase {
+        rows: 2048,
+        masks: 1,
+        cells: CaseCells::Stream(1),
+    },
+    DigestCase {
+        rows: 2048,
+        masks: 1,
+        cells: CaseCells::Zeros,
+    },
+    DigestCase {
+        rows: 8192,
+        masks: 1,
+        cells: CaseCells::Max,
+    },
+];
+
+/// The randomness a case's request is built from (`ChaCha20Rng::from_seed`); it asks for row `rows / 2 + 1`.
+pub const CASE_REQUEST_SEED: [u8; 32] = [0x06; 32];
+
+/// The profile of a case: the production one, or its parameters with one mask (and upstream's default mask width).
+pub fn case_profile(case: &DigestCase, cols: usize) -> NativeProfile {
+    match case.masks {
+        2 => profile(case.rows, cols),
+        1 => NativeProfile::new(profile(case.rows, cols).packing().clone(), case.rows, cols)
+            .expect("a shape the profile allows"),
+        masks => panic!("{masks} masks"),
+    }
+}
+
+/// A case's digest and what it was taken over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaseDigest {
+    /// SHA-256 over the part digests below, in order.
+    pub digest: [u8; 32],
+    /// As [`PackDigest::hints`].
+    pub hints: [u8; 32],
+    /// SHA-256 over the packing state as upstream writes it for a separate packing service
+    /// (`reinspiring::prepared_native::write`: its masks, a one-mask profile's leftover, the compiled matrix as signed
+    /// words, whatever the host stores), then the table's published masks (`NativePublished::to_bytes`).
+    pub packing: [u8; 32],
+    /// SHA-256 of the request's bytes.
+    pub request: [u8; 32],
+    /// SHA-256 of the whole build's answer to it (`NativeServer::respond`).
+    pub answer: [u8; 32],
+    /// The compiled matrix's signed width, in bits.
+    pub matrix_bits: u32,
+}
+
+/// Compiles a case's block, builds its table whole and answers one request built from fixed randomness for row
+/// `rows / 2 + 1`; the answer, decoded with the published masks and through the prepared decoding, must give that
+/// row's cells. Returns the digest and the compiled block (for its storage).
+pub fn case_digest(case: &DigestCase) -> (CaseDigest, BlockCompile) {
+    let make = || NativePublicSetup::new_without_columns(case_profile(case, RING), ZERO, ZERO);
+    let setup = make();
+    let cells = case.cells.cells(case.rows);
+    let block = compile_parts(&setup, &cells);
+    let table = NativeServer::build_with_concurrency(make(), cells.clone(), 2).unwrap();
+    let published = table.published();
+    let row = case.rows / 2 + 1;
+    let mut rng = ChaCha20Rng::from_seed(CASE_REQUEST_SEED);
+    let mut asked = NativeRequest::generate_with_rng(&setup, row, &mut rng).unwrap();
+    let (answer, _) = table.respond(asked.bytes()).unwrap();
+    let truth: Vec<u64> = (0..RING)
+        .map(|col| u64::from(cells[col * case.rows + row]))
+        .collect();
+    assert_eq!(asked.decode(&published, &answer).unwrap(), truth, "{case:?}");
+    let prepared = published.prepare(&setup).unwrap();
+    asked.prepare_decode(&prepared).unwrap();
+    assert_eq!(
+        asked.decode_prepared(&prepared, &answer).unwrap(),
+        truth,
+        "{case:?}"
+    );
+
+    let mut h = Sha256::new();
+    for hint in &block.hints {
+        update(&mut h, hint);
+    }
+    let hints: [u8; 32] = h.finalize().into();
+    let mut stored = Vec::new();
+    prepared_native::write(&mut stored, std::slice::from_ref(&block.pre)).unwrap();
+    let mut h = Sha256::new();
+    h.update(&stored);
+    h.update(published.to_bytes());
+    let packing: [u8; 32] = h.finalize().into();
+    let request: [u8; 32] = Sha256::digest(asked.bytes()).into();
+    let answer: [u8; 32] = Sha256::digest(&answer).into();
+    let mut all = Sha256::new();
+    for part in [hints, packing, request, answer] {
+        all.update(part);
+    }
+    let digest = CaseDigest {
+        digest: all.finalize().into(),
+        hints,
+        packing,
+        request,
+        answer,
+        matrix_bits: block.pre.matrix_magnitude_bits(),
+    };
+    (digest, block)
+}
+
 /// Whether a compiled matrix's storage (`NativeMatrixStorage::label`) is the one `NativeMatrix::from_blocks` picks for
 /// words of `bits` signed bits: bit-packed 27 or 28 bits where the host packs (the production profile meets the other
 /// conditions: q a power of two, rows a multiple of 4, columns of 8), else `i32` up to 32 bits and `i64` above.
@@ -168,9 +345,12 @@ pub fn digest_hex(d: &[u8; 32]) -> String {
 }
 
 /// The committed digests' file: one entry per row count and stream, in the order of [`DIGEST_ROWS`] and
-/// [`DIGEST_SEEDS`], from the build this runs in. The example `pack_digests` writes it from the build without the
-/// feature; the test `pack_digest` reads it back in either build.
-pub fn pack_digests_json(digests: &[(usize, u64, PackDigest)]) -> String {
+/// [`DIGEST_SEEDS`], then one per case of [`DIGEST_CASES`], from the build this runs in. The example `pack_digests`
+/// writes it from the build without the feature; the test `pack_digest` reads it back in either build.
+pub fn pack_digests_json(
+    digests: &[(usize, u64, PackDigest)],
+    cases: &[(DigestCase, CaseDigest)],
+) -> String {
     let entries: Vec<String> = digests
         .iter()
         .map(|(rows, stream, d)| {
@@ -184,13 +364,36 @@ pub fn pack_digests_json(digests: &[(usize, u64, PackDigest)]) -> String {
             )
         })
         .collect();
+    let cases: Vec<String> = cases
+        .iter()
+        .map(|(case, d)| {
+            format!(
+                "    {{ \"rows\": {}, \"masks\": {}, \"cells\": \"{}\", \"digest\": \"{}\", \"hints\": \"{}\", \
+                 \"packing\": \"{}\", \"request\": \"{}\", \"answer\": \"{}\", \"matrixBits\": {} }}",
+                case.rows,
+                case.masks,
+                case.cells.name(),
+                digest_hex(&d.digest),
+                digest_hex(&d.hints),
+                digest_hex(&d.packing),
+                digest_hex(&d.request),
+                digest_hex(&d.answer),
+                d.matrix_bits
+            )
+        })
+        .collect();
     format!(
         "{{\n  \"description\": \"SHA-256 over every word one column block's compile produces (src/pack_digest.rs): \
          the profile ipir-sp-1, setup without the column count, zero seed and snapshot, rows x 2048 cells from \
          ChaCha20Rng::seed_from_u64(cellStream). Written by the build without the feature fast-block-compile \
          (upstream's compile); both builds must give these.\",\n  \"writtenBy\": \"cargo run --locked --release -p \
          ipir-sp-checks --no-default-features --example pack_digests -- checks/{PACK_DIGESTS}\",\n  \"digests\": \
-         [\n{}\n  ]\n}}\n",
-        entries.join(",\n")
+         [\n{}\n  ],\n  \"casesDescription\": \"Beside them, one-block tables of the profile with two masks or one \
+         (the same parameters), cells from a stream, all 0 or all 0xFFFF: SHA-256 over the hints, the packing state \
+         as upstream writes it (prepared_native::write) with the published masks, a request for row rows/2+1 from \
+         ChaCha20Rng::from_seed of 32 bytes 0x06, and the whole build's answer to it, which decodes to the row's \
+         cells.\",\n  \"cases\": [\n{}\n  ]\n}}\n",
+        entries.join(",\n"),
+        cases.join(",\n")
     )
 }

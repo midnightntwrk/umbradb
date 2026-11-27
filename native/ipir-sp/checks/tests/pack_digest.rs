@@ -1,7 +1,9 @@
 //! The output words of one column block's compile, by digest (`src/pack_digest.rs`): equal, in the build this runs in,
 //! to the digests the build without the faster block compile wrote (`expected/pack-digests.json`), at 2,048, 8,192,
-//! 16,384 and 32,768 rows and cell streams 1, 2 and 3. Run with and without `--no-default-features`, the same file
-//! holds for both builds, so both give the same words. A changed word changes the digest.
+//! 16,384 and 32,768 rows and cell streams 1, 2 and 3; and for the cases beside them (cells of all zeros and all
+//! `0xFFFF`, a one-mask profile), with a request and a whole build's answer. Run with and without
+//! `--no-default-features`, the same file holds for both builds, so both give the same words. A changed word changes
+//! the digest.
 use ipir_sp_checks::crate_file;
 use ipir_sp_checks::pack_digest::*;
 use serde_json::Value;
@@ -34,6 +36,37 @@ fn unhex32(s: &str) -> [u8; 32] {
         *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
     }
     out
+}
+
+fn committed_cases() -> Vec<(DigestCase, CaseDigest)> {
+    let file: Value = serde_json::from_str(&committed_text()).expect("the digests are JSON");
+    file["cases"]
+        .as_array()
+        .expect("a list of cases")
+        .iter()
+        .map(|entry| {
+            let cells = entry["cells"].as_str().unwrap();
+            let case = DIGEST_CASES
+                .iter()
+                .find(|c| {
+                    c.rows as u64 == entry["rows"].as_u64().unwrap()
+                        && u64::from(c.masks) == entry["masks"].as_u64().unwrap()
+                        && c.cells.name() == cells
+                })
+                .unwrap_or_else(|| panic!("no such case: {entry}"));
+            (
+                *case,
+                CaseDigest {
+                    digest: unhex32(entry["digest"].as_str().unwrap()),
+                    hints: unhex32(entry["hints"].as_str().unwrap()),
+                    packing: unhex32(entry["packing"].as_str().unwrap()),
+                    request: unhex32(entry["request"].as_str().unwrap()),
+                    answer: unhex32(entry["answer"].as_str().unwrap()),
+                    matrix_bits: entry["matrixBits"].as_u64().unwrap() as u32,
+                },
+            )
+        })
+        .collect()
 }
 
 fn parse(entry: &Value) -> (usize, u64, PackDigest) {
@@ -103,8 +136,39 @@ fn digests_at_32768_rows() {
     digests_equal_committed(32_768);
 }
 
-/// The committed file lists every row count and stream once, in order, and is byte for byte what the example writes
-/// for those values.
+/// Cells of all zeros and all `0xFFFF`, and a one-mask profile (its final mask, its leftover, the server's answer and
+/// the wallet's decoding through the two-prime reconstruction): the hints, the packing state, the published masks, a
+/// request and the whole build's answer equal the committed digests, and the answer decodes to the row's cells.
+#[test]
+fn the_cases_beside_them_equal_committed() {
+    let committed = committed_cases();
+    assert_eq!(committed.len(), DIGEST_CASES.len());
+    for (case, want) in committed {
+        let (got, block) = case_digest(&case);
+        assert_eq!(
+            got,
+            want,
+            "{case:?}, {}: got digest {}",
+            build(),
+            digest_hex(&got.digest)
+        );
+        let storage = block.pre.matrix_storage().label();
+        assert!(
+            storage_follows_width(storage, got.matrix_bits),
+            "{case:?}: storage {storage} for {}-bit words",
+            got.matrix_bits
+        );
+        eprintln!(
+            "{case:?}, {}: {} (matrix {} bits, stored {storage})",
+            build(),
+            digest_hex(&got.digest),
+            got.matrix_bits
+        );
+    }
+}
+
+/// The committed file lists every row count and stream once, in order, then every case once, in order, and is byte
+/// for byte what the example writes for those values.
 #[test]
 fn committed_file_is_the_examples_output() {
     let parsed: Vec<_> = committed().iter().map(parse).collect();
@@ -114,12 +178,18 @@ fn committed_file_is_the_examples_output() {
         .flat_map(|&r| DIGEST_SEEDS.iter().map(move |&s| (r, s)))
         .collect();
     assert_eq!(order, want);
-    assert_eq!(pack_digests_json(&parsed), committed_text());
+    let cases = committed_cases();
+    assert!(cases.iter().map(|(c, _)| *c).eq(DIGEST_CASES));
+    assert_eq!(pack_digests_json(&parsed, &cases), committed_text());
     // Different cells give different digests.
-    let mut digests: Vec<_> = parsed.iter().map(|(_, _, d)| d.digest).collect();
+    let mut digests: Vec<_> = parsed
+        .iter()
+        .map(|(_, _, d)| d.digest)
+        .chain(cases.iter().map(|(_, d)| d.digest))
+        .collect();
     digests.sort();
     digests.dedup();
-    assert_eq!(digests.len(), parsed.len());
+    assert_eq!(digests.len(), parsed.len() + cases.len());
 }
 
 /// Negative controls: one word more by one in the compiled matrix, or in one coefficient of every hint, gives another

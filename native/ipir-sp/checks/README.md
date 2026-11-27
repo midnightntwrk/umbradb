@@ -52,8 +52,14 @@ Check 5 of the list in `../patches/README.md` (an independent review) is not a t
 `tests/pack_digest.rs` compiles one column block of the production profile (setup without the column count, zero seed
 and snapshot) through the public calls upstream's whole build makes, at 2,048, 8,192, 16,384 and 32,768 rows with the
 cells of streams 1, 2 and 3 (`ChaCha20Rng::seed_from_u64`), and hashes every word: the hints, both public masks, and
-the compiled matrix with its signed width (`src/pack_digest.rs`). The digests must equal `expected/pack-digests.json`,
-which the build without the feature wrote, so a run of each build shows that it gives upstream's words. It is the NVIDIA
+the compiled matrix with its signed width (`src/pack_digest.rs`). Five cases beside them cover what that list leaves
+out (`DIGEST_CASES`): cells of all zeros and all `0xFFFF` at two masks, and a one-mask profile with random cells, all
+zeros and all `0xFFFF` (its final mask and leftover, and the server's answer and the wallet's decoding through the
+two-prime reconstruction, which the faster compile changes); each also hashes the packing state as upstream writes it
+for a packing service, the published masks, a request built from fixed randomness (its keys made through
+`tau_coeffs`) and the whole build's answer, which must decode to the row's cells. The digests must equal
+`expected/pack-digests.json`, which the build without the feature wrote, so a run of each build shows that it gives
+upstream's words. It is the NVIDIA
 benchmark's `pack_digest` (`ipir/bench/src/bin/pack_digest.rs` at `d400e43b`) but for one part: the benchmark hashes the
 matrix's storage label, which depends on the host's CPU (bit-packed only with AVX-512 VBMI), and this digest hashes the
 matrix's width, a function of its words, and checks the storage the host chose against it. A word changed by one, in the
