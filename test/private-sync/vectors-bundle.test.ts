@@ -21,8 +21,9 @@ import {
  * `scripts/private-sync/vectors-bundle.ts`): every item of the specification's list of vectors has a folder that holds
  * files, but the one item still pending; the list and the page are what the script writes from the folders, so every
  * file is listed with its length and SHA-256 (one byte changed, or a file added, in a copy of the folder makes them
- * differ); every folder names the files that read it, each of which reads it; every writer is one of the four kinds
- * and names what writes it; and the npm package ships neither the vectors nor the documents.
+ * differ); every folder names the files that read it, each of which reads it, and every file of the list is read in
+ * the code of one of them (comments aside), or through a vector or a pattern listed here; every writer is one of the
+ * four kinds and names what writes it; and the npm package ships neither the vectors nor the documents.
  */
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -129,6 +130,53 @@ function names(file: string, folder: string): boolean {
   return source.includes(`vectors/${folder}/`) || source.includes(`vectors/${folder}"`) || source.includes(`vectors/${folder}\``);
 }
 
+/** A source with its comments blanked (`//` to the end of a line, `/* … *\/`), its line count kept; strings kept. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " ")).replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+}
+
+/**
+ * Whether the code of `sources` (readers' texts) reads a file named `name`: a line that names it outside comments, not
+ * an expectation that a text names it (`toContain`), and not only a constant that nothing else uses.
+ */
+function readsFile(sources: readonly string[], name: string): boolean {
+  const all = sources.map(code).join("\n");
+  return all.split("\n").some((line) => {
+    if (!line.includes(name) || line.includes("toContain(")) return false;
+    const declared = /\b(?:const|let|static)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=/.exec(line)?.[1];
+    return declared === undefined || (all.match(new RegExp(`\\b${declared}\\b`, "g")) ?? []).length > 1;
+  });
+}
+
+/**
+ * The files no reader names in its code, each with what names it: a vector of the folder that a reader reads, whose
+ * names the reads take, or a reader that builds the name from a part.
+ */
+const READ_THROUGH: readonly { readonly folder: string; readonly files: RegExp; readonly through: string; readonly named: (file: string) => string }[] = [
+  { folder: "ipir-sp", files: /\.bin$/, through: `${VECTORS}/ipir-sp/table.json`, named: (f) => f },
+  { folder: "ipir-sp-client", files: /\.bin$/, through: `${VECTORS}/ipir-sp-client/round-trips.json`, named: (f) => f },
+  { folder: "merkle-path", files: /^(full|open)-group\.json$/, through: "test/private-sync/merkle/vectors.test.ts", named: (f) => f.replace(/\.json$/, "") },
+];
+
+/**
+ * The files of a set that no reader reads, though listed: neither named in a reader's code nor reached through
+ * `READ_THROUGH`, nor the set's own writer script or a recorded set's query (`.sql`). `text` gives a file's text.
+ */
+function unread(set: (typeof VECTOR_SETS)[number], files: readonly string[], text: (file: string) => string = read): string[] {
+  const sources = set.readers.map(text);
+  return files.filter((f) => {
+    const name = f.split("/").pop()!;
+    if (readsFile(sources, name)) return false;
+    if (set.writers.some((w) => w.kind === "script" && w.by.includes(`${VECTORS}/${set.folder}/${f}`))) return false;
+    if (f.endsWith(".sql") && set.writers.some((w) => w.kind === "recorded")) return false;
+    const via = READ_THROUGH.find((r) => r.folder === set.folder && r.files.test(f));
+    if (via === undefined) return true;
+    const through = via.through.endsWith(".json") ? text(via.through) : code(text(via.through));
+    const throughRead = set.readers.includes(via.through) || readsFile(sources, via.through.split("/").pop()!);
+    return !(throughRead && through.includes(`"${via.named(f)}"`));
+  });
+}
+
 /** Whether `file` imports `other` (by its path without extension, relative to `file`). */
 function imports(file: string, other: string): boolean {
   const relative = path.relative(path.dirname(file), other).replace(/\.ts$/, "");
@@ -147,11 +195,39 @@ describe("every vector is checked by a test", () => {
     }
     // At least one reader is a test run by vitest or by cargo.
     expect(set.readers.some((r) => r.endsWith(".test.ts") || /\/tests\/[^/]+\.rs$/.test(r))).toBe(true);
+    // Every file of the list is read, file by file.
+    expect(unread(set, list.folders.find((f) => f.folder === set.folder)!.files.map((f) => f.path))).toEqual([]);
   });
 
-  it("a folder whose readers do not read it fails (negative control)", () => {
-    expect(names("test/private-sync/binary-routes.test.ts", "date-map")).toBe(false);
-    expect(names("test/private-sync/binary-routes.test.ts", "binary-routes")).toBe(true);
+  describe("negative controls", () => {
+    it("a folder whose readers do not read it fails", () => {
+      expect(names("test/private-sync/binary-routes.test.ts", "date-map")).toBe(false);
+      expect(names("test/private-sync/binary-routes.test.ts", "binary-routes")).toBe(true);
+    });
+
+    const spends = VECTOR_SETS.find((s) => s.folder === "dust-spends")!;
+    const files = list.folders.find((f) => f.folder === "dust-spends")!.files.map((f) => f.path);
+    const reader = "test/features/mod-dust-spends/vectors.test.ts";
+    /** The set's files unread when `reader`'s text is `edit` of it. */
+    const unreadWith = (edit: (source: string) => string): string[] => unread(spends, files, (f) => (f === reader ? edit(read(f)) : read(f)));
+
+    it("a vector its reader no longer reads is found, though its constant, a comment and a document check still name it", () => {
+      expect(unreadWith((s) => s)).toEqual([]);
+      const entry = /\n\s*\["walk\.json", WALK_VECTOR, [^\n]*\],/;
+      expect(read(reader)).toMatch(entry);
+      expect(unreadWith((s) => s.replace(entry, ""))).toEqual(["walk.json"]);
+    });
+
+    it("a vector named only in a comment is found", () => {
+      const only = (s: string): string => `// ${s.split("\n").join("\n// ")}\nconst x = "walk.json";\n`;
+      expect(unreadWith(only)).toContain("walk.json");
+      expect(readsFile(["/* walk.json */ const a = 1;"], "walk.json")).toBe(false);
+      expect(readsFile(['const a = read("walk.json");', "use(a);"], "walk.json")).toBe(true);
+    });
+
+    it("a file added to the list that no reader reads is found", () => {
+      expect(unread(spends, [...files, "extra.json"])).toEqual(["extra.json"]);
+    });
   });
 });
 
