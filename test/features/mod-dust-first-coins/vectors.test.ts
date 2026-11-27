@@ -177,6 +177,13 @@ describe("the first-coins vectors", () => {
         const port = Number(new URL(http.base).port);
         if (without) {
           await exchange(port, "absent.txt", "Without the first-coins submodule the name is not in the manifest: its file answers 404.", request("file/first-coins"));
+          // Its query and masks routes, and the change log's file, answer 404 too; spends is served.
+          const genesis = core.published().latest!.manifest.genesis;
+          const query = await fetch(`${http.base}/${chain.head}/query/first-coins?genesis=${genesis}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(8) });
+          expect(query.status).toBe(404);
+          expect((await fetch(`${http.base}/${chain.head}/masks/first-coins/0/0?genesis=${genesis}`)).status).toBe(404);
+          expect((await fetch(`${http.base}/file/first-coins-changes`)).status).toBe(404);
+          expect((await fetch(`${http.base}/file/spends`)).status).toBe(200);
           continue;
         }
         const names = core.published().latest!.manifest.names;

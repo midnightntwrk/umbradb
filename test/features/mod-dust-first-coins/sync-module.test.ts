@@ -147,6 +147,8 @@ describe("the first-coins submodule in mod-dust's core", () => {
       await follow(core, 0, 3);
       const entry = manifestOf(core).names["first-coins"]!;
       expect([entry.entries, entry.tables, entry.rows, entry.cols]).toEqual([0, 1, TEST_PROFILE.ring, TEST_PROFILE.ring]);
+      // With this submodule alone the date map is absent: its first column, spends, has no submodule.
+      expect(Object.keys(manifestOf(core).names)).toEqual(["first-coins", "first-coins-changes"]);
       expect(manifestOf(core).names["first-coins-changes"]!.entries).toBe(0);
       expect([fileOnDisk(core, "first-coins").length, fileOnDisk(core, "first-coins-changes").length]).toEqual([0, 0]);
       const answer = await core.follower!.answer({ name: "first-coins", table: 0, height: 3 }, requestsFor(TEST_PROFILE, entry.rows!));
