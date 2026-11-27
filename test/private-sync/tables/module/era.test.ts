@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -199,6 +199,32 @@ describe("a sync module's files from a first block", () => {
     await follow(core, 21, 27);
     expect(core.published().latest!.manifest.eraFirstHeight).toBe(25);
     expect(core.messagesFor(28).map((m) => m.height)).toEqual([26, 27]);
+    await core.close();
+  });
+
+  it("checks an era's folder as a module's folder: a start on one that holds what it does not own is refused", async () => {
+    const model = new DustModel("era folder", { eras: [10] });
+    const sub = new DustSubmodule(model, { id: "all", names: ALL_DUST_NAMES });
+    const path = folder();
+    const era = join(path, "era-10");
+    mkdirSync(era, { recursive: true });
+    writeFileSync(join(era, "notes.txt"), "the operator's");
+    const { core } = makeDustCore({ model, submodules: [sub], folder: path, eraFolders: true, startWithin: 1000 });
+    core.head(12);
+    await follow(core, 0, 10);
+    expect(core.report()).toMatchObject({
+      state: "waiting",
+      lastFailure: { height: 10, message: expect.stringContaining(`mod-dust does not start on the folder ${era}, which is not its own`) },
+    });
+    expect(core.report().lastFailure!.message).toContain("holds what mod-dust does not own: notes.txt");
+    expect(sub.starts).toEqual([]);
+    expect(readdirSync(era)).toEqual(["notes.txt"]);
+    // Moved away: the next height starts it in the era's folder.
+    rmSync(join(era, "notes.txt"));
+    await follow(core, 11, 11);
+    expect(core.report()).toMatchObject({ state: "serving", from: 10 });
+    expect(sub.starts.map(({ height, first }) => [height, first])).toEqual([[11, 10]]);
+    await expectEra(core, model, 10, 11);
     await core.close();
   });
 

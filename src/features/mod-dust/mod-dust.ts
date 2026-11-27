@@ -19,8 +19,9 @@
  *   tells the committed height and returns; the module's core starts once the height is within `startWithin` of the
  *   head `on-finalized` announced, then publishes every height in order in a read of its own (the `db` item).
  *   `on-compute` keeps the ledger eras (its one point before a commit, which writes nothing). `on-db-write` emits the
- *   messages of the generations published since. It writes no table and has no migration: its state is its folder of
- *   files, one folder per ledger era (`era-<first block>`), and its tables in memory, built again at each start.
+ *   messages of the generations published since, which leave the core's queue once that block has committed. It writes
+ *   no table and has no migration: its state is its folder of files, one folder per ledger era (`era-<first block>`),
+ *   and its tables in memory, built again at each start.
  * - **The add-on.** At `on-start-db` it loads the IPIR+SP add-on (`npm run build:native`); without it the process is
  *   refused with the add-on's message. {@link modDust} takes the engine and, for tests, the era source.
  * - **Requires** `blocks` (a block's hash and time, its ledger version), `chain-identity` (the genesis hash),
@@ -70,7 +71,9 @@ const perTable = z
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
  * - `folder`: where its files live (required): a folder per ledger era, `era-<first block>`, with the era's files, its
- *   record and its window's files (`window/`). The folders of other eras are removed when an era's is opened.
+ *   record and its window's files (`window/`). The folders of other eras are removed when an era's is opened. The
+ *   folder is the module's own: a start is refused on one that holds anything but era folders, and each era's folder
+ *   is checked as `mod-shielded`'s folder is (another module's record, or no record and anything else, refuses it).
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20).
  * - `chunks`: per table, the free room a build adds, in records (groups for the two group tables); about 6 months of

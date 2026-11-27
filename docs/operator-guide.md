@@ -730,10 +730,13 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   stored, or may not be): it logs the stored blocks' first height and why. Sync the database from height 0 to serve it.
 - **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20), and `chunks` and
   `margins` per table (`paths`, `first-coins`, `generation-paths`), as `mod-shielded`'s.
-  - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map,
-    its record and its window's files (`window/`). Opening an era's folder removes the folders of other eras. The
-    public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8 a change of one, and 32 a full
-    group of each tree; about 9 MB for Mainnet's era as read on 2026-11-23 (923,157 spends, 10,392 first coins).
+  - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map, its
+    record and its window's files (`window/`). Opening an era's folder removes the folders of other eras. The folder is
+    the module's own, as `mod-shielded`'s is: a start refuses (logged, its routes answering `503 not-ready`, tried again
+    at each block) a folder that holds anything but era folders, removing nothing, and checks the era's folder as
+    `mod-shielded` checks its own. The public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8
+    a change of one, and 32 a full group of each tree; about 9 MB for Mainnet's era as read on 2026-11-23 (923,157
+    spends, 10,392 first coins).
   - **A new ledger era** (a later fork that empties the Dust state) stops what it serves and starts again at its first
     block, in a new era folder: every submodule is started again (one dropped in the earlier era too), every table is
     built again and the window holds one height. Earlier heights answer `410 era-changed`.

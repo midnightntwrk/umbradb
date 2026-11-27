@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -18,7 +18,8 @@ import { blockSeconds, cursorReaches, get, hex, manifestReaches, type Run, stand
  * height and test submodules over the Dust test chain: nothing served before ledger 9; a generation per block from the
  * era's first block, its files, date map and manifest counted from there; its routes through the module API's
  * listener, `era-changed` below the era; absent submodules' names answering 404; the `generations` topic; the Dust
- * parameters; a database whose stored blocks begin above the era; a new era through the module's era seam.
+ * parameters; a database whose stored blocks begin above the era; a new era through the module's era seam; a folder
+ * that holds what the module does not own.
  */
 
 const CHUNKS = { paths: 8, "first-coins": 2000, "generation-paths": 8 };
@@ -308,6 +309,51 @@ describe.each(PROCESS_BACKENDS)("mod-dust on $name", (backend) => {
       expect(warned.filter((line) => line.includes("the stored blocks begin at 5, and the ledger era may begin before them"))).toHaveLength(1);
       expect((await get(`${run.origin!}/mod-dust/manifest`)).json).toMatchObject({ code: "not-ready" });
       expect(sub.starts).toEqual([]);
+    } finally {
+      await run.handle.stop();
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it("refuses to start on a folder that holds what it does not own, removes nothing, and starts once it is gone", async () => {
+    const warned: string[] = [];
+    const spy = vi.spyOn(console, "warn").mockImplementation((line: unknown) => {
+      warned.push(String(line));
+    });
+    const model = new DustModel("module folder", { eras: [FORK] });
+    const sub = new DustSubmodule(model, { id: "test-dust-all", names: ALL_DUST_NAMES });
+    const path = folder();
+    // An earlier era's folder, which the module owns, and an operator's file, which it does not.
+    mkdirSync(join(path, "era-3", "test-dust-all"), { recursive: true });
+    writeFileSync(join(path, "notes.txt"), "the operator's");
+    const refusal = `mod-dust does not start on the folder ${path}, which is not its own`;
+    const run = await startRun(await backend.database(), {
+      head: FORK,
+      fork: FORK,
+      folder: path,
+      serve: true,
+      settings: { chunks: CHUNKS, startWithin: 1000 },
+      submodules: [sub],
+    });
+    try {
+      const origin = run.origin!;
+      await cursorReaches(run.handle, BigInt(FORK));
+      const until = Date.now() + 30_000;
+      while (!warned.some((line) => line.includes(refusal)) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(warned.find((line) => line.includes(refusal))).toContain("(a folder per ledger era, era-<first block>): notes.txt");
+      expect((await get(`${origin}/mod-dust/manifest`)).json).toMatchObject({ code: "not-ready" });
+      expect(sub.starts).toEqual([]);
+      expect(readdirSync(path).sort()).toEqual(["era-3", "notes.txt"]);
+
+      // The file moved away: the next block starts it, in the era's folder, the earlier era's removed.
+      rmSync(join(path, "notes.txt"));
+      run.source.finalize(BigInt(FORK + 1));
+      const manifest = await manifestReaches(origin, FORK + 1);
+      expect(manifest.eraFirstHeight).toBe(FORK);
+      // One start, at the committed height the next block's callbacks told: the era's first block or the next.
+      expect(sub.starts.map(({ first }) => first)).toEqual([FORK]);
+      expect(sub.starts[0]!.height).toBeGreaterThanOrEqual(FORK);
+      expect(readdirSync(path)).toEqual([`era-${FORK}`]);
     } finally {
       await run.handle.stop();
       spy.mockRestore();

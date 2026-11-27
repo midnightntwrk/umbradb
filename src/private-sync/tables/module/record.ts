@@ -19,7 +19,8 @@
  *   can be read and anything the module does not own: an operator's data, or another program's.
  *
  * The public files' own records then decide how far each file is from c. (`mod-dust` opens a folder per ledger era,
- * so a new era never empties the folder of the one before.)
+ * so a new era never empties the folder of the one before: each era's folder is checked so, and the folder that holds
+ * them holds nothing else, which its `folderOf` checks.)
  */
 
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";

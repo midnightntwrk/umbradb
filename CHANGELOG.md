@@ -288,7 +288,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   (served under `/mod-dust`, the topic `mod-dust.generations`, its submodules registering with its `process` item
   `mod-dust-registry`), for the current ledger era only: nothing is served before ledger 9, the files, tree positions
   and date map count from the era's first block, which the manifest names with the Dust parameters in force, and the
-  era's files live in a folder of their own (`era-<first block>`). It needs the IPIR+SP add-on and
+  era's files live in a folder of their own (`era-<first block>`); a start is refused on a folder that holds anything
+  but those, and each is checked as `mod-shielded`'s folder is. It needs the IPIR+SP add-on and
   `core-ledger-parameters`, not `mod-shielded`. The client documents `docs/private-sync/dust/era.md`,
   `manifest-fields.md` and `generations-topic.md`, with the vector `test/private-sync/vectors/dust-generations/era.json`.
   Module guide §19, operator guide "Private Dust sync".

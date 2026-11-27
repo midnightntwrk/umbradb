@@ -87,14 +87,28 @@ describe("the folder of an era", () => {
   const root = mkdtempSync(join(tmpdir(), "umbradb-dust-era-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("is era-<first> in the module's folder; the folders of other eras are removed, nothing else", async () => {
-    mkdirSync(join(root, "era-10", "test"), { recursive: true });
-    writeFileSync(join(root, "era-10", "module.json"), "{}");
-    mkdirSync(join(root, "era-25"));
-    writeFileSync(join(root, "notes.txt"), "kept");
-    mkdirSync(join(root, "era-old"));
-    expect(await eraFolder(root, 25)).toBe(join(root, "era-25"));
-    expect(readdirSync(root).sort()).toEqual(["era-25", "era-old", "notes.txt"]);
+  it("is era-<first> in the module's folder; the folders of other eras are removed", async () => {
+    const folder = join(root, "eras");
+    mkdirSync(join(folder, "era-10", "test"), { recursive: true });
+    writeFileSync(join(folder, "era-10", "module.json"), "{}");
+    mkdirSync(join(folder, "era-25", "test"), { recursive: true });
+    expect(await eraFolder(folder, 25)).toBe(join(folder, "era-25"));
+    expect(readdirSync(folder)).toEqual(["era-25"]);
+    expect(readdirSync(join(folder, "era-25"))).toEqual(["test"]);
     expect(await eraFolder(join(root, "new"), 7)).toBe(join(root, "new", "era-7"));
+  });
+
+  it("refuses a folder that holds anything but era folders, and removes nothing", async () => {
+    const folder = join(root, "strangers");
+    mkdirSync(join(folder, "era-10", "test"), { recursive: true });
+    writeFileSync(join(folder, "notes.txt"), "the operator's");
+    mkdirSync(join(folder, "era-old"));
+    writeFileSync(join(folder, "module.json"), JSON.stringify({ format: 1, module: "mod-shielded" }));
+    await expect(eraFolder(folder, 25)).rejects.toThrow(
+      `mod-dust does not start on the folder ${folder}, which is not its own: it holds what mod-dust does not own (a folder per ledger era, era-<first block>): era-old, module.json, notes.txt`,
+    );
+    expect(readdirSync(folder).sort()).toEqual(["era-10", "era-old", "module.json", "notes.txt"]);
+    for (let i = 0; i < 4; i++) writeFileSync(join(folder, `more-${i}`), "");
+    await expect(eraFolder(folder, 25)).rejects.toThrow(/: era-old, module\.json, more-0, more-1, more-2 and 2 more$/);
   });
 });

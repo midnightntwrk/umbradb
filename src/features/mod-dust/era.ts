@@ -14,6 +14,9 @@
  *   route answers `503 not-ready`, and the reason is logged once.
  * - **A new era** (a later fork added to `DUST_WIPING_FORKS`) moves the first block: the sync module's core stops what
  *   it serves and starts again there, in the new era's folder ({@link eraFolder}).
+ * - **The module's folder is its own**: it holds the era folders and nothing else. A start on a folder that holds
+ *   anything else (an operator's file, another module's record) is refused and removes nothing; each era's folder is
+ *   then checked by the sync module's core as `mod-shielded`'s folder is.
  */
 
 import { mkdir, readdir, rm } from "node:fs/promises";
@@ -86,15 +89,24 @@ export function filesFromEra(era: EraAt): FilesFrom {
 /** A folder of an era in the module's folder: `era-<first block>`. */
 const ERA_FOLDER = /^era-\d+$/;
 
+/** The most entries a refusal names. */
+const NAMED = 5;
+
 /**
  * The folder of the era beginning at block `first`, `era-<first>` in the module's folder `folder`. The folders of
  * other eras are removed: nothing of an earlier era is served, and a new era's files start in a folder of their own.
+ * The module owns only the era folders in `folder`: when it holds anything else, this throws before it removes
+ * anything, naming the folder and what it holds, and the start is refused.
  */
 export async function eraFolder(folder: string, first: number): Promise<string> {
   const name = `era-${first}`;
   await mkdir(folder, { recursive: true });
-  for (const entry of await readdir(folder)) {
-    if (entry !== name && ERA_FOLDER.test(entry)) await rm(join(folder, entry), { recursive: true, force: true });
+  const entries = await readdir(folder);
+  const others = entries.filter((entry) => !ERA_FOLDER.test(entry)).sort();
+  if (others.length > 0) {
+    const listed = others.slice(0, NAMED).join(", ") + (others.length > NAMED ? ` and ${others.length - NAMED} more` : "");
+    throw new Error(`mod-dust does not start on the folder ${folder}, which is not its own: it holds what mod-dust does not own (a folder per ledger era, era-<first block>): ${listed}`);
   }
+  for (const entry of entries) if (entry !== name) await rm(join(folder, entry), { recursive: true, force: true });
   return join(folder, name);
 }

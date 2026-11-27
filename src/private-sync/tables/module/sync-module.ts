@@ -109,14 +109,16 @@ export interface SyncModuleOptions {
   /** The chain's genesis hash, 64 lower-case hex digits. */
   readonly genesis: string;
   /**
-   * The module's folder, its own: its record, its date map, a folder per submodule, and the window's (`window/`); or,
-   * with `folderOf`, the folder that holds the folders it gives. A start removes only those, and refuses a folder that
-   * holds another module's record, or no record and anything else.
+   * The module's folder, its own: its record, its date map, a folder per submodule, and the window's (`window/`). A
+   * start removes only those, and refuses a folder that holds another module's record, or no record and anything else.
+   * With `folderOf`, the folder that holds the folders it gives, each of them checked so.
    */
   readonly folder: string;
   /**
    * The folder of the files that begin at block `first`, called at each start: `folder` itself when not given.
-   * `mod-dust` gives a folder per ledger era, so a new era opens new files and empties none.
+   * `mod-dust` gives a folder per ledger era, so a new era opens new files and empties none. What it gives in `folder`
+   * is the module's: it removes nothing else there, and throws before it removes anything when `folder` holds anything
+   * else, which refuses the start.
    */
   readonly folderOf?: (first: number) => Promise<string>;
   readonly engine: TableEngine;
