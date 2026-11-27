@@ -172,11 +172,12 @@ adheres to [Semantic Versioning](https://semver.org/).
   vectors in `test/private-sync/vectors/calls/`.
 - The private sync tables follow the chain (`src/private-sync/tables/follow/`, server code that the table layer's own
   index does not export). A sync module's names are built at a start from a source of their records, with room for
-  one chunk; at each chain block every changed column block of every table is compiled aside, and publishing serves
-  every table of every name in one synchronous call, so a call is answered with the tables of the height it read. A
-  failure while a height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its
-  next layout (a new chunk, a wider nullifier table, or more tables) is built on the add-on's build pool while the
-  chain goes on, and switched at one height; a build that fails is reported and tried again after a backoff by height.
+  one chunk, the nullifier name among them as a name of records (a nullifier's 33-byte record at its entry's position);
+  at each chain block every changed column block of every table is compiled aside, and publishing serves every table of
+  every name in one synchronous call, so a call is answered with the tables of the height it read. A failure while a
+  height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its next layout (a
+  new chunk, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one height; a
+  build that fails is reported and tried again after a backoff by height.
   A name no layout of 8 tables or fewer holds stops following, reported, and the others go on. The follower fills the
   query and masks routes' seams for the height it serves, through one gate per process that keeps the calls the CPU
   answers to its limit, a publication included, and holds new ones while a chain block's blocks compile; its errors
