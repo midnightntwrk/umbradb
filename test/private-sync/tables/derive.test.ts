@@ -547,24 +547,31 @@ describe("where a wallet of a known date starts", () => {
 describe("generated manifests (fixed seed)", () => {
   it("every record counted in table k has its place in the blocks holding records of table k; the counts sum to the records", () => {
     const rng = seeded(0x1616);
+    // The nullifier name's counts and layouts come from their own generator, so the other names' cases stay as they were.
+    const nullifierRng = seeded(0x1617);
     const shielded = shieldedMainnet();
     const dust = dustMainnet();
     /** A shape of N tables for `records`, N at least the fewest plus 0 to 2, with 0 to 2 more units than served. */
-    const layout = (recordBytes: number, records: number) => {
+    const layout = (recordBytes: number, records: number, r = rng) => {
       const fewest = tablesFor(shielded.profile, recordBytes, records).tables;
-      const a = tablesFor(shielded.profile, recordBytes, records, fewest + rng.int(0, 2));
+      const a = tablesFor(shielded.profile, recordBytes, records, fewest + r.int(0, 2));
       const unit = recordBytes === 8192 ? 4096 : 2048;
       const widest = Math.min(shielded.profile.maxCells / a.rows, maxColsFor(shielded.profile, recordGeometry(shielded.profile, recordBytes)));
-      const cols = Math.min(a.cols + rng.int(0, 2) * unit, Math.floor(widest / unit) * unit);
+      const cols = Math.min(a.cols + r.int(0, 2) * unit, Math.floor(widest / unit) * unit);
       return { tables: a.tables, rows: a.rows, cols };
     };
+    let splitNullifiers = 0;
     for (let i = 0; i < 200; i++) {
       const outputs = rng.int(0, 60_000_000);
       const coins = rng.int(0, 30_000_000);
+      // Up to two splits of the nullifier table: one table holds 62,914,560 records of 33 bytes.
+      const spends = nullifierRng.int(0, 130_000_000);
+      const nullifiers = { entries: spends, ...layout(33, spends, nullifierRng) };
+      if (nullifiers.tables > 1) splitNullifiers++;
       const s = patched(shielded, {
         names: {
           commitments: { entries: outputs, ...layout(98, outputs) },
-          nullifiers: null,
+          nullifiers,
           paths: layout(8192, Math.ceil(outputs / 256)),
         },
       });
@@ -579,6 +586,7 @@ describe("generated manifests (fixed seed)", () => {
       });
       for (const [m, name] of [
         [s, "commitments"],
+        [s, "nullifiers"],
         [s, "paths"],
         [d, "first-coins"],
         [d, "generation-paths"],
@@ -592,7 +600,7 @@ describe("generated manifests (fixed seed)", () => {
           expect(blocks).toBe(Math.ceil(r / t.recordsPerBlock) * t.geometry.blocksPerRecord);
           expect(blocks).toBeLessThanOrEqual(t.cols / m.profile.ring);
           if (r === 0) continue;
-          for (const index of [0, r - 1, rng.int(0, r - 1)]) {
+          for (const index of [0, r - 1, (name === "nullifiers" ? nullifierRng : rng).int(0, r - 1)]) {
             const at = placeKey(m, name, index * t.tables + k);
             expect(at.table).toBe(k);
             expect(at.lastBlock).toBeLessThan(blocks);
@@ -602,5 +610,6 @@ describe("generated manifests (fixed seed)", () => {
         expect(sum).toBe(t.records);
       }
     }
+    expect(splitNullifiers).toBeGreaterThan(50);
   });
 });

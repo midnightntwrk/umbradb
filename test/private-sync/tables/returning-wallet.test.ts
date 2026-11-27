@@ -8,6 +8,7 @@ import {
   type Manifest,
   masksToDownload,
   maxColsFor,
+  nullifierReadMasks,
   recordGeometry,
   tablesFor,
 } from "../../../src/private-sync/tables/index.js";
@@ -19,7 +20,8 @@ import { seeded } from "./random.js";
  * end with exactly the masks a fresh wallet downloads at the new height, and every block whose content changed must be
  * among those it reads again. Checked over generated pairs of manifests (fixed seed), with copies that end at the
  * edges of units, groups and halves, for every name a wallet keeps masks of, one to four tables, and rebuilds and
- * splits.
+ * splits. The nullifier table, whose masks a wallet keeps none of, is generated too: no step lists its masks, its file
+ * is read from the count held, and a history read at the new height takes every block holding records.
  */
 
 const p = shieldedMainnet().profile;
@@ -116,6 +118,8 @@ interface Pair {
   /** Per name, the blocks holding records in the copy and now, by the layouts (independent of the library). */
   readonly holding: ReadonlyMap<string, readonly [ReadonlySet<string>, ReadonlySet<string>]>;
   readonly rebuilt: ReadonlySet<string>;
+  /** The nullifier name of a shielded pair: its layouts and its entries in the copy and now. */
+  readonly nullifiers?: { readonly before: Layout; readonly after: Layout; readonly n0: number; readonly n1: number };
 }
 
 /** Now's layout: the copy's, or with probability 1/8 rebuilt with more rows or split into more tables. */
@@ -128,7 +132,11 @@ function laterLayout(rng: Rng, bytes: number, l: Layout & { capacity: number }, 
 
 const same = (a: Layout, b: Layout): boolean => a.tables === b.tables && a.rows === b.rows;
 
-function shieldedPair(rng: Rng): Pair {
+/**
+ * A shielded pair. The nullifier name's counts and layouts come from `nullifierRng`, so the other names' pairs are
+ * those `rng` alone gives.
+ */
+function shieldedPair(rng: Rng, nullifierRng: Rng): Pair {
   const magnitude = Math.floor(10 ** (rng.next() * 7.3));
   const c = layoutFor(rng, 98, magnitude);
   const g = layoutFor(rng, GROUP_RECORD_BYTES, Math.ceil(magnitude / 256) + 1);
@@ -142,11 +150,18 @@ function shieldedPair(rng: Rng): Pair {
     commitments: { entries: t, tables: cl.tables, rows: cl.rows, cols: served(rng, cl, 98, t, spare) },
     paths: { tables: gl.tables, rows: gl.rows, cols: served(rng, gl, GROUP_RECORD_BYTES, Math.ceil(t / 256), spare) },
   });
-  const copy = patched(shieldedMainnet(), { names: names(c, g, t0, true) });
-  const now = patched(shieldedMainnet(), { top: { height: H + rng.int(1, 40) }, names: names(c1, g1, t1, false) });
+  // The nullifier table: up to about 160 million records of 33 bytes, so up to two splits from its first layout.
+  const nl = layoutFor(nullifierRng, 33, Math.floor(10 ** (nullifierRng.next() * 8.2)));
+  const n0 = edgeCount(nullifierRng, nl, nl.capacity, 1);
+  const n1 = Math.min(nl.capacity, n0 + growth(nullifierRng, nl, 1));
+  const nl1 = laterLayout(nullifierRng, 33, nl, n1);
+  const nullifiers = (l: Layout, n: number, spare: boolean) => ({ entries: n, tables: l.tables, rows: l.rows, cols: served(nullifierRng, l, 33, n, spare) });
+  const copy = patched(shieldedMainnet(), { names: { ...names(c, g, t0, true), nullifiers: nullifiers(nl, n0, true) } });
+  const now = patched(shieldedMainnet(), { top: { height: H + rng.int(1, 40) }, names: { ...names(c1, g1, t1, false), nullifiers: nullifiers(nl1, n1, false) } });
   return {
     copy,
     now,
+    nullifiers: { before: nl, after: nl1, n0, n1 },
     changedContent: new Map([
       ["commitments", blocksOfNewRecords("commitments", c1, t0, t1)],
       ["paths", blocksOfNewLeaves("paths", g1, t0, t1)],
@@ -239,9 +254,10 @@ function dustPair(rng: Rng): Pair {
 describe("a returning wallet against a fresh one, over generated pairs of manifests (fixed seed)", () => {
   it("ends with exactly the masks a fresh wallet downloads, and reads again every block whose content changed", () => {
     const rng = seeded(0x2e7e);
-    const seen = { pairs: 0, unitsOpened: 0, rebuilt: 0, halfOnly: 0 };
+    const nullifierRng = seeded(0x2e7f);
+    const seen = { pairs: 0, unitsOpened: 0, rebuilt: 0, halfOnly: 0, nullifiersRebuilt: 0, nullifierUnitsOpened: 0 };
     for (let i = 0; i < 600; i++) {
-      const pair = i % 2 === 0 ? shieldedPair(rng) : dustPair(rng);
+      const pair = i % 2 === 0 ? shieldedPair(rng, nullifierRng) : dustPair(rng);
       const { copy, now } = pair;
       const what = `pair ${i}: ${JSON.stringify(copy.names)} → ${JSON.stringify(now.names)}`;
       // The fresh wallet's masks are every block holding records, as the layouts give them.
@@ -263,6 +279,19 @@ describe("a returning wallet against a fresh one, over generated pairs of manife
         if (opened.some((b) => !changed.includes(b))) seen.unitsOpened++;
         if (n.name.endsWith("paths") && changed.length === 1) seen.halfOnly++;
       }
+      if (pair.nullifiers !== undefined) {
+        const { before, after, n0, n1 } = pair.nullifiers;
+        const n = changesSince(copy, now).names.find((x) => x.name === "nullifiers");
+        // No mask of the nullifier table at any step, whatever changed in it; its file from the count held, 7 bytes an entry.
+        expect(n?.masks ?? [], what).toEqual([]);
+        const file = n1 > n0 ? { kind: "entries", entries: [[n0, n1]], bytes: [[7 * n0, 7 * n1]], ifMatch: now.names.nullifiers!.etag } : undefined;
+        expect(n?.file, what).toEqual(file);
+        // A history read at the new height: every block holding records, as the layout gives them.
+        const held = blocksHolding("nullifiers", after, n1);
+        expect(new Set(nullifierReadMasks(now).map(key)), what).toEqual(held);
+        if (!same(before, after)) seen.nullifiersRebuilt++;
+        else if ([...held].some((b) => !blocksHolding("nullifiers", before, n0).has(b))) seen.nullifierUnitsOpened++;
+      }
       seen.pairs++;
     }
     // The generator reaches the cases that matter: units opened with a half no leaf wrote, rebuilds and splits, and a
@@ -270,5 +299,7 @@ describe("a returning wallet against a fresh one, over generated pairs of manife
     expect(seen.unitsOpened).toBeGreaterThan(30);
     expect(seen.rebuilt).toBeGreaterThan(30);
     expect(seen.halfOnly).toBeGreaterThan(30);
+    expect(seen.nullifiersRebuilt).toBeGreaterThan(10);
+    expect(seen.nullifierUnitsOpened).toBeGreaterThan(20);
   });
 });
