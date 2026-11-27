@@ -80,7 +80,8 @@
         "docs/private-sync/ipir-sp/answer-at-a-height.md#the-test-vectors"
       ],
       "readers": [
-        "native/ipir-sp/checks/tests/answer_at_a_height_vectors.rs"
+        "native/ipir-sp/checks/tests/answer_at_a_height_vectors.rs",
+        "native/ipir-sp/checks/src/answer_at_a_height.rs"
       ],
       "writers": [
         {
@@ -802,7 +803,7 @@
     },
     {
       "folder": "manifest",
-      "about": "The two Mainnet manifests and one at 50 million outputs, their derived values, the worked examples, what changed since a copy, and manifests a client refuses",
+      "about": "The two Mainnet manifests, one at 50 million outputs and one whose first table holds a block of records more than the others, their derived values, the worked examples, what changed since a copy, and manifests a client refuses",
       "items": [
         1
       ],
@@ -811,7 +812,8 @@
       ],
       "readers": [
         "test/private-sync/tables/manifest-vectors.test.ts",
-        "test/private-sync/tables/manifests.ts"
+        "test/private-sync/tables/manifests.ts",
+        "test/private-sync/tables/derive.test.ts"
       ],
       "writers": [
         {
@@ -828,8 +830,8 @@
         },
         {
           "path": "derived.json",
-          "bytes": 25593,
-          "sha256": "100877dd0fb146c7133f774aff0b7912391e6d4dfc32cf35eb98483faa7c2c78"
+          "bytes": 32215,
+          "sha256": "25024d58bc45df5ecda6ed2cce68431bd72ce2d9a99c14012dd7f16240cc36c6"
         },
         {
           "path": "dust-mainnet.json",
@@ -855,6 +857,11 @@
           "path": "shielded-mainnet.json",
           "bytes": 1120,
           "sha256": "9e9f52c308e3d31efa83fa489aec6b3a6ab8d2cbe3a3ad68c8897edda9be6b14"
+        },
+        {
+          "path": "shielded-table-0-ahead.json",
+          "bytes": 1132,
+          "sha256": "dd3014046f72794ed0c4076e83ef86769b5f4eda2a55433c0373d65a0330d352"
         }
       ]
     },

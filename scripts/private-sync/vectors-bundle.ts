@@ -80,7 +80,7 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
     about: "A table followed over two heights, and the answers the server gives at the earlier one with the masks and cells they decode to",
     items: [8],
     documents: [`${DOCS}/ipir-sp/answer-at-a-height.md#the-test-vectors`],
-    readers: ["native/ipir-sp/checks/tests/answer_at_a_height_vectors.rs"],
+    readers: ["native/ipir-sp/checks/tests/answer_at_a_height_vectors.rs", "native/ipir-sp/checks/src/answer_at_a_height.rs"],
     writers: [{ kind: "rust-example", by: "cargo run --locked --release -p ipir-sp-checks --example answer_at_a_height_vectors -- ../../test/private-sync/vectors/answer-at-a-height/answers.json (from native/ipir-sp/)" }],
     checked: "Written again, it gives the same bytes; the Rust test fails until the committed file equals them, and decodes each answer from the file alone",
   },
@@ -213,10 +213,11 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
   },
   {
     folder: "manifest",
-    about: "The two Mainnet manifests and one at 50 million outputs, their derived values, the worked examples, what changed since a copy, and manifests a client refuses",
+    about:
+      "The two Mainnet manifests, one at 50 million outputs and one whose first table holds a block of records more than the others, their derived values, the worked examples, what changed since a copy, and manifests a client refuses",
     items: [1],
     documents: [`${DOCS}/common/manifest.md#test-vectors`],
-    readers: ["test/private-sync/tables/manifest-vectors.test.ts", "test/private-sync/tables/manifests.ts"],
+    readers: ["test/private-sync/tables/manifest-vectors.test.ts", "test/private-sync/tables/manifests.ts", "test/private-sync/tables/derive.test.ts"],
     writers: [{ kind: "recorded", by: "Values the table layer gives, recorded with the design's worked examples; the date pointers and the nullifier entries' and records' bytes written by hand" }],
     checked: "Every value the library can give is computed again by it and compared; the manifests are parsed and written again in the canonical form",
   },
