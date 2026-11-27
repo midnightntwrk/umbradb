@@ -227,6 +227,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published. The
   client documents `docs/private-sync/common/generations.md` and `generations-topic.md`, with their vectors in
   `test/private-sync/vectors/generations/`.
+- `mod-shielded` (`MOD_SHIELDED`), private shielded sync, a public module off by default: a generation at every
+  height once the committed height is within `startWithin` (100) of the chain's head, its manifest, public files and
+  IPIR+SP tables served under `/mod-shielded`, and the topic `mod-shielded.generations`. It writes no table: its state
+  is its `folder` of files and its tables in memory. Its names come from submodules, which require its `process` item
+  `mod-shielded-registry` and register with it; with none it publishes a manifest with no name. It needs the IPIR+SP
+  add-on (startup is refused without it), `core-ledger-parameters`, and a database synced from height 0. Module guide
+  §19, operator guide "Private shielded sync".
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

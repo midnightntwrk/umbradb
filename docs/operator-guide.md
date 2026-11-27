@@ -608,6 +608,50 @@ tables of the add-on, built at a start and changed at each chain block.
   `commitments` 1.41, `nullifiers` 0.91, `paths` 0.56) and `mod-dust`'s in 8.4 s (2.33 GiB: `paths` 0.75, `first-coins`
   1.02, `generation-paths` 0.56), on the main pool. Run the script on the server itself to see what its cores do.
 
+## Private shielded sync: `mod-shielded`
+
+`mod-shielded` serves private shielded sync: a generation at every height, its manifest, its public files and its
+IPIR+SP tables ([private-sync/common/generations.md](private-sync/common/generations.md)). It needs the IPIR+SP add-on
+(above), a database synced from height 0 with `core-ledger-state` and `core-ledger-parameters`, and its submodules,
+which give its names; with none it publishes a manifest with no name.
+
+```ts
+MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
+```
+
+- **Its settings**, all operational (none changes what the database holds):
+  - `folder` (required): its public files, the date map and its record. It grows with the chain: 36 bytes a shielded
+    output and 7 a nullifier, so about 430 MB at 10 million outputs and nullifiers, plus a few bytes a day for the date
+    map. Give each process its own folder.
+  - `startWithin` (100): how many heights behind the chain's head it starts. During a long sync it does nothing, and
+    its routes answer `503 not-ready`; once within the distance it builds its tables and follows every block. The
+    default is a first value.
+  - `windowHeights` (20): how many published heights each public file keeps the state of.
+  - `chunks` and `margins`: per table (`commitments`, `nullifiers`, `paths`), the room a build adds and the room left
+    under which the next layout is built (the tables, above). The defaults are about 6 months of Mainnet's growth.
+- **A start** (at the first committed height within the distance, or after a restart once the node announced the
+  head): its folder is checked against the chain (its record `module.json`: another genesis, a height above the
+  database's, or another block's hash at that height empty it), each submodule brings its files from their records to
+  the height, the date map is brought to it, and every table is built from the database, on the main pool. The
+  window then holds one height and grows; a restart starts it again. A restart continues the files from their records
+  and builds every table again.
+- **A block's work runs behind the indexer.** The after-commit callback only tells the module the committed height;
+  the module publishes every height in order, each in a read of its own, then prepares its tables and serves them. So
+  the indexer does not wait for it, and a slow module falls behind the chain rather than holding it; its manifest says
+  which height it serves. Serve it from PostgreSQL: on PGlite a read holds the database's one queue, so the indexer
+  and every route wait while the module reads a block.
+- **A failure.** A submodule that fails at its start, or at a block, is left out with the names that depend on it
+  until the process restarts; the other names go on. Any other failure publishes nothing for the height, and the
+  height is tried again at the next block. A failure of the tables while serving builds them again (routes answer
+  `503 not-ready` meanwhile).
+- **What it logs** (to the console, as the module API gives a module no logger): a line when its state changes
+  (waiting, starting, serving), when a name leaves or a table is not served (with why), when a submodule is dropped,
+  when a height is not published (with the failure), when its folder is emptied, and the tables' build failures.
+- **Every route holds a read of the database** for its whole time, though none reads it: each call, masks read,
+  manifest or file read takes one of the core's 10 read sessions. Calls in progress are bounded by that pool.
+- **Not yet**: an admin route to rebuild a dropped submodule (a restart does it); answering a past height of the window
+  (the window holds the height served only until the window of past heights is added).
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first

@@ -31,8 +31,8 @@ One message per generation published: `{ height, entries }`.
 | `entries` | Per name of a file a wallet keeps current, the bytes that height added to it, as lower-case hex in the form the file's document gives; empty when the height added none |
 
 - **Which names** `entries` holds is each module's, written in its own documents (`mod-shielded`'s in
-  `docs/private-sync/shielded/generations-topic.md`). A name absent from the manifest of that height is not in its
-  message.
+  [../shielded/generations-topic.md](../shielded/generations-topic.md)). A name absent from the manifest of that height
+  is not in its message.
 - **Every height published has its message**, one that added nothing with every name's bytes empty.
 - **The frame it arrives in**: a generation is published after its block is stored, and a module emits only while
   the indexer writes a later block, so a generation's message arrives in a later frame than its block's: the next
