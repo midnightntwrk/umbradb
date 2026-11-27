@@ -186,7 +186,10 @@ word, and canonical, as the packing requires.
   VNNI scan (x86-64 only), and one byte a cell for 8-bit storage. The caller names each changed cell once, with its
   value at the earlier state: zero for a cell written since (an empty cell is zero), its earlier value for a cell
   changed in place (a first coin's spent time, a generation group's leaf). A cell written since and then changed in
-  place is named once, with zero. A cell named twice is taken back twice: the step does not look for repeats.
+  place is named once, with zero. A build with debug assertions refuses a cell named twice; a release build does not
+  look for repeats (it would cost a set of the changes) and takes such a cell back twice. A table layer that merges
+  the changes of several heights into one list removes repeats itself, keeping each cell once with its value at the
+  height answered for.
 - **Checks.** Every change's row, column and value range is checked before any word is written, so a refused call
   leaves the first pass as it was. A first pass of another width, and a request read for another setup identifier or
   row count, are refused. An empty list returns at once.
@@ -197,6 +200,9 @@ word, and canonical, as the packing requires.
   first pass of the whole table. Below 2^17 changes the serial path was the faster (at 4,096 changes 0.014 ms against
   0.15 ms in parallel, at 65,536 0.24 against 0.59 ms); at 2^18 the two were even for records and the parallel path
   nearly twice as fast for scattered cells.
+- **Only on `NativeServer`.** There is no form of `take_back` without the table: it reads each cell's value now
+  where the table's layout keeps it. A table kept outside `NativeServer`, as the server's add-on keeps its own, takes
+  cells back by the formula above with its own reads, and needs its own tests of them.
 - **Not in it.** Heights, files and the window of heights belong to the table layer; packing a block with its
   compiled state of an earlier height is the next patch. For a column block whose cells did not change, an answer
   packed from the taken-back first pass with the current compiled state is the earlier table's answer, byte for byte;

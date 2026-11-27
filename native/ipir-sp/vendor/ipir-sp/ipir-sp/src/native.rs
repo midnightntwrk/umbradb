@@ -881,9 +881,10 @@ impl NativeServer {
     /// first pass's own arithmetic (`u64` words; q is a power of two, so it divides 2^64). After it, `intermediate` is
     /// word for word the first pass of the table with each named cell at `before`.
     ///
-    /// Each cell is named at most once, with its value at the earlier state: a cell named twice is taken back twice.
-    /// A change outside the table's rows, columns or plaintext range is refused, and so is a first pass of another
-    /// width or a request read for another setup. Every change is checked before any word is written, so a refused
+    /// Each cell is named at most once, with its value at the earlier state. A build with debug assertions refuses a
+    /// cell named twice; a release build does not look for repeats (that would cost a set of the changes) and takes
+    /// such a cell back twice. A change outside the table's rows, columns or plaintext range is refused, and so is a
+    /// first pass of another width or a request read for another setup. Every change is checked before any word is written, so a refused
     /// call leaves `intermediate` as it was. An empty list returns at once. The cost is one table read and one
     /// multiply-add a change, never a pass over the table, and the table is not copied.
     pub fn take_back(
@@ -899,6 +900,15 @@ impl NativeServer {
         }
         if changes.is_empty() {
             return Ok(());
+        }
+        if cfg!(debug_assertions) {
+            let mut named = std::collections::HashSet::with_capacity(changes.len());
+            if let Some(again) = changes.iter().find(|c| !named.insert((c.row, c.col))) {
+                return Err(err(&format!(
+                    "the cell at row {}, column {} is named twice",
+                    again.row, again.col
+                )));
+            }
         }
         let (rows, cols, plaintext) = (p.rows(), p.cols(), p.packing().p());
         // query[row] · (now − before) modulo 2^64, the difference taken as a two's-complement word.
@@ -1476,5 +1486,41 @@ mod take_back_tests {
         assert!(server.pack_response(&other_read, &first).is_err());
         assert_eq!(x, first);
         assert_eq!((read.rows(), read.setup_id()), (rows, server.setup().id()));
+    }
+
+    // With debug assertions on, a cell named twice among the changes is refused and the first pass is left as it was;
+    // a release build does not look, and takes it back twice.
+    #[test]
+    fn a_cell_named_twice_is_refused_with_debug_assertions() {
+        let (rows, cols) = (32, 2 * D);
+        let cells = earlier(rows, cols, cols, false, 11);
+        let server = table(rows, cols, &cells, false, false);
+        let read = server
+            .read_request(request(rows, cols, false, 3, 6).bytes())
+            .unwrap();
+        let first = server.first_pass(&read).unwrap();
+        let at = |row: u32, col: u32| NativeCellChange {
+            row,
+            col,
+            before: cells[col as usize * rows + row as usize] ^ 1,
+        };
+        let twice = [at(2, 5), at(7, 20), at(2, 5)];
+        let mut x = first.clone();
+        let result = server.take_back(&read, &mut x, &twice);
+        if cfg!(debug_assertions) {
+            let e = result.err().expect("refused").to_string();
+            assert!(e.contains("row 2, column 5 is named twice"), "{e}");
+            assert_eq!(x, first);
+        } else {
+            result.unwrap();
+            let mut once = first.clone();
+            server.take_back(&read, &mut once, &twice[..2]).unwrap();
+            assert_ne!(x, once);
+        }
+        // The same cell in another column, or another row, is not a repeat.
+        let mut x = first.clone();
+        server
+            .take_back(&read, &mut x, &[at(2, 5), at(3, 5), at(2, 6)])
+            .unwrap();
     }
 }
