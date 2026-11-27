@@ -76,8 +76,9 @@ since its copy. An empty table (0 entries) has no block holding records: the wal
    (`recordOfRow`).
 6. Settle each candidate, below.
 
-The server learns the height, the name, and (for short calls) how many rows. Two wallets with different matches send
-full calls of one size at a height.
+The server learns the height, the name and how many calls the wallet sends, and for short calls how many rows
+([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)); never which rows. Two wallets with
+different matches send full calls of one size at a height.
 
 ## Rebuilding the elements and decrypting the coin
 
