@@ -506,16 +506,18 @@ export class SyncModuleCore {
       throw error;
     }
     // A close asked during the start waits for it, then stops what it started.
-    if (!this.#isClosed()) this.#phase = "serving";
+    if (!this.#isClosed()) {
+      this.#phase = "serving";
+      // Once a start, before the state line that ends it: each running submodule's start, the date map brought to the
+      // height, the tables built.
+      const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+      const parts = [...submoduleMs].filter(([id]) => this.#running.has(id)).map(([id, ms]) => `${id} ${seconds(ms)}`);
+      this.#log(
+        `${this.module}: its start at ${height} took ${seconds(now() - started)}: ${parts.length === 0 ? "no submodule" : parts.join(", ")}` +
+          `${dateMapMs === undefined ? "" : `; the date map ${seconds(dateMapMs)}`}; the tables ${seconds(tablesMs)}`,
+      );
+    }
     this.#logChange();
-    if (this.#isClosed()) return;
-    // Once a start: each running submodule's start, the date map brought to the height, the tables built.
-    const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
-    const parts = [...submoduleMs].filter(([id]) => this.#running.has(id)).map(([id, ms]) => `${id} ${seconds(ms)}`);
-    this.#log(
-      `${this.module}: its start at ${height} took ${seconds(now() - started)}: ${parts.length === 0 ? "no submodule" : parts.join(", ")}` +
-        `${dateMapMs === undefined ? "" : `; the date map ${seconds(dateMapMs)}`}; the tables ${seconds(tablesMs)}`,
-    );
   }
 
   async #startSubmodule(registration: SubmoduleRegistration, height: number, read: RowRead): Promise<void> {

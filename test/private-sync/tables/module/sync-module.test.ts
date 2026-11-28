@@ -161,6 +161,9 @@ describe("a sync module's start", () => {
     await core.idle();
     const line = new RegExp(`^mod-shielded: its start at 10 took ${time}: nullifier-files ${time}, outputs ${time}; the date map ${time}; the tables ${time}$`);
     expect(logs.filter((l) => line.test(l))).toHaveLength(1);
+    // It comes before the state line, which ends the start.
+    expect(logs.slice(-2).map((l) => line.test(l) || l.startsWith("mod-shielded: serving at 10;"))).toEqual([true, true]);
+    expect(logs.at(-1)).toMatch(/^mod-shielded: serving at 10;/);
     // Once a start: the heights after it log none.
     await follow(core, 11, 13);
     expect(logs.filter((l) => l.includes("its start at"))).toHaveLength(1);
