@@ -63,6 +63,9 @@ since its copy. An empty table (0 entries) has no block holding records: the wal
 
 ## Reading the records of its matches
 
+The server requires only that a call names a height of its window ([../common/window.md](../common/window.md)); the
+wallet decodes the answer with the masks of that height. In order, at one height h:
+
 1. Read the manifest of a height h, and the file up to `commitments.entries` of h ([commitments-file.md](commitments-file.md)).
 2. Scan it; keep **every** matching entry, never only the first: each is a candidate.
 3. Download the masks of h, as above.
@@ -77,6 +80,16 @@ since its copy. An empty table (0 entries) has no block holding records: the wal
    each of its own rows with its request's secret, and cut each candidate's record from its row's columns
    (`recordOfRow`).
 6. Settle each candidate, below.
+
+- **Recommended for a sync whose scan may take longer than the window** (a first sync, a wallet long offline: the scan
+  grows with the chain, the window is about 2 minutes): scan the file of a manifest; then read the latest manifest,
+  read the entries added since and scan them; then download the masks of that latest height and send the calls at it
+  (steps 3 to 6 at the latest height). The second scan covers only the entries of the last minutes, so the calls name
+  a height still in the window.
+- **The other way**, the steps as they stand at the first manifest's height, shows the server nothing more: the calls'
+  height, name and count are of the same kind. When the scan outlasted the window, the masks read or a call is `410
+  height-gone`, answered as [../common/window.md](../common/window.md#what-a-wallet-does-when-its-height-has-left)
+  says.
 
 The server learns the height, the name and how many calls the wallet sends, and for short calls how many rows
 ([../common/calls.md](../common/calls.md#full-or-short-what-the-server-learns)); never which rows. Two wallets with
