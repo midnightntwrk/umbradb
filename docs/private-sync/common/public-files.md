@@ -47,8 +47,12 @@ and gets `206 Partial Content` with those bytes and `Content-Range: bytes 108000
 cut into parts of any size; the server answers at most its route's limit at once (1 MiB unless the route says more), so
 a large download is several ranges (asking for more is refused with `429`).
 
-`spends` has entries of different sizes: a wallet finds chunk k's start in entry k of `spends-chunks`, then asks
-`spends` for `Range: bytes=<start>-`.
+`spends` has entries of different sizes, and no manifest gives its length in bytes. A wallet finds chunk k's start s
+in entry k of `spends-chunks`, then reads `spends` from s in ranges of at most the route's limit, each with the same
+`If-Match`: the first `Range: bytes=s-<s + limit − 1>`, each next one from the byte after the last it got, until the
+file's last byte; the file's length is the total of the first answer's `Content-Range`. A range that ends past the
+file is answered up to the file's end. `Range: bytes=<start>-` is answered only while what remains is within the
+limit; past it, it is refused with `429`, never cut.
 
 ## `ETag`, `If-Match` and `412`
 
