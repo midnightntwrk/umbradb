@@ -424,14 +424,14 @@ The add-on answers a table's requests on one of three answer backends, and every
   the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
 - `cpu`: the machine's cores, always there.
 
-**The setting** is an ordered list of backends, `cuda,wgpu,cpu` by default; a private sync module passes its own. When
-the process first uses the add-on it probes each listed backend in order: for `wgpu`, it opens the GPU, answers a call
-of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU and compares the bytes, then allocates and frees one
-buffer of the largest size a table binds (1 GiB at most). The first backend that passes answers the process's tables;
-the ones after it that pass take the tables that do not fit it. The probe runs on a thread of its own, its work on a
-pool of its own; builds asked for meanwhile wait for it on their pool, and the report (`backends()`) never waits for
-it. A buffer the GPU refuses during the probe, or a probe that panics, fails `wgpu` like any refusal: the next listed
-backend answers.
+**The setting** is the add-on's `load` option `backends`, an ordered list of backends, `cuda,wgpu,cpu` by default; a
+program that loads the add-on passes its own. When the process first uses the add-on it probes each listed backend in
+order: for `wgpu`, it opens the GPU, answers a call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU
+and compares the bytes, then allocates and frees one buffer of the largest size a table binds (1 GiB at most). The
+first backend that passes answers the process's tables; the ones after it that pass take the tables that do not fit
+it. The probe runs on a thread of its own, its work on a pool of its own; builds asked for meanwhile wait for it on
+their pool, and the report (`backends()`) never waits for it. A buffer the GPU refuses during the probe, or a probe
+that panics, fails `wgpu` like any refusal: the next listed backend answers.
 
 - `cpu` alone: no GPU is opened.
 - A list without `cpu` (`wgpu`, or later `cuda,wgpu`) is strict: when none of its backends passes, the process builds
