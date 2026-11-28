@@ -189,6 +189,7 @@ The `core` entry's settings, the main ones (`GET /config` shows them all, with t
 | `slowBlockMs` | `60000` | The `slow-block` condition after a height runs longer |
 | `apiReadTimeoutMs` | `30000` | A module API request's read, on PostgreSQL (504 `query-timeout`) |
 | `apiDocs` | `"off"` | The module API's documentation: `"spec"` serves the routes' OpenAPI 3.1 document at `/openapi.json` and the topics' AsyncAPI 3.0 document at `/asyncapi.json`; `"ui"` also serves Swagger UI at `/docs` and AsyncAPI's renderer at `/docs/events` |
+| `apiCorsOrigins` | none | The origins whose web pages may call the module API from a browser (CORS): `"*"` or a list such as `["https://wallet.example"]`; none answered without it ([operator guide](docs/operator-guide.md#web-pages-on-another-origin-apicorsorigins)) |
 
 The database's parts: `{ kind: "postgres", host, port, user, password, name, ssl }`, `{ kind: "pglite", path }` or
 `{ kind: "pglite", memory: true }`. A PostgreSQL database's `port` is 5432 unless given, and `ssl` is `disable`,
@@ -406,6 +407,9 @@ Headers UmbraDB adds to every answer:
 - `X-Umbra-Version`: the build's version.
 - `X-Umbra-Config-Hash`: the hash of the process's configuration data. It changes only when the process restarts with
   other configuration data, and holds no secret.
+- With `apiCorsOrigins` set, on the listener: `Vary: Origin`, and to a request from an allowed origin
+  `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers`; a preflight from an allowed origin is answered 204
+  ([operator guide](docs/operator-guide.md#web-pages-on-another-origin-apicorsorigins)).
 
 Headers a route's own answers carry (`api.route`: its output, a `RouteError`, a refused input), and that a raw HTTP
 handler writes with the helpers (`answerChainData`, `chainDataHeaders`; `withViewExtensions` puts the same in a

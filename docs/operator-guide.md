@@ -302,6 +302,58 @@ TOKEN_METADATA_API.entry({ start, config: {} }),
   added to a database whose indexer already ran, from a height above the cursor like any added entry.
 - **What it stores and serves** is what contracts published: untrusted text and URIs. It fetches nothing.
 
+## Web pages on another origin: `apiCorsOrigins`
+
+A browser lets a page call a server of another origin only when the server's answers allow the page's origin (CORS).
+The module API's listener allows origins only when the core entry sets `apiCorsOrigins`:
+
+```ts
+listen: { api: "0.0.0.0:8080" },
+apiCorsOrigins: ["https://wallet.example", "http://localhost:5173"], // or "*" for any origin
+```
+
+- **Absent** (the default): no answer changes. A browser's preflight (`OPTIONS`) gets 405 and no answer allows another
+  origin, so the browser blocks a page served from elsewhere. A page served from the server's own origin, or through a
+  proxy that adds the headers, works as before.
+- **A list**: each origin exactly as the browser sends it in `Origin`, `scheme://host` or `scheme://host:port`, in
+  lowercase, with no path, no trailing slash and no default port: `https://wallet.example`, not
+  `https://wallet.example/` or `https://wallet.example:443`. An extension's or a web view's origin is written the same
+  way (`chrome-extension://<id>`, `capacitor://localhost`). `umbradb config check` refuses any other form, `null` and an
+  empty list.
+- **`"*"`**: any web page can make its visitors' browsers call the server and read its answers. The data is public and
+  no credential is involved: the module API has no cookies and no logins, and its answers never allow credentials. What
+  `"*"` adds is load: a page anywhere can send its visitors' requests to you. A list keeps other pages from using the
+  server: the browser does not send their preflighted requests (`If-Match`, a body labelled `application/json`) and
+  hides the answers to the rest from them.
+- **It is no access control.** A program that is not a browser ignores these headers and reads every route, with the
+  setting or without.
+- **What a page gets.** A preflight from an allowed origin on a path a route serves is answered 204 with the methods
+  the path answers, the request headers the routes read (`Content-Type`, `If-Match`, `Range`) and
+  `Access-Control-Max-Age: 7200`; on a path nothing serves it gets the 404 a GET gets. Every answer to an allowed
+  origin, errors included, carries `Access-Control-Allow-Origin` (the origin, or `*`) and
+  `Access-Control-Expose-Headers`, which lets the page read `ETag`, `Content-Range`, `Accept-Ranges`, `Allow`,
+  `Retry-After` and the `X-Umbra-*` headers. While the setting is on, every answer also carries `Vary: Origin`, so a
+  cache in front of the server keeps the answers to each origin apart. A request from an origin not allowed is answered
+  as without the setting, and its browser hides the answer from the page.
+- **Not changed:** the WebSocket subscriptions (a browser asks nothing before an upgrade, and an upgrade with any
+  `Origin` is accepted, with the setting or without); the admin listener; and the handlers a program mounts in its own
+  server (`startUmbraDB`'s `api.http`), whose cross-origin answers are that server's.
+- The setting is operational: change it at any restart.
+
+```text
+$ curl -i -X OPTIONS -H "Origin: https://wallet.example" -H "Access-Control-Request-Method: GET" \
+       http://127.0.0.1:8080/token-metadata-api/v1/tokens
+HTTP/1.1 204 No Content
+Access-Control-Allow-Methods: GET
+Access-Control-Allow-Headers: Content-Type, If-Match, Range
+Access-Control-Max-Age: 7200
+X-Umbra-Version: 0.10.0
+X-Umbra-Config-Hash: 0xbe1cfe852fbf5c1ca04b855da86b697bf9d5bba861330d83f9e1834d7a7d12f7
+Access-Control-Allow-Origin: https://wallet.example
+Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-After, X-Umbra-Config-Hash, X-Umbra-Hash, X-Umbra-Height, X-Umbra-Version, X-Umbra-View
+Vary: Origin
+```
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first
