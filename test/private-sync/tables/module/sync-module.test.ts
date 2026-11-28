@@ -151,6 +151,31 @@ describe("a sync module's start", () => {
     expect(core.report().state).toBe("closed");
   });
 
+  it("logs one line at the end of a start with each running submodule's time, the date map's and the tables'", async () => {
+    const model = new ChainModel("start times");
+    const time = String.raw`\d+\.\d s`;
+    const nullifiers = new ModelSubmodule(model, { id: "nullifier-files", names: { nullifiers: ["file", "table"] } });
+    const outputs = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
+    const { core, logs } = makeCore({ model, submodules: [nullifiers, outputs], folder: folder() });
+    core.head(20, 10);
+    await core.idle();
+    const line = new RegExp(`^mod-shielded: its start at 10 took ${time}: nullifier-files ${time}, outputs ${time}; the date map ${time}; the tables ${time}$`);
+    expect(logs.filter((l) => line.test(l))).toHaveLength(1);
+    // Once a start: the heights after it log none.
+    await follow(core, 11, 13);
+    expect(logs.filter((l) => l.includes("its start at"))).toHaveLength(1);
+    await core.close();
+    // A submodule whose start failed is not in the line, nor the date map it leaves absent.
+    const broken = new ModelSubmodule(model, { id: "nullifier-files", names: { nullifiers: ["file", "table"] }, failStart: true });
+    const rest = new ModelSubmodule(model, { id: "outputs", names: { commitments: ["file", "table"], paths: ["file", "table"] } });
+    const second = makeCore({ model, submodules: [broken, rest], folder: folder() });
+    second.core.head(20, 10);
+    await second.core.idle();
+    const without = new RegExp(`^mod-shielded: its start at 10 took ${time}: outputs ${time}; the tables ${time}$`);
+    expect(second.logs.filter((l) => without.test(l))).toHaveLength(1);
+    await second.core.close();
+  });
+
   it("a restart's first committed height, told before any head, starts nothing; the head then starts it at the cursor", async () => {
     const model = new ChainModel("restart-order");
     const sub = new ModelSubmodule(model, { id: "all", names: ALL_NAMES });

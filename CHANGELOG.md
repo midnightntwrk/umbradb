@@ -224,7 +224,7 @@ adheres to [Semantic Versioning](https://semver.org/).
   from one generation whole. Every height of the follower's window (the last 20 since the start) is served: its
   manifest with the bytes it was published with, and its calls and masks answered as the tables were then, the
   follower's past blocks in the folder's `window/`. A submodule that fails is dropped with the names that depend on it,
-  their tables released once the last height that published them leaves the window; any other failure publishes nothing and the height is tried again. The module's record in its folder (`module.json`)
+  their tables released once the last height that published them leaves the window; any other failure publishes nothing and the height is tried again. A line at the end of each start gives each running submodule's time, the date map's and the tables'. The module's record in its folder (`module.json`)
   empties what the module owns there (its record, `date-map/`, `window/`, its submodules' folders) when the folder is
   of another chain at a start, and nothing else; a folder that holds another module's record, or no record and
   anything the module does not own, refuses the start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route

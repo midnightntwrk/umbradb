@@ -446,6 +446,11 @@ export class SyncModuleCore {
     this.#phase = "starting";
     options.registry.close();
     this.#logChange();
+    const started = now();
+    // What the start's parts took, for the line logged at its end.
+    const submoduleMs = new Map<string, number>();
+    let dateMapMs: number | undefined;
+    let tablesMs = 0;
     try {
       // In the module's read: the folder, the submodules' starts, the date map and the chain's facts. The tables are
       // built after it ends: their sources open reads of their own.
@@ -460,17 +465,22 @@ export class SyncModuleCore {
         await mkdir(this.folder, { recursive: true });
         for (const registration of options.registry.registrations) {
           if (this.#dropped.has(registration.id)) continue;
+          const t = now();
           await this.#startSubmodule(registration, height, read);
+          submoduleMs.set(registration.id, now() - t);
         }
         if (isPresent(this.#presence(), DATE_MAP_NAME)) {
+          const t = now();
           this.#dateMap = await ModuleDateMap.open(join(this.folder, DATE_MAP_NAME), { windowHeights: this.#windowHeights });
           await this.#dateMap.catchUp(height, this.#dateMapSources(), read);
+          dateMapMs = now() - t;
         }
         return { facts: await options.chain.block(height, read), extra: await this.#topFields(height, read) };
       });
       const names = this.#presence()
         .filter((p) => p.table)
         .map((p) => this.#nameOptions(p.name));
+      const t = now();
       this.#follower = await ModuleFollower.start(
         {
           engine: options.engine,
@@ -484,6 +494,7 @@ export class SyncModuleCore {
         },
         height,
       );
+      tablesMs = now() - t;
       this.#checkCounts(this.#presence(), height, {});
       this.#first = height;
       this.#install(height, facts, extra, this.#presence(), []);
@@ -497,6 +508,14 @@ export class SyncModuleCore {
     // A close asked during the start waits for it, then stops what it started.
     if (!this.#isClosed()) this.#phase = "serving";
     this.#logChange();
+    if (this.#isClosed()) return;
+    // Once a start: each running submodule's start, the date map brought to the height, the tables built.
+    const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+    const parts = [...submoduleMs].filter(([id]) => this.#running.has(id)).map(([id, ms]) => `${id} ${seconds(ms)}`);
+    this.#log(
+      `${this.module}: its start at ${height} took ${seconds(now() - started)}: ${parts.length === 0 ? "no submodule" : parts.join(", ")}` +
+        `${dateMapMs === undefined ? "" : `; the date map ${seconds(dateMapMs)}`}; the tables ${seconds(tablesMs)}`,
+    );
   }
 
   async #startSubmodule(registration: SubmoduleRegistration, height: number, read: RowRead): Promise<void> {

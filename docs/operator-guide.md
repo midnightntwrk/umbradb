@@ -642,6 +642,8 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   window then holds one height and grows to `windowHeights`; a restart starts it again, and a height from before it
   answers `410 height-gone`. A restart continues the files from their records and builds every table again; the
   window's files of the earlier process are removed.
+  - **The date map at a first start** reads the time of every block since genesis: about 41 s on Preprod at 3.6
+    million blocks, most of a first start there. A restart reads only the blocks after its file's height.
 - **A block's work runs behind the indexer.** The after-commit callback only tells the module the committed height;
   the module publishes every height in order, each in a read of its own, then prepares its tables and serves them. So
   the indexer does not wait for it, and a slow module falls behind the chain rather than holding it; its manifest says
@@ -655,7 +657,9 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 - **What it logs** (to the console, as the module API gives a module no logger): a line when its state changes
   (waiting, starting, serving), when a name leaves or a table is not served (with why), when a submodule is dropped,
   when a height is not published (with the failure, a folder refused at the start among them), when it empties what
-  it owns in its folder, and the tables' build failures.
+  it owns in its folder, and the tables' build failures. At the end of each start, one line with what its parts took:
+  each running submodule's start, the date map brought to the height, and the tables' build (`mod-shielded: its
+  start at 3607283 took 54.1 s: mod-shielded-commitments 3.0 s, …; the date map 41.2 s; the tables 2.0 s`).
 - **Every route holds a read of the database** for its whole time, though none reads it: each call, masks read,
   manifest or file read takes one of the core's 10 read sessions. Calls in progress are bounded by that pool.
 - **Not yet**: an admin route to rebuild a dropped submodule (a restart does it).
