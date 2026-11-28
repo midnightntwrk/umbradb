@@ -94,3 +94,10 @@ describe("file/commitments of the tape preprod-0-10000 (the vector)", () => {
     expect(createHash("sha256").update(file).digest("hex")).toBe(TAPE.sha256);
   });
 });
+
+describe("the file a Web wallet copies", () => {
+  it("imports no other file and no package: shielded.ts stands alone", () => {
+    const source = readFileSync(new URL("../../../src/private-sync/tables/shielded.ts", import.meta.url), "utf8");
+    expect([...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"']+)["']/g)].map((m) => m[1])).toEqual([]);
+  });
+});

@@ -24,7 +24,8 @@ too. How a wallet tests an entry is [scan.md](scan.md).
   record in the name's table and its leaf in `paths`. The file holds every position from 0, so its size is 36 times
   the tree's size, `commitments.entries` of the manifest, and its `etag` is `commitments.etag`.
 - The code that writes and splits an entry is `commitmentEntry` and `commitmentEntryParts` in
-  `src/private-sync/tables/shielded.ts`, which imports nothing of Node.js: a Web wallet can take that file as it is.
+  `src/private-sync/tables/shielded.ts`, which imports no other file and no package: a Web wallet copies that one
+  file as it is.
 
 ## Reading it
 
