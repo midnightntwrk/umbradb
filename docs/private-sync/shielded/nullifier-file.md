@@ -39,10 +39,11 @@ coin. It is written by the submodule `mod-shielded-nullifiers`. Its table, which
   settles it, for a wallet that wants certainty.
 - **To be certain, or to show where the coin was spent**, the wallet reads the records at all its matching positions
   and keeps the one whose 25 bytes complete its nullifier (`settleNullifier`,
-  [nullifier-record.md](nullifier-record.md)). If none does and no position was given back (cells that are no
-  record), every matching entry was another nullifier's, and the file does not show the coin spent. If a position was
-  given back, the coin stays as the file shows it, spent, until the wallet's next read of the table, made when it
-  reads anyway: it sends no call because a read failed.
+  [nullifier-record.md](nullifier-record.md)). A read in which none does and no position was given back (cells that
+  are no record) is clean; the coin is shown unspent only after two clean reads at different heights, since one wrong
+  answer can pass for other nullifiers' records. Until then, and when a position was given back, the coin stays as the
+  file shows it, spent, until the wallet's next read of the table, made when it reads anyway: it sends no call because
+  a read failed.
 - **When it reads the table** is the wallet's choice; the server requires no read. Recommended: on demand, after its
   sync completes. A call to the table shows the server that the wallet holds a coin the file shows spent
   ([nullifier-record.md](nullifier-record.md#reading-the-records-of-a-coin)).
@@ -50,7 +51,8 @@ coin. It is written by the submodule `mod-shielded-nullifiers`. Its table, which
 For example (`test/private-sync/vectors/nullifier-file/entries.json`): a file of 8 entries in which a spent coin's
 nullifier matches entries 1 and 3, entry 1 being another nullifier with the same first 7 bytes: the coin is taken as
 spent, and the record at 3 completes its nullifier; an unspent coin's 7 bytes are entries 5 and 6, both other
-nullifiers': taken as spent until the records at 5 and 6 settle it as not spent; a third coin matches no entry.
+nullifiers': taken as spent until two reads of the records at 5 and 6, at different heights, complete nothing; a
+third coin matches no entry.
 
 ## What a wallet can rely on
 

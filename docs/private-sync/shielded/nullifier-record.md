@@ -45,11 +45,14 @@ downloads none of its masks and sends it no call.
    not zero, which only a wrong answer gives) count as a record that does not complete the nullifier, and their
    position is given to `unread`. When a record completes the nullifier, the coin is settled all the same. When none
    does and a position was given to `unread`, the coin stays as the file shows it, spent, with no place yet. When none
-   does and none was unread, every matching entry was another nullifier's with the same first 7 bytes, and the file
-   does not show the coin spent. Two records that both complete it are refused: the ledger spends a nullifier once, so
-   the answer is wrong, and the coin stays as the file shows it. In both cases the wallet sends no call because of it
-   (a call made after a failed read would show the server that the read failed): its next read of the table, made
-   when it reads anyway, reads every matching position again in that read's one full call.
+   does and none was unread, the read is clean: every matching entry it read was another nullifier's with the same
+   first 7 bytes, or the answer was wrong and its 34th bytes happened to be zero, which a wrong answer has about once
+   in 256. **A coin is shown unspent only after two clean reads at different heights**, each of every matching
+   position; after one, it stays as the file shows it, spent. Two records that both complete it are refused: the
+   ledger spends a nullifier once, so the answer is wrong, and the coin stays as the file shows it. In every case the
+   wallet sends no call because of it (a call made after a failed read would show the server that the read failed):
+   its next read of the table, made when it reads anyway, reads every matching position again in that read's one full
+   call, and is the second read when the first was clean.
 
 ## What a wallet can rely on
 

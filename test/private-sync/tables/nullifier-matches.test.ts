@@ -17,8 +17,8 @@ import {
 /**
  * A wallet's side of the nullifier file and table: two nullifiers can share their first 7 bytes, so a wallet collects
  * every entry its coin's nullifier matches (`nullifierMatches`), reads the records at all their positions, and keeps
- * the one whose 25 bytes complete its nullifier (`settleNullifier`); when none does, the file does not show the coin
- * spent. The vectors `test/private-sync/vectors/nullifier-file/entries.json` hold nullifiers with their entries and
+ * the one whose 25 bytes complete its nullifier (`settleNullifier`); a read in which none does, and none is unreadable,
+ * is clean, and only two clean reads at different heights show the coin unspent. The vectors `test/private-sync/vectors/nullifier-file/entries.json` hold nullifiers with their entries and
  * records, and a file whose entries share 7 bytes; `UMBRADB_WRITE_VECTORS=1` writes them again, otherwise the
  * functions must give them.
  */
@@ -97,7 +97,7 @@ function made(): Vectors {
   });
   return {
     about:
-      "Shielded nullifiers with their entry of file/nullifiers (bytes 0 to 6) and their 33-byte record (bytes 7 to 31, height and transaction index, u32 little-endian); the file of those entries in chain order; and a wallet's coins: every position whose entry matches the coin's nullifier, and where the records at all of them settle it spent (null: the file does not show it spent). Written by test/private-sync/tables/nullifier-matches.test.ts.",
+      "Shielded nullifiers with their entry of file/nullifiers (bytes 0 to 6) and their 33-byte record (bytes 7 to 31, height and transaction index, u32 little-endian); the file of those entries in chain order; and a wallet's coins: every position whose entry matches the coin's nullifier, and where the records at all of them settle it spent (null: no record completes it, a clean read; the coin is shown unspent only after two clean reads at different heights). Written by test/private-sync/tables/nullifier-matches.test.ts.",
     stream: STREAM,
     spent,
     file: hex(file),
@@ -181,7 +181,7 @@ describe("settleNullifier", () => {
     expect(settleNullifier(mine, [...records].reverse())).toEqual({ position: 9, height: 12, transactionIndex: 3 });
   });
 
-  it("says the file does not show the coin spent when no record completes it, or nothing matched", () => {
+  it("places no spend when no record completes the nullifier, or nothing matched", () => {
     const records = [
       { position: 4, record: nullifierRecord(other, 10, 0) },
       { position: 11, record: nullifierRecord(third, 15, 1) },
@@ -189,6 +189,18 @@ describe("settleNullifier", () => {
     expect(records.map((r) => readNullifierRecord(r.record, mine))).toEqual([undefined, undefined]);
     expect(settleNullifier(mine, records)).toBeUndefined();
     expect(settleNullifier(mine, [])).toBeUndefined();
+  });
+
+  it("reads a wrong answer whose 34th byte is zero as another nullifier's record: one clean read cannot show a coin unspent", () => {
+    // Masks of another height, or a server that lies: the cells are noise. About one wrong answer in 256 has a zero
+    // 34th byte; it then completes nothing and gives nothing to unread, as other nullifiers' records do.
+    const noise = Uint8Array.from({ length: NULLIFIER_RECORD.cellsBytes }, (_, i) => (i * 59 + 11) & 0xff);
+    noise[NULLIFIER_RECORD.bytes] = 0;
+    const unread: number[] = [];
+    expect(settleNullifier(mine, [{ position: 5, record: noise }], (p) => unread.push(p))).toBeUndefined();
+    expect(unread).toEqual([]);
+    expect(settleNullifier(mine, [{ position: 5, record: nullifierRecord(other, 10, 0) }], (p) => unread.push(p))).toBeUndefined();
+    expect(unread).toEqual([]);
   });
 
   it("takes a record as the 34 bytes of its cells, the last one zero", () => {
@@ -213,7 +225,7 @@ describe("settleNullifier", () => {
     expect(settleNullifier(mine, records, (position) => unread.push(position))).toEqual({ position: 3, height: 500, transactionIndex: 2 });
     expect(unread).toEqual([9]);
     expect(settleNullifier(mine, [...records].reverse())).toEqual({ position: 3, height: 500, transactionIndex: 2 });
-    // None completes it, one could not be read: the wallet reads that one again before taking the coin as unspent.
+    // None completes it, one could not be read: the read is not clean, and the coin stays as the file shows it.
     unread.length = 0;
     expect(settleNullifier(mine, [{ position: 4, record: nullifierRecord(other, 10, 0) }, { position: 9, record: own }], (p) => unread.push(p))).toBeUndefined();
     expect(unread).toEqual([9]);
