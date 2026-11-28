@@ -55,7 +55,12 @@ One message per generation published: `{ height, entries }`.
   - **A read when a match arrives.** A wallet may read a match at once, when its message arrives: a call made right
     after the message of a height that added few entries ties the call to those entries, and so shows the server that
     one of them is the wallet's coin.
-- **After a gap** (a frame whose `height` is not the one after the last, a message whose `height` is not the one after
-  the last it applied, or a reconnect): nothing is replayed. It reads the latest manifest and catches up through the
+- **Which messages it applies.** Its files hold the height of the last manifest it read through the routes or of the
+  last message it applied, the later of the two. A message at or below that height is dropped: its bytes are in the
+  files already (applied again, they would be appended twice, and the next `etag` check would fail). The message of
+  the next height is applied. Messages that arrive while the wallet reads through the routes wait for the read's end,
+  and are then taken by the same rule.
+- **After a gap** (a frame whose `height` is not the one after the last, a message more than one height after the
+  height its files hold, or a reconnect): nothing is replayed. It reads the latest manifest and catches up through the
   routes ([generations.md](generations.md), "What a wallet reads").
 - A subscriber that falls more than 1 MiB behind is disconnected by the server; it catches up the same way.
