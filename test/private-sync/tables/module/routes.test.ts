@@ -126,6 +126,8 @@ describe("a sync module's routes through the core's listener", () => {
     const whole = await request(`${base}/file/commitments`);
     expect(whole.status).toBe(200);
     expect(Buffer.from(whole.bytes).equals(Buffer.from(model.fileBytes("commitments", 20)))).toBe(true);
+    // The route's description: the SHA-256 of the file's current bytes, which for a name's own file is the manifest's etag.
+    expect(whole.headers.get("etag")).toBe(`"${sha256(whole.bytes)}"`);
     expect(whole.headers.get("etag")).toBe(`"${manifest.names.commitments!.etag}"`);
     const part = await request(`${base}/file/commitments`, { headers: { range: "bytes=36-107", "if-match": `"${manifest.names.commitments!.etag}"` } });
     expect(part.status).toBe(206);

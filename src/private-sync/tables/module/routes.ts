@@ -124,7 +124,7 @@ function fileNotFound(): RouteRefusal {
 export function fileRoute(source: PublishedSource, toError: ToError): ModuleBinaryRoute<typeof FILE_INPUT> {
   return Object.freeze({
     name: "file",
-    description: `A file of the latest manifest, whole or by Range, at most ${FILE_READ_BYTES} bytes an answer; its ETag is the manifest's etag.`,
+    description: `A file of the latest manifest, whole or by Range, at most ${FILE_READ_BYTES} bytes an answer; its ETag is the SHA-256 of the file's current bytes, which for a name's own file is the manifest's etag.`,
     input: FILE_INPUT,
     http: Object.freeze({ method: "GET", path: "/file/:name" }),
     maxAnswerBytes: FILE_READ_BYTES,
