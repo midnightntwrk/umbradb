@@ -13,8 +13,9 @@ A wallet opens one WebSocket to the module API, at the server's base URL with `w
 { "type": "subscribe", "topics": ["mod-shielded.generations", "mod-dust.generations"] }
 ```
 
-It is answered `{ "type": "subscribed", "topics": [...], "height": c }`, and then gets one frame per height the
-indexer commits after c, empty ones too, in order:
+It is answered `{ "type": "subscribed", "topics": [...], "height": "<c>" }`, c the last height the indexer committed
+as a decimal string (`"3605000"`; null before its first commit), and then gets one frame per height the indexer
+commits after c, empty ones too, in order:
 
 ```json
 { "type": "height", "height": "3605001", "hash": "0x…", "messages": [
