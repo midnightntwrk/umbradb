@@ -641,6 +641,9 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
     manifests are kept, and each public file keeps their states. The window's files and memory grow with it.
   - `chunks` and `margins`: per table (`commitments`, `nullifiers`, `paths`), the room a build adds and the room left
     under which the next layout is built (the tables, above). The defaults are about 6 months of Mainnet's growth.
+  - No answer-backend setting: the module loads the add-on with its default list, `cuda,wgpu,cpu` ("Answer
+    backends", above), and with no memory budget or build-thread count. This version has no configuration setting
+    for any of them.
 - **A start** (at the first committed height within the distance, or after a restart once the node announced the
   head): its folder is checked against the chain (its record `module.json`: another genesis, a height above the
   database's, or another block's hash at that height empty what the module owns there), each submodule brings its files from their records to
