@@ -58,6 +58,16 @@ start in between tells the server little, and a fresh r at each first sync keeps
 little: on Mainnet the 30 days up to height 3,610,536 added 5,714 commitments (206 KB) and 2,865 nullifiers (20 KB of
 their file).
 
+With the server's reader, the start is one call: `dateMapPointer(map, D, r)` is pointer max(0, j − r), where each
+file's download begins.
+
+```ts
+const map = decodeDateMap(bytes); // the whole file/date-map
+const [first, second] = dateMapPointer(map, D, r); // D: seconds since 1970-01-01 UTC; r: drawn at this first sync
+```
+
+r is a whole number from 0, and 0 when left out (no step back). The reader draws nothing: the wallet draws r.
+
 ## A worked example
 
 T0 = 1,000 (not a day's start), so day j starts at 1,000 + 86,400 j. The blocks, with the counters before each:

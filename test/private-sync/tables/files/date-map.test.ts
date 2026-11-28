@@ -202,6 +202,20 @@ describe("the date map, read", () => {
     expect(() => dateMapDay(map, 1.5)).toThrow(RangeError);
   });
 
+  it("steps a date's pointer back a whole number of days, never before day 0", () => {
+    // The pointers are (0, 0), (5, 2), (12, 300), (12, 300): day 3's date stepped back 2 days is day 1's pointer.
+    expect(dateMapPointer(map, 260_200, 2)).toEqual([5, 2]);
+    expect(dateMapPointer(map, 260_200, 3)).toEqual([0, 0]);
+    expect(dateMapPointer(map, 87_400, 2)).toEqual([0, 0]);
+    expect(dateMapPointer(map, 10 ** 9, 1)).toEqual([12, 300]);
+    expect(dateMapPointer(map, 260_200, 30)).toEqual([0, 0]);
+    for (const date of [0, 87_400, 173_800, 260_200, 10 ** 9]) {
+      expect(dateMapPointer(map, date, 0)).toEqual(dateMapPointer(map, date));
+      for (let step = 0; step <= 5; step += 1) expect(dateMapPointer(map, date, step)).toEqual(map.pointers[Math.max(0, dateMapDay(map, date) - step)]);
+    }
+    for (const step of [-1, 1.5, Number.NaN, 2 ** 53]) expect(() => dateMapPointer(map, 260_200, step)).toThrow(/a step back in days is a whole number from 0/);
+  });
+
   it("refuses a map cut inside T0 or a pair, and reads one cut between pairs as fewer days", () => {
     const bytes = writeDateMap(SMALL);
     expect(bytes.byteLength).toBe(17);
