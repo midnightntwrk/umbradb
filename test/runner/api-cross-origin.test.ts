@@ -7,7 +7,7 @@ import { z } from "zod";
 import { UMBRADB_VERSION } from "../../src/config/build.js";
 import type { ReadHandle } from "../../src/db/api.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
-import { binaryData, defineBinaryRoute } from "../../src/modules/route.js";
+import { binaryData, defineBinaryQueryRoute, defineBinaryRoute, RouteError } from "../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../src/runner/api-server.js";
 import { InMemoryBlockSource } from "../../src/runner/in-memory-source.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
@@ -69,6 +69,30 @@ function moduleApi(): ModuleApi {
   const routes = new ApiRoutes();
   const registration = routes.open("m");
   register(registration.registry);
+  registration.close();
+  routes.check();
+  return new ModuleApi(routes, { db: STAND_IN_DB, timeoutMs: 1_000, onError: () => undefined });
+}
+
+/**
+ * Module `m`'s binary query route `POST /m/query`: the bytes of its body back, reversed, with the ETag `q1`; an empty
+ * body is refused 503 with `Retry-After: 2`, through the refusal's HTTP hint.
+ */
+function queryApi(): ModuleApi {
+  const routes = new ApiRoutes();
+  const registration = routes.open("m");
+  registration.registry.binaryQueryRoute(
+    defineBinaryQueryRoute({
+      name: "query",
+      input: z.object({}),
+      handle: async (_input, body) => {
+        if (body.byteLength === 0) {
+          throw new RouteError("unavailable", "not-ready", "nothing to answer yet", { http: { status: 503, headers: { "retry-after": "2" } } });
+        }
+        return binaryData(body.slice().reverse(), "application/octet-stream", "q1");
+      },
+    }),
+  );
   registration.close();
   routes.check();
   return new ModuleApi(routes, { db: STAND_IN_DB, timeoutMs: 1_000, onError: () => undefined });
@@ -275,6 +299,49 @@ describe("the module API listener's cross-origin answers", () => {
       const named = head.filter((line) => /^(access-control-|vary:)/i.test(line));
       expect([what, status, named]).toEqual([what, `HTTP/1.1 ${what.slice(0, 3)} ${what.startsWith("413") ? "Payload Too Large" : what.startsWith("417") ? "Expectation Failed" : "Bad Request"}`, [...allowedHeaders(WALLET), "Vary: Origin"]]);
     }
+  });
+
+  it("with the setting: a binary query route's preflight, its answer of bytes and a refusal's Retry-After, every header a page reads exposed", async () => {
+    const server = await listenModuleApi(queryApi(), "127.0.0.1:0", { configHash: CONFIG_HASH, corsOrigins: [WALLET] });
+    servers.push(server);
+    const origin = `Origin: ${WALLET}`;
+    const exposed = EXPOSED.toLowerCase().split(", ");
+    /** The status line and the header names of `answer`, each name in lower case. */
+    const parts = (answer: string): { status: string; names: string[] } => {
+      const [status = "", ...lines] = (answer.split("\r\n\r\n")[0] ?? "").split("\r\n");
+      return { status, names: lines.map((line) => line.slice(0, line.indexOf(":")).toLowerCase()) };
+    };
+    // A page reads these without their being exposed (CORS-safelisted), or they are no page's to read: directives to
+    // the browser, the connection's own, and the cross-origin headers themselves.
+    const shown = new Set(["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"]);
+    const notRead = new Set(["x-content-type-options", "content-security-policy", "referrer-policy", "date", "connection", "transfer-encoding", "vary"]);
+    const toRead = (names: readonly string[]): string[] =>
+      names.filter((name) => !shown.has(name) && !notRead.has(name) && !name.startsWith("access-control-")).sort();
+
+    // The preflight of a POST of bytes labelled application/octet-stream: POST, and the label's header allowed.
+    const preflight = await rawExchange(
+      server.port,
+      requestText("OPTIONS /m/query HTTP/1.1", [origin, "Access-Control-Request-Method: POST", "Access-Control-Request-Headers: content-type"]),
+    );
+    expect(preflight).toMatch(/^HTTP\/1\.1 204 No Content\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: Content-Type, If-Match, Range\r\n/);
+
+    // Its answer: the bytes, and the headers a page reads, each one exposed.
+    const head = Buffer.from(requestText("POST /m/query HTTP/1.1", [origin, "Content-Type: application/octet-stream", "Content-Length: 3"]));
+    const answered = await rawExchange(server.port, Buffer.concat([head, Buffer.from([1, 2, 3])]));
+    const query = parts(answered);
+    expect(query.status).toBe("HTTP/1.1 200 OK");
+    expect(answered.endsWith("\r\n\r\n\u0003\u0002\u0001")).toBe(true);
+    expect(answered).toContain(`\r\nAccess-Control-Allow-Origin: ${WALLET}\r\nAccess-Control-Expose-Headers: ${EXPOSED}\r\n`);
+    expect(toRead(query.names)).toEqual(["etag", "x-umbra-config-hash", "x-umbra-hash", "x-umbra-height", "x-umbra-version", "x-umbra-view"]);
+    expect(toRead(query.names).filter((name) => !exposed.includes(name))).toEqual([]);
+
+    // A refusal through the route's HTTP hint: its Retry-After, exposed too.
+    const refused = await rawExchange(server.port, requestText("POST /m/query HTTP/1.1", [origin, "Content-Type: application/octet-stream"]));
+    const refusal = parts(refused);
+    expect(refusal.status).toBe("HTTP/1.1 503 Service Unavailable");
+    expect(refused).toContain("\r\nretry-after: 2\r\n");
+    expect(toRead(refusal.names)).toContain("retry-after");
+    expect(toRead(refusal.names).filter((name) => !exposed.includes(name))).toEqual([]);
   });
 
   it("with the setting: the WebSocket's upgrade is unchanged, a foreign Origin accepted, its 101 without Access-Control-* headers", async () => {
