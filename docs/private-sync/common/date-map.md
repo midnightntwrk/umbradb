@@ -4,7 +4,8 @@ A wallet that knows its date (when it was created, or the date a restore starts 
 of from the start: the date map gives, for each day, where each of its module's files was at the day's first block.
 It is `GET …/file/date-map` of each sync module, an append-only public file ([public-files.md](public-files.md)),
 read whole. The server's code is `src/private-sync/tables/files/date-map.ts`; its reader (`decodeDateMap`,
-`dateMapDay`, `dateMapPointer`) imports nothing of Node.js, so a Web wallet can import that file as it is.
+`dateMapDay`, `dateMapPointer`) imports nothing of Node.js and no package. The file imports two files of its folder,
+`checks.ts` and `leb128.ts`, which import nothing, so a Web wallet copies the three files as they are.
 
 ## Format
 

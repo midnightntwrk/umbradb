@@ -24,7 +24,8 @@
  *
  * A block's time is whole seconds since 1970-01-01 UTC, rounded down: a block time with a fraction of a second is given
  * without it. It follows from the chain alone, so every server writes the same bytes. The reader imports nothing of
- * Node.js, so a Web wallet can import this file as it is.
+ * Node.js and no package; this file imports only `checks.ts` and `leb128.ts` of its folder, which import nothing, so a
+ * Web wallet copies the three files as they are.
  */
 
 import { checkWhole } from "./checks.js";
