@@ -776,4 +776,36 @@ describe("the window of past heights", () => {
     await short.core.close();
     await long.core.close();
   });
+
+  it("a close waits for the window's files being written, and leaves the window's folder empty when it resolves", async () => {
+    const model = new ChainModel("close while storing");
+    const path = folder();
+    let hold: ReturnType<typeof deferred<void>> | undefined;
+    let held = 0;
+    const storeHook = (): Promise<void> | undefined => {
+      if (hold === undefined) return undefined;
+      held++;
+      return hold.promise;
+    };
+    const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path, engineOptions: { storeHook } });
+    core.head(40, 10);
+    await core.idle();
+    await follow(core, 11, 12);
+    await core.follower!.settled();
+    // From here every store of a replaced block waits: the heights until one replaced a block.
+    hold = deferred();
+    for (let h = 13; held === 0; h++) {
+      expect(h).toBeLessThan(30);
+      await follow(core, h, h);
+    }
+    let closed = false;
+    const closing = core.close().then(() => {
+      closed = true;
+    });
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect(closed).toBe(false);
+    hold.resolve();
+    await closing;
+    expect(readdirSync(join(path, "window"))).toEqual([]);
+  });
 });

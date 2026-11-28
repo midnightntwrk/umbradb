@@ -357,7 +357,10 @@ export class SyncModuleCore {
     });
   }
 
-  /** Stops the work, closes the tables, the date map and every submodule. Routes answer `503 not-ready` after. */
+  /**
+   * Stops the work, closes the tables, the date map and every submodule. Routes answer `503 not-ready` after. Resolves
+   * once the window's files being written have ended and been removed.
+   */
   async close(): Promise<void> {
     if (this.#phase === "closed") return;
     this.#phase = "closed";
@@ -860,10 +863,14 @@ export class SyncModuleCore {
     this.#replaceReads(new StateReads());
     this.#manifests = [];
     this.#first = undefined;
-    this.#follower?.close();
+    const follower = this.#follower;
     this.#follower = undefined;
+    follower?.close();
     // A read that took the state before finishes on it: the files close after.
     await this.#earlierReadsEnded();
+    // The window's stores under way remove their files when they end: the stop returns once they have, so a caller
+    // that removes the folder next finds nothing being written in it. A background build that fails was reported.
+    await follower?.settled().catch(() => undefined);
     const dateMap = this.#dateMap;
     this.#dateMap = undefined;
     await dateMap?.close().catch(() => undefined);
