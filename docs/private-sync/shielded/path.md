@@ -75,7 +75,12 @@ Only a coin whose group was still filling at its last read needs a newer record 
   that does not depend on its spends or on when its group filled. A coin in the group still filling is read on the
   schedule, so the wallet always holds a path that spends, until a read finds its group full; or the wallet waits
   until the group has filled, then reads it once. A spend of a coin read in a full group states the root of the
-  wallet's most recent sync, and no read is made for it.
+  wallet's most recent sync, and no read is made for it. **At every scheduled time the wallet sends one full call to
+  `paths`**: the requests of the groups that need a read, then dummies, and dummies alone when no coin needs a read
+  (as at a sync, [../common/calls.md](../common/calls.md)). So a scheduled call says nothing of the coins the wallet
+  holds.
+  Sending no call when nothing needs a read is the wallet's option too: the server then sees which scheduled times
+  found a coin to read, that is, that the wallet received a coin since its previous read (below).
 - **A read for a spend.** A wallet may read the group when it is about to spend: when it holds no record of the coin's
   group, or holds the record of a group still filling, read at a height whose root the ledger no longer accepts. A
   read made right before a spend shows the server a `paths` call at height h from one connection and, a block or two
@@ -169,11 +174,13 @@ any group, and the masks are every block's, kept current at each sync. A read se
 is for: the manifest, the file's new entries, and one padded call. What a read's time shows is in
 [When a wallet reads its group](#when-a-wallet-reads-its-group).
 
-- **A call shows the server that the wallet holds a coin it has not read in a full group**, since a coin read in a
-  full group needs no call again: one received since its previous read of `paths`, or one in the group still filling
-  at that read (about the last 256 outputs before it). At a time of the wallet's own it shows no more than that; made
-  when a group has just filled, it points the server at that group's 256 positions; right before a spend, it shows the
-  spend that follows.
+- **A call sent only when a coin needs a read shows the server that the wallet holds a coin it has not read in a full
+  group**, since a coin read in a full group needs no call again: one received since its previous read of `paths`, or
+  one in the group still filling at that read (about the last 256 outputs before it). At a time of the wallet's own it
+  shows no more than that; made when a group has just filled, it points the server at that group's 256 positions;
+  right before a spend, it shows the spend that follows. A wallet that sends one full call at every scheduled time,
+  dummies when nothing needs a read (the recommended way), shows none of it by its scheduled calls: at each scheduled
+  time every such wallet sends one full call of one size.
 - **A spend shows a height**: the root it states. Stated against the root of the wallet's most recent sync, it names
   a height at which every wallet that synced then holds that root, not the height of a `paths` read. A path from a read
   of a group still filling leads to that read's root until the group is read full: a spend with it names the height of
