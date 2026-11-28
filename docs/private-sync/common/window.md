@@ -72,6 +72,12 @@ manifest at `manifest`, downloads the masks of the blocks that changed since the
 changed since the wallet's copy"), and sends its call again at `latest`. A wallet that keeps up with the chain asks at
 the latest height, or a few heights back, and rarely meets it.
 
+- **It does not scan again first.** A record never moves: the tables append records, and a record changed in place
+  keeps its position. The candidates the wallet found in the entries it scanned lie at the same positions at
+  `latest`, so its calls at `latest` read them, each record as it is at `latest`.
+- **Its position is what it scanned, not `latest`.** The entries added after those it scanned are not scanned yet:
+  they wait for its next sync, which starts from them.
+
 ## Test vectors
 
 `test/private-sync/vectors/window/timeline.json`: for a start at height 1,000 and the 45 heights published after it,
