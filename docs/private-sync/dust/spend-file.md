@@ -80,8 +80,11 @@ position 20. Its 56 bytes (`worked` of [`chunks.json`](../../../test/private-syn
   `spends.etag` the SHA-256 of its bytes.
 - **`file/spends-chunks`** is 8 bytes a chunk (u64, little-endian): the byte where chunk k starts in `file/spends`.
   It holds ⌈`entries` / 4,096⌉ entries, from 0, and only grows: an entry is written when its chunk opens (its first
-  spend arrives) and never changes. It has no `etag`. A wallet takes its first ⌈`entries` / 4,096⌉ entries for the
-  manifest it holds (a later height can have added one) and reads `file/spends` with that manifest's `If-Match`.
+  spend arrives) and never changes. No manifest field holds its tag: the route sends an `ETag` of its current bytes
+  (their SHA-256), which no manifest names, so a wallet reads it with no `If-Match` (`spends.etag` is the other file's,
+  and with it the read is `412`). A wallet checks it holds at least ⌈`entries` / 4,096⌉ entries, takes the first
+  ⌈`entries` / 4,096⌉ for the manifest it holds (a later height can have added one), and reads `file/spends` with that
+  manifest's `If-Match`.
 - **Both files belong to one height**: the server takes the index's state with the spend file's at each publication.
 - On Mainnet's era of 923,157 spends: 226 chunks (225 full, 1,557 entries in the one still filling), an index of
   1,808 bytes and a file of about 8.4 MB.
@@ -177,9 +180,9 @@ whose first coin's 4 bytes also match another owner's earlier spend, which is dr
 - **A wallet cannot detect an entry left out**: it then takes a spent coin for its chain's end. The check passes (the
   coin exists), and the ledger refuses its spend. Two servers serve the same bytes at one height (every server writes
   the file from the chain alone), so a wallet can compare the `etag`s two servers give for one height.
-- **`spends-chunks` has no `etag`**: a wallet checks its length against `spends.entries` and reads `spends` with
-  `If-Match`; a wrong start gives bytes that do not begin with the magic, or whose first entry is not 4,096 k, which
-  `decodeSpendChunks(bytes, k)` refuses.
+- **No manifest names the tag of `spends-chunks`**: its `ETag` is that of its current bytes, read with no `If-Match`.
+  A wallet checks its length against `spends.entries` and reads `spends` with `If-Match`; a wrong start gives bytes
+  that do not begin with the magic, or whose first entry is not 4,096 k, which `decodeSpendChunks(bytes, k)` refuses.
 
 ## Test vectors
 

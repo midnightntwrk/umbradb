@@ -171,6 +171,8 @@ describe.each(PROCESS_BACKENDS)("mod-dust-spends in the process on $name", (back
         const index = await run.get("/mod-dust/file/spends-chunks");
         expect(hex(spends.bytes), `spends at ${h}`).toBe(hex(want.spends));
         expect(hex(index.bytes), `spends-chunks at ${h}`).toBe(hex(want.index));
+        // No manifest field holds the index's tag; its answer carries the SHA-256 of its bytes.
+        expect(index.headers.get("etag"), `spends-chunks' ETag at ${h}`).toBe(`"${sha256(index.bytes)}"`);
         expect(manifest.spends).toEqual({ chunkEntries: 4096, entries: want.entries, etag: sha256(spends.bytes) });
         // From each chunk's start in the index, the file read as a wallet reads it: ranges within the route's limit.
         const walletGet: WalletGet = (path, headers) => run.get(path, { headers });
