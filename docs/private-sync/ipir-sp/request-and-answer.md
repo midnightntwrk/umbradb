@@ -61,7 +61,7 @@ of 29 bits (7,424 bytes), then its second mask, the same (7,424 bytes): 14,848 b
 | Bytes | Field |
 |---|---|
 | 0 to 3 | The magic `RNP3` (ASCII): rounded masks |
-| 4 to 35 | The table's setup identifier |
+| 4 to 35 | The table's setup identifier, which the wallet computes from the table's rows as `setup-identifier.md` gives it (the SHA-256 of 283 bytes), checked by `test/private-sync/vectors/setup-identifier/identifiers.json`: the blocks the server publishes carry no header, and the client's `client_new` (`wasm-client.md`) refuses masks that carry another identifier |
 | 36 onward | Every served block's first mask, block 0 first, then every served block's second mask |
 
 Length: `36 + 58 × cols / 8` bytes: 14,884 at 2,048 columns. Each block's part is a whole 7,424 bytes, so the file is
