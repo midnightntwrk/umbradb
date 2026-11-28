@@ -30,6 +30,11 @@
  * headers. The process computes the hash once at startup (`./process.ts`), after `on-start-db`, so it changes only with
  * a restart under another configuration; a private process compares it with the core's.
  *
+ * **Cross-origin answers**, on the listener only and only under `apiCorsOrigins` (`./api-cross-origin.ts`): the
+ * answers' class adds the cross-origin headers to every answer written through it, by the request's `Origin`, and a
+ * preflight from an allowed origin is answered 204 once its body is read under the same limit. Without the setting no
+ * answer changes. The upgrade's answers and the mounted handlers' never carry the cross-origin headers.
+ *
  * **WebSocket subscriptions**, at any path: the protocol of `./api-session.ts`, each message a text frame of at most the
  * message limit (`ws`'s `maxPayload`: a larger one closes the connection 1009); a slow subscriber's socket is
  * destroyed.
@@ -52,6 +57,7 @@ import {
   type NodeUpgradeHandler,
   withCoreHeaders,
 } from "./api-answers.js";
+import { allowOriginOf, type CorsOrigins, isPreflight, preflightAnswer, withCorsHeaders } from "./api-cross-origin.js";
 import {
   answerRequest,
   BODY_READ_ALREADY,
@@ -82,6 +88,12 @@ export interface ModuleApiHandlerOptions extends ModuleApiLimits {
    * control's: also not on the upgrade's answers).
    */
   readonly coreHeaders?: "answer" | "response" | "none";
+  /**
+   * The listener's `apiCorsOrigins`, with its answers' class ({@link coreHeadersResponse}), which sets the cross-origin
+   * headers: a preflight from an allowed origin is answered 204. None unless given; mounted, a host's server answers
+   * cross-origin requests itself.
+   */
+  readonly corsOrigins?: CorsOrigins;
 }
 
 /** The listener's limits (see the module comment). */
@@ -95,21 +107,28 @@ export interface ModuleApiServerOptions {
   readonly response?: typeof ServerResponse;
   /** The process's configuration hash, set as `X-Umbra-Config-Hash`; none unless given. */
   readonly configHash?: string;
+  /** `apiCorsOrigins`: the origins answered cross-origin (`./api-cross-origin.ts`); none unless given. */
+  readonly corsOrigins?: CorsOrigins;
 }
 
 /**
  * The class of the listener's HTTP answers (see the module comment): every answer written through one — the module
  * API's, and those Node.js writes itself through a response (a request without `Host`, an `Expect` it does not meet) —
  * carries `X-Umbra-Version` with the build's version and, given `configHash`, `X-Umbra-Config-Hash` with it, whichever
- * form of `writeHead` wrote it, an implicit one included.
+ * form of `writeHead` wrote it, an implicit one included. Given `corsOrigins`, it also carries the cross-origin headers
+ * for its request's `Origin` (`./api-cross-origin.ts`'s `withCorsHeaders`).
  */
-export function coreHeadersResponse(configHash?: string): typeof ServerResponse {
+export function coreHeadersResponse(configHash?: string, corsOrigins?: CorsOrigins): typeof ServerResponse {
   const core = coreHeaders(configHash);
+  const headersOf = (request: IncomingMessage, headers: HeadersArgument | undefined): HeadersArgument => {
+    const named = withCoreHeaders(headers, core);
+    return corsOrigins === undefined ? named : withCorsHeaders(named, allowOriginOf(corsOrigins, request.headers.origin));
+  };
   return class CoreHeadersResponse<Request extends IncomingMessage = IncomingMessage> extends ServerResponse<Request> {
     override writeHead(statusCode: number, message?: string | HeadersArgument, headers?: HeadersArgument): this {
       return typeof message === "string"
-        ? super.writeHead(statusCode, message, withCoreHeaders(headers, core))
-        : super.writeHead(statusCode, withCoreHeaders(message, core));
+        ? super.writeHead(statusCode, message, headersOf(this.req, headers))
+        : super.writeHead(statusCode, headersOf(this.req, message));
     }
   };
 }
@@ -233,8 +252,8 @@ function readBody(request: IncomingMessage, max: number, bytes: boolean): Promis
 
 /**
  * Answers one HTTP request through `api`, its headers given `headersOf` (the core's added, or as they are where the
- * answers' class adds them). Never rejects: an answer that can no longer be written (the client went away, a host's
- * server answered the request already) is dropped.
+ * answers' class adds them); given `corsOrigins`, a preflight from an allowed origin gets its 204. Never rejects: an
+ * answer that can no longer be written (the client went away, a host's server answered the request already) is dropped.
  */
 async function serve(
   api: ModuleApi,
@@ -242,6 +261,7 @@ async function serve(
   response: ServerResponse,
   maxBody: number,
   headersOf: (headers: Readonly<Record<string, string>>) => HeadersArgument,
+  corsOrigins: CorsOrigins | undefined,
 ): Promise<void> {
   // A server's request always has its URL and method; an absolute-form URL may not parse.
   let url: URL | undefined;
@@ -258,8 +278,13 @@ async function serve(
   if ("refused" in body) {
     answer = body.refused;
   } else {
-    // Node.js gives `Range` as text; it joins repeated `If-Match` lines with commas, as the header's list allows.
-    answer = await answerRequest(api, method, url, body.body, rangeHeaders((name) => request.headers[name] as string | undefined));
+    const { origin, "access-control-request-method": requestMethod } = request.headers;
+    if (corsOrigins !== undefined && isPreflight(corsOrigins, method, origin, requestMethod)) {
+      answer = await preflightAnswer(api, url);
+    } else {
+      // Node.js gives `Range` as text; it joins repeated `If-Match` lines with commas, as the header's list allows.
+      answer = await answerRequest(api, method, url, body.body, rangeHeaders((name) => request.headers[name] as string | undefined));
+    }
   }
   try {
     // A refused body was not read whole: the connection ends after the answer.
@@ -302,7 +327,7 @@ export function moduleApiHandlers(api: ModuleApi, options: ModuleApiHandlerOptio
   sockets.on("wsClientError", (error, socket, request) => refuseUpgrade(socket, request, error.message, core));
   let closed = false;
   return Object.freeze({
-    http: (request: IncomingMessage, response: ServerResponse) => void serve(api, request, response, maxBody, headersOf),
+    http: (request: IncomingMessage, response: ServerResponse) => void serve(api, request, response, maxBody, headersOf, options.corsOrigins),
     upgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       if (closed) {
         socket.destroy();
@@ -334,15 +359,17 @@ export async function listenModuleApi(
   options: ModuleApiServerOptions = {},
 ): Promise<ModuleApiServer> {
   const { host, port } = parseAddress(address);
-  const { configHash } = options;
-  // The handlers leave the core's headers to the answers' class, which also carries Node.js's own answers.
+  const { configHash, corsOrigins } = options;
+  // The handlers leave the core's headers, and the cross-origin ones, to the answers' class, which also carries Node.js's
+  // own answers.
   const handlers = moduleApiHandlers(api, {
     ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes }),
     ...(options.maxMessageBytes === undefined ? {} : { maxMessageBytes: options.maxMessageBytes }),
     ...(configHash === undefined ? {} : { configHash }),
+    ...(corsOrigins === undefined ? {} : { corsOrigins }),
     coreHeaders: "response",
   });
-  const server = createServer({ ServerResponse: options.response ?? coreHeadersResponse(configHash) }, handlers.http);
+  const server = createServer({ ServerResponse: options.response ?? coreHeadersResponse(configHash, corsOrigins) }, handlers.http);
   // Node.js's answer to what it cannot read as a request, with the build's version. Node.js holds its own back while
   // an answer of the connection is half written; the listener writes each of its answers whole, so none is. On a
   // connection that can no longer be written (the client reset it) the write fails, and Node.js ignores the error.

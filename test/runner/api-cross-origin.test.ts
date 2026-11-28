@@ -1,5 +1,8 @@
+import { once } from "node:events";
+import type { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
 import { z } from "zod";
 import { UMBRADB_VERSION } from "../../src/config/build.js";
 import type { ReadHandle } from "../../src/db/api.js";
@@ -14,6 +17,17 @@ import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
  * - **Without the setting** the listener answers exactly as before the setting existed: a preflight gets 405 with
  *   `Allow`, and no answer carries an `Access-Control-*` header or a `Vary`. A request's `Origin` changes no byte of its
  *   answer but the date.
+ * - **With the setting** (`apiCorsOrigins`: a list of origins, or `"*"`), a request from an allowed origin:
+ *   - a preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) on a served path gets 204 with the
+ *     methods the path answers, the request headers the routes read (`Content-Type`, `If-Match`, `Range`) and
+ *     `Access-Control-Max-Age: 7200`; on a path nothing serves, what a GET there gets;
+ *   - every answer, errors and refusals included, carries `Access-Control-Allow-Origin` (the origin, or `*` for `"*"`)
+ *     and `Access-Control-Expose-Headers` naming the answer headers a page reads, a handler's own of either name
+ *     replaced;
+ *   - an `OPTIONS` without the preflight headers is answered as before.
+ * - **With the setting**, a request from an origin that is not allowed, or with no `Origin`, is answered as before. Every
+ *   answer carries `Vary: Origin`, merged into a handler's own `Vary`, so a cache keeps the two kinds of answer apart.
+ * - Never `Access-Control-Allow-Credentials`. The WebSocket's upgrade is unchanged: a foreign `Origin` is accepted.
  *
  * Over the real listener (`listenModuleApi`) and a stand-in database, each exchange on a connection of its own.
  */
@@ -31,7 +45,8 @@ const STAND_IN_DB = {
 
 /**
  * Module `m`'s routes: the binary route `GET /m/blob` (the file `BYTES`, its ETag `v1`), `POST /q` (its JSON body back),
- * `GET /varied` (a handler's own `Vary`) and `GET /fails` (a handler that throws: 500).
+ * `GET /varied` (a handler's own `Vary`), `GET /own-cors` (a handler's own `Access-Control-*` headers) and `GET /fails`
+ * (a handler that throws: 500).
  */
 function register(api: ApiRegistry): void {
   api.binaryRoute(
@@ -39,6 +54,7 @@ function register(api: ApiRegistry): void {
   );
   api.http("POST", "/q", async (req) => ({ status: 200, body: { got: req.body } }));
   api.http("GET", "/varied", async () => ({ status: 200, headers: { "Content-Type": "text/plain", Vary: "Accept-Encoding" }, body: "v" }));
+  api.http("GET", "/own-cors", async () => ({ status: 200, headers: { "access-control-allow-origin": "https://other.example", "Access-Control-Expose-Headers": "X-Own", "X-Own": "1" }, body: null }));
   api.http("GET", "/fails", async () => {
     throw new Error("the handler failed");
   });
@@ -55,7 +71,7 @@ function moduleApi(): ModuleApi {
 }
 
 /** What the listener on `port` writes back to `text` until it closes the connection, its `Date` line's value hidden. */
-async function rawExchange(port: number, text: string): Promise<string> {
+async function rawExchange(port: number, text: string | Uint8Array): Promise<string> {
   const answer = await new Promise<string>((resolve) => {
     const socket = new Socket();
     let received = "";
@@ -82,6 +98,7 @@ const REQUESTS: Readonly<Record<string, readonly [string, readonly string[], str
   "GET with an If-Match that fails": ["GET /m/blob HTTP/1.1", ['If-Match: "v0"']],
   "POST of JSON": ["POST /q HTTP/1.1", ["Content-Type: application/json"], '{"a":1}'],
   "GET of a handler's own Vary": ["GET /varied HTTP/1.1", []],
+  "GET of a handler's own Access-Control-* headers": ["GET /own-cors HTTP/1.1", []],
   "GET of a handler that throws": ["GET /fails HTTP/1.1", []],
   "GET of a path nothing serves": ["GET /nothing HTTP/1.1", []],
 };
@@ -126,9 +143,54 @@ const ANSWERS_WITHOUT_THE_SETTING: Readonly<Record<string, string>> = {
   ),
   "POST of JSON": answerText("200 OK", [JSON_TYPE, ...CORE, ...CLOSING], '{"got":{"a":1}}'),
   "GET of a handler's own Vary": answerText("200 OK", ["Content-Type: text/plain", "Vary: Accept-Encoding", ...CORE, ...CLOSING], "v"),
+  "GET of a handler's own Access-Control-* headers": answerText(
+    "200 OK",
+    ["access-control-allow-origin: https://other.example", "Access-Control-Expose-Headers: X-Own", "X-Own: 1", JSON_TYPE, ...CORE, ...CLOSING],
+    "null",
+  ),
   "GET of a handler that throws": answerText("500 Internal Server Error", [JSON_TYPE, ...CORE, ...CLOSING], '{"error":{"code":"internal-error","message":"the module API could not answer the request"}}'),
   "GET of a path nothing serves": answerText("404 Not Found", [JSON_TYPE, ...CORE, ...CLOSING], '{"error":{"code":"not-found","message":"no module API route answers this method and path"}}'),
 };
+
+/** The answer headers a page may read: `Access-Control-Expose-Headers`' value. */
+const EXPOSED = "Accept-Ranges, Allow, Content-Range, ETag, Retry-After, X-Umbra-Config-Hash, X-Umbra-Hash, X-Umbra-Height, X-Umbra-Version, X-Umbra-View";
+
+/** The headers an answer to a request from an allowed origin gains, `allowOrigin` the origin or `*`. */
+const allowedHeaders = (allowOrigin: string): string[] => [`Access-Control-Allow-Origin: ${allowOrigin}`, `Access-Control-Expose-Headers: ${EXPOSED}`];
+
+/** `answer` with `lines` after the core's headers. */
+const afterCore = (answer: string, lines: readonly string[]): string =>
+  answer.replace(`X-Umbra-Config-Hash: ${CONFIG_HASH}\r\n`, `X-Umbra-Config-Hash: ${CONFIG_HASH}\r\n${lines.map((line) => `${line}\r\n`).join("")}`);
+
+/** What each request of {@link REQUESTS} gets with the setting on, from an allowed origin: `allowOrigin` names it. */
+function answerToAllowed(name: string, allowOrigin: string): string {
+  const allowed = allowedHeaders(allowOrigin);
+  switch (name) {
+    case "preflight on a served path":
+      return answerText("204 No Content", [
+        "Access-Control-Allow-Methods: GET",
+        "Access-Control-Allow-Headers: Content-Type, If-Match, Range",
+        "Access-Control-Max-Age: 7200",
+        ...CORE,
+        ...allowed,
+        "Vary: Origin",
+        ...CLOSING,
+      ]);
+    case "GET of a handler's own Vary":
+      return answerText("200 OK", ["Content-Type: text/plain", "Vary: Accept-Encoding, Origin", ...CORE, ...allowed, ...CLOSING], "v");
+    case "GET of a handler's own Access-Control-* headers":
+      return answerText("200 OK", ["X-Own: 1", JSON_TYPE, ...CORE, ...allowed, "Vary: Origin", ...CLOSING], "null");
+    default:
+      return afterCore(ANSWERS_WITHOUT_THE_SETTING[name] as string, [...allowed, "Vary: Origin"]);
+  }
+}
+
+/** What each request of {@link REQUESTS} gets with the setting on, from an origin not allowed or with none. */
+function answerToOthers(name: string): string {
+  const before = ANSWERS_WITHOUT_THE_SETTING[name] as string;
+  if (name === "GET of a handler's own Vary") return before.replace("Vary: Accept-Encoding\r\n", "Vary: Accept-Encoding, Origin\r\n");
+  return afterCore(before, ["Vary: Origin"]);
+}
 
 describe("the module API listener's cross-origin answers", () => {
   const servers: ModuleApiServer[] = [];
@@ -149,7 +211,84 @@ describe("the module API listener's cross-origin answers", () => {
       expect([name, plain]).toEqual([name, ANSWERS_WITHOUT_THE_SETTING[name]]);
       // The request's Origin changes nothing.
       expect([name, fromWallet]).toEqual([name, plain]);
-      expect(fromWallet).not.toMatch(/^access-control-/im);
+      // The listener adds no Access-Control-* header (a handler's own are its answer's).
+      if (!name.includes("own Access-Control-*")) expect(fromWallet).not.toMatch(/^access-control-/im);
+    }
+  });
+
+  it("with a list of origins: a listed origin's preflight 204 with the path's methods, every answer naming the origin, a handler's own replaced", async () => {
+    const server = await listen({ corsOrigins: [WALLET, "capacitor://localhost"] });
+    for (const name of Object.keys(REQUESTS)) {
+      const answer = await rawExchange(server.port, asked(name, WALLET));
+      expect([name, answer]).toEqual([name, answerToAllowed(name, WALLET)]);
+      expect(answer).not.toMatch(/^access-control-allow-credentials:/im);
+    }
+    // Another listed origin, of a scheme a web view's wallet has.
+    expect(await rawExchange(server.port, asked("preflight on a served path", "capacitor://localhost"))).toBe(
+      answerToAllowed("preflight on a served path", "capacitor://localhost"),
+    );
+    // A path that answers both methods: both, as the 405's Allow names them.
+    const both = await listen({ corsOrigins: [WALLET] });
+    const preflight = await rawExchange(both.port, requestText("OPTIONS /q HTTP/1.1", [`Origin: ${WALLET}`, "Access-Control-Request-Method: POST"]));
+    expect(preflight).toMatch(/^HTTP\/1\.1 204 No Content\r\nAccess-Control-Allow-Methods: POST\r\n/);
+  });
+
+  it("with the setting: an origin not listed, or no Origin, answered as before but for Vary: Origin; a preflight 405", async () => {
+    const server = await listen({ corsOrigins: [WALLET] });
+    for (const name of Object.keys(REQUESTS)) {
+      for (const origin of ["http://evil.example", `${WALLET}:8080`, "null", undefined]) {
+        const answer = await rawExchange(server.port, asked(name, origin));
+        expect([name, origin, answer]).toEqual([name, origin, answerToOthers(name)]);
+      }
+    }
+  });
+
+  it('with "*": any origin, null included, gets Access-Control-Allow-Origin: *; no Origin, none', async () => {
+    const server = await listen({ corsOrigins: "*" });
+    for (const name of Object.keys(REQUESTS)) {
+      for (const origin of ["http://anything.example", "null"]) {
+        const answer = await rawExchange(server.port, asked(name, origin));
+        expect([name, origin, answer]).toEqual([name, origin, answerToAllowed(name, "*")]);
+      }
+      expect([name, await rawExchange(server.port, asked(name))]).toEqual([name, answerToOthers(name)]);
+    }
+  });
+
+  it("with the setting: the listener's own refusals and Node.js's answers through its response carry the headers too", async () => {
+    const server = await listen({ corsOrigins: [WALLET], maxBodyBytes: 16 });
+    const origin = `Origin: ${WALLET}`;
+    const refusals = {
+      "413 request-too-large": requestText("POST /q HTTP/1.1", [origin], JSON.stringify({ a: "x".repeat(32) })),
+      "413 to a preflight with a body over the limit": requestText("OPTIONS /q HTTP/1.1", [origin, "Access-Control-Request-Method: POST"], "x".repeat(32)),
+      "400 a body not UTF-8": Buffer.concat([Buffer.from(requestText("POST /q HTTP/1.1", [origin, "Content-Length: 3"])), Buffer.from([0x22, 0xff, 0x22])]),
+      "400 a URL it cannot read": `GET http://[ HTTP/1.1\r\nHost: x\r\n${origin}\r\nConnection: close\r\n\r\n`,
+      "417 an unmet Expect": `GET /q HTTP/1.1\r\nHost: x\r\n${origin}\r\nExpect: something\r\nConnection: close\r\n\r\n`,
+    };
+    for (const [what, text] of Object.entries(refusals)) {
+      const answer = await rawExchange(server.port, text);
+      const status = answer.split("\r\n")[0];
+      const head = (answer.split("\r\n\r\n")[0] ?? "").split("\r\n");
+      const named = head.filter((line) => /^(access-control-|vary:)/i.test(line));
+      expect([what, status, named]).toEqual([what, `HTTP/1.1 ${what.slice(0, 3)} ${what.startsWith("413") ? "Payload Too Large" : what.startsWith("417") ? "Expectation Failed" : "Bad Request"}`, [...allowedHeaders(WALLET), "Vary: Origin"]]);
+    }
+  });
+
+  it("with the setting: the WebSocket's upgrade is unchanged, a foreign Origin accepted, its 101 without Access-Control-* headers", async () => {
+    for (const corsOrigins of [[WALLET], "*", undefined] as const) {
+      const server = await listen(corsOrigins === undefined ? {} : { corsOrigins });
+      const socket = new WebSocket(`ws://127.0.0.1:${server.port}/any`, { origin: "http://evil.example" });
+      // ws emits open at once after upgrade: both are awaited from before either comes.
+      const upgraded = once(socket, "upgrade");
+      const opened = once(socket, "open");
+      const [upgrade] = (await upgraded) as [IncomingMessage];
+      await opened;
+      expect([String(corsOrigins), upgrade.statusCode, Object.keys(upgrade.headers).filter((name) => /^(access-control-|vary$)/.test(name))]).toEqual([
+        String(corsOrigins),
+        101,
+        [],
+      ]);
+      socket.close();
+      await once(socket, "close");
     }
   });
 });
