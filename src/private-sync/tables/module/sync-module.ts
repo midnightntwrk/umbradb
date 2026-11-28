@@ -49,7 +49,7 @@ import { MAX_CALL_TABLES } from "../call.js";
 import { namedTable } from "../capacity.js";
 import { type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
 import { type BlockChanges, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
-import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, writeManifest } from "../manifest.js";
+import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, tableOfName, writeManifest } from "../manifest.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { type ServedState, servedState } from "../refusals.js";
 import { type BlockAt, HeightLeft, type MasksSource, type Served, type TableAnswerer, type TableAt } from "../routes.js";
@@ -881,10 +881,16 @@ export class SyncModuleCore {
     await this.#closeDropped();
   }
 
-  /** Logs the report's summary when it changed. */
+  /**
+   * Logs the report's summary when it changed: each absent name, and each present name whose table is not served. A
+   * name that has no table (the date map, a file only) is never listed as missing one.
+   */
   #logChange(): void {
     const report = this.report();
-    const absent = report.names.filter((n) => !n.present || !n.table).map((n) => `${n.name} ${n.present ? "without its table" : "absent"} (${n.reason})`);
+    const missing = (n: NamePresence): boolean => !n.present || (!n.table && tableOfName(describeName(this.module, n.name)) !== undefined);
+    const absent = report.names
+      .filter(missing)
+      .map((n) => `${n.name} ${n.present ? "without its table" : "absent"}${n.reason === undefined ? "" : ` (${n.reason})`}`);
     const line = `${this.module}: ${report.state}${report.published === undefined ? "" : ` at ${report.published.height}`}; ${
       absent.length === 0 ? "every name present" : absent.join("; ")
     }`;

@@ -336,6 +336,17 @@ describe("absent names", () => {
     await core.close();
   });
 
+  it("logs every name present when each name with a table has it: the date map, a file only, is not missing one", async () => {
+    const model = new ChainModel("state line");
+    const { core, logs } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: folder() });
+    core.head(20, 10);
+    await core.idle();
+    expect(Object.keys(core.published().latest!.manifest.names)).toContain("date-map");
+    expect(logs).toContain("mod-shielded: serving at 10; every name present");
+    expect(logs.filter((l) => l.includes("undefined"))).toEqual([]);
+    await core.close();
+  });
+
   it("publishes a manifest with no name at every height when no submodule registered", async () => {
     const model = new ChainModel("none");
     const { core } = makeCore({ model, submodules: [], folder: folder() });
