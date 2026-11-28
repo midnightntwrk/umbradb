@@ -102,6 +102,11 @@ export type CoreSettingsBase = {
    * `/docs` and AsyncAPI's renderer at `/docs/events`.
    */
   readonly apiDocs?: "off" | "spec" | "ui";
+  /**
+   * The origins whose pages the module API's listener answers cross-origin: `"*"` for any, or a list of origins as a
+   * browser sends them in `Origin` (`https://wallet.example`, `http://localhost:5173`). None unless given.
+   */
+  readonly apiCorsOrigins?: "*" | readonly string[];
   readonly slowBlockMs?: number;
   readonly followingThreshold?: number;
   readonly readinessLag?: number;

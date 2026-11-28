@@ -9,7 +9,10 @@ import type { ReadHandle } from "../../src/db/api.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
 import { binaryData, defineBinaryRoute } from "../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../src/runner/api-server.js";
+import { InMemoryBlockSource } from "../../src/runner/in-memory-source.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
+import { libraryData } from "../library/library-fixtures.js";
+import { startProcess } from "./process-build.js";
 
 /**
  * Cross-origin answers on the module API's listener, and the listener without them.
@@ -28,6 +31,7 @@ import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
  * - **With the setting**, a request from an origin that is not allowed, or with no `Origin`, is answered as before. Every
  *   answer carries `Vary: Origin`, merged into a handler's own `Vary`, so a cache keeps the two kinds of answer apart.
  * - Never `Access-Control-Allow-Credentials`. The WebSocket's upgrade is unchanged: a foreign `Origin` is accepted.
+ * - A process takes the setting from its `core` entry.
  *
  * Over the real listener (`listenModuleApi`) and a stand-in database, each exchange on a connection of its own.
  */
@@ -291,4 +295,36 @@ describe("the module API listener's cross-origin answers", () => {
       await once(socket, "close");
     }
   });
+});
+
+describe("a process's apiCorsOrigins", () => {
+  /** A process of the core entry alone on an in-memory PGlite database, `extra` added to its settings. */
+  const started = async (extra: Readonly<Record<string, unknown>>) => {
+    const handle = startProcess({
+      config: { data: libraryData({ kind: "pglite", memory: true }, [], { listen: { api: "127.0.0.1:0" }, ...extra }) },
+      userModules: { modules: [] },
+      source: new InMemoryBlockSource({ head: 1n }),
+    });
+    await handle.started;
+    return { handle, port: handle.listening().api?.port as number };
+  };
+
+  it("is read from the core entry: a listed origin's preflight is answered 204; without it, 405 as before", async () => {
+    const preflight = requestText("OPTIONS /nothing-yet HTTP/1.1", [`Origin: ${WALLET}`, "Access-Control-Request-Method: GET"]);
+    const on = await started({ apiCorsOrigins: [WALLET] });
+    const off = await started({});
+    try {
+      const fromOn = await rawExchange(on.port, preflight);
+      const fromOff = await rawExchange(off.port, preflight);
+      // No module serves a path: the preflight gets what a GET gets, 404, with the origin named only where it is set.
+      expect(fromOn).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+      expect(fromOn).toContain(`\r\nAccess-Control-Allow-Origin: ${WALLET}\r\n`);
+      expect(fromOn).toContain("\r\nVary: Origin\r\n");
+      expect(fromOff).toMatch(/^HTTP\/1\.1 404 Not Found\r\n/);
+      expect(fromOff).not.toMatch(/^(access-control-|vary:)/im);
+    } finally {
+      await on.handle.stop();
+      await off.handle.stop();
+    }
+  }, 120_000);
 });

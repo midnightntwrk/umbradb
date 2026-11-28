@@ -341,6 +341,7 @@ import {
   refuseNotServing,
 } from "./api-answers.js";
 import type { ApiDocs } from "./api-docs.js";
+import type { CorsOrigins } from "./api-cross-origin.js";
 import { type FetchHandler, type MountedApiSeams, type StartedModuleApi, startModuleApi } from "./api-server.js";
 import { TopicBus } from "./topic-bus.js";
 import { followAll } from "./transaction-follower.js";
@@ -2207,6 +2208,7 @@ class Process implements ProcessHandle {
       ...(address === undefined ? {} : { address }),
       apiReadTimeoutMs: settings.apiReadTimeoutMs as number,
       docs: settings.apiDocs as ApiDocs,
+      ...(settings.apiCorsOrigins === undefined ? {} : { corsOrigins: settings.apiCorsOrigins as CorsOrigins }),
       configHash,
       onError: (error, where) => this.#log(`module API: ${where.route} of ${where.module} failed: ${messageOf(error)}`),
       ...(input.mountedApi === undefined ? {} : { mounted: input.mountedApi }),

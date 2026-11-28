@@ -58,6 +58,8 @@ const BASE: Readonly<Record<string, readonly [string, Absent]>> = {
   livenessTimeoutMs: ["operational", { default: 30_000 }],
   apiReadTimeoutMs: ["operational", { default: 30_000 }],
   apiDocs: ["operational", { default: "off" }],
+  // The module API listener's cross-origin answers: none unless given.
+  apiCorsOrigins: ["operational", "absent"],
   slowBlockMs: ["operational", { default: 60_000 }],
   followingThreshold: ["operational", { default: 3 }],
   readinessLag: ["operational", "absent"],
@@ -130,6 +132,56 @@ describe("the core entry's fields, kinds and defaults", () => {
     expect([0, MAX_READ_TIMEOUT_MS + 1, 1.5, "1000"].map(read)).toEqual([false, false, false, false]);
   });
 
+  it('apiCorsOrigins is "*" or a list of origins as a browser sends them in Origin, never empty, for either side', () => {
+    const issues = (value: unknown, schema: z.ZodType = PUBLIC_CORE_SCHEMA, required: object = REQUIRED_PUBLIC) =>
+      schema.safeParse({ ...required, apiCorsOrigins: value }).error?.issues.map((issue) => [issue.path.join("."), issue.message]) ?? [];
+    const good = [
+      "*",
+      ["https://wallet.example"],
+      ["http://localhost:5173", "http://127.0.0.1:10572", "http://[::1]:8080", "https://xn--wllet-gra.example", "https://wallet.example:8443"],
+      // An extension's wallet and a web view's: schemes the URL standard gives no origin of its own.
+      ["chrome-extension://abcdefghijklmnop", "moz-extension://0e0a4a4c-6b1f-4f4e-9a3e-1c1c1c1c1c1c", "capacitor://localhost"],
+    ];
+    for (const value of good) {
+      expect([value, issues(value)]).toEqual([value, []]);
+      expect([value, issues(value, PRIVATE_CORE_SCHEMA, REQUIRED_PRIVATE)]).toEqual([value, []]);
+    }
+    const notAnOrigin =
+      'expected an origin as a browser sends it in Origin: scheme://host or scheme://host:port, in lowercase, with no path, ' +
+      'no trailing slash and no default port (https://wallet.example); "*" alone, not in a list, allows any origin';
+    const bad = [
+      "https://wallet.example/",
+      "https://wallet.example/path",
+      "https://wallet.example?x",
+      "https://wallet.example#x",
+      "https://Wallet.example",
+      "HTTPS://wallet.example",
+      "https://wallet.example:443",
+      "http://wallet.example:80",
+      "https://wället.example",
+      "https://user@wallet.example",
+      "https://wallet .example",
+      "wallet.example",
+      "https://",
+      "null",
+      "*",
+      "",
+    ];
+    for (const origin of bad) expect([origin, issues([origin])]).toEqual([origin, [["apiCorsOrigins.0", notAnOrigin]]]);
+    expect(issues(["https://wallet.example", "https://wallet.example/"])).toEqual([["apiCorsOrigins.1", notAnOrigin]]);
+    expect(issues([])).toEqual([["apiCorsOrigins", "an empty list allows no origin: leave apiCorsOrigins out for none"]]);
+    const notTheForm = 'expected "*" (any origin) or a list of origins, such as ["https://wallet.example"]';
+    for (const value of ["https://wallet.example", "**", "", null, 1, { origins: [] }, [1]]) {
+      expect([value, issues(value)]).toEqual([value, [["apiCorsOrigins", notTheForm]]]);
+    }
+    expect(issues([""], PRIVATE_CORE_SCHEMA, REQUIRED_PRIVATE)).toEqual([["apiCorsOrigins.0", notAnOrigin]]);
+    // Absent: off, and no key in the parsed settings (so /config shows nothing new).
+    expect("apiCorsOrigins" in (PUBLIC_CORE_SCHEMA.parse(REQUIRED_PUBLIC) as object)).toBe(false);
+    expect((PUBLIC_CORE_SCHEMA.parse({ ...REQUIRED_PUBLIC, apiCorsOrigins: ["capacitor://localhost"] }) as { apiCorsOrigins: unknown }).apiCorsOrigins).toEqual([
+      "capacitor://localhost",
+    ]);
+  });
+
   it("ledgerRootInterval is a whole number of at least 1 (1: every height's root compared), 600 unless given", () => {
     const interval = (value: unknown) => PUBLIC_CORE_SCHEMA.safeParse({ ...REQUIRED_PUBLIC, ledgerRootInterval: value });
     expect(interval(1).success).toBe(true);
@@ -195,6 +247,7 @@ describe("the core entry's fields, kinds and defaults", () => {
         tls: { certificate: "-----BEGIN CERTIFICATE-----", key: "-----BEGIN PRIVATE KEY-----", trustedRoots: [] },
         livenessTimeoutMs: 1,
         apiReadTimeoutMs: 1,
+        apiCorsOrigins: ["https://wallet.example"],
         slowBlockMs: 1,
         followingThreshold: 0,
         readinessLag: 10,
