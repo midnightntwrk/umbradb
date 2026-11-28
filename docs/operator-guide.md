@@ -615,7 +615,13 @@ IPIR+SP tables ([private-sync/common/generations.md](private-sync/common/generat
 (above), a database synced from height 0 with `core-ledger-state` and `core-ledger-parameters`, and its submodules,
 which give its names; with none it publishes a manifest with no name.
 
+The `umbradb` command's build carries only the core modules, so the configuration file imports `MOD_SHIELDED`, and
+each submodule it enables, from `umbradb`, lists them in its `modules` export, as for token metadata (above), and adds
+their entries; an entry of a module the file does not list is refused ("this build has no module mod-shielded"):
+
 ```ts
+export const modules = [MOD_SHIELDED /* , and each of its submodules enabled */];
+// in `entries`:
 MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 ```
 
