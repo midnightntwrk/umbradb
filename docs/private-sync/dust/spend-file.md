@@ -90,12 +90,13 @@ position 20. Its 56 bytes (`worked` of [`chunks.json`](../../../test/private-syn
 
 **From entry e** (`spendEntry` of `src/private-sync/tables/derive.ts`): chunk k = ⌊e / 4,096⌋; bytes [8 k, 8 k + 8) of
 `file/spends-chunks` give its start s (`spendIndexStarts(bytes)` decodes the whole index, `spendIndexStarts(bytes, k)`
-the index's bytes read from entry k); the wallet asks `GET /mod-dust/file/spends` with `Range: bytes=s-` and
-`If-Match` the manifest's `spends.etag`, decodes the chunks one after another (each gives its own length) with
-`decodeSpendChunks(bytes, k)`, and skips the first e − 4,096 k entries. Each chunk's first entry continues the one
-before, and every chunk but the last holds 4,096 entries; a first chunk whose first entry is not 4,096 k, a chunk of
-fewer than 4,096 entries followed by another, or bytes that do not begin with `PSSDUST1`, are not the file the index
-was read for, and `decodeSpendChunks(bytes, k)` refuses them.
+the index's bytes read from entry k); the wallet reads `GET /mod-dust/file/spends` from s to its end in ranges of at
+most the route's limit, each with `If-Match` the manifest's `spends.etag` (below), decodes the bytes, in order, as
+chunks one after another (each gives its own length) with `decodeSpendChunks(bytes, k)`, and skips the first
+e − 4,096 k entries. Each chunk's first entry continues the one before, and every chunk but the last holds 4,096
+entries; a first chunk whose first entry is not 4,096 k, a chunk of fewer than 4,096 entries followed by another, or
+bytes that do not begin with `PSSDUST1`, are not the file the index was read for, and `decodeSpendChunks(bytes, k)`
+refuses them.
 
 - **At a first sync** e is 0, or, for a wallet that knows its date, the first counter of its day's pointer in the date
   map, after the step back a wallet draws at each first sync ([../common/date-map.md](../common/date-map.md); the
@@ -107,8 +108,8 @@ was read for, and `decodeSpendChunks(bytes, k)` refuses them.
   `spendIndexStarts(bytes, c)`: an entry never changes once written.
 - **`412`**: the file moved on since the manifest (a block added spends, which rewrites the last chunk's bytes). The
   wallet reads the manifest again, and the index's entries it lacks, and asks again with the new `etag`. The full
-  chunks it read stay valid: they never change. A range is answered up to the route's limit, so a large download is
-  several ranges, each with the same `If-Match`.
+  chunks it read stay valid: they never change. It reads again from the start of the first chunk it does not hold in
+  full, in ranges as below.
 - **Kept current**: a connected wallet gets each block's spends in the `spends` entry of its `mod-dust.generations`
   message ([generations-topic.md](generations-topic.md)): one chunk in this format holding the block's entries alone,
   its first entry's number the first spend's place in the file and its first height the block's (several chunks one
@@ -119,6 +120,22 @@ was read for, and `decodeSpendChunks(bytes, k)` refuses them.
 - **Absent**: when `mod-dust` does not publish `spends` (`mod-dust-spends` not configured, or dropped after a failure),
   the manifest has no `spends` and no `date-map`, and `GET /mod-dust/file/spends` and `GET /mod-dust/file/spends-chunks`
   answer `404`.
+
+### In ranges of at most 8 MiB
+
+The file route answers at most 8,388,608 bytes at once (`FILE_READ_BYTES`), and no manifest gives the file's length in
+bytes. The server cuts a range's end to the file's last byte, then refuses a range still wider than the limit with
+`429`, code `answer-too-large`, and reads nothing: it never cuts a range to the limit. So `Range: bytes=s-` is
+answered only while at most 8 MiB remain from s, and Mainnet's file (about 8.4 MB at the count above) is already
+longer from entry 0. From s the wallet asks:
+
+1. `Range: bytes=s-<s + 8,388,607>`, with the `If-Match`. The `206` answer's `Content-Range: bytes s-<last>/<size>`
+   gives the file's length in bytes, size; the answer ends at the file's last byte when that comes first.
+2. While the bytes it holds end before byte size − 1: the next range, from the byte after the last it got and at most
+   8,388,608 bytes wide, with the same `If-Match`.
+
+The same `If-Match` on every range keeps every byte of one state of the file: a file that moved on between two
+ranges is `412`, as above. From entry 0 on Mainnet that is two ranges at the count above, and more as the era grows.
 
 ## Following a chain through the file
 

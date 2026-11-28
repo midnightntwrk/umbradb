@@ -15,6 +15,7 @@ import { core, entryOf, startProcess, testBuild } from "../../runner/process-bui
 import type { ProcessHandle } from "../../../src/runner/process.js";
 import { GENESIS_MS, hex, parametersProvider, standInDust, submoduleModule } from "../mod-dust/harness.js";
 import { dustWorld, SpendFile, WORLD_FIRST, WORLD_HEAD, walkChain, worldCheck } from "./fixture-world.js";
+import { readToEnd, type WalletGet } from "./ranged-read.js";
 import { filesAfter, type StoredDust } from "./stored-spends.js";
 
 /**
@@ -171,10 +172,11 @@ describe.each(PROCESS_BACKENDS)("mod-dust-spends in the process on $name", (back
         expect(hex(spends.bytes), `spends at ${h}`).toBe(hex(want.spends));
         expect(hex(index.bytes), `spends-chunks at ${h}`).toBe(hex(want.index));
         expect(manifest.spends).toEqual({ chunkEntries: 4096, entries: want.entries, etag: sha256(spends.bytes) });
-        // The index's range reads each chunk, from its start.
+        // From each chunk's start in the index, the file read as a wallet reads it: ranges within the route's limit.
+        const walletGet: WalletGet = (path, headers) => run.get(path, { headers });
         for (const [k, s] of spendIndexStarts(index.bytes).entries()) {
-          const ranged = await run.get("/mod-dust/file/spends", { headers: { range: `bytes=${s}-`, "if-match": `"${manifest.spends.etag}"` } });
-          expect(ranged.status).toBe(206);
+          const ranged = await readToEnd(walletGet, "/mod-dust/file/spends", s, manifest.spends.etag);
+          expect(Buffer.from(ranged.bytes).equals(Buffer.from(want.spends.subarray(s))), `spends from chunk ${k} at ${h}`).toBe(true);
           expect(decodeSpendChunks(ranged.bytes, k)[0]!.first).toBe(k * 4096);
         }
       }
