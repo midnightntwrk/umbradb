@@ -43,6 +43,7 @@ export const CALLS_DOCUMENTS = Object.freeze({
 });
 const VECTORS = "test/private-sync/vectors/calls/";
 const MANIFEST_VECTORS = "test/private-sync/vectors/manifest/";
+const SETUP_IDENTIFIERS = "test/private-sync/vectors/setup-identifier/identifiers.json";
 
 const read = (path: string): string => readFileSync(REPOSITORY + path, "utf8");
 const vector = (file: string): any => JSON.parse(read(VECTORS + file));
@@ -236,6 +237,10 @@ function masksDocument(): string {
     entry.history.length === 0 ? "none" : `${n(entry.history.length)} (${n(entry.history.length * entry.blockBytes)} bytes)`,
   ]);
   const shielded = masks[0];
+  // The masks file's header: the setup identifier a wallet computes, as its vectors give it.
+  const setups: { hashInput: string }[] = JSON.parse(read(SETUP_IDENTIFIERS)).setups;
+  const hashed = setups[0]!.hashInput.length / 2;
+  if (setups.some((setup) => setup.hashInput.length / 2 !== hashed)) throw new Error(`every setup identifier of ${SETUP_IDENTIFIERS} hashes ${hashed} bytes`);
   return `${[
     "# Masks",
     "",
@@ -245,7 +250,7 @@ function masksDocument(): string {
     "",
     "- `GET /<module>/<height>/masks/<name>/<table>/<block>`: a height of the window, a name with a table at that height, a table k from 0 to `tables` − 1 and a column block from 0 to `cols` / `ring` − 1 (`maskRoute`). Any other name, table or block is `404` in UmbraDB's envelope, code `not-found`.",
     `- The answer is one column block's masks: ${n(masksBytes)} bytes under \`ipir-sp-1\`, two masks of ${p.maskBits / 2} bits for each of the block's ${n(p.ring)} columns, with no header.`,
-    "- **The client's masks file.** A client decodes with a table's masks as one file: a header (its magic and the table's setup identifier), then every block's first mask in block order, then every block's second mask; [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md#the-masks) gives its bytes. A wallet puts it together from the blocks it downloaded: for a table two blocks wide or more, the blocks' masks laid one after another decode nothing.",
+    `- **The client's masks file.** A client decodes with a table's masks as one file: a header (its magic and the table's setup identifier), then every block's first mask in block order, then every block's second mask; [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md#the-masks) gives its bytes. A wallet puts it together from the blocks it downloaded: for a table two blocks wide or more, the blocks' masks laid one after another decode nothing. The route serves no header, so a wallet computes the setup identifier itself: the SHA-256 of ${n(hashed)} bytes in which only the table's rows vary (the name's \`rows\` in the manifest), as [../ipir-sp/setup-identifier.md](../ipir-sp/setup-identifier.md#the-setup-identifier) gives it. [identifiers.json](../../../${SETUP_IDENTIFIERS}) holds those bytes and the identifier for each of the ${setups.length} row counts, to check a wallet's code against.`,
     "- It is served as any file route of UmbraDB (see [binary-routes.md](binary-routes.md)): whole (`200`, sent chunked) or one byte range by `Range` (`206`).",
     "- **No `ETag`.** The height in the path names one state of the block, so the bytes at a path never change. Send no `If-Match`: one naming a tag fails with `412`, since there is no tag to match; `If-Match: *` passes. (UmbraDB still sends `Cache-Control: no-store` on every answer of a route.)",
     "- The `genesis` parameter, required, and the refusals are those of the query route (`…/masks/<name>/<table>/<block>?genesis=<64 hex digits>`): see [refusals.md](refusals.md).",
