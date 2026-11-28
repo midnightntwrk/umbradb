@@ -8,8 +8,10 @@ are written by the submodule `mod-dust-spends` (`src/features/mod-dust-spends/`)
 ([../common/manifest.md](../common/manifest.md)); the index has no manifest entry of its own.
 
 The code that reads and writes a chunk is `src/private-sync/tables/dust-spends.ts` (`encodeSpendChunk`,
-`decodeSpendChunk`, `decodeSpendChunks`, `findSpendPrefix`, `spendIndexStarts`, …), which imports nothing of Node.js:
-a Web wallet can take that file as it is. The format is the proof of concept's (`PSSDUST1`), byte for byte.
+`decodeSpendChunk`, `decodeSpendChunks`, `findSpendPrefix`, `spendIndexStarts`, …). It imports `derive.ts` and
+`manifest.ts` of its folder, and through them `capacity.ts`, `placement.ts`, `shape.ts` and `profile.ts`, and the
+package `zod` (from `manifest.ts`); none of the seven imports anything of Node.js. A Web wallet copies the seven files
+and depends on `zod`. The format is the proof of concept's (`PSSDUST1`), byte for byte.
 
 ## An entry
 

@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -298,5 +301,44 @@ describe("the index, spends-chunks", () => {
     expect(() => spendIndexStarts(index.subarray(0, 3 * 8), 3)).toThrow(/chunk 3 the start 0/);
     expect(() => spendIndexStarts(Uint8Array.from([...spendIndexEntry(900), ...spendIndexEntry(900)]), 7)).toThrow(/chunk 8 the start 900, which does not follow 900/);
     for (const k of [-1, 1.5, Number.NaN]) expect(() => spendIndexStarts(index, k), String(k)).toThrow(RangeError);
+  });
+});
+
+/** The files `entry` reaches by its imports, followed to the end, with their packages and their uses of Node.js. */
+function reach(entry: string): { files: string[]; packages: string[]; nodeUses: string[] } {
+  const folder = fileURLToPath(new URL("../../../src/private-sync/tables/", import.meta.url));
+  const specifier = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"']+)["']/g;
+  const builtIn = new Set(builtinModules);
+  const seen = new Set<string>();
+  const packages = new Set<string>();
+  const nodeUses: string[] = [];
+  const visit = (file: string): void => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    const name = path.relative(folder, file);
+    if (/\bBuffer\b/.test(text)) nodeUses.push(`${name} uses Buffer`);
+    for (const match of text.matchAll(specifier)) {
+      const imported = match[1]!;
+      if (imported.startsWith(".")) visit(path.resolve(path.dirname(file), imported.replace(/\.js$/, ".ts")));
+      else if (imported.startsWith("node:") || builtIn.has(imported.split("/")[0]!)) nodeUses.push(`${name} imports ${imported}`);
+      else packages.add(imported);
+    }
+  };
+  visit(path.join(folder, entry));
+  return { files: [...seen].map((file) => path.relative(folder, file)).sort(), packages: [...packages].sort(), nodeUses };
+}
+
+describe("the spend file's code, for a Web wallet", () => {
+  it("reaches the seven files and the one package spend-file.md names for a Web wallet, and nothing of Node.js", () => {
+    expect(reach("dust-spends.ts")).toEqual({
+      files: ["capacity.ts", "derive.ts", "dust-spends.ts", "manifest.ts", "placement.ts", "profile.ts", "shape.ts"],
+      packages: ["zod"],
+      nodeUses: [],
+    });
+  });
+
+  it("is told apart from a file that uses Node.js (negative control)", () => {
+    expect(reach("files/public-file.ts").nodeUses).toEqual(expect.arrayContaining(["files/public-file.ts uses Buffer"]));
   });
 });
