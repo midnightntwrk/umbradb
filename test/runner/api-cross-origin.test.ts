@@ -1,0 +1,155 @@
+import { Socket } from "node:net";
+import { afterAll, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { UMBRADB_VERSION } from "../../src/config/build.js";
+import type { ReadHandle } from "../../src/db/api.js";
+import type { ApiRegistry } from "../../src/modules/declaration.js";
+import { binaryData, defineBinaryRoute } from "../../src/modules/route.js";
+import { listenModuleApi, type ModuleApiServer } from "../../src/runner/api-server.js";
+import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
+
+/**
+ * Cross-origin answers on the module API's listener, and the listener without them.
+ *
+ * - **Without the setting** the listener answers exactly as before the setting existed: a preflight gets 405 with
+ *   `Allow`, and no answer carries an `Access-Control-*` header or a `Vary`. A request's `Origin` changes no byte of its
+ *   answer but the date.
+ *
+ * Over the real listener (`listenModuleApi`) and a stand-in database, each exchange on a connection of its own.
+ */
+
+const HASH = new Uint8Array(32).fill(0xab);
+const BYTES = Uint8Array.from({ length: 100 }, (_, index) => index);
+const CONFIG_HASH = `0x${"5e".repeat(32)}`;
+const WALLET = "http://wallet.example";
+
+/** A database that answers every read at height 7. */
+const STAND_IN_DB = {
+  read: <T>(body: (read: ReadHandle) => Promise<T>): Promise<T> =>
+    body(Object.freeze({ height: 7n, query: async () => [{ hash: HASH }] }) as unknown as ReadHandle),
+};
+
+/**
+ * Module `m`'s routes: the binary route `GET /m/blob` (the file `BYTES`, its ETag `v1`), `POST /q` (its JSON body back),
+ * `GET /varied` (a handler's own `Vary`) and `GET /fails` (a handler that throws: 500).
+ */
+function register(api: ApiRegistry): void {
+  api.binaryRoute(
+    defineBinaryRoute({ name: "blob", input: z.object({}), handle: async () => binaryData(BYTES, "application/octet-stream", "v1") }),
+  );
+  api.http("POST", "/q", async (req) => ({ status: 200, body: { got: req.body } }));
+  api.http("GET", "/varied", async () => ({ status: 200, headers: { "Content-Type": "text/plain", Vary: "Accept-Encoding" }, body: "v" }));
+  api.http("GET", "/fails", async () => {
+    throw new Error("the handler failed");
+  });
+}
+
+/** Module `m`'s module API over the stand-in database. */
+function moduleApi(): ModuleApi {
+  const routes = new ApiRoutes();
+  const registration = routes.open("m");
+  register(registration.registry);
+  registration.close();
+  routes.check();
+  return new ModuleApi(routes, { db: STAND_IN_DB, timeoutMs: 1_000, onError: () => undefined });
+}
+
+/** What the listener on `port` writes back to `text` until it closes the connection, its `Date` line's value hidden. */
+async function rawExchange(port: number, text: string): Promise<string> {
+  const answer = await new Promise<string>((resolve) => {
+    const socket = new Socket();
+    let received = "";
+    socket.on("data", (chunk) => (received += String(chunk)));
+    socket.on("error", () => undefined);
+    socket.on("close", () => resolve(received));
+    socket.connect(port, "127.0.0.1", () => socket.write(text));
+  });
+  return answer.replace(/^Date: [^\r]*\r\n/m, "Date: (date)\r\n");
+}
+
+/** A request's text: its line, `Host`, the given header lines, `Connection: close`, then the body. */
+function requestText(line: string, headers: readonly string[] = [], body = ""): string {
+  const length = body === "" ? [] : [`Content-Length: ${Buffer.byteLength(body)}`];
+  return [line, "Host: umbra.example", ...headers, ...length, "Connection: close", "", body].join("\r\n");
+}
+
+/** The requests the tests ask, by name: each without `Origin`; `origin` adds one. */
+const REQUESTS: Readonly<Record<string, readonly [string, readonly string[], string?]>> = {
+  "preflight on a served path": ["OPTIONS /m/blob HTTP/1.1", ["Access-Control-Request-Method: GET", "Access-Control-Request-Headers: if-match,range"]],
+  "preflight on a path nothing serves": ["OPTIONS /nothing HTTP/1.1", ["Access-Control-Request-Method: GET"]],
+  "OPTIONS without the preflight headers": ["OPTIONS /m/blob HTTP/1.1", []],
+  "GET of a range with If-Match": ["GET /m/blob HTTP/1.1", ["Range: bytes=0-9", 'If-Match: "v1"']],
+  "GET with an If-Match that fails": ["GET /m/blob HTTP/1.1", ['If-Match: "v0"']],
+  "POST of JSON": ["POST /q HTTP/1.1", ["Content-Type: application/json"], '{"a":1}'],
+  "GET of a handler's own Vary": ["GET /varied HTTP/1.1", []],
+  "GET of a handler that throws": ["GET /fails HTTP/1.1", []],
+  "GET of a path nothing serves": ["GET /nothing HTTP/1.1", []],
+};
+
+/** The text of request `name`, from `origin` when given. */
+function asked(name: string, origin?: string): string {
+  const [line, headers, body] = REQUESTS[name] as readonly [string, readonly string[], string?];
+  return requestText(line, origin === undefined ? headers : [`Origin: ${origin}`, ...headers], body);
+}
+
+const JSON_TYPE = "Content-Type: application/json; charset=utf-8";
+const CORE = [`X-Umbra-Version: ${UMBRADB_VERSION}`, `X-Umbra-Config-Hash: ${CONFIG_HASH}`];
+const CLOSING = ["Date: (date)", "Connection: close"];
+const ROUTE = ["cache-control: no-store", "x-content-type-options: nosniff", "content-security-policy: default-src 'none'; frame-ancestors 'none'", "referrer-policy: no-referrer"];
+const VIEW = ["X-Umbra-View: finalized", "X-Umbra-Height: 7", `X-Umbra-Hash: 0x${"ab".repeat(32)}`];
+
+/**
+ * An answer's text from its status line, its header lines and its body, which the listener sends as one chunk (it
+ * writes the head before the body); none for a 204.
+ */
+function answerText(status: string, headers: readonly string[], body: string | Uint8Array = ""): string {
+  if (status.startsWith("204 ")) return `${[`HTTP/1.1 ${status}`, ...headers].join("\r\n")}\r\n\r\n`;
+  const text = typeof body === "string" ? body : Buffer.from(body).toString("latin1");
+  const length = typeof body === "string" ? Buffer.byteLength(body) : body.byteLength;
+  return `${[`HTTP/1.1 ${status}`, ...headers, "Transfer-Encoding: chunked"].join("\r\n")}\r\n\r\n${length.toString(16)}\r\n${text}\r\n0\r\n\r\n`;
+}
+
+/** What the listener answered each request of {@link REQUESTS} before the setting existed: the pinned bytes. */
+const ANSWERS_WITHOUT_THE_SETTING: Readonly<Record<string, string>> = {
+  "preflight on a served path": answerText("405 Method Not Allowed", [JSON_TYPE, "Allow: GET", ...CORE, ...CLOSING], '{"error":{"code":"method-not-allowed","message":"this path answers GET, not this method"}}'),
+  "preflight on a path nothing serves": answerText("404 Not Found", [JSON_TYPE, ...CORE, ...CLOSING], '{"error":{"code":"not-found","message":"no module API route answers this method and path"}}'),
+  "OPTIONS without the preflight headers": answerText("405 Method Not Allowed", [JSON_TYPE, "Allow: GET", ...CORE, ...CLOSING], '{"error":{"code":"method-not-allowed","message":"this path answers GET, not this method"}}'),
+  "GET of a range with If-Match": answerText(
+    "206 Partial Content",
+    [...ROUTE, ...VIEW, "accept-ranges: bytes", 'etag: "v1"', "content-type: application/octet-stream", "content-range: bytes 0-9/100", ...CORE, ...CLOSING],
+    BYTES.subarray(0, 10),
+  ),
+  "GET with an If-Match that fails": answerText(
+    "412 Precondition Failed",
+    [`content-type: application/json; charset=utf-8`, ...ROUTE, ...VIEW, "accept-ranges: bytes", 'etag: "v1"', ...CORE, ...CLOSING],
+    '{"error":{"code":"precondition-failed","message":"the file\'s ETag is not one If-Match names"}}',
+  ),
+  "POST of JSON": answerText("200 OK", [JSON_TYPE, ...CORE, ...CLOSING], '{"got":{"a":1}}'),
+  "GET of a handler's own Vary": answerText("200 OK", ["Content-Type: text/plain", "Vary: Accept-Encoding", ...CORE, ...CLOSING], "v"),
+  "GET of a handler that throws": answerText("500 Internal Server Error", [JSON_TYPE, ...CORE, ...CLOSING], '{"error":{"code":"internal-error","message":"the module API could not answer the request"}}'),
+  "GET of a path nothing serves": answerText("404 Not Found", [JSON_TYPE, ...CORE, ...CLOSING], '{"error":{"code":"not-found","message":"no module API route answers this method and path"}}'),
+};
+
+describe("the module API listener's cross-origin answers", () => {
+  const servers: ModuleApiServer[] = [];
+  const listen = async (options: Parameters<typeof listenModuleApi>[2] = {}): Promise<ModuleApiServer> => {
+    const server = await listenModuleApi(moduleApi(), "127.0.0.1:0", { configHash: CONFIG_HASH, ...options });
+    servers.push(server);
+    return server;
+  };
+  afterAll(async () => {
+    for (const server of servers) await server.close();
+  });
+
+  it("without the setting: every answer as before, a preflight 405 with Allow, no Access-Control-* header and no Vary of its own", async () => {
+    const server = await listen();
+    for (const name of Object.keys(REQUESTS)) {
+      const plain = await rawExchange(server.port, asked(name));
+      const fromWallet = await rawExchange(server.port, asked(name, WALLET));
+      expect([name, plain]).toEqual([name, ANSWERS_WITHOUT_THE_SETTING[name]]);
+      // The request's Origin changes nothing.
+      expect([name, fromWallet]).toEqual([name, plain]);
+      expect(fromWallet).not.toMatch(/^access-control-/im);
+    }
+  });
+});
