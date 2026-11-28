@@ -650,6 +650,12 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   window's files of the earlier process are removed.
   - **The date map at a first start** reads the time of every block since genesis: about 41 s on Preprod at 3.6
     million blocks, most of a first start there. A restart reads only the blocks after its file's height.
+- **Added to a database that already runs**, its entries start above the database's cursor, as any added entry:
+  each with a start above it, or with `start: 0` and the database's own history file (`umbradb history export`, with
+  the process stopped), from which `start: 0` resolves to the height after the file's ([Recorded
+  history](../README.md#recorded-history)). A history file older than the database resolves it to a height the
+  database has passed, and the entry is refused (`changes-past recorded`). Whatever height its entry starts at, the
+  module serves from genesis: its files and date map count from block 0, read from what the core stored.
 - **A block's work runs behind the indexer.** The after-commit callback only tells the module the committed height;
   the module publishes every height in order, each in a read of its own, then prepares its tables and serves them. So
   the indexer does not wait for it, and a slow module falls behind the chain rather than holding it; its manifest says
