@@ -1,10 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
-import { MOD_SHIELDED } from "../../../src/features/mod-shielded/mod-shielded.js";
+import { MOD_SHIELDED, modShielded } from "../../../src/features/mod-shielded/mod-shielded.js";
+import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/index.js";
 import { inMemoryBlock } from "../../../src/runner/in-memory-source.js";
 import { addonOrSkip } from "../../private-sync/ipir-sp/helpers.js";
+import { StandInEngine } from "../../private-sync/tables/follow/stand-in-engine.js";
 import { standInRequest } from "../../private-sync/tables/stand-in.js";
 import { expectedDateMap, sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { ALL_NAMES, ChainModel, ModelSubmodule } from "../../private-sync/tables/module/model.js";
@@ -43,6 +45,35 @@ async function get(url: string, init: RequestInit = {}): Promise<{ status: numbe
 }
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+const PROBE_WARNING = "the wgpu answer backend failed its probe: no GPU adapter (a test's)";
+const PICKED = "IPIR+SP answers are made by the cpu backend (setting cuda,wgpu,cpu)";
+const CALL_WARNING = "the wgpu backend failed to answer a call of 32 requests (a test's); the CPU answered it";
+
+/**
+ * The stand-in engine with the add-on's report of its answer backends: its probe gives one warning to the handler it
+ * was made with and lists it among its lines, as the add-on's does.
+ */
+class ReportingEngine extends StandInEngine {
+  probes = 0;
+  readonly #onWarning: ((warning: string) => void) | undefined;
+
+  constructor(onWarning?: (warning: string) => void) {
+    super({ profile: IPIR_SP_1 });
+    this.#onWarning = onWarning;
+  }
+
+  async backends(): Promise<{ readonly log: readonly string[]; readonly warnings: readonly string[] }> {
+    this.probes++;
+    this.warn(PROBE_WARNING);
+    return { log: [PROBE_WARNING, PICKED], warnings: [PROBE_WARNING] };
+  }
+
+  /** Gives `warning` to the handler, as a table's answer gives one. */
+  warn(warning: string): void {
+    this.#onWarning?.(warning);
+  }
+}
 
 /** Whether `error` or one of its causes has a message matching `pattern`. */
 function caused(error: unknown, pattern: RegExp): boolean {
@@ -223,6 +254,44 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
     } finally {
       for (const socket of sockets) socket.close();
       await run.handle.stop();
+    }
+  }, 120_000);
+
+  it("logs its engine's answer backends once at start, and each warning the engine gives with the module's prefix", async () => {
+    const model = new ChainModel("module backends");
+    const db = await backend.database();
+    let engine: ReportingEngine | undefined;
+    const module = modShielded((onWarning) => (engine = new ReportingEngine(onWarning))) as ModuleDeclaration;
+    const lines: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+    try {
+      const run = await startRun(db, {
+        head: 12,
+        folder: folder(),
+        module,
+        settings: { chunks: CHUNKS, startWithin: 0 },
+        submodules: [new ModelSubmodule(model, { id: "test-shielded-all", names: ALL_NAMES })],
+      });
+      try {
+        const until = Date.now() + 60_000;
+        while (!lines.some((l) => l.startsWith("mod-shielded: serving at"))) {
+          if (Date.now() > until) throw new Error(`mod-shielded did not start: ${lines.join(" | ")}`);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(engine!.probes).toBe(1);
+        // The report's lines once; its warning once, as the engine gave it, not again from the report.
+        expect(lines.filter((l) => l === `mod-shielded: ${PICKED}`)).toHaveLength(1);
+        expect(lines.filter((l) => l === `mod-shielded: ${PROBE_WARNING}`)).toHaveLength(1);
+        // A warning of a table while it runs (its GPU failed, the CPU answered).
+        engine!.warn(CALL_WARNING);
+        expect(lines.filter((l) => l === `mod-shielded: ${CALL_WARNING}`)).toHaveLength(1);
+      } finally {
+        await run.handle.stop();
+      }
+    } finally {
+      warn.mockRestore();
     }
   }, 120_000);
 

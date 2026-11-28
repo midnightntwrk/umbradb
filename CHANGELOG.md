@@ -238,8 +238,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `mod-shielded.generations`. It writes no table: its state is its `folder` of files (the window's among them) and its
   tables in memory. Its names come from submodules, which require its `process` item
   `mod-shielded-registry` and register with it; with none it publishes a manifest with no name. It needs the IPIR+SP
-  add-on (startup is refused without it), `core-ledger-parameters`, and a database synced from height 0. Module guide
-  §19, operator guide "Private shielded sync".
+  add-on (startup is refused without it), `core-ledger-parameters`, and a database synced from height 0. It logs the
+  add-on's report of its answer backends once at start and each of the add-on's warnings. Module guide §19, operator
+  guide "Private shielded sync".
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

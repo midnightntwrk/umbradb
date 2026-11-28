@@ -657,7 +657,10 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 - **What it logs** (to the console, as the module API gives a module no logger): a line when its state changes
   (waiting, starting, serving), when a name leaves or a table is not served (with why), when a submodule is dropped,
   when a height is not published (with the failure, a folder refused at the start among them), when it empties what
-  it owns in its folder, and the tables' build failures. At the end of each start, one line with what its parts took:
+  it owns in its folder, and the tables' build failures. At the process's start, the add-on's report of its answer
+  backends ("What the probe logs" above: the backend picked, each listed backend that failed its probe), once; while
+  it runs, each warning of the add-on (a table whose GPU failed, answered by the CPU), each line prefixed
+  `mod-shielded: `. At the end of each start, one line with what its parts took:
   each running submodule's start, the date map brought to the height, and the tables' build (`mod-shielded: its
   start at 3607283 took 54.1 s: mod-shielded-commitments 3.0 s, …; the date map 41.2 s; the tables 2.0 s`).
 - **Every route holds a read of the database** for its whole time, though none reads it: each call, masks read,

@@ -18,7 +18,10 @@
  *   messages of the generations published since, which leave the core's queue once that block has committed. It writes no table and has no migration: its state is its folder of
  *   files and its tables in memory, built again at each start.
  * - **The add-on.** At `on-start-db` it loads the IPIR+SP add-on (`npm run build:native`); without it the process is
- *   refused with the add-on's message. {@link modShielded} takes the engine, so a test passes another.
+ *   refused with the add-on's message. {@link modShielded} takes the engine, so a test passes another. It logs the
+ *   add-on's report of its answer backends once (the backend picked, a backend that failed its probe), and each
+ *   warning the add-on gives (a table's GPU that failed, the CPU answering), with the module's prefix. It passes no
+ *   other option: the add-on's default backends, `cuda,wgpu,cpu`.
  * - **Requires** `blocks` (a block's hash and time), `chain-identity` (the genesis hash; a database whose first height is
  *   not 0 is refused, the date map starting at genesis), `ledger-parameters` (`globalTtl`) and `db`. It starts mid-chain:
  *   added to a database synced from 0, it reads what the core stored.
@@ -107,8 +110,36 @@ export function shieldedRegistryOf(p: ProcessContext): SubmoduleRegistry {
   return registry;
 }
 
-/** `mod-shielded` over the tables' engine `engine` gives (the add-on's `load()` for {@link MOD_SHIELDED}). */
-export function modShielded(engine: () => TableEngine): DefinedModule<ModuleDeclaration> {
+/** Where the module's lines go: the console, as the module API gives a module no logger. */
+const log = (line: string): void => console.warn(line);
+
+/** What an engine reports of its answer backends, when it has the add-on's `backends()`. */
+interface BackendsReport {
+  readonly log: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+/**
+ * Logs the engine's report of its answer backends, once, if it has one. Its warnings reached the engine's warning
+ * handler already, so only its other lines are logged here; a probe that fails is logged, and the first table build
+ * meets it again.
+ */
+async function logBackends(engine: TableEngine): Promise<void> {
+  const backends = (engine as { backends?: () => Promise<BackendsReport> }).backends;
+  if (typeof backends !== "function") return;
+  try {
+    const report = await backends.call(engine);
+    for (const line of report.log) if (!report.warnings.includes(line)) log(`${MOD_SHIELDED_ID}: ${line}`);
+  } catch (error) {
+    log(`${MOD_SHIELDED_ID}: the probe of the IPIR+SP answer backends failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
+ * `mod-shielded` over the tables' engine `engine` gives (the add-on's `load({ onWarning })` for {@link MOD_SHIELDED}),
+ * called with the handler that logs the engine's warnings.
+ */
+export function modShielded(engine: (onWarning: (warning: string) => void) => TableEngine): DefinedModule<ModuleDeclaration> {
   return defineModule({
     id: MOD_SHIELDED_ID,
     version: UMBRADB_VERSION,
@@ -131,7 +162,8 @@ export function modShielded(engine: () => TableEngine): DefinedModule<ModuleDecl
           );
         }
         // Without the add-on built, this throws its message, naming the command that builds it: the process is refused.
-        const tables = engine();
+        const tables = engine((warning) => log(`${MOD_SHIELDED_ID}: ${warning}`));
+        await logBackends(tables);
         const registry = new SubmoduleRegistry("mod-shielded");
         const core = new SyncModuleCore({
           module: "mod-shielded",
@@ -144,6 +176,7 @@ export function modShielded(engine: () => TableEngine): DefinedModule<ModuleDecl
           chain: shieldedChainFacts(() => ledgerParameterReaderOf(p)),
           startWithin: settings.startWithin,
           windowHeights: settings.windowHeights,
+          log,
           ...(settings.chunks === undefined ? {} : { chunks: settings.chunks }),
           ...(settings.margins === undefined ? {} : { margins: settings.margins }),
         });
@@ -181,4 +214,4 @@ export function shieldedCoreOf(p: ProcessContext): SyncModuleCore {
 }
 
 /** `mod-shielded` over the server's IPIR+SP add-on (see the module comment). */
-export const MOD_SHIELDED = modShielded(() => load());
+export const MOD_SHIELDED = modShielded((onWarning) => load({ onWarning }));
