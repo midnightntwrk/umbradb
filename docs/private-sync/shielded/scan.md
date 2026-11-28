@@ -4,6 +4,20 @@ How a wallet tests each entry of `file/commitments` ([commitments-file.md](commi
 secret, telling the server nothing: every wallet downloads the same bytes and tests them on its own device. A match is a
 candidate output, settled by the output's record.
 
+## The encryption secret x
+
+The scan takes the wallet's encryption secret as a Jubjub scalar x. The ledger package has no accessor for it: a wallet
+decodes it from the key's serialized bytes.
+
+1. **The keys**: `ZswapSecretKeys.fromSeed(seed)` with the wallet's 32-byte Zswap seed. The seed's derivation from a
+   mnemonic is the wallet SDK's, outside this repository.
+2. **The bytes**: `keys.encryptionSecretKey.yesIKnowTheSecurityImplicationsOfThis_serialize()`. When they start with
+   the tag `midnight:encryption-secret-key[v1]:` (35 ASCII bytes), the wallet skips it.
+3. **The scalar**: the rest is one SCALE compact integer, with nothing after it, whose value is x. The low two bits of
+   its first byte give the mode. `11`: `(first >> 2) + 4` bytes follow, x little-endian; for almost every key that is
+   `0x73` and 32 bytes. `00`, `01`, `10`: the integer is 1, 2 or 4 bytes in all, little-endian, and x is its value
+   shifted right by 2. The scan takes x as 32 bytes, little-endian.
+
 ## The test of one entry
 
 With the wallet's encryption secret x (a Jubjub scalar) and an entry's point P (bytes 0 to 31) and 4 bytes t (bytes 32
@@ -86,8 +100,9 @@ its elements). Everything below is computed modulo p.
 
 `scan.json` in [`test/private-sync/vectors/commitments-file/`](../../../test/private-sync/vectors/commitments-file/) holds,
 for the last file of `fixture-chain.json` (15 entries, one of zeros) and each of the chain's two wallets: the 32-byte
-stream its keys were made from (`ZswapSecretKeys.fromSeed`), its encryption secret as the scalar x (32 bytes,
-little-endian), pad 0 of every entry under it (null for the entry of zeros), and the positions that match: 9 for A, 5
+stream its keys were made from (`ZswapSecretKeys.fromSeed`), the bytes its encryption secret key serializes to
+(`serialized`), its encryption secret as the scalar x decoded from them (32 bytes, little-endian), pad 0 of every
+entry under it (null for the entry of zeros), and the positions that match: 9 for A, 5
 for B, none in common. `element0` is each output's whole element 0: equal to the owner's pad 0. `candidates` is a file
 of three entries for A: its own, one forged with B's point and the 4 bytes A's pad 0 gives for it, and B's: A's scan
 matches the first two, and only the first settles.

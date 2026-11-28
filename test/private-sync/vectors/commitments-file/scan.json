@@ -1,9 +1,10 @@
 {
-  "about": "The scan of the last file of fixture-chain.json (docs/private-sync/shielded/scan.md). Per wallet: the 32-byte stream its keys were made from (ZswapSecretKeys.fromSeed), its encryption secret as the scalar the scan takes (32 bytes, little-endian), pad 0 = Poseidon(Poseidon(k*.u, k*.v), 0) of each entry's point, k* = point x secret (32 bytes, little-endian; null for an entry of zeros), and the positions whose 4 bytes equal its pad's first 4. element0 is each output's whole element 0 (null without a ciphertext): a wallet's own outputs have it equal to their pad 0. candidates: a file of A's entry, an entry forged with B's point and the 4 bytes A's pad 0 gives for it, and B's entry: A's scan matches the first two, and only the first settles (its whole element 0, or the output's record, says so).",
+  "about": "The scan of the last file of fixture-chain.json (docs/private-sync/shielded/scan.md). Per wallet: the 32-byte stream its keys were made from (ZswapSecretKeys.fromSeed), the bytes of its keys' encryptionSecretKey.yesIKnowTheSecurityImplicationsOfThis_serialize() (serialized), its encryption secret as the scalar the scan takes, decoded from them (32 bytes, little-endian), pad 0 = Poseidon(Poseidon(k*.u, k*.v), 0) of each entry's point, k* = point x secret (32 bytes, little-endian; null for an entry of zeros), and the positions whose 4 bytes equal its pad's first 4. element0 is each output's whole element 0 (null without a ciphertext): a wallet's own outputs have it equal to their pad 0. candidates: a file of A's entry, an entry forged with B's point and the 4 bytes A's pad 0 gives for it, and B's entry: A's scan matches the first two, and only the first settles (its whole element 0, or the output's record, says so).",
   "wallets": [
     {
       "name": "A",
       "stream": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "serialized": "7347ac7cd5413691919882b7c33ddb57f7852cbacdfedb76231c51aa191d96f101",
       "secret": "47ac7cd5413691919882b7c33ddb57f7852cbacdfedb76231c51aa191d96f101",
       "pads": [
         "33f7bf28ad82548247e926d11c77d32cccc20ba2fbc903e6debb844e87797024",
@@ -37,6 +38,7 @@
     {
       "name": "B",
       "stream": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "serialized": "73e37c9359f3e6732ea9ee2df635054452cca9df062fd91e9c64bcb30c23619e07",
       "secret": "e37c9359f3e6732ea9ee2df635054452cca9df062fd91e9c64bcb30c23619e07",
       "pads": [
         "20a2f2d58442921f2871a55bf3c22c9e1cb09534348b1cd5b0d0d5d3e2587b10",

@@ -8,11 +8,12 @@ import { MOD_SHIELDED_COMMITMENTS } from "../../../src/features/mod-shielded-com
 import { COMMITMENT_ENTRY_BYTES, commitmentEntry, commitmentEntryParts, OUTPUT_CIPHERTEXT_BYTES } from "../../../src/private-sync/tables/index.js";
 import type { RowRead } from "../../../src/private-sync/tables/module/index.js";
 import { BACKENDS } from "../../db/backends.js";
+import { RAW } from "../../ledger/adapter-fixtures.js";
 import { littleEndian, littleEndianBytes } from "../../ledger/evidence-checks.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
 import { PROCESS_BACKENDS, type ProcessBackend } from "../../runner/process-backends.js";
 import { standInShielded } from "../mod-shielded/harness.js";
-import { FIXTURE_HEAD, fixtureChain } from "../mod-shielded/fixture-chain.js";
+import { encryptionSecretScalar, FIXTURE_HEAD, fixtureChain } from "../mod-shielded/fixture-chain.js";
 import { manifestAt, startChain, storedTablePart } from "./chain-harness.js";
 import { padZero, scan } from "./scan.js";
 import { LEDGER_TABLES_SQL, readsOf, type StoredOutputRow, writeBlock } from "./stored-rows.js";
@@ -23,12 +24,14 @@ import { LEDGER_TABLES_SQL, readsOf, type StoredOutputRow, writeBlock } from "./
  * - `fixture-chain.json`: `file/commitments` after each block, its `entries` and `etag`, and the date map's first
  *   counter before each block;
  * - `scan.json`: each wallet's encryption secret as the scalar the scan takes (and the 32-byte stream its keys were made
- *   from), pad 0 of each entry under it, the positions that match, and a file of candidates: the wallet's own entry, an
- *   entry forged with another output's point and the 4 bytes the wallet's pad gives for it, and another's entry.
+ *   from, and the bytes its secret key serializes to, which decode to the scalar), pad 0 of each entry under it, the
+ *   positions that match, and a file of candidates: the wallet's own entry, an entry forged with another output's point
+ *   and the 4 bytes the wallet's pad gives for it, and another's entry.
  *
  * `UMBRADB_WRITE_VECTORS=1` replays the chain through the process and writes them again; otherwise each is checked: the
- * files grow by whole entries, their `etag`s and counters follow from their bytes, the reference scan of the vector's
- * file with the vector's secrets gives its pads and positions, and the candidates settle as the vector says. On every
+ * files grow by whole entries, their `etag`s and counters follow from their bytes, each secret is what the keys made
+ * from the stream serialize, decoded, the reference scan of the vector's file with the vector's secrets gives its pads
+ * and positions, and the candidates settle as the vector says. On every
  * run, on both backends, the builder over stored rows holding the vector's outputs writes the vector's file at each
  * height and gives its counters.
  */
@@ -49,6 +52,7 @@ interface ScanVector {
   readonly wallets: readonly {
     readonly name: string;
     readonly stream: string;
+    readonly serialized: string;
     readonly secret: string;
     readonly pads: readonly (string | null)[];
     readonly matches: readonly number[];
@@ -94,7 +98,8 @@ async function made(): Promise<{ fixture: FixtureVector; scanned: ScanVector }> 
           const pad = parts === undefined ? undefined : padZero(parts.point, secret);
           return pad === undefined ? null : hex(littleEndianBytes(pad));
         });
-        return { name, stream: hex(new Uint8Array(32).fill(name === "A" ? 0xa1 : 0xb2)), secret: hex(secret), pads, matches: scan(file, secret) };
+        const serialized = chain.wallets[name].keys.encryptionSecretKey.yesIKnowTheSecurityImplicationsOfThis_serialize();
+        return { name, stream: hex(new Uint8Array(32).fill(name === "A" ? 0xa1 : 0xb2)), serialized: hex(serialized), secret: hex(secret), pads, matches: scan(file, secret) };
       });
       const hexOf = (c: unknown): string => hex(c as Uint8Array);
       const mine = rows.findIndex((r) => chain.received.A.includes(hexOf(r.commitment)));
@@ -110,7 +115,7 @@ async function made(): Promise<{ fixture: FixtureVector; scanned: ScanVector }> 
         },
         scanned: {
           about:
-            "The scan of the last file of fixture-chain.json (docs/private-sync/shielded/scan.md). Per wallet: the 32-byte stream its keys were made from (ZswapSecretKeys.fromSeed), its encryption secret as the scalar the scan takes (32 bytes, little-endian), pad 0 = Poseidon(Poseidon(k*.u, k*.v), 0) of each entry's point, k* = point x secret (32 bytes, little-endian; null for an entry of zeros), and the positions whose 4 bytes equal its pad's first 4. element0 is each output's whole element 0 (null without a ciphertext): a wallet's own outputs have it equal to their pad 0. candidates: a file of A's entry, an entry forged with B's point and the 4 bytes A's pad 0 gives for it, and B's entry: A's scan matches the first two, and only the first settles (its whole element 0, or the output's record, says so).",
+            "The scan of the last file of fixture-chain.json (docs/private-sync/shielded/scan.md). Per wallet: the 32-byte stream its keys were made from (ZswapSecretKeys.fromSeed), the bytes of its keys' encryptionSecretKey.yesIKnowTheSecurityImplicationsOfThis_serialize() (serialized), its encryption secret as the scalar the scan takes, decoded from them (32 bytes, little-endian), pad 0 = Poseidon(Poseidon(k*.u, k*.v), 0) of each entry's point, k* = point x secret (32 bytes, little-endian; null for an entry of zeros), and the positions whose 4 bytes equal its pad's first 4. element0 is each output's whole element 0 (null without a ciphertext): a wallet's own outputs have it equal to their pad 0. candidates: a file of A's entry, an entry forged with B's point and the 4 bytes A's pad 0 gives for it, and B's entry: A's scan matches the first two, and only the first settles (its whole element 0, or the output's record, says so).",
           wallets,
           element0,
           candidates: { wallet: "A", file: hex(candidates), matches: scan(candidates, chain.wallets.A.secret), settled: [0] },
@@ -157,6 +162,10 @@ describe("the commitments file's fixture and scan vectors", () => {
     for (const w of scanned.wallets) {
       const secret = fromHex(w.secret);
       expect(littleEndian(secret) > 0n).toBe(true);
+      // The secret is what the keys made from the stream serialize, decoded as scan.md says.
+      const serialized = RAW.v9.ZswapSecretKeys.fromSeed(fromHex(w.stream)).encryptionSecretKey.yesIKnowTheSecurityImplicationsOfThis_serialize();
+      expect(hex(serialized), `wallet ${w.name}`).toBe(w.serialized);
+      expect(hex(encryptionSecretScalar(fromHex(w.serialized))), `wallet ${w.name}`).toBe(w.secret);
       expect(scan(last, secret), `wallet ${w.name}`).toEqual(w.matches);
       for (let p = 0; p < last.length / COMMITMENT_ENTRY_BYTES; p++) {
         const parts = commitmentEntryParts(last.subarray(36 * p, 36 * p + 36));
