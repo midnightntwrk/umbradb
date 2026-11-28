@@ -89,7 +89,8 @@ position 20. Its 56 bytes (`worked` of [`chunks.json`](../../../test/private-syn
 ## Reading it
 
 **From entry e** (`spendEntry` of `src/private-sync/tables/derive.ts`): chunk k = ⌊e / 4,096⌋; bytes [8 k, 8 k + 8) of
-`file/spends-chunks` give its start s; the wallet asks `GET /mod-dust/file/spends` with `Range: bytes=s-` and
+`file/spends-chunks` give its start s (`spendIndexStarts(bytes)` decodes the whole index, `spendIndexStarts(bytes, k)`
+the index's bytes read from entry k); the wallet asks `GET /mod-dust/file/spends` with `Range: bytes=s-` and
 `If-Match` the manifest's `spends.etag`, decodes the chunks one after another (each gives its own length) with
 `decodeSpendChunks(bytes, k)`, and skips the first e − 4,096 k entries. Each chunk's first entry continues the one
 before, and every chunk but the last holds 4,096 entries; a first chunk whose first entry is not 4,096 k, a chunk of
@@ -101,7 +102,9 @@ was read for, and `decodeSpendChunks(bytes, k)` refuses them.
   pointer is the count of the era's spends before the day's first block). The era's start applies too: e is never
   below 0, the era's first spend.
 - **Returning**, holding n entries: it reads from entry n's chunk, so from 4,096 ⌊n / 4,096⌋: the chunk it held still
-  filling may have grown, and is read again whole. Nothing when n is `entries`.
+  filling may have grown, and is read again whole. Nothing when n is `entries`. Holding the starts of chunks 0 to
+  c − 1, it reads the index from entry c, `Range: bytes=<8 c>-` of `file/spends-chunks`, and decodes those bytes with
+  `spendIndexStarts(bytes, c)`: an entry never changes once written.
 - **`412`**: the file moved on since the manifest (a block added spends, which rewrites the last chunk's bytes). The
   wallet reads the manifest again, and the index's entries it lacks, and asks again with the new `etag`. The full
   chunks it read stay valid: they never change. A range is answered up to the route's limit, so a large download is

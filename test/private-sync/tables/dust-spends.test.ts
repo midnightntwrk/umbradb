@@ -283,4 +283,20 @@ describe("the index, spends-chunks", () => {
     expect(() => spendIndexStarts(spendIndexEntry(5))).toThrow(/does not follow/);
     expect(() => spendIndexStarts(Uint8Array.from([...spendIndexEntry(0), ...spendIndexEntry(0)]))).toThrow(/does not follow/);
   });
+
+  it("reads the index from a returning wallet's chunk k with k: only chunk 0 starts at 0", () => {
+    const starts = Array.from({ length: 45 }, (_, k) => k * 36_901 + (k > 0 ? 17 : 0));
+    const index = Uint8Array.from(starts.flatMap((s) => [...spendIndexEntry(s)]));
+    // The bytes a returning wallet reads from entry k of spends-chunks, with that k.
+    expect(spendIndexStarts(index.subarray(41 * 8), 41)).toEqual(starts.slice(41));
+    expect(spendIndexStarts(index.subarray(1 * 8), 1)).toEqual(starts.slice(1));
+    expect(spendIndexStarts(index, 0)).toEqual(starts);
+    expect(spendIndexStarts(new Uint8Array(0), 41)).toEqual([]);
+    // Without k the bytes are the index from its first entry, which starts at 0.
+    expect(() => spendIndexStarts(index.subarray(41 * 8))).toThrow(/chunk 0 the start 1512958/);
+    // A part whose first start is 0 is not the index read from chunk k > 0; within the part the starts still rise.
+    expect(() => spendIndexStarts(index.subarray(0, 3 * 8), 3)).toThrow(/chunk 3 the start 0/);
+    expect(() => spendIndexStarts(Uint8Array.from([...spendIndexEntry(900), ...spendIndexEntry(900)]), 7)).toThrow(/chunk 8 the start 900, which does not follow 900/);
+    for (const k of [-1, 1.5, Number.NaN]) expect(() => spendIndexStarts(index, k), String(k)).toThrow(RangeError);
+  });
 });

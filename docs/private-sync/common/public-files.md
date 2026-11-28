@@ -74,7 +74,7 @@ limit; past it, it is refused with `429`, never cut.
 |---|---|
 | Append-only files of fixed-size entries | From the count it holds to the manifest's `entries` |
 | `spends` | From the start of the chunk holding its next entry (entry e is in chunk ⌊e / 4,096⌋), read in `spends-chunks`, to the end |
-| `spends-chunks` | From the count of chunks it holds: a chunk's start is fixed once the chunk before it is full |
+| `spends-chunks` | From the count of chunks c it holds, `Range: bytes=<8 c>-`, decoded with `spendIndexStarts(bytes, c)`: a chunk's start is fixed once the chunk before it is full |
 | `generation-paths` | The roots of the groups whose column blocks `changed` after the height of its copy, and the new ones at the end |
 | `date-map` | Not needed again: it is read whole at a first sync only |
 

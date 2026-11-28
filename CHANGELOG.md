@@ -300,9 +300,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   still filling rewritten as spends arrive, with its index `GET /mod-dust/file/spends-chunks` (8 bytes a chunk, where
   it starts), read from the stored spends of `core-dust-spends`, and the date map's first column. A start checks both
   files against the chain and brings them to the start's height in pieces; each block gives the `generations` topic
-  its entries alone as a chunk. The chunk's codec (`encodeSpendChunk`, `decodeSpendChunk`, `findSpendPrefix`, …) is in
-  the table layer's pure index. Client document `docs/private-sync/dust/spend-file.md`, with its vectors in
-  `test/private-sync/vectors/dust-spends/`.
+  its entries alone as a chunk. The chunk's codec (`encodeSpendChunk`, `decodeSpendChunk`, `findSpendPrefix`, …) and
+  the index's reader (`spendIndexStarts(bytes, firstChunk)`, the whole index or the part a returning wallet reads from
+  its chunk) are in the table layer's pure index. Client document `docs/private-sync/dust/spend-file.md`, with its
+  vectors in `test/private-sync/vectors/dust-spends/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
