@@ -12,7 +12,8 @@ first Dust coin) and one generation record (its Night record), both at index i, 
 
 Both are written by the submodule `mod-dust-first-coins` (`src/features/mod-dust-first-coins/`) from the stored rows
 of `core-dust-generations` ([events.md](events.md)); the formats are `src/private-sync/tables/dust-first-coins.ts`,
-which imports nothing of Node.js, so a Web wallet can take it as it is. Without the submodule, both names are absent,
+which imports no other file, no package and nothing of Node.js, so a Web wallet copies that one file as it is.
+Without the submodule, both names are absent,
 with `generation-paths` (its tree's size is `first-coins.entries`) and `date-map` (its second column counts first
 coins), and their routes answer `404`.
 

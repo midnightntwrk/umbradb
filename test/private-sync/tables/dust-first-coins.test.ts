@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -168,5 +172,41 @@ describe("the change log", () => {
     // The range since a count held: entries 2 on.
     expect(firstCoinChangesOf(log.subarray(2 * FIRST_COIN_CHANGE_BYTES), [3, 7])).toEqual([{ index: 3, spentTime: EPOCH + 13n }]);
     expect(firstCoinChangesOf(new Uint8Array(0), [3])).toEqual([]);
+  });
+});
+
+/** The files `entry` reaches by its imports, followed to the end, with their packages and their uses of Node.js. */
+function reach(entry: string): { files: string[]; packages: string[]; nodeUses: string[] } {
+  const folder = fileURLToPath(new URL("../../../src/private-sync/tables/", import.meta.url));
+  const specifier = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["']([^"']+)["']/g;
+  const builtIn = new Set(builtinModules);
+  const seen = new Set<string>();
+  const packages = new Set<string>();
+  const nodeUses: string[] = [];
+  const visit = (file: string): void => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    const name = path.relative(folder, file);
+    if (/\bBuffer\b/.test(text)) nodeUses.push(`${name} uses Buffer`);
+    for (const match of text.matchAll(specifier)) {
+      const imported = match[1]!;
+      if (imported.startsWith(".")) visit(path.resolve(path.dirname(file), imported.replace(/\.js$/, ".ts")));
+      else if (imported.startsWith("node:") || builtIn.has(imported.split("/")[0]!)) nodeUses.push(`${name} imports ${imported}`);
+      else packages.add(imported);
+    }
+  };
+  visit(path.join(folder, entry));
+  return { files: [...seen].map((file) => path.relative(folder, file)).sort(), packages: [...packages].sort(), nodeUses };
+}
+
+describe("the first coins' code, for a Web wallet", () => {
+  it("is one file that imports no other, no package and nothing of Node.js, as first-coins.md says", () => {
+    expect(reach("dust-first-coins.ts")).toEqual({ files: ["dust-first-coins.ts"], packages: [], nodeUses: [] });
+  });
+
+  it("is told apart from a file that imports others and a package (negative control)", () => {
+    const manifest = reach("manifest.ts");
+    expect([manifest.files.length > 1, manifest.packages]).toEqual([true, ["zod"]]);
   });
 });
