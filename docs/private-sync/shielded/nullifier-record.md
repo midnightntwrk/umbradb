@@ -10,7 +10,8 @@ downloads none of its masks and sends it no call.
 
 - **33 bytes**: bytes 7 to 31 of the nullifier (25), then the height it was spent at and the transaction's index in
   that block, each a u32 little-endian. Its 17 cells hold 34 bytes, the last one zero
-  ([../common/table-layout.md](../common/table-layout.md)); `readNullifierRecord` takes the 33 bytes or the 34.
+  ([../common/table-layout.md](../common/table-layout.md)); `readNullifierRecord` takes the 33 bytes or the 34, and a
+  wallet cuts the 34 (below).
 - **Record i is entry i's**: the record of key i is the nullifier of entry i of the file, so with the entry's 7 bytes
   its 25 bytes give the whole nullifier. It lies as any record of key i: table k = i mod N, index l = ⌊i / N⌋, then its
   column block, row and columns by the records rule (`placeKey(manifest, "nullifiers", i)`).
@@ -36,7 +37,9 @@ downloads none of its masks and sends it no call.
    records the wallet reads, which is how many entries its coins matched in the file: about how many of its coins were
    spent. A second call at one height shows that it reads more records in one table than a call holds.
 4. **Settling**: the wallet reads the records at **all** the positions its coin's nullifier matched in the file
-   (`nullifierMatches`), decodes each from its row's cells, and settles the coin from all of them:
+   (`nullifierMatches`) and cuts each from its row's cells as its 17 cells, 34 bytes:
+   `recordOfRow(profile, NULLIFIER_RECORD.cellsBytes, layout, i, cells)`, not at the manifest's `tableBytes` (33),
+   which would drop the byte that tells cells that are no record. It settles the coin from all of them:
    `settleNullifier(nullifier, records, unread)` keeps the one record whose 25 bytes are the nullifier's bytes 7 to
    31, and gives its position, height and transaction index. Cells that are no record (the last of their 34 bytes is
    not zero, which only a wrong answer gives) count as a record that does not complete the nullifier, and their

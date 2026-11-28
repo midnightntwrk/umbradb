@@ -94,8 +94,9 @@ table 0's, `cols` / `ring` of them, a block its own records have not reached hol
 A nullifier's record is found by its entry's position in the public nullifier file: record i belongs to entry i, so
 its key is i and it lies as any record of key i. A record is 33 bytes: bytes 7 to 31 of the nullifier (its first 7
 are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
-little-endian. Its 17 cells hold 34 bytes: the last, byte 33, is zero, and a wallet drops it
-after decoding the cells.
+little-endian. Its 17 cells hold 34 bytes: the last, byte 33, is zero.
+A wallet cuts the record as its 34 bytes and keeps that byte for `settleNullifier`, which takes cells whose
+last byte is not zero for cells that are no record (a wrong answer), not for another nullifier's record.
 
 ## A record's cells
 

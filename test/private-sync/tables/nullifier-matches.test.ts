@@ -3,11 +3,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
+  IPIR_SP_1,
   NULLIFIER_RECORD,
   nullifierEntry,
   nullifierMatches,
   nullifierRecord,
+  placeRecord,
   readNullifierRecord,
+  recordOfRow,
   settleNullifier,
 } from "../../../src/private-sync/tables/index.js";
 
@@ -233,5 +236,54 @@ describe("settleNullifier", () => {
     ).toThrow(/position 1 is given twice/);
     expect(() => settleNullifier(mine, [{ position: -2, record: nullifierRecord(other, 3, 0) }])).toThrow(/a position/);
     expect(() => settleNullifier(mine, [{ position: 0, record: new Uint8Array(32) }])).toThrow(/a nullifier record is 33 bytes/);
+  });
+});
+
+describe("a nullifier record cut from its row", () => {
+  const mine = drawn("cut mine");
+  const layout = { rows: 2048, tables: 1 };
+  const key = 38_052;
+  const place = placeRecord(IPIR_SP_1, NULLIFIER_RECORD.bytes, layout, key);
+  /** A row's cells with `bytes` at the record's place: cell j holds bytes 2j and 2j + 1, little-endian. */
+  const rowWith = (bytes: Uint8Array): Uint16Array => {
+    const row = new Uint16Array(place.lastColumn + 1);
+    for (let j = 0; j < bytes.length / 2; j++) row[place.firstColumn + j] = bytes[2 * j]! | (bytes[2 * j + 1]! << 8);
+    return row;
+  };
+
+  it("lies at one place whether cut as its 33 bytes or its 34", () => {
+    expect(placeRecord(IPIR_SP_1, NULLIFIER_RECORD.cellsBytes, layout, key)).toEqual(place);
+  });
+
+  it("cut as its 17 cells, 34 bytes, as the pages say, gives cells that are no record to unread; cut at 33 it reads as another nullifier's", () => {
+    // A wrong row (a stale or mixed answer, masks of another height): its 34th byte is not zero.
+    const noise = Uint8Array.from({ length: NULLIFIER_RECORD.cellsBytes }, (_, i) => (i * 59 + 11) & 0xff);
+    expect(noise[NULLIFIER_RECORD.bytes]).not.toBe(0);
+    const row = rowWith(noise);
+    const unread: number[] = [];
+    const cut = recordOfRow(IPIR_SP_1, NULLIFIER_RECORD.cellsBytes, layout, key, row);
+    expect(cut).toHaveLength(34);
+    expect(settleNullifier(mine, [{ position: key, record: cut }], (p) => unread.push(p))).toBeUndefined();
+    expect(unread).toEqual([key]);
+    // Cut at the manifest's tableBytes, the byte that tells it is lost: the cells pass for another nullifier's record.
+    unread.length = 0;
+    const short = recordOfRow(IPIR_SP_1, NULLIFIER_RECORD.bytes, layout, key, row);
+    expect(settleNullifier(mine, [{ position: key, record: short }], (p) => unread.push(p))).toBeUndefined();
+    expect(unread).toEqual([]);
+    // The record itself, cut either way, completes the nullifier.
+    const own = new Uint8Array(NULLIFIER_RECORD.cellsBytes);
+    own.set(nullifierRecord(mine, 3_607_312, 4));
+    for (const bytes of [NULLIFIER_RECORD.cellsBytes, NULLIFIER_RECORD.bytes]) {
+      expect(settleNullifier(mine, [{ position: key, record: recordOfRow(IPIR_SP_1, bytes, layout, key, rowWith(own)) }])).toEqual({
+        position: key,
+        height: 3_607_312,
+        transactionIndex: 4,
+      });
+    }
+  });
+
+  it("is cut as 34 bytes by the page a wallet follows", () => {
+    const page = readFileSync(new URL("../../../docs/private-sync/shielded/nullifier-record.md", import.meta.url), "utf8");
+    expect(page).toContain("recordOfRow(profile, NULLIFIER_RECORD.cellsBytes, layout, i, cells)");
   });
 });
