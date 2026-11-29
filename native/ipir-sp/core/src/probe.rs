@@ -4,21 +4,34 @@
 //! A probe proves a backend before any table uses it: for `wgpu`, it opens the device, answers a call of 32 requests
 //! on a small table and compares the bytes with the CPU's, then allocates and frees one buffer of the largest size a
 //! table binds. The first listed backend that passes is the process's backend; a table is placed on it if it fits,
-//! else on the next listed backend that passed and takes it, down to the CPU when the CPU is listed.
+//! else on the next listed backend that passed and takes it, down to the CPU when the CPU is listed. The native
+//! backends `cuda` and `metal` are known names this build does not have: listed, each is reported `not-built`, and the
+//! next listed backend is probed.
 
 use crate::backend::{AnswerBackend, CpuBackend, CPU};
 use crate::Error;
 use std::sync::Arc;
 
-/// The name of the CUDA backend, which this build does not have: a setting may name it, and its probe answers that
-/// it is not built.
+/// The name of the native CUDA backend (NVIDIA cards), which this build does not have: a setting may name it, and its
+/// probe answers that it is not built.
 pub const CUDA: &str = "cuda";
+
+/// The name of the native Metal backend (Apple GPUs), which this build does not have: a setting may name it, and its
+/// probe answers that it is not built. It is another backend than `wgpu`, which also reaches Metal on macOS.
+pub const METAL: &str = "metal";
 
 /// The name of the backend that answers on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux).
 pub const WGPU: &str = "wgpu";
 
-/// Every backend a setting may name, in the order a server tries them by default.
-pub const KNOWN: [&str; 3] = [CUDA, WGPU, CPU];
+/// Every backend a setting may name, in the order a server tries them by default: the native backends, then `wgpu`,
+/// then the CPU.
+pub const KNOWN: [&str; 4] = [CUDA, METAL, WGPU, CPU];
+
+/// The known names as a sentence's list: `cuda, metal, wgpu and cpu`.
+fn known_listed() -> String {
+    let (last, rest) = KNOWN.split_last().expect("KNOWN is not empty");
+    format!("{} and {last}", rest.join(", "))
+}
 
 /// The PCI vendor number of NVIDIA, as an adapter reports it.
 pub const NVIDIA_VENDOR: u32 = 0x10de;
@@ -26,9 +39,10 @@ pub const NVIDIA_VENDOR: u32 = 0x10de;
 /// How a process picks and uses its answer backends.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// The backends to try, in order; `None` is `cuda,wgpu,cpu`. When every listed backend fails its probe the
-    /// process has none and refuses to build tables; a table no listed backend takes is refused. Listing `cpu` last
-    /// is what makes both impossible.
+    /// The backends to try, in order; `None` is `cuda,metal,wgpu,cpu` ([`KNOWN`]). When every listed backend fails
+    /// its probe the process has none and refuses to build tables; a table no listed backend takes is refused. Listing
+    /// `cpu` last is what makes both impossible. A list of one backend forces it (strict); one backend and then `cpu`
+    /// forces it where it passes.
     pub order: Option<Vec<String>>,
     /// Bytes the add-on may hold on a device for all its tables, each with the scratch of one call of 32 requests;
     /// `None`: only the device's limits and its refusals decide.
@@ -75,14 +89,16 @@ impl Settings {
             .clone()
             .unwrap_or_else(|| KNOWN.iter().map(|name| name.to_string()).collect());
         if order.is_empty() {
-            return Err(Error::invalid(
-                "the answer backends' setting lists at least one backend (cuda, wgpu, cpu)",
-            ));
+            return Err(Error::invalid(format!(
+                "the answer backends' setting lists at least one backend ({})",
+                KNOWN.join(", ")
+            )));
         }
         for (i, name) in order.iter().enumerate() {
             if !KNOWN.contains(&name.as_str()) {
                 return Err(Error::invalid(format!(
-                    "the answer backends' setting names no answer backend {name:?}: it may list cuda, wgpu and cpu"
+                    "the answer backends' setting names no answer backend {name:?}: it may list {}",
+                    known_listed()
                 )));
             }
             if order[..i].contains(name) {
@@ -236,6 +252,10 @@ impl Backends {
                 CUDA => {
                     report.state = BackendState::NotBuilt;
                     report.reason = Some("this add-on has no CUDA backend".to_string());
+                }
+                METAL => {
+                    report.state = BackendState::NotBuilt;
+                    report.reason = Some("this add-on has no Metal backend".to_string());
                 }
                 WGPU => {
                     #[cfg(feature = "wgpu")]

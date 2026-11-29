@@ -26,9 +26,16 @@ fn state(backends: &Backends, name: &str) -> BackendState {
 #[test]
 fn a_setting_names_known_backends_once() {
     for (order, text) in [
-        (vec![], "at least one backend"),
-        (vec!["abacus"], "no answer backend \"abacus\""),
+        (
+            vec![],
+            "lists at least one backend (cuda, metal, wgpu, cpu)",
+        ),
+        (
+            vec!["abacus"],
+            "names no answer backend \"abacus\": it may list cuda, metal, wgpu and cpu",
+        ),
         (vec!["cpu", "wgpu", "cpu"], "lists cpu twice"),
+        (vec!["metal", "cpu", "metal"], "lists metal twice"),
     ] {
         let error = Backends::probe(setting(&order, true)).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::Invalid);
@@ -44,13 +51,22 @@ fn a_setting_names_known_backends_once() {
 }
 
 #[test]
-fn the_default_setting_tries_cuda_then_wgpu_then_the_cpu() {
+fn the_default_setting_tries_cuda_then_metal_then_wgpu_then_the_cpu() {
     let backends = probed();
     let report = backends.report();
-    assert_eq!(report.order, ["cuda", "wgpu", "cpu"]);
+    assert_eq!(report.order, ["cuda", "metal", "wgpu", "cpu"]);
     let names: Vec<&str> = report.backends.iter().map(|b| b.name.as_str()).collect();
-    assert_eq!(names, ["cuda", "wgpu", "cpu"]);
+    assert_eq!(names, ["cuda", "metal", "wgpu", "cpu"]);
     assert_eq!(state(backends, "cuda"), BackendState::NotBuilt);
+    let metal = report.backend("metal").unwrap();
+    assert_eq!(metal.state, BackendState::NotBuilt);
+    assert_eq!(
+        metal.reason.as_deref(),
+        Some("this add-on has no Metal backend")
+    );
+    assert!(metal.adapter.is_none() && metal.probe_ms.is_none());
+    // A backend that is not built is no warning: the default list names both native backends on every host.
+    assert!(!report.warnings.iter().any(|w| w.contains("metal")));
     let wgpu = report.backend("wgpu").unwrap();
     match wgpu.state {
         BackendState::Picked => {
@@ -86,9 +102,14 @@ fn the_default_setting_tries_cuda_then_wgpu_then_the_cpu() {
 fn a_forced_cpu_opens_no_device() {
     let backends = Backends::probe(setting(&["cpu"], false)).unwrap();
     assert_eq!(backends.picked(), Some("cpu"));
-    assert_eq!(state(&backends, "wgpu"), BackendState::NotListed);
-    assert_eq!(state(&backends, "cuda"), BackendState::NotListed);
+    for name in ["cuda", "metal", "wgpu"] {
+        assert_eq!(state(&backends, name), BackendState::NotListed, "{name}");
+    }
     assert!(backends.report().backend("wgpu").unwrap().adapter.is_none());
+    assert_eq!(
+        backends.report().log,
+        ["IPIR+SP answers are made by the cpu backend (setting cpu)"]
+    );
     let placement = backends.placement(None).unwrap();
     assert_eq!(placement.len(), 1);
     assert_eq!(placement[0].name(), "cpu");
@@ -133,8 +154,45 @@ fn without_an_adapter_wgpu_fails_its_probe_and_the_cpu_answers() {
 }
 
 #[test]
+fn a_list_naming_metal_probes_it_as_not_built_and_goes_on_to_the_next() {
+    let backends = Backends::probe(setting(&["metal", "cpu"], true)).unwrap();
+    assert_eq!(backends.picked(), Some("cpu"));
+    let report = backends.report();
+    assert_eq!(report.order, ["metal", "cpu"]);
+    assert_eq!(state(&backends, "metal"), BackendState::NotBuilt);
+    assert_eq!(state(&backends, "cuda"), BackendState::NotListed);
+    assert_eq!(state(&backends, "wgpu"), BackendState::NotListed);
+    assert_eq!(
+        report.log[0],
+        "IPIR+SP answers are made by the cpu backend (setting metal,cpu)"
+    );
+    assert!(report.warnings.is_empty());
+    assert_eq!(
+        report.summary(),
+        "cuda: not-listed (not in the answer backends' setting); \
+         metal: not-built (this add-on has no Metal backend); \
+         wgpu: not-listed (not in the answer backends' setting); \
+         cpu: picked (answers on this machine's cores)"
+    );
+    let metal = backends.placement(Some("metal")).err().unwrap();
+    assert_eq!(metal.kind(), ErrorKind::Invalid);
+    assert!(
+        metal.message().contains(
+            "\"metal\" is not usable in this process: not-built (this add-on has no Metal backend)"
+        ),
+        "{metal}"
+    );
+}
+
+#[test]
 fn a_setting_without_the_cpu_where_nothing_passes_has_no_backend() {
-    for order in [vec!["wgpu"], vec!["cuda"], vec!["cuda", "wgpu"]] {
+    for order in [
+        vec!["wgpu"],
+        vec!["cuda"],
+        vec!["metal"],
+        vec!["cuda", "wgpu"],
+        vec!["cuda", "metal", "wgpu"],
+    ] {
         let backends = Backends::probe(setting(&order, true)).unwrap();
         assert_eq!(backends.picked(), None);
         assert!(backends.report().log[0].starts_with("no IPIR+SP answer backend of the setting"));
@@ -142,18 +200,29 @@ fn a_setting_without_the_cpu_where_nothing_passes_has_no_backend() {
         assert_eq!(error.kind(), ErrorKind::Unavailable);
         assert!(error.message().contains("passed its probe"), "{error}");
         assert!(
-            error.message().contains("cuda: "),
+            error.message().contains("cuda: ") && error.message().contains("metal: "),
             "the report is in the message: {error}"
+        );
+        assert!(
+            error
+                .message()
+                .contains(&format!("of the setting {} passed", order.join(","))),
+            "{error}"
         );
     }
 }
 
 #[test]
 fn a_build_names_a_backend_that_passed() {
-    let backends = Backends::probe(setting(&["cuda", "wgpu", "cpu"], true)).unwrap();
+    let backends = Backends::probe(setting(&["cuda", "metal", "wgpu", "cpu"], true)).unwrap();
     let unknown = backends.placement(Some("abacus")).err().unwrap();
     assert_eq!(unknown.kind(), ErrorKind::Invalid);
-    assert!(unknown.message().contains("no answer backend \"abacus\""));
+    assert!(
+        unknown
+            .message()
+            .contains("no answer backend \"abacus\"; it knows cuda, metal, wgpu, cpu"),
+        "{unknown}"
+    );
     let cuda = backends.placement(Some("cuda")).err().unwrap();
     assert!(
         cuda.message()

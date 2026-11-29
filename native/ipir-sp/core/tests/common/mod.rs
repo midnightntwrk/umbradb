@@ -381,7 +381,7 @@ pub fn test_settings(mut settings: ipir_sp_core::Settings) -> ipir_sp_core::Sett
     settings
 }
 
-/// The answer backends of the tests' process, probed once with the default setting (`cuda,wgpu,cpu`).
+/// The answer backends of the tests' process, probed once with the default setting (`cuda,metal,wgpu,cpu`).
 pub fn probed() -> &'static ipir_sp_core::Backends {
     static PROBED: std::sync::OnceLock<ipir_sp_core::Backends> = std::sync::OnceLock::new();
     PROBED.get_or_init(|| {
