@@ -236,7 +236,13 @@ GPU backend and 51 more (below). `core/` also names `libc` (0.2.186, already in 
 the two system calls that lower and read back a build thread's priority, and, on macOS only, `objc2` (0.6.5),
 `objc2-foundation` and `objc2-metal` (0.3.2), already in the graph through `wgpu`, for its `metal` answer backend: they
 add no package and no feature (their features are a subset of those `wgpu-hal` turns on), only three dependency lines
-of `ipir-sp-core` in `Cargo.lock`. Nothing under `native/` is in the npm package.
+of `ipir-sp-core` in `Cargo.lock`. For its `cuda` answer backend `core/` names `cudarc` (0.17.3, already in the graph
+as an optional dependency of the vendored `simplepir-kernel`), optional, with `std`, `driver`, `nvrtc` and
+`dynamic-loading` and one CUDA release's bindings (`cuda-13000` or `cuda-12000`): those features bring no optional
+package (`cudarc` depends on `libloading` 0.8.9 alone, also in the graph), only one dependency line of `ipir-sp-core`
+in `Cargo.lock`. The add-on is built with it where `build.sh native` finds NVRTC; the driver library and NVRTC
+themselves are NVIDIA's, installed on the host and loaded at run time, never built or shipped here. Nothing under
+`native/` is in the npm package.
 Their crates.io graph is pinned by the workspace's `Cargo.lock`: upstream's own lock at that commit less the packages of
 the crate not copied, 295 crates.io packages, each with its checksum (97 of them with default features, test and
 benchmark dependencies included; the rest come with optional features). Renovate is kept off the workspace, so these
@@ -256,6 +262,7 @@ without blocking (Trivy, the release `supply-chain.yml` pins).
 | `wgpu`, `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga` | 30.0.2, 30.0.2, 30.0.2, 30.0.2, 30.0.0 | `wgpu` exact (`=`) in `native/ipir-sp/core/Cargo.toml`, without its default features (only Metal, Vulkan and the WGSL front end); `naga` exact, a dev-dependency (the kernels' check); every version and checksum in `Cargo.lock` | crates.io (gfx-rs) | The add-on's GPU backend (`native/ipir-sp/core/src/gpu/`, the Cargo feature `wgpu`, on by default in the add-on): its WGSL kernels on Metal and Vulkan | wgpu releases |
 | The GPU backend's other new crates.io packages | 51 packages | exact versions and checksums in `Cargo.lock` | crates.io | What `wgpu` builds on, for every target the lock covers (`ash` for Vulkan, `objc2-metal` for Metal, `gpu-allocator`, `windows` and others never built on macOS or Linux) | with `wgpu` |
 | `objc2`, `objc2-foundation`, `objc2-metal` | 0.6.5, 0.3.2, 0.3.2 | exact (`=`) in `native/ipir-sp/core/Cargo.toml`, macOS-only optional dependencies (`objc2` with its default `std`; `objc2-foundation` without default features, with `std`, `NSError`, `NSRange`, `NSString`; `objc2-metal` without default features, with `std` and the twelve `MTL…` modules the backend calls; all among the features `wgpu-hal` turns on); versions and checksums in `Cargo.lock` | crates.io (madsmtm/objc2) | The native `metal` answer backend (`native/ipir-sp/core/src/metal/`, the Cargo feature `metal`, on by default, built on macOS only): Metal called directly. Already among the GPU backend's packages: no package added | with `wgpu` |
+| `cudarc` | 0.17.3 | exact (`=`) in `native/ipir-sp/core/Cargo.toml`, an optional dependency without default features, with `std`, `driver`, `nvrtc`, `dynamic-loading`, and `cuda-13000` or `cuda-12000` (the Cargo features `cuda-13` and `cuda-12` of `ipir-sp-core` and the add-on, which exclude each other); version and checksum in `Cargo.lock` | crates.io (coreylowman/cudarc), MIT OR Apache-2.0 | The native `cuda` answer backend (`native/ipir-sp/core/src/cuda/`): the CUDA driver API and NVRTC, both loaded at run time. Already in the graph through the vendored `simplepir-kernel` (whose own `cuda` feature the add-on leaves off): no package added | with `simplepir-kernel` |
 
 The WebAssembly links 39 crates of the 44 its build resolves (`cargo tree -p ipir-sp-wasm --target
 wasm32-unknown-unknown -e normal`; the other five, `proc-macro2`, `quote`, `syn`, `thiserror-impl` and

@@ -4,10 +4,11 @@
  * {@link load} throws one {@link IpirSpError} of kind `not-built`, naming the command that builds it, when it is
  * absent. A sync module calls `load()` when it starts and refuses to start with that error.
  *
- * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards; a known name this version does
- * not build) and `metal` (Apple GPUs through Metal, called directly: built on macOS), `wgpu` (a GPU through Metal or
- * Vulkan) and `cpu`. A process probes the backends its setting lists ({@link LoadOptions.backends}), in order, once, before its
- * first table ({@link IpirSpAddon.backends}); every backend gives the same bytes.
+ * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards through CUDA, called directly:
+ * built where `npm run build:native` finds NVRTC) and `metal` (Apple GPUs through Metal, called directly: built on
+ * macOS), `wgpu` (a GPU through Metal or Vulkan) and `cpu`. A process probes the backends its setting lists
+ * ({@link LoadOptions.backends}), in order, once, before its first table ({@link IpirSpAddon.backends}); every backend
+ * gives the same bytes.
  */
 
 import { existsSync } from "node:fs";
@@ -286,11 +287,11 @@ export interface LoadOptions {
   /**
    * The answer backends to try, in order, from {@link ANSWER_BACKENDS} (`cuda`, `metal`, `wgpu`, `cpu`), each once;
    * all four in that order by default. The first that passes its probe answers the process's tables; a table that does
-   * not fit it goes to the next listed backend that takes it. A backend this add-on does not build (`cuda` in this
-   * version, and `metal` off macOS) is reported `not-built` and the next is probed. Without `cpu`, a process whose
-   * listed backends all fail refuses to build tables, and so does a table none of them takes: a list of one backend
-   * forces it, and one backend then `cpu` uses it where it passes. Read by the first probe of the process: later loads
-   * may only repeat it (the default list written out is the same as none).
+   * not fit it goes to the next listed backend that takes it. A backend this add-on does not build (`cuda` without
+   * NVRTC at its build, `metal` off macOS) is reported `not-built` and the next is probed. Without `cpu`, a process
+   * whose listed backends all fail refuses to build tables, and so does a table none of them takes: a list of one
+   * backend forces it, and one backend then `cpu` uses it where it passes. Read by the first probe of the process:
+   * later loads may only repeat it (the default list written out is the same as none).
    */
   readonly backends?: readonly string[];
   /**

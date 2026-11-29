@@ -78,6 +78,9 @@ The default build has the GPU answer backend (`wgpu`, the operator guide's "Answ
 to build, on macOS or Linux: the GPU's driver is loaded when the add-on starts. To use a GPU, macOS needs nothing more
 (Metal); Linux needs the Vulkan loader (`libvulkan1` on Debian and Ubuntu) and the driver's Vulkan part (NVIDIA's
 driver, or Mesa's `mesa-vulkan-drivers` for AMD and Intel). Without them the add-on answers on the CPU and says why.
+On Linux, where the loader finds NVIDIA's NVRTC (`libnvrtc.so.13` or `.12`), `npm run build:native` also builds the
+native `cuda` backend, with the bindings of that CUDA release, and says so; the operator guide's "What an NVIDIA host
+needs" has the rest.
 
 The first build compiles the whole crate graph in release (a few minutes); later ones only what changed. Build it
 again after pulling commits that change `native/ipir-sp/`: an add-on of another version is refused when it is loaded.

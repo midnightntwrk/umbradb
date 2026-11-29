@@ -502,6 +502,19 @@ adheres to [Semantic Versioning](https://semver.org/).
   brings: no new package. `native/ipir-sp/core/src/device/call.rs` holds how a native backend lays a call out on its
   device (the benchmark's planner and request layout), for the CUDA backend too. The add-on's test hooks
   (`testing.injectFault`, `testing.uploads`) act on the process's first device backend, `metal` or `wgpu`.
+- The IPIR+SP add-on's `cuda` answer backend: NVIDIA cards through CUDA, called directly, with the NVIDIA benchmark's
+  CUDA fetch kernels (`native/ipir-sp/core/src/cuda/`, compiled by NVRTC at the probe): a call's first pass for all its
+  requests in one launch, the packing product of every block in one, the rounding on the card, the answers packed by
+  the host as the CPU's. `npm run build:native` builds it on a Linux host where it finds NVRTC, with the bindings of
+  that NVRTC's CUDA release (Cargo feature `cuda-13` or `cuda-12`; `UMBRADB_IPIR_SP_CUDA_FEATURE` chooses outright);
+  elsewhere it is reported `not-built` (``this add-on was built without the Cargo feature `cuda-13` or `cuda-12` ``,
+  in place of "this add-on has no CUDA backend"). It is tried first, gives the CPU's bytes at every shape the tests run,
+  and a probe that fails (no driver or NVRTC, an NVRTC of another release, an NVRTC newer than the driver, each
+  reported with what it means), a table larger than the card, a call it fails or a lost device goes to the next listed
+  backend as with `wgpu`. On an RTX 2060 a call of 32 at 4,096 × 12,288 through the add-on took 22.0 ms (`wgpu` 29.0,
+  the CPU 346); the kernels themselves 6.4 ms, as in the benchmark. Its bindings, `cudarc`, were already in the lock
+  through the vendored `simplepir-kernel`: no new package. The operator guide says what an NVIDIA host needs and what
+  each probe failure means.
 
 ### Changed
 
