@@ -149,6 +149,10 @@ struct Inner {
 #[derive(Default)]
 struct Uploads {
     held: bool,
+    /// The copying thread waits after each copy it ended ([`WgpuBackend::hold_ended_copies`]).
+    ended_held: bool,
+    /// Copies the copying thread ended and waits after.
+    ended_waiting: usize,
     counts: UploadCounts,
 }
 
@@ -249,6 +253,20 @@ impl WgpuBackend {
     pub fn hold_uploads(&self, hold: bool) {
         lock(&self.inner.uploads).held = hold;
         self.inner.uploads_freed.notify_all();
+    }
+
+    /// For tests only: while `hold` is true, the thread that copies a table's steps to the device waits after each copy
+    /// it ended, before it goes on; [`WgpuBackend::ended_copies_waiting`] counts the copies it waits after.
+    #[doc(hidden)]
+    pub fn hold_ended_copies(&self, hold: bool) {
+        lock(&self.inner.uploads).ended_held = hold;
+        self.inner.uploads_freed.notify_all();
+    }
+
+    /// For tests only: the copies the copying thread ended and waits after ([`WgpuBackend::hold_ended_copies`]).
+    #[doc(hidden)]
+    pub fn ended_copies_waiting(&self) -> usize {
+        lock(&self.inner.uploads).ended_waiting
     }
 
     /// For tests only: destroys the device, as a driver reset or a removed card loses it. Every table on it fails at its
@@ -359,7 +377,8 @@ impl Inner {
     ///   on the device, and other tables' calls run between the blocks.
     ///
     /// A failure ends the table's use of the device; the table's next call reports it, and its table moves to the CPU.
-    fn bring_up_to_date(&self, table: &DeviceTable) -> Result<(), String> {
+    /// `copier` is true on the thread that copies steps ([`Inner::schedule_upload`]), false on a call's.
+    fn bring_up_to_date(&self, table: &DeviceTable, copier: bool) -> Result<(), String> {
         let _working = working_for(table.number);
         // A step's matrices, turned into words outside the lock that calls read under.
         let mut converted: Vec<(Arc<crate::ServedBlock>, MatrixWords)> = Vec::new();
@@ -428,10 +447,15 @@ impl Inner {
             }
             Ok(())
         })();
-        table.end_copy(physical.clone());
-        drop(physical);
+        // A failure is recorded before the copy ends: a call waiting for this copy then finds the table failed, instead
+        // of finding no copy under way and the step not on the device, copying it itself and answering on the device.
         if let Err(why) = &result {
             table.fail(why);
+        }
+        table.end_copy(physical.clone());
+        drop(physical);
+        if copier {
+            self.wait_after_copy();
         }
         result
     }
@@ -475,6 +499,22 @@ impl Inner {
         (scratch, room, over)
     }
 
+    /// Waits, after a copy the copying thread ended, while the tests hold the copies that ended.
+    fn wait_after_copy(&self) {
+        let mut uploads = lock(&self.uploads);
+        if !uploads.ended_held {
+            return;
+        }
+        uploads.ended_waiting += 1;
+        while uploads.ended_held {
+            uploads = self
+                .uploads_freed
+                .wait(uploads)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        uploads.ended_waiting -= 1;
+    }
+
     /// Waits while the tests hold the copies.
     fn wait_for_uploads(&self) {
         let mut uploads = lock(&self.uploads);
@@ -508,7 +548,7 @@ impl Inner {
                         inner.wait_for_uploads();
                         // A failure is recorded in the table; its next call reports it. A panic fails the table too.
                         if let Err(panic) =
-                            catch_unwind(AssertUnwindSafe(|| inner.bring_up_to_date(table)))
+                            catch_unwind(AssertUnwindSafe(|| inner.bring_up_to_date(table, true)))
                         {
                             table.fail(&format!(
                                 "the copy to the device panicked ({})",
@@ -569,7 +609,8 @@ impl Inner {
                 if !table.current(blocks) {
                     return Ok(Called::Stale);
                 }
-                self.bring_up_to_date(&table).map_err(AnswerFailure)?;
+                self.bring_up_to_date(&table, false)
+                    .map_err(AnswerFailure)?;
                 continue;
             }
             let _permit = self.gate.take(scratch, room);

@@ -1010,3 +1010,45 @@ fn a_failure_while_a_step_is_copied_moves_the_table_to_the_cpu_and_every_answer_
         );
     }
 }
+
+#[test]
+fn a_call_made_as_a_failed_copy_ends_is_answered_by_the_cpu() {
+    if wgpu().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let wgpu = backends.wgpu().unwrap();
+    let rows = 2048;
+    let first = cells(rows, 2 * RING, 421);
+    let table = on(&backends, "wgpu", rows, 2, &first);
+    let (call, _) = call_of(rows, 4, 420);
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
+    // The copying thread meets the failure, ends its copy and waits before it goes on: a call made then finds the
+    // step not on the device and no copy under way.
+    wgpu.inject(Fault::SetBlock);
+    wgpu.hold_ended_copies(true);
+    let fresh = cells(rows, 2 * RING, 422);
+    serve_step(&table, rows, &fresh);
+    let started = std::time::Instant::now();
+    while wgpu.ended_copies_waiting() == 0 && started.elapsed() < std::time::Duration::from_secs(60)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let waiting = wgpu.ended_copies_waiting();
+    let answers = table.respond(&call);
+    wgpu.hold_ended_copies(false);
+    assert_eq!(waiting, 1, "the copying thread ended its copy");
+    let answers = answers.unwrap();
+    assert_eq!(
+        answers.backend, "cpu",
+        "a call made after the step's copy failed was answered on the device"
+    );
+    assert_eq!(answers.warnings.len(), 1, "{:?}", answers.warnings);
+    assert!(
+        answers.warnings[0].contains("while block 0 was set"),
+        "{}",
+        answers.warnings[0]
+    );
+    assert!(answers.bytes == upstream_answers(&upstream(rows, &fresh), &call));
+    assert_eq!(table.info().backend, "cpu");
+}
