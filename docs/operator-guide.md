@@ -534,7 +534,8 @@ second, when the CPU compiles).
 
 **Blocks compiled on an NVIDIA card.** A table on `cuda` has each block that `compileBlock` or `prepareBlock` compiles
 compiled on the card (the IPIR benchmark's CUDA block build, compiled by NVRTC with the answers' kernels when the probe
-opens the card), word for word the CPU's compile: the sync modules and the add-on's calls are the same. The probe
+opens the card: on an RTX 2060 the probe, its block's compile included, took about 1.17 s), word for word the CPU's
+compile: the sync modules and the add-on's calls are the same. The probe
 checks the card's compile as it checks Metal's (above, "Checked at the start"), with the same warning under `cuda`'s
 name. Each compile runs on a thread of its own and on a stream of its
 own on the card, apart from the calls', so a table's calls are answered while its block compiles, and the compiles of
