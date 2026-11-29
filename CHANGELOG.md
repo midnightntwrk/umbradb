@@ -518,6 +518,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The IPIR+SP add-on checks a call's requests at once instead of one after another: before any is answered, the
+  thread that answers the call and the main pool's threads each check the next request (its length, magic and setup
+  identifier, its key and query decoded canonically, its SHA-256). The thread that answers never waits for the pool, so
+  a pool busy with a block's compile leaves it checking alone, as one thread did. Refusals, the request a refusal names
+  and the answers are unchanged; a call of one request is checked on its own thread and takes the time it took. On an
+  M4 Max the check of a call of 32 takes 0.7 ms instead of 5.6 at 4,096 rows and 1.5 ms instead of 12.4 at 14,336, and
+  a call of 32 through the add-on 11.1 ms instead of 15.7 on `metal` (`wgpu` 12.8 instead of 17.2) at 4,096 × 12,288,
+  43.8 instead of 54.0 (`wgpu` 61.5 instead of 71.6) at 14,336 × 34,816.
 - `native/ipir-sp/core`: the `wgpu` answer backend's bookkeeping (which blocks the GPU holds, a step's copy after the
   calls made against the blocks it replaces, the CPU's answers instead, the memory budget, the copy thread, the faults
   tests inject, the probe) is shared by every device backend, over a trait of the operations a device supplies, for

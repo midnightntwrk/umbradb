@@ -156,6 +156,10 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   `crypto` and `zlib` work goes on beside any number of answers.
 - **A call holds 1 to 32 requests** (the profile's `callRequests`), each of the table's request length. A call that
   is not whole requests, or holds more, is refused with kind `refused` before it is copied or queued.
+- **A call's requests are checked at once** before any is answered: the thread that answers the call and the main
+  pool's threads each check the next request not checked. The thread that answers never waits for the pool: while the
+  pool compiles a block, it checks the requests no other thread took. A call is refused for its first refused request
+  by index, whichever thread checked it.
 - **Answers in flight are bounded per process**: 64 by default, `load({ maxAnswersInFlight })` to change it (the
   bound is the process's, for the calls made after). Above it a call is refused at once with an `IpirSpError` of
   kind `busy`, nothing copied, queued or answered; the same call may be made again later. The sync modules' query

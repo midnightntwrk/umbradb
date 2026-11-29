@@ -429,8 +429,8 @@ The add-on answers a table's requests on one of four answer backends, and every 
 - `metal`: Apple GPUs through Metal, natively: the table's cells and its blocks' compiled matrices stay on the device,
   and a call's requests are answered in one pass of each of its kernels (the IPIR benchmark's Metal kernels, compiled
   by the GPU's driver when the probe opens it). Built by default on macOS (`npm run build:native`); on Linux it is not
-  built. `wgpu` reaches the same GPUs through Metal; `metal` is tried first. On an M4 Max a call of 32 took 15.4 ms on
-  `metal` and 17.3 on `wgpu` at 4,096 × 12,288, 53.9 and 71.8 at 14,336 × 34,816; a call of 1 about the same on both.
+  built. `wgpu` reaches the same GPUs through Metal; `metal` is tried first. On an M4 Max a call of 32 took 11.1 ms on
+  `metal` and 12.8 on `wgpu` at 4,096 × 12,288, 43.8 and 61.5 at 14,336 × 34,816; a call of 1 about the same on both.
 - `wgpu`: a GPU through Metal (macOS) or Vulkan (Linux): the table's cells and its blocks' compiled matrices stay on
   the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
 - `cpu`: the machine's cores, always there.
