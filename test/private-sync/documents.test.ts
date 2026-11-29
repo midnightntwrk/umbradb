@@ -207,15 +207,20 @@ describe("one name for each thing", () => {
     const names = new Set(MANIFEST_NAMES.map((d) => d.name));
     const profile = new Set(Object.keys(IPIR_SP_1));
     const parameters = new Set(["nightDustRatio", "generationDecayRate", "dustGracePeriodSeconds"]);
-    const wrong = ALL.flatMap((p) =>
-      proseLines(page(p)).flatMap(({ line, text: t }) =>
+    // A file's name (`profile.ts`, `parameters.json`) is no field.
+    const fileName = /^(?:ts|js|json|md|rs|sql|txt|bin)$/;
+    const fieldProblems = (p: string, text: string): string[] =>
+      proseLines(text).flatMap(({ line, text: t }) =>
         [...t.matchAll(/`([a-z][a-z-]*)\.([A-Za-z]+)`/g)].flatMap(([, owner, field]) => {
+          if (fileName.test(field!)) return [];
           const ok = names.has(owner!) ? (NAME_FIELDS as readonly string[]).includes(field!) : owner === "profile" ? profile.has(field!) : owner === "parameters" ? parameters.has(field!) : true;
           return ok ? [] : [`${p}:${line}: ${owner}.${field}`];
         }),
-      ),
-    );
-    expect(wrong).toEqual([]);
+      );
+    expect(ALL.flatMap((p) => fieldProblems(p, page(p)))).toEqual([]);
+    // Negative controls: a field a name, the profile or the parameters lack is found; a file's name is not.
+    expect(fieldProblems("x", "`spends.etg`, `profile.rings`, `parameters.ratio`")).toEqual(["x:1: spends.etg", "x:1: profile.rings", "x:1: parameters.ratio"]);
+    expect(fieldProblems("x", "`profile.ts` and `parameters.json`; `spends.etag` and `profile.callRequests`")).toEqual([]);
   });
 
   it("no page uses the earlier route forms", () => {
@@ -642,7 +647,7 @@ const AFTER_FAILURE = /\bfail(?:s|ed|ing|ure)?\b|\brefus(?:e|es|ed)\b|\bwrong\b/
 
 /** The sentences that use a phrase of `CALL_PHRASES` and are not such a call, by page and line, with why. */
 const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
-  ["README.md", 180, "at once: the requests of one call, together"],
+  ["README.md", 183, "at once: the requests of one call, together"],
   ["common/binary-routes.md", 56, "at once: one answer's bytes"],
   ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
   ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
@@ -653,16 +658,16 @@ const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: s
   ["common/manifest.md", 283, "the vectors of what a returning wallet reads again"],
   ["common/merkle-path.md", 116, "a group's record read again must equal the one held: a check of what a read gave"],
   ["common/public-files.md", 46, "at once: one answer's bytes"],
-  ["common/public-files.md", 59, "the manifest read again after a 412: a public route"],
+  ["common/public-files.md", 63, "the manifest read again after a 412: a public route"],
   ["dust/commitment-path.md", 134, "at once: the chains a call holds together"],
-  ["dust/first-coins.md", 152, "a candidate read again only inside the next sync's own calls"],
-  ["dust/first-coins.md", 158, "the generation group the next sync reads, as every sync does"],
-  ["dust/spend-file.md", 103, "the spend file's last chunk read again whole: a public file"],
-  ["dust/spend-file.md", 105, "the manifest read again after a 412: a public route"],
+  ["dust/first-coins.md", 153, "a candidate read again only inside the next sync's own calls"],
+  ["dust/first-coins.md", 159, "the generation group the next sync reads, as every sync does"],
+  ["dust/spend-file.md", 110, "the spend file's last chunk read again whole: a public file"],
+  ["dust/spend-file.md", 114, "the manifest read again after a 412: a public route"],
   ["ipir-sp/wasm-client.md", 160, "says what a retry shows the server"],
-  ["shielded/read-record.md", 115, "a position read again only inside the next sync's own calls"],
+  ["shielded/read-record.md", 128, "a position read again only inside the next sync's own calls"],
   ["../../test/private-sync/vectors/README.md", 37, "the vectors of what a returning wallet reads again"],
-  ["../../test/private-sync/vectors/README.md", 51, "the vectors of a refresh's reads"],
+  ["../../test/private-sync/vectors/README.md", 52, "the vectors of a refresh's reads"],
 ];
 
 /** Where a client page uses a phrase of `CALL_PHRASES` outside a sentence that forbids it, as `page:line: phrase`. */
