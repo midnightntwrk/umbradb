@@ -62,6 +62,7 @@
 #![deny(unsafe_code)]
 
 mod backend;
+pub mod device;
 mod error;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
