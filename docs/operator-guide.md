@@ -717,7 +717,14 @@ needs the IPIR+SP add-on, `core-ledger-state` and `core-ledger-parameters`, and 
 and read the Dust core modules (`core-dust-spends`, `core-dust-generations`: enable them for the submodules); with no
 submodule it publishes a manifest with no name. It does not need `mod-shielded`.
 
+The `umbradb` command's build carries only the core modules (the Dust core modules among them), so the configuration
+file imports `MOD_DUST`, and each submodule it enables, from `umbradb`, lists them in its `modules` export, as for
+`mod-shielded` (above), and adds their entries; an entry of a module the file does not list is refused ("this build
+has no module mod-dust"):
+
 ```ts
+export const modules = [MOD_DUST /* , and each of its submodules enabled */];
+// in `entries`:
 MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
 ```
 
