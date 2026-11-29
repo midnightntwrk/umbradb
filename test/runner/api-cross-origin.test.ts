@@ -1,6 +1,6 @@
 import { once } from "node:events";
-import type { IncomingMessage } from "node:http";
-import { Socket } from "node:net";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { type AddressInfo, Socket } from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { z } from "zod";
@@ -9,6 +9,7 @@ import type { ReadHandle } from "../../src/db/api.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
 import { binaryData, defineBinaryQueryRoute, defineBinaryRoute, RouteError } from "../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../src/runner/api-server.js";
+import { coreHeadersResponse } from "../../src/runner/api-socket.js";
 import { InMemoryBlockSource } from "../../src/runner/in-memory-source.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
 import { libraryData } from "../library/library-fixtures.js";
@@ -31,6 +32,8 @@ import { startProcess } from "./process-build.js";
  * - **With the setting**, a request from an origin that is not allowed, or with no `Origin`, is answered as before. Every
  *   answer carries `Vary: Origin`, merged into a handler's own `Vary`, so a cache keeps the two kinds of answer apart.
  * - Never `Access-Control-Allow-Credentials`. The WebSocket's upgrade is unchanged: a foreign `Origin` is accepted.
+ * - The listener's answers' class sets the same headers on an answer whose headers are written as a flat list of names
+ *   and values, in that form (no answer of the module API is written so; Node.js's `writeHead` takes it).
  * - A process takes the setting from its `core` entry.
  *
  * Over the real listener (`listenModuleApi`) and a stand-in database, each exchange on a connection of its own.
@@ -298,6 +301,46 @@ describe("the module API listener's cross-origin answers", () => {
       const head = (answer.split("\r\n\r\n")[0] ?? "").split("\r\n");
       const named = head.filter((line) => /^(access-control-|vary:)/i.test(line));
       expect([what, status, named]).toEqual([what, `HTTP/1.1 ${what.slice(0, 3)} ${what.startsWith("413") ? "Payload Too Large" : what.startsWith("417") ? "Expectation Failed" : "Bad Request"}`, [...allowedHeaders(WALLET), "Vary: Origin"]]);
+    }
+  });
+
+  it("with the setting: an answer whose headers are written as a flat list of names and values gets the headers in that form", async () => {
+    const answers: Record<string, (response: ServerResponse) => void> = {
+      // A handler's own Vary, merged; its own Access-Control-* headers, replaced for an allowed origin.
+      "/list": (response) =>
+        response
+          .writeHead(200, ["Vary", "Accept-Encoding", "access-control-allow-origin", "https://other.example", "Access-Control-Expose-Headers", "X-Own", "X-Own", "1"])
+          .end("a"),
+      // No Vary of its own, and a status message: Vary: Origin added.
+      "/list-with-message": (response) => response.writeHead(202, "Taken", ["X-Own", "1"]).end("t"),
+      // A Vary that names Origin already, kept as it is.
+      "/list-varied-by-origin": (response) => response.writeHead(200, ["vary", "Origin", "X-Own", "1"]).end("o"),
+    };
+    const server = createServer({ ServerResponse: coreHeadersResponse(CONFIG_HASH, [WALLET]) }, (request, response) =>
+      answers[request.url as string]?.(response),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const own = ["access-control-allow-origin: https://other.example", "Access-Control-Expose-Headers: X-Own"];
+    try {
+      for (const origin of [WALLET, "http://evil.example", undefined]) {
+        const allowed = origin === WALLET ? allowedHeaders(WALLET) : [];
+        const ask = (path: string) => rawExchange(port, requestText(`GET ${path} HTTP/1.1`, origin === undefined ? [] : [`Origin: ${origin}`]));
+        expect([origin, await ask("/list")]).toEqual([
+          origin,
+          answerText("200 OK", ["Vary: Accept-Encoding, Origin", ...(origin === WALLET ? [] : own), "X-Own: 1", ...CORE, ...allowed, ...CLOSING], "a"),
+        ]);
+        expect([origin, await ask("/list-with-message")]).toEqual([
+          origin,
+          answerText("202 Taken", ["X-Own: 1", ...CORE, ...allowed, "Vary: Origin", ...CLOSING], "t"),
+        ]);
+        expect([origin, await ask("/list-varied-by-origin")]).toEqual([
+          origin,
+          answerText("200 OK", ["vary: Origin", "X-Own: 1", ...CORE, ...allowed, ...CLOSING], "o"),
+        ]);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 
