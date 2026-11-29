@@ -12,8 +12,12 @@
 //! ([`Fault`]); and one probe for every device backend ([`probe_device`]). With them, what every device backend shares about a call: the sizes of a block's compiled matrix and
 //! of a request's key, the most requests answered in one submission ([`MAX_BATCH`]), what a call computes ([`Mode`]),
 //! and a block's matrix as a device takes it ([`words`]).
+//!
+//! What the native backends (Metal, CUDA) share about a call apart from their device: its threads and segments, and
+//! the requests' words in the layouts their kernels read ([`call`]).
 
 mod backend;
+pub mod call;
 mod ops;
 pub mod prep;
 mod probe;
