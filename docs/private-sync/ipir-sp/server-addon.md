@@ -29,7 +29,7 @@ the published masks (`request-and-answer.md`).
   prepared block), it is dropped instead: its result says `dropped: true`, and its masks are the block's served now.
 - **A table's compiles and preparations run one after another**, in the order they were called, on the add-on's
   main pool; another table's run beside them. So answers wait behind at most one block's compile of each table. A table
-  whose answer backend compiles blocks on its device (none does in this version) runs each on a thread of its own
+  whose answer backend compiles blocks on its device (`metal`) runs each on a thread of its own
   (`ipir-sp-<backend>-compile`), in the same order, so no worker of the pool waits for the device.
 - **`prepareBlock` puts nothing in place.** `serve(prepared)` puts a set of prepared blocks in place together, at
   once and on the calling thread: an answer called before it sees none of them, one called after sees all.
@@ -134,13 +134,16 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   by the GPU, from the blocks it was asked against. The GPU answers a call only when it holds exactly those blocks;
   otherwise the CPU answers it.
   So an answer says the generation of the blocks it was made with, whichever backend made it.
-- **A block may be compiled on the GPU** (no GPU backend does it in this version). A GPU backend that compiles blocks
-  is asked for each block `compileBlock` and `prepareBlock` compile while the table is on it, without the table's
-  lock, so calls are answered meanwhile. The block's compiled state and masks are read back to the host at once, so
-  the table keeps its CPU state as before (the CPU's fallback, `respondPast`, `storePast` and the masks read it) and its
-  bytes are the CPU's; the step that serves it puts it in place from the GPU's copy, not from the host. A compile the
-  GPU fails, or has no room for in the memory budget, is the CPU's: `compileBlock`'s `warnings` say why, and for a
-  prepared block `serveBlocks`' `warnings`. The add-on's exports do not change.
+- **A block may be compiled on the GPU**: on `metal` (`wgpu` compiles none). A GPU backend that compiles blocks is
+  asked for each block `compileBlock` and `prepareBlock` compile while the table is on it, without the table's lock and
+  on a queue of its own on the GPU, so calls are answered meanwhile. The block's compiled state and masks are read back
+  to the host at once, so the table keeps its CPU state as before (the CPU's fallback, `respondPast`, `storePast` and
+  the masks read it) and its bytes are the CPU's; the step that serves it puts it in place from the GPU's copy, not
+  from the host, under the table's lock as a copy is. A compile the GPU fails, or has no room for in the memory budget,
+  is the CPU's: `compileBlock`'s `warnings` say why, and for a prepared block `serveBlocks`' `warnings`. A GPU whose
+  compile of the probe's block differs from the CPU's compiles none (the probe's report says why, once). A build's
+  blocks (`build`) are the CPU's. Its result's `hintsMs` and `packingMs` are 0 for a block the GPU compiled, and
+  `compileMs` the whole. The add-on's exports do not change.
 - **A call the GPU answers is answered on the add-on's threads for device calls**, four of them, which wait while the
   device works; a call the CPU answers (a table on the CPU, or one whose GPU failed) is answered on the add-on's main
   pool and holds no thread for device calls. No worker of that pool waits for a device.

@@ -431,6 +431,8 @@ The add-on answers a table's requests on one of four answer backends, and every 
   by the GPU's driver when the probe opens it). Built by default on macOS (`npm run build:native`); on Linux it is not
   built. `wgpu` reaches the same GPUs through Metal; `metal` is tried first. On an M4 Max a call of 32 took 11.1 ms on
   `metal` and 12.8 on `wgpu` at 4,096 × 12,288, 43.8 and 61.5 at 14,336 × 34,816; a call of 1 about the same on both.
+  `metal` also compiles a table's column blocks on the GPU when a chain block changes them (below, "Column blocks
+  compiled on the GPU").
 - `wgpu`: a GPU through Metal (macOS) or Vulkan (Linux): the table's cells and its blocks' compiled matrices stay on
   the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
 - `cpu`: the machine's cores, always there.
@@ -441,8 +443,9 @@ a program that loads the add-on itself. A list names each backend once, and at l
 the add-on it probes each listed backend in order. A backend this add-on was not built with (`cuda` where the build
 found no NVRTC, and on macOS; `metal` on Linux) is reported `not-built` at once, without a warning, and the next is
 probed. For a GPU backend (`cuda`, `metal`, `wgpu`), the probe opens the GPU (`cuda` loads the driver's library and
-NVRTC and compiles its kernels then: its probe took about a second on an RTX 2060; `metal` compiles its kernels then:
-a quarter of a second on an M4 Max), answers a call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU
+NVRTC and compiles its kernels then: its probe took about a second on an RTX 2060; `metal` compiles its kernels then,
+its block build's too, and compiles the probe's table's block on the GPU as well, below: its probe took about 0.35 s
+on an M4 Max), answers a call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU
 and compares the bytes, then allocates and frees one buffer of the largest size a table allocates there (`wgpu`: 1 GiB
 at most; `metal`: 8 GiB, the matrices of its widest table, or the device's largest buffer when smaller; `cuda`: 256
 MiB, the largest buffer of partial sums a call makes, so that a probe never holds much of a card other work shares),
@@ -478,8 +481,9 @@ is the sync modules' setting `deviceMemoryBudget`, or the add-on's `load` option
 table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
 block, held from the build to the release) plus the scratch of one call of 32 requests (`wgpu`: 13 MiB at
 2,048 × 2,048, 86 MiB at 14,336 × 34,816, 167 MiB at 32,768 × 32,768; `cuda` and `metal`: 14, 102 and 173 MiB) fit
-it. Each GPU backend counts its own tables: with `metal` and `wgpu` both in use on one Mac, or `cuda` and `wgpu` on one
-card, the two may hold up to twice the budget. Without a budget only the device's limits and its refusals decide:
+it, beside what `metal`'s compiles of column blocks hold (below, "Column blocks compiled on the GPU"). Each GPU
+backend counts its own tables: with `metal` and `wgpu` both in use on one Mac, or `cuda` and `wgpu` on one card, the
+two may hold up to twice the budget. Without a budget only the device's limits and its refusals decide:
 `cuda` refuses a table whose cells, matrices and call of 32 are more than the card's memory before allocating
 anything (the table's `info()` says `the cuda backend did not take the table (a table of R rows for C column blocks
 needs N MiB on the device (…), more than the card's M MiB)`), and one the card has no room for now when its
@@ -490,12 +494,43 @@ are held there once more for the copy's length (`rows × 4 KiB` and 32 MiB a blo
 time), outside the budget; a table's build is copied a block at a time, so it holds one block's more.
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
-answers it: the block's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment.
-(A GPU backend that compiles blocks reads each block's compiled state back to the host at once, for the same reason,
-and counts what a compile holds on the GPU against the memory budget: a compile with no room is the CPU's, with a
-warning. No GPU backend compiles blocks in this version.)
+answers it: a build's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment. A
+block compiled on the GPU has its compiled state read back to the host at once, for the same reason.
 On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
 host bytes.
+
+**Column blocks compiled on the GPU** (`metal`; `wgpu` compiles none). For a table on `metal`, a column block compiled
+alone or prepared for a height (the blocks a chain block changes: the sync modules' `compileBlock` and `prepareBlock`)
+is compiled on the GPU with the IPIR benchmark's Metal block build kernels, compiled by the GPU's driver when the probe
+opens it. A table's build (at the start, when it gains rows) is still compiled on the CPU, on the build pool. Each
+compile runs on a thread of its own and a GPU queue of its own, apart from the answers' queue and without the table's
+lock, so the table goes on answering. The block's masks and compiled matrix are read back to the host at once (the
+bytes are the CPU's compile's, word for word); the step that serves the block copies it into the table on the GPU from
+the GPU's copy (about 1 ms, under the table's lock, so that table's calls wait that long), never from the host. On an
+M4 Max one block's update, from its compile to its place in the table, took 36 ms at 4,096 × 12,288 and 42 ms at
+14,336 × 34,816 (46 and 55 ms with a memory budget, below), against 96 and 113 ms for the CPU's compile. A chain
+block's six updates (the sync modules' six tables at 1 million outputs, then at 10 million, compiled at once) took 111
+to 119 ms and 130 to 145 ms, against 504 to 521 ms and 575 to 610 ms compiled on the CPU and copied to the GPU; a call
+of 32 made meanwhile waited about 20 to 40 ms longer than its table's usual time (about 60 to 90 ms longer, for half a
+second, when the CPU compiles).
+
+- **What a compile holds on the GPU.** 352 MiB of working buffers and the block's cells (`rows × 4 KiB`) while it runs,
+  and the block's own copy (`rows × 4 KiB` and 32 MiB) until the step that serves it is copied into the table. The
+  memory budget counts both: a compile with no room is compiled on the CPU, with the warning `block N was compiled on
+  the CPU: the metal backend did not compile it on its device (no room in the memory budget: …)`.
+- **Without a memory budget** the working buffers of a compile that ended are kept for the next compile of the same
+  table shape: one set for each shape and each of its compiles that ran at once (2.2 GiB for the six tables of the sync
+  modules at 1 million outputs, 2.3 GiB at 10 million, measured), held until the process ends. It saves about 10 ms a
+  compile.
+  **With a budget** nothing is kept between compiles, so the budget counts all a compile holds.
+- **Checked at the start.** The probe also compiles its 2,048 × 2,048 table's block on the GPU and compares it with the
+  CPU's compile; when they differ (a driver or device fault: report it), every block is compiled on the CPU, the GPU
+  still answers, and the probe warns once: `the metal answer backend compiles no column block on its device: its compile
+  of the probe's block differs from the CPU's (…); the CPU compiles them`. A GPU that cannot run the block build's
+  kernels (fewer than 1,024 threads a thread group) compiles none either.
+- **A compile the GPU fails** (a command buffer in error, a lost GPU) is compiled on the CPU, with the warning `block N
+  was compiled on the CPU: the metal backend did not compile it on its device (…)`; the sync modules log it, for a
+  prepared block when the height is served. Nothing else changes: the block's bytes are the CPU's either way.
 
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
@@ -509,6 +544,8 @@ host bytes.
   compiler refused the kernels …`, `answers differ from the CPU's on the probe's table …` (a driver or device fault:
   report it), `the device refused a buffer of … bytes, the largest a table binds …`, and `cuda`'s own (below). The
   next backend answers.
+- `the metal answer backend compiles no column block on its device: …; the CPU compiles them` (a warning): its compile
+  of the probe's block failed or differed from the CPU's. It answers; the CPU compiles every block.
 - `no IPIR+SP answer backend of the setting … passed its probe`: with a strict list, nothing can answer.
 - On an NVIDIA card driven through Vulkan whose buffers are refused for memory: `… resizable BAR is likely off.` Check
   it with `nvidia-smi -q -d MEMORY`: a `BAR1` total below the framebuffer's total means it is off; turn it on in the
