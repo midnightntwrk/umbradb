@@ -750,6 +750,9 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
     `mod-shielded` checks its own. The public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8
     a change of one, and 32 a full group of each tree; about 9 MB for Mainnet's era as read on 2026-11-23 (923,157
     spends, 10,392 first coins).
+  - No answer-backend setting: the module loads the add-on with its default list, `cuda,wgpu,cpu` ("Answer
+    backends", above), and with no memory budget or build-thread count, as `mod-shielded` does. This version has no
+    configuration setting for any of them.
   - **A new ledger era** (a later fork that empties the Dust state) stops what it serves and starts again at its first
     block, in a new era folder: every submodule is started again (one dropped in the earlier era too), every table is
     built again and the window holds one height. Earlier heights answer `410 era-changed`.
