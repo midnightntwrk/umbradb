@@ -491,6 +491,9 @@ time), outside the budget; a table's build is copied a block at a time, so it ho
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
 answers it: the block's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment.
+(A GPU backend that compiles blocks reads each block's compiled state back to the host at once, for the same reason,
+and counts what a compile holds on the GPU against the memory budget: a compile with no room is the CPU's, with a
+warning. No GPU backend compiles blocks in this version.)
 On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
 host bytes.
 

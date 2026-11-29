@@ -53,5 +53,8 @@ on a Mac, `cuda` and `wgpu` on an NVIDIA host), and in the repository's continuo
 adapter (Mesa's lavapipe, which runs the `wgpu` kernels on the CPU), whose job fails when no adapter passes the probe
 rather than skipping the comparison.
 
+The same holds of where a column block is compiled: a block compiled on a GPU has the masks and compiled matrix of the
+CPU's compile, word for word, so the masks file and the answers do not depend on it either.
+
 For a client this means nothing to do: no setting, no format, no vector depends on the backend. The request, answer
 and masks formats and the vectors of `request-and-answer.md` hold for every backend.
