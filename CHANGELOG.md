@@ -536,6 +536,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   buffers are kept for the next compile of the same table shape. The probe of a device that compiles also compiles its
   table's block there and compares it with the CPU's compile: a difference leaves every block to the CPU, with a
   warning. The add-on's exports are unchanged.
+- The IPIR+SP add-on's `cuda` answer backend compiles a table's changed column blocks on the NVIDIA card, with the
+  NVIDIA benchmark's CUDA block build (`native/ipir-sp/core/src/cuda/cuda_build.cu`, its file unchanged, compiled by
+  NVRTC at the probe): each compile on a thread and a stream of its own, apart from the calls', its buffers allocated
+  for it alone (256 MiB on the card while it runs, and its block's cells and matrix until the block is on the card,
+  both counted by the memory budget); the masks and the matrix read back through page-locked memory, so the table keeps
+  its CPU state; the block put in place on the card with no copy from the host. Every block built equals the CPU's
+  compile word for word (the benchmark's recorded digests at 2,048 to 32,768 rows); a compile that fails or has no
+  room is the CPU's, with a warning. On an RTX 2060 one block's update at 4,096 × 12,288 took 62 ms instead of 533 on
+  the CPU, and a chain block's six updates 156 ms instead of 2.0 s (the benchmark's 1-million set) while calls of 32
+  went on in 16 ms (24 at most). The add-on's test hook `testing.uploads()` also gives `compiled`, `installed` and
+  `installSubmissions`.
 
 ### Changed
 

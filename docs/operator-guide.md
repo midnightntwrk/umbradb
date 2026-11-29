@@ -425,7 +425,7 @@ The add-on answers a table's requests on one of four answer backends, and every 
   by NVRTC when the probe opens the card). Built by `npm run build:native` on a Linux host where it finds NVRTC ("What
   an NVIDIA host needs", below); not on macOS. Tried first. On an RTX 2060 a call of 32 at 4,096 × 12,288 took
   22.0 ms on `cuda`, 29.0 on `wgpu` and 346 on the CPU; a call of 1 about 1.8 ms on either GPU backend and 10.0 on the
-  CPU.
+  CPU. It also compiles a table's changed column blocks on the card ("Blocks compiled on an NVIDIA card", below).
 - `metal`: Apple GPUs through Metal, natively: the table's cells and its blocks' compiled matrices stay on the device,
   and a call's requests are answered in one pass of each of its kernels (the IPIR benchmark's Metal kernels, compiled
   by the GPU's driver when the probe opens it). Built by default on macOS (`npm run build:native`); on Linux it is not
@@ -499,7 +499,7 @@ block compiled on the GPU has its compiled state read back to the host at once, 
 On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
 host bytes.
 
-**Column blocks compiled on the GPU** (`metal`; `wgpu` compiles none). For a table on `metal`, a column block compiled
+**Column blocks compiled on the GPU** (`metal` and `cuda`; `wgpu` compiles none). For a table on `metal`, a column block compiled
 alone or prepared for a height (the blocks a chain block changes: the sync modules' `compileBlock` and `prepareBlock`)
 is compiled on the GPU with the IPIR benchmark's Metal block build kernels, compiled by the GPU's driver when the probe
 opens it. A table's build (at the start, when it gains rows) is still compiled on the CPU, on the build pool. Each
@@ -531,6 +531,29 @@ second, when the CPU compiles).
 - **A compile the GPU fails** (a command buffer in error, a lost GPU) is compiled on the CPU, with the warning `block N
   was compiled on the CPU: the metal backend did not compile it on its device (…)`; the sync modules log it, for a
   prepared block when the height is served. Nothing else changes: the block's bytes are the CPU's either way.
+
+**Blocks compiled on an NVIDIA card.** A table on `cuda` has each block that `compileBlock` or `prepareBlock` compiles
+compiled on the card (the IPIR benchmark's CUDA block build, compiled by NVRTC with the answers' kernels when the probe
+opens the card), word for word the CPU's compile: the sync modules and the add-on's calls are the same. The probe
+checks the card's compile as it checks Metal's (above, "Checked at the start"), with the same warning under `cuda`'s
+name. Each compile runs on a thread of its own and on a stream of its
+own on the card, apart from the calls', so a table's calls are answered while its block compiles, and the compiles of
+several tables (a chain block's) run on the card side by side. The block's two masks and its compiled matrix are read
+back to the host at once (the table keeps its CPU state: the CPU's fallback, answers at an earlier height, stored
+states and the masks file read it); its cells and matrix stay on the card until the step that serves it puts them in
+place there, with no copy from the host. While it runs a compile holds 256 MiB on the card and the constant tables of
+its table's rows (under 1 MiB), and its block holds its cells and matrix (`rows × 4 KiB` and 32 MiB: 48 MiB at 4,096
+rows) until the step that serves it is on the card; nothing stays on the card between compiles. With a memory budget
+both count against it, beside the tables and a call of 32; a compile with no room, or larger than the card, or that the
+card fails, is compiled on the CPU, and the warning says why (`compileBlock`'s `warnings`; for a prepared block,
+`serveBlocks`'). Each of the process's compile streams keeps 32 MiB of page-locked host memory to read a block back
+into (one stream for each compile under way at once: six at a chain block of six tables). Measured on an RTX 2060 with
+a Ryzen 7 2700X: one block's update of a 4,096 × 12,288 table, from its new cells to the step on the card, 62 ms
+against 533 ms when the CPU compiles it (373 ms the compile, 160 ms until the card holds it); a chain block's six
+updates (the benchmark's 1-million set of six tables, 1.5 GiB on the card) 156 ms against 2.0 s on the CPU, a call of
+32 made meanwhile answered in 16 ms (24 at most) against 7 ms otherwise; the benchmark's 5-million set (2.8 GiB of
+tables, the largest of its sets that the card's 5,737 MiB holds with six compiles at once) 173 ms, a call meanwhile
+33 ms (43 at most) against 16 otherwise.
 
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
