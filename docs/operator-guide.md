@@ -736,6 +736,11 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   It logs the reason once.
 - **On a database whose stored blocks begin after genesis** it serves nothing either (the era's first block is not
   stored, or may not be): it logs the stored blocks' first height and why. Sync the database from height 0 to serve it.
+- **Added to a database that already runs**, its entries start above the database's cursor, as `mod-shielded`'s do
+  (above): each with a start above it, or with `start: 0` and the database's own history file, from which `start: 0`
+  resolves to the height after the file's ([Recorded history](../README.md#recorded-history)). Whatever height its
+  entry starts at, the module serves from the era's first block: its files, tree positions and date map count from
+  there, read from what the core stored.
 - **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20), and `chunks` and
   `margins` per table (`paths`, `first-coins`, `generation-paths`), as `mod-shielded`'s.
   - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map, its
