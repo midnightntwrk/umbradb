@@ -136,7 +136,13 @@ Until a Preprod address is published, a client is built against a server of its 
   `mod-shielded-outputs`, `mod-shielded-nullifiers` and `mod-shielded-paths`; `mod-dust` with `mod-dust-spends`,
   `mod-dust-first-coins`, `mod-dust-paths` and `mod-dust-generation-paths`
   ([operator guide](../operator-guide.md#private-dust-sync-mod-dust)), each module given a `folder` of its own that
-  holds nothing else;
+  holds nothing else, and each listed with its submodules in the configuration file's `modules` export: the `umbradb`
+  command's build carries only the core modules
+  ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded));
+- on a database that already runs, the sync modules' entries start above its cursor, as any added entry's; whatever
+  height they start at, `mod-shielded` serves from genesis and `mod-dust` from its era's first block
+  ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded),
+  [operator guide](../operator-guide.md#private-dust-sync-mod-dust));
 - the module API listening (`listen.api`) behind TLS.
 
 The modules start once the database is within their `startWithin` of the chain's head; until then every route
