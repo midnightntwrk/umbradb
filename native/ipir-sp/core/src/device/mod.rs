@@ -10,6 +10,8 @@
 mod ops;
 pub mod prep;
 pub mod rns32;
+#[cfg(feature = "wgpu")]
+pub(crate) mod table;
 
-pub use ops::{words, Mode, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS, MAX_BATCH};
+pub use ops::{words, Footprint, Mode, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS, MAX_BATCH};
 pub use prep::{BuildPrep, StageOutputs};

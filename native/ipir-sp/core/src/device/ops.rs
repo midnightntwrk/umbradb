@@ -40,6 +40,16 @@ impl Mode {
     }
 }
 
+/// What a table takes on a device, known before it is allocated: its memory from the build to the release, and the
+/// scratch of a call of 32 requests at its full capacity, which its placement reserves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Footprint {
+    /// Bytes kept on the device from the build to the release.
+    pub resident: u64,
+    /// Bytes a call of 32 requests at the full capacity makes for its duration.
+    pub scratch: u64,
+}
+
 /// A block's compiled matrix as the device takes it: signed 32-bit words, [`RING`] × [`KEY_WORDS`].
 pub fn words(block: &ServedBlock) -> Result<MatrixWords, String> {
     let words = block.matrix_words().map_err(|e| e.message().to_string())?;

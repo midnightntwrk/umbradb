@@ -22,7 +22,8 @@ pub mod kernels;
 mod table;
 
 use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
-use crate::device::{words, Mode, MATRIX_BYTES, MAX_BATCH};
+use crate::device::table::{holds, DeviceTable};
+use crate::device::{words, Footprint, Mode, MATRIX_BYTES, MAX_BATCH};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
 use crate::{CheckedRequest, MatrixWords, Table, TableView};
 use device::{working_for, Gpu, Pipelines};
@@ -33,7 +34,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
-use table::{holds, DeviceTable};
+use table::WgpuTable;
 pub use table::{CallShape, Layout};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -135,7 +136,7 @@ struct Inner {
     timing: bool,
     /// The tables open here. Held only to look a table up, add or remove one: never while the device works, so that
     /// a table told of a change never waits for another's allocation.
-    tables: Mutex<HashMap<u64, Arc<DeviceTable>>>,
+    tables: Mutex<HashMap<u64, Arc<DeviceTable<WgpuTable>>>>,
     /// Orders the tables' allocations, so that each is checked against the budget with those before it.
     opening: Mutex<()>,
     gate: Gate,
@@ -225,18 +226,20 @@ impl WgpuBackend {
     pub fn total_device_bytes(&self) -> u64 {
         lock(&self.inner.tables)
             .values()
-            .map(|t| t.layout.resident)
+            .map(|t| t.footprint.resident)
             .sum()
     }
 
     /// How table `table` is laid out here, if it is open here.
     pub fn layout(&self, table: u64) -> Option<Layout> {
-        lock(&self.inner.tables).get(&table).map(|t| t.layout)
+        lock(&self.inner.tables).get(&table).map(|t| t.part.layout)
     }
 
     /// The buffers of cells and of matrices of table `table`, if it is open here.
     pub fn chunks(&self, table: u64) -> Option<(usize, usize)> {
-        lock(&self.inner.tables).get(&table).map(|t| t.chunks())
+        lock(&self.inner.tables)
+            .get(&table)
+            .map(|t| t.part.chunks())
     }
 
     /// For tests only: the next `fault` fails as an allocation the device refused.
@@ -359,12 +362,15 @@ impl Inner {
         }
     }
 
-    fn table(&self, number: u64) -> Option<Arc<DeviceTable>> {
+    fn table(&self, number: u64) -> Option<Arc<DeviceTable<WgpuTable>>> {
         lock(&self.tables).get(&number).cloned()
     }
 
     fn resident(&self) -> u64 {
-        lock(&self.tables).values().map(|t| t.layout.resident).sum()
+        lock(&self.tables)
+            .values()
+            .map(|t| t.footprint.resident)
+            .sum()
     }
 
     /// Copies every block set and not yet on the device, under the table's physical lock: a call sees the device before
@@ -379,7 +385,7 @@ impl Inner {
     ///
     /// A failure ends the table's use of the device; the table's next call reports it, and its table moves to the CPU.
     /// `copier` is true on the thread that copies steps ([`Inner::schedule_upload`]), false on a call's.
-    fn bring_up_to_date(&self, table: &DeviceTable, copier: bool) -> Result<(), String> {
+    fn bring_up_to_date(&self, table: &DeviceTable<WgpuTable>, copier: bool) -> Result<(), String> {
         let _working = working_for(table.number);
         // A step's matrices, turned into words outside the lock that calls read under.
         let mut converted: Vec<(Arc<crate::ServedBlock>, MatrixWords)> = Vec::new();
@@ -413,9 +419,12 @@ impl Inner {
                 if build {
                     for block in &pending {
                         let words = words(block)?;
-                        let submission =
-                            table.upload(&self.gpu, &self.pipelines, &[(block.clone(), words)])?;
-                        table.wait_for(&self.gpu, submission)?;
+                        let submission = table.part.upload(
+                            &self.gpu,
+                            &self.pipelines,
+                            &[(block.clone(), words)],
+                        )?;
+                        table.part.wait_for(&self.gpu, submission)?;
                     }
                     return Ok(pending.len() as u64);
                 }
@@ -428,7 +437,7 @@ impl Inner {
                     };
                     staged.push((block.clone(), words));
                 }
-                table.upload(&self.gpu, &self.pipelines, &staged)?;
+                table.part.upload(&self.gpu, &self.pipelines, &staged)?;
                 Ok(1)
             }))
             .unwrap_or_else(|panic| {
@@ -465,7 +474,7 @@ impl Inner {
     /// on the device does not fit the memory budget beside the tables; with the scratch and the room calls may take.
     fn scratch(
         &self,
-        table: &DeviceTable,
+        table: &DeviceTable<WgpuTable>,
         served: usize,
         requests: usize,
         mode: Mode,
@@ -474,6 +483,7 @@ impl Inner {
             .step_by(MAX_BATCH)
             .map(|at| {
                 table
+                    .part
                     .layout
                     .call(served, MAX_BATCH.min(requests - at), mode)
                     .scratch_bytes
@@ -530,7 +540,7 @@ impl Inner {
     /// Copies the blocks set to the device on a thread of its own, unless one is at it. The thread runs at the process's
     /// priority whatever thread asks (a build's runs at the build pool's lower one): its copies hold the table's device
     /// lock, which calls wait for.
-    fn schedule_upload(self: &Arc<Self>, table: Arc<DeviceTable>) {
+    fn schedule_upload(self: &Arc<Self>, table: Arc<DeviceTable<WgpuTable>>) {
         if table.upload_scheduled.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -622,6 +632,7 @@ impl Inner {
                     let mut device_ms: Option<f64> = None;
                     for batch in requests.chunks(MAX_BATCH) {
                         let (out, ms) = table
+                            .part
                             .run(&self.gpu, &self.pipelines, served, batch, mode, self.timing)
                             .map_err(|why| {
                                 table.fail(&why);
@@ -709,10 +720,10 @@ impl AnswerBackend for WgpuBackend {
         if let Some(budget) = inner.budget {
             let (resident, scratch) = {
                 let tables = lock(&inner.tables);
-                let resident: u64 = tables.values().map(|t| t.layout.resident).sum();
+                let resident: u64 = tables.values().map(|t| t.footprint.resident).sum();
                 let scratch = tables
                     .values()
-                    .map(|t| t.layout.scratch)
+                    .map(|t| t.footprint.scratch)
                     .chain([layout.scratch])
                     .max()
                     .unwrap_or(0);
@@ -732,10 +743,15 @@ impl AnswerBackend for WgpuBackend {
                 )));
             }
         }
-        let allocated = {
+        let part = {
             let _working = working_for(table);
-            DeviceTable::allocate(&inner.gpu, table, layout).map_err(AnswerFailure)?
+            WgpuTable::allocate(&inner.gpu, layout).map_err(AnswerFailure)?
         };
+        let footprint = Footprint {
+            resident: layout.resident,
+            scratch: layout.scratch,
+        };
+        let allocated = DeviceTable::new(table, footprint, part, capacity);
         lock(&inner.tables).insert(table, Arc::new(allocated));
         Ok(())
     }
