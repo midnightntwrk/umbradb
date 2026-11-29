@@ -7,8 +7,8 @@
 //! (allocated once, for the table's capacity, or refused) to [`TableChange::Released`]; between the two the backend is
 //! told of every block set and of the count of blocks served, one call a step ([`AnswerBackend::changes`]), and answers
 //! whole calls ([`AnswerBackend::answer_encoded`]). A backend whose device compiles column blocks is asked for each
-//! block of a table placed on it that is compiled alone or prepared aside ([`AnswerBackend::compile`]); the CPU
-//! compiles every other.
+//! block of a table placed on it: the blocks of its build, and each block compiled alone or prepared aside
+//! ([`AnswerBackend::compile`]); the CPU compiles every other.
 
 use crate::{CheckedRequest, ServedBlock, TableView};
 use ipir_native_client::wire::{down, encode, packed_len};
@@ -106,6 +106,10 @@ pub trait AnswerBackend: Send + Sync {
     /// (`Released`). The step is in place, whole, before the call, under the table's lock, so a backend sees a set of
     /// blocks served together at once; like [`AnswerBackend::changed`], it must not block.
     ///
+    /// A build whose blocks this backend compiles ([`AnswerBackend::compiles`]) is told in several calls, one at a time
+    /// and in order, before the table can be asked anything: `Built` before its blocks are compiled, each block the
+    /// device compiled as it comes, then the blocks the CPU compiled and `Served`.
+    ///
     /// A panic in it does not undo the step: the table marks its backend failed, and the CPU answers its calls from
     /// then on, each with a warning; a build whose backend panics fails. By default it passes each change to
     /// [`AnswerBackend::changed`], in order.
@@ -162,8 +166,9 @@ pub trait AnswerBackend: Send + Sync {
     }
 
     /// Whether this backend compiles table `table`'s column blocks on its device now ([`AnswerBackend::compile`]): the
-    /// table's block work then runs on a thread of its own, which may wait for the device, instead of on rayon's pool.
-    /// It must not block: it is called on the JavaScript thread. False by default.
+    /// table's block work then runs on a thread of its own, which may wait for the device, instead of on rayon's pool;
+    /// asked right after the table was placed here, it says whether the device compiles the table's build. It must not
+    /// block: it is called on the JavaScript thread. False by default.
     fn compiles(&self, _table: u64) -> bool {
         false
     }
@@ -175,7 +180,8 @@ pub trait AnswerBackend: Send + Sync {
     /// itself), whose copy the device already holds, so the step that serves it copies nothing of it from the host.
     /// `Some(Err(why))`: the device could not (a failure, no room in the memory budget, a lost device); the CPU
     /// compiles the block, and the table says why in a warning. Called without the table's lock, on a thread that may
-    /// wait for the device, never on a rayon worker.
+    /// wait for the device, never on a rayon worker; for a build, several at once (one block each), on threads of the
+    /// build's own.
     fn compile(
         &self,
         _table: u64,

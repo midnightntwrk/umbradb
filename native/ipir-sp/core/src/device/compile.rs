@@ -19,9 +19,31 @@ use ipir_sp_client::profile::RING;
 use reinspiring::native::NativePreprocessed;
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
+
+/// Column blocks a table's build compiles on a device at once ([`crate::Table::build`] on a backend that compiles):
+/// each on a thread of the build's own, a submission of its own on the device.
+pub const BUILD_COMPILES_AT_ONCE: usize = 4;
+
+/// The count a test or a measurement set in place of [`BUILD_COMPILES_AT_ONCE`]; 0 when none is set.
+static BUILD_COMPILES_SET: AtomicUsize = AtomicUsize::new(0);
+
+/// For tests and measurements only: a build compiles `count` blocks on a device at once from now on, in the whole
+/// process; 0 gives [`BUILD_COMPILES_AT_ONCE`] back.
+#[doc(hidden)]
+pub fn set_build_compiles_at_once(count: usize) {
+    BUILD_COMPILES_SET.store(count, Ordering::SeqCst);
+}
+
+/// Column blocks a build compiles on a device at once now.
+pub(crate) fn build_compiles_at_once() -> usize {
+    match BUILD_COMPILES_SET.load(Ordering::SeqCst) {
+        0 => BUILD_COMPILES_AT_ONCE,
+        set => set,
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex

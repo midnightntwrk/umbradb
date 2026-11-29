@@ -16,8 +16,8 @@ use reinspiring::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
@@ -58,6 +58,8 @@ pub struct Table {
     lane: Arc<Lane>,
     /// The pool whose threads built it ([`pools::current`] when it was built).
     built_on: Pool,
+    /// Why the device did not compile a block of the build (the CPU did).
+    build_warnings: Vec<String>,
     state: RwLock<State>,
 }
 
@@ -518,7 +520,10 @@ impl Table {
     /// The table is answered by `backend`, or by the CPU when `backend` does not take it.
     ///
     /// Runs on the current rayon pool: called inside `ThreadPool::install`, or in a job of [`pools::spawn_build`], all
-    /// of its work stays in that pool.
+    /// of its work on the CPU stays in that pool. The table is placed before its blocks are compiled: when its backend
+    /// compiles blocks on its device, the device compiles them, a few at once, asked from threads of the build's own
+    /// while the calling thread waits, and puts each in place there as it comes; a block the device does not compile is
+    /// the CPU's, on the calling thread's pool, and [`Table::build_warnings`] says why.
     pub fn build(
         rows: usize,
         capacity: usize,
@@ -675,18 +680,27 @@ impl Table {
             served_version: 0,
             served: None,
         }));
-        let compiled = slots
-            .iter()
-            .take(served)
-            .enumerate()
-            .map(|(index, slot)| {
-                compile_cells(&setup, &context, index, slot.cells.clone(), witness).map(Arc::new)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let masks = compiled.iter().map(|block| block.masks.clone()).collect();
         let number = NEXT_TABLE.fetch_add(1, Ordering::Relaxed);
+        // Placed before its blocks are compiled: a backend whose device compiles blocks compiles the build's.
         let placed = place(number, rows, capacity, placement)?;
         let backend = placed.backend.clone();
+        let built = compile_build(
+            number,
+            &setup,
+            &context,
+            &backend,
+            capacity,
+            &slots[..served],
+            witness,
+        )
+        .inspect_err(|_| {
+            // Nothing of a build that failed is left on its backend.
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                backend.changes(number, &[TableChange::Released])
+            }));
+        })?;
+        let compiled = built.blocks;
+        let masks = compiled.iter().map(|block| block.masks.clone()).collect();
         let table = Self {
             number,
             setup: Arc::new(setup),
@@ -697,6 +711,7 @@ impl Table {
             preparing: Arc::new(AtomicUsize::new(0)),
             lane: Lane::new(),
             built_on: pools::current(),
+            build_warnings: built.warnings,
             state: RwLock::new(State {
                 slots: Vec::new(),
                 served: 0,
@@ -711,11 +726,18 @@ impl Table {
                 state.slots[block.index].served = Some(block.clone());
             }
             state.served = served;
-            let mut changes = vec![TableChange::Built { rows, capacity }];
+            // What the backend was not told yet: the whole build, or, on a device that compiled blocks of it, the blocks
+            // the CPU compiled (the build and the device's blocks were told as they came).
+            let mut changes = Vec::with_capacity(served + 2);
+            if !built.told_built {
+                changes.push(TableChange::Built { rows, capacity });
+            }
             changes.extend(
                 compiled
                     .iter()
-                    .map(|block| TableChange::BlockCompiled { block }),
+                    .zip(&built.told)
+                    .filter(|(_, &told)| !told)
+                    .map(|(block, _)| TableChange::BlockCompiled { block }),
             );
             changes.push(TableChange::Served { blocks: served });
             if table.notify(&changes).is_some() {
@@ -731,6 +753,12 @@ impl Table {
     /// The table's number, unique in the process.
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// What the caller of the build should know: why the device of the table's backend did not compile a block of the
+    /// build (the CPU did), a block at a time, in the blocks' order.
+    pub fn build_warnings(&self) -> &[String] {
+        &self.build_warnings
     }
 
     pub fn rows(&self) -> usize {
@@ -1950,6 +1978,161 @@ fn check_plaintexts(
         return Err(Error::invalid(format!("a cell is {p} or more")));
     }
     Ok(())
+}
+
+/// A build's served blocks, compiled ([`compile_build`]), and what its backend was told of them already.
+struct BuildCompiled {
+    blocks: Vec<Arc<ServedBlock>>,
+    /// The backend was told of the build (`Built`) before its blocks were compiled.
+    told_built: bool,
+    /// For each block: the backend was told of it (`BlockCompiled`) as its device compiled it.
+    told: Vec<bool>,
+    /// Why the device did not compile a block (the CPU did), in the blocks' order.
+    warnings: Vec<String>,
+}
+
+/// What the backend gave for a block of a build it was asked to compile.
+type Asked = Option<Result<Arc<ServedBlock>, AnswerFailure>>;
+
+/// Compiles the served blocks of a build (`slots`, the first of table `number`, of `capacity` blocks, placed on
+/// `backend`).
+///
+/// When the backend compiles the table's blocks on its device ([`AnswerBackend::compiles`]), the device compiles them,
+/// [`crate::device::build_compiles_at_once`] at a time, each asked from a thread of the build's own
+/// (`ipir-sp-<backend>-build`; never a worker of a rayon pool, at the build pool's lower priority when the build runs
+/// there), while the build's thread waits. The backend is told of the build first (`Built`), then of each block the
+/// device compiled as it comes (`BlockCompiled`), so that its copy there is installed while the others compile and its
+/// bytes leave the memory budget's count: the table answers nothing before its build ends. A block the device did not
+/// compile (a failure, no room in the budget, a lost device) is compiled on the CPU after them, on the build's thread and
+/// pool, and a warning says why; the build goes on.
+///
+/// Otherwise (the CPU, a device that compiles no block, or whose compiles the probe refused) the CPU compiles every
+/// block, one after another, on the build's thread and pool, as a build always did, and nothing is told here.
+fn compile_build(
+    number: u64,
+    setup: &NativePublicSetup,
+    context: &HintContext,
+    backend: &Arc<dyn AnswerBackend>,
+    capacity: usize,
+    slots: &[Slot],
+    witness: Option<&Witness>,
+) -> Result<BuildCompiled, Error> {
+    let rows = setup.profile().rows();
+    let n = slots.len();
+    let mut built = BuildCompiled {
+        blocks: Vec::with_capacity(n),
+        told_built: false,
+        told: vec![false; n],
+        warnings: Vec::new(),
+    };
+    let mut on_device: Vec<Option<Arc<ServedBlock>>> = vec![None; n];
+    let compiles = catch_unwind(AssertUnwindSafe(|| backend.compiles(number))).unwrap_or(false);
+    if compiles {
+        let name = backend.name().to_string();
+        let panicked = || {
+            Error::failed(format!(
+                "the {name} backend panicked when told of the new table"
+            ))
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            backend.changes(number, &[TableChange::Built { rows, capacity }])
+        }))
+        .map_err(|_| panicked())?;
+        built.told_built = true;
+        // The block the device gave is the one asked for: its index, its rows, the very cells given.
+        let fits = |block: &Arc<ServedBlock>, index: usize| {
+            block.index == index
+                && block.rows == rows
+                && Arc::ptr_eq(&block.cells, &slots[index].cells)
+        };
+        let next = AtomicUsize::new(0);
+        let asked: Mutex<Vec<(usize, Asked)>> = Mutex::new(Vec::with_capacity(n));
+        let told_panicked = AtomicBool::new(false);
+        // The device threads take the build's priority: a build on the build pool gives way to answers.
+        let lower = pools::current() == Pool::Build;
+        std::thread::scope(|scope| {
+            for _ in 0..crate::device::build_compiles_at_once().clamp(1, n) {
+                let work = || {
+                    if lower {
+                        // A refusal leaves the thread at the priority it started with.
+                        let _ = crate::priority::lower_current_thread();
+                    }
+                    loop {
+                        let index = next.fetch_add(1, Ordering::SeqCst);
+                        let Some(slot) = slots.get(index) else {
+                            break;
+                        };
+                        let result = catch_unwind(AssertUnwindSafe(|| {
+                            backend.compile(number, setup, index, &slot.cells)
+                        }))
+                        .unwrap_or_else(|_| Some(Err(AnswerFailure("it panicked".to_string()))));
+                        let mut asked = lock(&asked);
+                        if let Some(Ok(block)) = result
+                            .as_ref()
+                            .filter(|_| !told_panicked.load(Ordering::SeqCst))
+                        {
+                            if fits(block, index) {
+                                // Told at once, one block at a time.
+                                let told = catch_unwind(AssertUnwindSafe(|| {
+                                    backend.changes(number, &[TableChange::BlockCompiled { block }])
+                                }));
+                                if told.is_err() {
+                                    told_panicked.store(true, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                        asked.push((index, result));
+                    }
+                };
+                let thread = std::thread::Builder::new().name(format!("ipir-sp-{name}-build"));
+                // A thread that cannot be started leaves its blocks to the others, or to the CPU.
+                if thread.spawn_scoped(scope, work).is_err() {
+                    break;
+                }
+            }
+        });
+        if told_panicked.load(Ordering::SeqCst) {
+            return Err(panicked());
+        }
+        let mut asked = asked
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        asked.sort_unstable_by_key(|(index, _)| *index);
+        for (index, result) in asked {
+            match result {
+                None => {}
+                Some(Ok(block)) if fits(&block, index) => {
+                    built.told[index] = true;
+                    on_device[index] = Some(block);
+                }
+                Some(Ok(_)) => built.warnings.push(format!(
+                    "block {index} was compiled on the CPU: the {name} backend gave another block for it"
+                )),
+                Some(Err(failure)) => built.warnings.push(format!(
+                    "block {index} was compiled on the CPU: the {name} backend did not compile it on its device ({failure})"
+                )),
+            }
+        }
+    }
+    for (index, block) in on_device.into_iter().enumerate() {
+        built.blocks.push(match block {
+            Some(block) => block,
+            None => Arc::new(compile_cells(
+                setup,
+                context,
+                index,
+                slots[index].cells.clone(),
+                witness,
+            )?),
+        });
+    }
+    Ok(built)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Compiles one block alone by the calls upstream's build makes for it: its hints (each column's polynomials dotted
