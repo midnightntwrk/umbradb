@@ -1963,3 +1963,30 @@ mod oracle_tests {
         }
     }
 }
+
+// UmbraDB patch 0006: two read-only accessors for a column block's compile on a
+// GPU and its checks. They are added at the end of the file so that no line of
+// upstream's code moves: the wallet's WebAssembly, built from this crate too,
+// holds the file's line numbers in its panic locations, and its committed bytes
+// stay the same.
+impl NativeSetup {
+    /// The public gadget masks w, read only: the collapse chains of a compile
+    /// are dotted with them, so a compile on a GPU prepares them as its tables.
+    /// Not part of the API.
+    #[doc(hidden)]
+    pub fn gadget_masks(&self) -> &[Vec<u64>] {
+        &self.w
+    }
+}
+
+/// The aggregation of a compile's mask rows (`aggregate_masks`), read only,
+/// so a compile on a GPU can be checked stage by stage. Not part of the API.
+/// It calls the `aggregate_masks` of the build, with or without
+/// `fast-block-compile`.
+#[doc(hidden)]
+pub fn aggregate_masks_reference(
+    masks: &[Vec<u64>],
+    q: u64,
+) -> Result<Vec<Vec<u64>>, ReinspiringError> {
+    aggregate_masks(masks, q)
+}
