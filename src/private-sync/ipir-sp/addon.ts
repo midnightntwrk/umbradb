@@ -4,10 +4,10 @@
  * {@link load} throws one {@link IpirSpError} of kind `not-built`, naming the command that builds it, when it is
  * absent. A sync module calls `load()` when it starts and refuses to start with that error.
  *
- * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards) and `metal` (Apple GPUs), neither
- * built in this version, `wgpu` (a GPU through Metal or Vulkan) and `cpu`. A process probes the backends its setting
- * lists ({@link LoadOptions.backends}), in order, once, before its first table ({@link IpirSpAddon.backends}); every
- * backend gives the same bytes.
+ * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards, not built in this version) and
+ * `metal` (Apple GPUs through Metal, called directly: built on macOS), `wgpu` (a GPU through Metal or Vulkan) and
+ * `cpu`. A process probes the backends its setting lists ({@link LoadOptions.backends}), in order, once, before its
+ * first table ({@link IpirSpAddon.backends}); every backend gives the same bytes.
  */
 
 import { existsSync } from "node:fs";
@@ -75,9 +75,9 @@ export interface IpirSpAbout {
   /** Its interface version ({@link ADDON_ABI}). */
   readonly abi: number;
   readonly version: string;
-  /** The Cargo features it was built with (`fast-block-compile`, `wgpu`). */
+  /** The Cargo features it was built with (`fast-block-compile`, `metal` on macOS, `wgpu`). */
   readonly features: readonly string[];
-  /** The answer backends it was built with, in the order a server tries them (`wgpu`, `cpu`). */
+  /** The answer backends it was built with, in the order a server tries them (`metal` on macOS, `wgpu`, `cpu`). */
   readonly backends: readonly string[];
   /** The answer backends a setting may name ({@link ANSWER_BACKENDS}). */
   readonly known: readonly string[];
@@ -143,8 +143,9 @@ export interface IpirSpTestingSwitches {
 }
 
 /**
- * A failure the tests make the `wgpu` backend meet next: at a table's allocation, a block's upload, or a call; or the
- * device lost (`lose`, for the rest of the process).
+ * A failure the tests make the process's device backend (`metal` or `wgpu`: the first of the setting that passed its
+ * probe) meet next: at a table's allocation, a block's upload, or a call; or the device lost (`lose`, for the rest of
+ * the process).
  */
 export type IpirSpFault = "open" | "set-block" | "call" | "lose";
 
@@ -285,11 +286,11 @@ export interface LoadOptions {
   /**
    * The answer backends to try, in order, from {@link ANSWER_BACKENDS} (`cuda`, `metal`, `wgpu`, `cpu`), each once;
    * all four in that order by default. The first that passes its probe answers the process's tables; a table that does
-   * not fit it goes to the next listed backend that takes it. A backend this add-on does not build (`cuda` and `metal`
-   * in this version) is reported `not-built` and the next is probed. Without `cpu`, a process whose listed backends
-   * all fail refuses to build tables, and so does a table none of them takes: a list of one backend forces it, and one
-   * backend then `cpu` uses it where it passes. Read by the first probe of the process: later loads may only repeat it
-   * (the default list written out is the same as none).
+   * not fit it goes to the next listed backend that takes it. A backend this add-on does not build (`cuda` in this
+   * version, and `metal` off macOS) is reported `not-built` and the next is probed. Without `cpu`, a process whose
+   * listed backends all fail refuses to build tables, and so does a table none of them takes: a list of one backend
+   * forces it, and one backend then `cpu` uses it where it passes. Read by the first probe of the process: later loads
+   * may only repeat it (the default list written out is the same as none).
    */
   readonly backends?: readonly string[];
   /**
@@ -576,12 +577,15 @@ export class IpirSpAddon {
   readonly testing: {
     /** Probes again with `options`' settings, replacing the process's backends; tables built before keep theirs. */
     probeAgain(options?: Pick<LoadOptions, "backends" | "memoryBudget" | "timing" | "testing">): Promise<IpirSpBackends>;
-    /** The `wgpu` backend meets `fault` next. False when the process has no `wgpu` backend. */
+    /**
+     * The process's device backend (the first of the setting that passed its probe: `metal` or `wgpu`) meets `fault`
+     * next. False when the process has no device backend.
+     */
     injectFault(fault: IpirSpFault): boolean;
     /**
      * Holds the thread that copies tables' steps to the GPU (`true`), so the GPU keeps the blocks it has until a call
-     * copies them itself, or lets it go (`false`); then gives the copies made. Null when the process has no `wgpu`
-     * backend.
+     * copies them itself, or lets it go (`false`); then gives the copies made. On the process's device backend, as
+     * `injectFault`; null when the process has none.
      */
     uploads(hold?: boolean): IpirSpUploads | null;
   };

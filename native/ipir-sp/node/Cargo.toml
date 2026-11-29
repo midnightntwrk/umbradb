@@ -2,9 +2,9 @@
 # (`npm run build:native`) into `ipir-sp-server.node` beside this manifest, which git ignores and the npm package does
 # not ship. The TypeScript layer `src/private-sync/ipir-sp/` loads it.
 #
-# The faster block compile (`fast-block-compile`) and the GPU backend (`wgpu`) are on by default;
-# `../build.sh native --no-default-features` builds upstream's compile without the GPU backend, and
-# `--no-default-features --features fast-block-compile` the faster compile without it.
+# The faster block compile (`fast-block-compile`) and the GPU backends (`metal`, built on macOS only, and `wgpu`) are on
+# by default; `../build.sh native --no-default-features` builds upstream's compile without the GPU backends, and
+# `--no-default-features --features fast-block-compile` the faster compile without them.
 [package]
 name = "ipir-sp-node"
 version = "0.0.0"
@@ -18,9 +18,12 @@ description = "The server's N-API add-on over ipir-sp-core: build, write, compil
 crate-type = ["cdylib"]
 
 [features]
-default = ["fast-block-compile", "wgpu"]
+default = ["fast-block-compile", "metal", "wgpu"]
 fast-block-compile = ["ipir-sp-core/fast-block-compile"]
-# The answer backend on a GPU (Metal on macOS, Vulkan on Linux); without it tables are answered by the CPU.
+# The native answer backend on an Apple GPU through Metal, called directly; it builds on macOS only (elsewhere the
+# probe reports it as not built).
+metal = ["ipir-sp-core/metal"]
+# The answer backend on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux).
 wgpu = ["ipir-sp-core/wgpu"]
 
 [dependencies]
