@@ -18,8 +18,12 @@ publish = false
 description = "The server's half of IPIR+SP: tables by capacity, compiled block by block, answering calls of requests"
 
 [features]
-default = ["fast-block-compile", "wgpu"]
+default = ["fast-block-compile", "metal", "wgpu"]
 fast-block-compile = ["ipir-sp/fast-block-compile"]
+# The native answer on an Apple GPU through Metal, called directly: the Metal kernels of `src/metal/`, compiled by the
+# device at the probe. It builds on macOS only (its dependencies are macOS's): elsewhere, and without the feature, the
+# probe reports the backend `metal` as not built.
+metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 # The answer on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux): the WGSL kernels of `src/gpu/`. Without it
 # the probe reports the backend `wgpu` as not built and tables are answered by the CPU.
 wgpu = ["dep:wgpu", "dep:bytemuck"]
@@ -38,6 +42,27 @@ wgpu = { version = "=30.0.2", optional = true, default-features = false, feature
 # The build pool's threads lower their priority, and read it back, through the C library (`src/priority.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The `metal` backend's bindings to Metal (`src/metal/`): the versions `wgpu` already brings, with only the features
+# the backend calls, all of which `wgpu` turns on too.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "=0.6.5", optional = true }
+objc2-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "NSError", "NSRange", "NSString"] }
+objc2-metal = { version = "=0.3.2", optional = true, default-features = false, features = [
+  "std",
+  "MTLAllocation",
+  "MTLBlitCommandEncoder",
+  "MTLBuffer",
+  "MTLCommandBuffer",
+  "MTLCommandEncoder",
+  "MTLCommandQueue",
+  "MTLComputeCommandEncoder",
+  "MTLComputePipeline",
+  "MTLDevice",
+  "MTLLibrary",
+  "MTLResource",
+  "MTLTypes",
+] }
 
 [dev-dependencies]
 # The client with `seeded-requests`: the tests' requests come from fixed randomness.

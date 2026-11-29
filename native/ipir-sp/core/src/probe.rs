@@ -1,12 +1,13 @@
 //! Which answer backend a process uses: the setting (an ordered list of backends), the probe of each listed backend
 //! at the first use, its report, and where a table is placed.
 //!
-//! A probe proves a backend before any table uses it: for a device backend (`wgpu`), it opens the device, answers a
-//! call of 32 requests on a small table and compares the bytes with the CPU's, then allocates and frees one buffer of
-//! the largest size a table binds ([`crate::device::probe_device`], the same for every device). The first listed
-//! backend that passes is the process's backend; a table is placed on it if it fits, else on the next listed backend
-//! that passed and takes it, down to the CPU when the CPU is listed. The native backends `cuda` and `metal` are known
-//! names this build does not have: listed, each is reported `not-built`, and the next listed backend is probed.
+//! A probe proves a backend before any table uses it: for a device backend (`metal`, `wgpu`), it opens the device,
+//! answers a call of 32 requests on a small table and compares the bytes with the CPU's, then allocates and frees one
+//! buffer of the largest size a table allocates ([`crate::device::probe_device`], the same for every device). The first
+//! listed backend that passes is the process's backend; a table is placed on it if it fits, else on the next listed
+//! backend that passed and takes it, down to the CPU when the CPU is listed. A known backend this build does not have
+//! (`cuda`; `metal` off macOS or without its feature; `wgpu` without its feature), listed, is reported `not-built`,
+//! and the next listed backend is probed.
 
 use crate::backend::{AnswerBackend, CpuBackend, CPU};
 use crate::device::{Device, DeviceAnswerBackend, DeviceBackend, ProbeOutcome, Probed};
@@ -17,8 +18,9 @@ use std::sync::Arc;
 /// probe answers that it is not built.
 pub const CUDA: &str = "cuda";
 
-/// The name of the native Metal backend (Apple GPUs), which this build does not have: a setting may name it, and its
-/// probe answers that it is not built. It is another backend than `wgpu`, which also reaches Metal on macOS.
+/// The name of the native Metal backend (Apple GPUs: [`crate::metal`], built on macOS with the Cargo feature `metal`;
+/// elsewhere its probe answers that it is not built). It is another backend than `wgpu`, which also reaches Metal on
+/// macOS: both can answer in one process, each on its own command queue.
 pub const METAL: &str = "metal";
 
 /// The name of the backend that answers on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux).
@@ -222,10 +224,18 @@ pub struct Backends {
 }
 
 /// The probe of device backend `name` in this build, or why this build does not have it.
-#[cfg_attr(not(feature = "wgpu"), allow(unused_variables))]
+#[cfg_attr(
+    not(any(feature = "wgpu", all(feature = "metal", target_os = "macos"))),
+    allow(unused_variables)
+)]
 fn probe_device(name: &str, settings: &Settings) -> Result<ProbeOutcome, &'static str> {
     match name {
         CUDA => Err("this add-on has no CUDA backend"),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        METAL => Ok(crate::device::probe_device::<crate::metal::Metal>(settings)),
+        #[cfg(all(not(feature = "metal"), target_os = "macos"))]
+        METAL => Err("this add-on was built without the Cargo feature `metal`"),
+        #[cfg(not(target_os = "macos"))]
         METAL => Err("this add-on has no Metal backend"),
         #[cfg(feature = "wgpu")]
         WGPU => Ok(crate::device::probe_device::<crate::gpu::Wgpu>(settings)),
@@ -474,6 +484,12 @@ impl Backends {
     #[cfg(feature = "wgpu")]
     pub fn wgpu(&self) -> Option<&Arc<crate::gpu::WgpuBackend>> {
         self.device_of::<crate::gpu::Wgpu>()
+    }
+
+    /// The `metal` backend, if it passed its probe (for its own hooks).
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    pub fn metal(&self) -> Option<&Arc<crate::metal::MetalBackend>> {
+        self.device_of::<crate::metal::Metal>()
     }
 }
 
