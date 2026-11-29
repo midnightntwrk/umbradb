@@ -14,8 +14,9 @@
  *     3. a deep import (`umbradb/dist/runner/process.js`) fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`: `exports` names
  *        only `"."`;
  *     4. a consumer importing every value and every type of the pinned public surface (`EXPORTED_SURFACE`, which the
- *        library-surface test pins `src/index.ts` to) from "umbradb", none `any`, and writing a configuration with
- *        them, type-checks under `--strict` (the first of the two consumer files);
+ *        library-surface test pins `src/index.ts` to) from "umbradb", none `any` (a generic type written with its
+ *        constraints as type arguments, `TYPE_ARGUMENTS`), and writing a configuration with them, type-checks under
+ *        `--strict` (the first of the two consumer files);
  *     4c. a consumer importing any of 0.9.5's retired names — the storage parts `PgTemporalKV`, `PgCheckpointStore`,
  *        `PgWatermarks`, `PgTransactionLeaseLayer`, `PgWalletStateEnvelopeStore`, `saveAndAdvance`, or
  *        TransactionHistory's — fails to type-check, each name reported as not exported (the second consumer file)
@@ -221,7 +222,9 @@ async function dockerIndependentOracles() {
   };
   const consumer = typeCheck("consumer", consumerSource());
   if (consumer.status !== 0 || /error TS\d+/.test(consumer.out)) {
-    fail(`a consumer writing a configuration did not type-check against the installed package (A2):\n${consumer.out}`);
+    const generic = [...consumer.out.matchAll(/error TS2314: Generic type '(\w+)'/g)].map((match) => match[1]);
+    const hint = generic.length > 0 ? `\n${generic.join(", ")}: give the type arguments in TYPE_ARGUMENTS of this script.` : "";
+    fail(`a consumer writing a configuration did not type-check against the installed package (A2):\n${consumer.out}${hint}`);
   }
   console.log(`pack-install smoke: a consumer importing all ${CONSUMER_VALUES.length} values and ${CONSUMER_TYPES.length} types of the public surface from umbradb and writing a configuration type-checks under --strict, none of them any (A2).`);
 
@@ -417,11 +420,27 @@ async function tapeSyncOracle(command) {
 const CONSUMER_VALUES = EXPORTED_SURFACE.values;
 const CONSUMER_TYPES = EXPORTED_SURFACE.types;
 
+/**
+ * The type arguments the consumer of oracle 4 writes for each type of the surface with a type parameter that has no
+ * default (a generic type named without them does not compile): each parameter's constraint, so that the type is checked
+ * as every other one is. A type parameter without a default added to an exported type needs its entry here.
+ */
+const TYPE_ARGUMENTS = Object.freeze({
+  DustRow: '{ readonly kind: DustEventFields["kind"] }',
+});
+
+/** A type of the surface as the consumer writes it: with its {@link TYPE_ARGUMENTS}, if it has any. */
+function consumerType(name) {
+  return Object.hasOwn(TYPE_ARGUMENTS, name) ? `${name}<${TYPE_ARGUMENTS[name]}>` : name;
+}
+
 /** The consumer of oracle 4: {@link CONSUMER_VALUES} and {@link CONSUMER_TYPES} imported from "umbradb", none `any`, a
  *  configuration written. */
 function consumerSource() {
   const values = CONSUMER_VALUES;
   const types = CONSUMER_TYPES;
+  const stray = Object.keys(TYPE_ARGUMENTS).filter((name) => !types.includes(name));
+  if (stray.length > 0) fail(`TYPE_ARGUMENTS names ${stray.join(", ")}, which the public surface does not export as a type.`);
   return [
     "// The values and types a configuration is written with, imported from the installed package (A2). If any",
     "// resolved to `any`, NotAny<T> would be [\"UNEXPECTED_ANY\"] and assigning `true` to it would fail to compile.",
@@ -432,7 +451,7 @@ function consumerSource() {
     "type NotAny<T> = IsAny<T> extends true ? [\"UNEXPECTED_ANY\"] : true;",
     "",
     ...values.map((name) => `const value_${name}: NotAny<typeof ${name}> = true;`),
-    ...types.map((name) => `const type_${name}: NotAny<${name}> = true;`),
+    ...types.map((name) => `const type_${name}: NotAny<${consumerType(name)}> = true;`),
     `void [${[...values.map((n) => `value_${n}`), ...types.map((n) => `type_${n}`)].join(", ")}];`,
     "",
     "// A configuration as an operator writes it: the core entry and two core modules' entries.",
