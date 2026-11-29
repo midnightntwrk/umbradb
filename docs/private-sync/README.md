@@ -18,7 +18,9 @@ iOS or the Web (a page on another origin than the server's:
 - **A manifest per module and height**, which holds what a wallet cannot compute; every place and size follows from
   it by the rules of the common documents.
 - **What a client needs**, in three parts: the scan of the commitments file, the one heavy step, on the device's GPU
-  ([shielded/scan.md](shielded/scan.md)); the Dust walk on the CPU ([dust/spend-file.md](dust/spend-file.md));
+  ([shielded/scan.md](shielded/scan.md), with the secret it takes from the ledger's keys and Poseidon's every
+  constant, its vectors in [`test/private-sync/vectors/poseidon/`](../../test/private-sync/vectors/poseidon/)); the
+  Dust walk on the CPU ([dust/spend-file.md](dust/spend-file.md));
   and the IPIR+SP client, which builds a request and decodes an answer ([ipir-sp/README.md](ipir-sp/README.md)).
 
 ## Reading order

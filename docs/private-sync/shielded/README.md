@@ -7,8 +7,9 @@ common pages ([../common/README.md](../common/README.md)) hold the routes, the m
    point and the six elements, and the pads that encrypt them.
 2. [commitments-file.md](commitments-file.md): `file/commitments`, 36 bytes a shielded output in tree order: how a
    wallet reads it from the start, a date or what it holds, and what authenticates it.
-3. [scan.md](scan.md): the test of one entry with the wallet's encryption secret, the heavy step a client runs on the
-   device's GPU, its cost, and why every match is a candidate.
+3. [scan.md](scan.md): the wallet's encryption secret from the ledger's keys, the test of one entry with it, the heavy
+   step a client runs on the device's GPU, its cost, why every match is a candidate, and Poseidon's every constant
+   with its vectors.
 4. [read-record.md](read-record.md): the read record of `commitments`, 98 bytes by tree position, read by PIR for each
    match: where it lies, the masks a wallet keeps, how the coin is decrypted and checked.
 5. [nullifier-file.md](nullifier-file.md): `file/nullifiers`, 7 bytes a nullifier in chain order: how a wallet tells a
