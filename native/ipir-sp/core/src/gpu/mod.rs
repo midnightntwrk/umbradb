@@ -11,6 +11,7 @@
 //! bookkeeping's ([`crate::device`]); the device's errors raised outside an error scope are the table's whose work
 //! raised them.
 
+pub mod build_kernels;
 mod device;
 pub mod kernels;
 mod table;

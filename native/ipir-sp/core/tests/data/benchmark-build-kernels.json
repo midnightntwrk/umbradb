@@ -1,0 +1,215 @@
+{
+  "description": "The SHA-256 and length in bytes of the UTF-8 text of every WGSL kernel of the NVIDIA benchmark's column-block build on WebGPU, for four table shapes, as the benchmark's own code makes it: what src/gpu/build_kernels.rs must give, character for character.",
+  "origin": {
+    "repository": "https://github.com/midnight-experiments/ipir-benchmark-nvidia",
+    "commit": "88fe02c798c3c15a35edddeffc821789d7b6ef12",
+    "file": "gpu/block-build.ts",
+    "how": "On 2026-11-29, with Deno 2.7.5 and no GPU: each shape's tables file (BuildPrep::to_bytes of this crate, whose SHA-256 tablesSha256 is the benchmark's gpu_build_prep file of that shape, as tests/data/benchmark-block-build.json records it) read by the benchmark's parseBlockBuildPrep; then the benchmark's GpuBlockBuildSet constructor run on that one table with a stand-in device whose createShaderModule keeps the code and whose createComputePipeline records it with its entry point (createBuffer, writeBuffer and createBindGroup do nothing). The kernels are listed in the order the constructor made them; their text is that of commonWgsl, hintsWgsl, aggregationWgsl, chainsWgsl and compileWgsl."
+  },
+  "shapes": [
+    {
+      "rows": 2048,
+      "tablesSha256": "90d5fd732e45b70e136a58bd23f7c2948324fbbaad9c8bdf8338ace42f240737",
+      "kernels": [
+        {
+          "entry": "zero_rows",
+          "bytes": 2414,
+          "sha256": "e4fb03b06eb9e4664a544912327bf75946ce2c8d4c1469cd62fd7209550b60ec"
+        },
+        {
+          "entry": "agg_gather",
+          "bytes": 2696,
+          "sha256": "a38af161a4124127a1ef0dcd926d7c3186b02ff54d5e9f85aacbd058c4f43d47"
+        },
+        {
+          "entry": "agg_stage64",
+          "bytes": 3359,
+          "sha256": "805825ddf45591f5fdfc8f101361103a4efdbd4da518ae6399bd29452e1c1e73"
+        },
+        {
+          "entry": "agg_widen",
+          "bytes": 4325,
+          "sha256": "6d080e8f0a02fa0687e16e8cdc1e22d3f31d36d168cd91f83c19eb7a0bca3963"
+        },
+        {
+          "entry": "agg_last",
+          "bytes": 4021,
+          "sha256": "caf233d2c782aa7900a0fcf2661f385e2e09a99dd30b8e108508321d41081a04"
+        },
+        {
+          "entry": "trace_chains",
+          "bytes": 9740,
+          "sha256": "97243c4df373f87d1509ea5ddda8c6c3a5457dca2fa8b0738d3f5c83df4326f7"
+        },
+        {
+          "entry": "cmp_stage",
+          "bytes": 3429,
+          "sha256": "f4c1873dbd991cfb7cbaa00956ef1bcf482d53891c3d1cd4f2cddb929583182f"
+        },
+        {
+          "entry": "cmp_matrix",
+          "bytes": 3097,
+          "sha256": "ff804294444cbf62df2a1ab5a95a35a9199ec698441eb843ad12066de7184e2c"
+        },
+        {
+          "entry": "hint_columns",
+          "bytes": 6529,
+          "sha256": "70abaa831c2a323a795389f6274e2b581de7c21d5b5cc87fd5d65724da1713fa"
+        }
+      ]
+    },
+    {
+      "rows": 4096,
+      "tablesSha256": "23097a2a5a2cc71539ddbef2534c6ee4779ab284e9ecf1a62f46de258ece7849",
+      "kernels": [
+        {
+          "entry": "zero_rows",
+          "bytes": 2414,
+          "sha256": "1729e7a0ec1c75c316d837a92b656c6ddc2e85945835e980dd68190f5ed5b729"
+        },
+        {
+          "entry": "agg_gather",
+          "bytes": 2696,
+          "sha256": "e2c047733620f5c0cc23d515c370b0b98f6dd6984bfbb074b9d3e7cd43d98136"
+        },
+        {
+          "entry": "agg_stage64",
+          "bytes": 3359,
+          "sha256": "a51e28e0fb1655cef7196c327b9e9b0e23e5fe5eee2739bce9838121b22250cc"
+        },
+        {
+          "entry": "agg_widen",
+          "bytes": 4325,
+          "sha256": "dabcb694045dce54330d69ef33bfdcd3d66b6dda82d085d5e873b32de8c67837"
+        },
+        {
+          "entry": "agg_last",
+          "bytes": 4021,
+          "sha256": "6eb56dadb02978b78992445e5f887a3f0fe39b4b865bb2eaf0716b17e1e43789"
+        },
+        {
+          "entry": "trace_chains",
+          "bytes": 9740,
+          "sha256": "3ef4be882b1228efbfb3105d526b5a74747e8fb1112b859c2a4215844d80497e"
+        },
+        {
+          "entry": "cmp_stage",
+          "bytes": 3429,
+          "sha256": "8fcdf52584452b1e817899e23057fba312d12a82409af6eb2d8c1cb3091b2abb"
+        },
+        {
+          "entry": "cmp_matrix",
+          "bytes": 3097,
+          "sha256": "120394e3883d2384f7e3371ff9599f7a2a9d4effc31e574da633af14efa16c27"
+        },
+        {
+          "entry": "hint_columns",
+          "bytes": 6529,
+          "sha256": "2e1e600527bf0a54628bc501067b6cb0c968b74ef560606d133d04529d90cd9d"
+        }
+      ]
+    },
+    {
+      "rows": 14336,
+      "tablesSha256": "82b8cd29b173914a4814e715ca4d45747f299e04522c601e99d8c61e64a8748b",
+      "kernels": [
+        {
+          "entry": "zero_rows",
+          "bytes": 2415,
+          "sha256": "f3da410cfc7d54a789a724ee4a1b387c5c3cf3819f94b7ea907f75efcb9e1692"
+        },
+        {
+          "entry": "agg_gather",
+          "bytes": 2697,
+          "sha256": "aa1153b9f31ffc4b3d6f17a3e4a8ec393afd39bb17a63dec4d0cdb1f04639885"
+        },
+        {
+          "entry": "agg_stage64",
+          "bytes": 3360,
+          "sha256": "f7c468b74ffc09498891cb75a78e2a46690e5c879d6a91cf22d730f872b5bc53"
+        },
+        {
+          "entry": "agg_widen",
+          "bytes": 4326,
+          "sha256": "2854c485ffc4ce1e4bd1db62f09223b50044ebd50f6e73e47526e791e4be1f34"
+        },
+        {
+          "entry": "agg_last",
+          "bytes": 4022,
+          "sha256": "7483b7f12b499cc072008fc6b12092c82bc133de32bb2cb4206166e3dcc23b25"
+        },
+        {
+          "entry": "trace_chains",
+          "bytes": 9741,
+          "sha256": "136b8ae698d2d279d7bc779fe39a2def7435fd8f1ca702ba7f0c77e477a5e2e3"
+        },
+        {
+          "entry": "cmp_stage",
+          "bytes": 3430,
+          "sha256": "ef7fd911eb08f383dbd356660c17558be8699e53a08c5554b59f389707faeb47"
+        },
+        {
+          "entry": "cmp_matrix",
+          "bytes": 3098,
+          "sha256": "3e55ff25eafb670eb70522516cf7559f62b56e15d29fdd74b49d354774702ad3"
+        },
+        {
+          "entry": "hint_columns",
+          "bytes": 6530,
+          "sha256": "6936d9489ce769a8bb04fcda48e4085c8acc575097e422ecf197433fa82e5656"
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "tablesSha256": "88505d0301b44a5ed414be37851b6bb7bc8fb3d8f639178fc6641541b30dc0e3",
+      "kernels": [
+        {
+          "entry": "zero_rows",
+          "bytes": 2416,
+          "sha256": "48235ae4e145da134f35db70a77638b3922653dea7b30643390236e03ac08493"
+        },
+        {
+          "entry": "agg_gather",
+          "bytes": 2698,
+          "sha256": "57fbde48d0ac57416408566bb909deec7be5f823c0196f38783e46c4041bfbff"
+        },
+        {
+          "entry": "agg_stage64",
+          "bytes": 3361,
+          "sha256": "2c44ad723f5e756805c51903044c9d788789a94eb19e041a7916d31ee4542dff"
+        },
+        {
+          "entry": "agg_widen",
+          "bytes": 4327,
+          "sha256": "9ccd40e48ede659121c9c1dda5ffca8d8df1023f25cc30578b482283e0c982fd"
+        },
+        {
+          "entry": "agg_last",
+          "bytes": 4023,
+          "sha256": "ffcf8f2d1c713b5320ec640a5254f08b27add12029412f0f0c7bed0536b4bc85"
+        },
+        {
+          "entry": "trace_chains",
+          "bytes": 9742,
+          "sha256": "cb1ae0810bcdd200041261429c9a78088b287796fbf11fb6d97d0c0a516e5134"
+        },
+        {
+          "entry": "cmp_stage",
+          "bytes": 3431,
+          "sha256": "58b7a91d8c526b0bef882140c8223c0dbc7b458ce4db2b15148362fe1f0988bc"
+        },
+        {
+          "entry": "cmp_matrix",
+          "bytes": 3099,
+          "sha256": "e89938a3f2e2c90b6c1798e41590a1c4dec9158297338e90753ad005ebb10911"
+        },
+        {
+          "entry": "hint_columns",
+          "bytes": 6531,
+          "sha256": "a0da4ae09ee48fc999ba462c9a9ca5da38b7a20363c9e9d12166d70f4eace9d5"
+        }
+      ]
+    }
+  ]
+}
