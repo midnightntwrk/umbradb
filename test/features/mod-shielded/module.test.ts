@@ -232,7 +232,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
     const model = new ChainModel("module backends");
     const db = await backend.database();
     let engine: ReportingEngine | undefined;
-    const module = modShielded((onWarning) => (engine = new ReportingEngine(onWarning))) as ModuleDeclaration;
+    const module = modShielded(({ onWarning }) => (engine = new ReportingEngine(onWarning))) as ModuleDeclaration;
     const lines: string[] = [];
     const warn = vi.spyOn(console, "warn").mockImplementation((line: unknown) => {
       lines.push(String(line));
