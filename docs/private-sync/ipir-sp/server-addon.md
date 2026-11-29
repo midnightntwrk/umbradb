@@ -99,6 +99,13 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
 
 ## The answer backend
 
+- **Which backends, and one setting a process.** The add-on knows `cuda`, `metal`, `wgpu` and `cpu` and tries them in
+  that order by default (`load({ backends })`, each named once); this version builds `wgpu` and `cpu`, and reports the
+  native `cuda` and `metal` `not-built`, probing the next. A process's backends are probed once, with the setting of
+  the first probe (its list and `memoryBudget`): a later load that gives another is refused (`invalid`, "one process
+  has one setting"), the default list written out being the same as none. The sync modules pass their settings
+  `answerBackends` and `deviceMemoryBudget`, and a start whose two modules give different values is refused at that
+  start (`docs/operator-guide.md`, "Answer backends").
 - **A step is put in place whole.** A build, a block put in place by `compileBlock` and a set served by `serve` change
   the table under one lock, then tell the answer backend of the step in one call (`AnswerBackend::changes`, which by
   default passes each change to `changed`). Neither may block: a device's upload is queued, not awaited.

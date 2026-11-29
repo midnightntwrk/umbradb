@@ -475,6 +475,15 @@ adheres to [Semantic Versioning](https://semver.org/).
   per block, the frames, and a fingerprint of the stored tables.
 - Core settings `ledgerRootInterval` (default 600) and `nodeBatchBlocks` (default 8), both operational. Set both to 1
   for the previous behaviour.
+- The sync modules' answer-backend settings: `mod-shielded` and `mod-dust` take `answerBackends`, the IPIR+SP add-on's
+  answer backends to try, in order, and `deviceMemoryBudget`, the bytes it may hold on a GPU, both operational and
+  passed to the add-on's `load` (`backends`, `memoryBudget`); without them the add-on's defaults hold. A list of one
+  backend forces it, the process building no table where it fails its probe; one backend followed by `cpu` uses it
+  where it passes. The add-on has one setting a process: a start whose two sync modules give different values is
+  refused at the second module's start, naming both. The add-on knows a fourth answer backend, `metal` (Apple GPUs
+  through Metal, natively; not built in this version, as `cuda`), and tries `cuda,metal,wgpu,cpu` by default; a
+  backend not built is reported `not-built` and the next listed one is probed. The add-on's interface version is now
+  8: build it again (`npm run build:native`). Operator guide "Answer backends" and the two modules' settings.
 
 ### Changed
 
