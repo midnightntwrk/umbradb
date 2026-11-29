@@ -53,13 +53,13 @@ on a Mac, `cuda` and `wgpu` on an NVIDIA host), and in the repository's continuo
 adapter (Mesa's lavapipe, which runs the `wgpu` kernels on the CPU), whose job fails when no adapter passes the probe
 rather than skipping the comparison.
 
-The same holds of where a column block is compiled: a block compiled on a GPU (natively through Metal on Apple's GPUs
-or CUDA on NVIDIA cards, when a chain block changes it) has the masks and compiled matrix of the CPU's compile, word for word, so the masks
-file and the answers do not depend on it either. Its kernels compute the compile's exact integers over three 30-bit
-primes instead of the CPU's 42-bit ones, which gives the same words. A server checks it when it starts as it checks
-answers: its probe compiles the small table's block on the GPU and compares it with the CPU's compile, and leaves every
-block to the CPU when they differ. The repository's tests compare the GPU's blocks with the CPU's, word for word, and
-with the digests the IPIR benchmark recorded for its own GPU build.
+The same holds of where a column block is compiled: a block compiled on a GPU (natively through Metal on Apple's GPUs or
+CUDA on NVIDIA cards, or through `wgpu` on Metal or Vulkan, when a chain block changes it) has the masks and compiled
+matrix of the CPU's compile, word for word, so the masks file and the answers do not depend on it either. Its kernels
+compute the compile's exact integers over three 30-bit primes instead of the CPU's 42-bit ones, which gives the same
+words. A server checks it when it starts as it checks answers: its probe compiles the small table's block on the GPU and
+compares it with the CPU's compile, and leaves every block to the CPU when they differ. The repository's tests compare
+the GPU's blocks with the CPU's, word for word, and with the digests the IPIR benchmark recorded for its own GPU build.
 
 For a client this means nothing to do: no setting, no format, no vector depends on the backend. The request, answer
 and masks formats and the vectors of `request-and-answer.md` hold for every backend.

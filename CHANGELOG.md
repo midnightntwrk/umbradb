@@ -547,6 +547,22 @@ adheres to [Semantic Versioning](https://semver.org/).
   the CPU, and a chain block's six updates 156 ms instead of 2.0 s (the benchmark's 1-million set) while calls of 32
   went on in 16 ms (24 at most). The add-on's test hook `testing.uploads()` also gives `compiled`, `installed` and
   `installSubmissions`.
+- `native/ipir-sp/core`: the `wgpu` backend compiles column blocks on the GPU where the GPU offers the block build's
+  workgroups (1,024 invocations a workgroup, 32 KB of workgroup memory: the device is opened with them when the adapter
+  has them, as before when it has not, and then compiles none): a block compiled alone or prepared for a table on `wgpu`
+  is compiled with the IPIR benchmark's WebGPU block build, whose WGSL `src/gpu/build_kernels.rs` makes for each table
+  shape as the benchmark's `gpu/block-build.ts` makes it (every kernel's text checked against the benchmark's own at
+  four shapes), its masks and compiled matrix read back, and put in place in the table on the GPU by the copy's own
+  kernels when its step is served. Compiles asked for at once are gathered into one submission, their collapse chains in
+  one dispatch, as the benchmark builds a chain block. Every block equals the CPU's compile word for word (the
+  benchmark's digests, a run of changes beside a table on the CPU). On an M4 Max one block's update took 51 ms at
+  4,096 × 12,288 and 59 ms at 14,336 × 34,816, against 96 and 112 ms for the CPU's compile, and a chain block's six
+  updates 193 ms at 1 million outputs and 246 ms at 10 million, against 535 and 589 ms; on an RTX 2060 through Vulkan a
+  chain block took 262 ms at 1 million and 376 ms at 10 million, against 2.0 s at 1 million on that host's CPU. The
+  compiles and the calls share `wgpu`'s one queue: a call made meanwhile waited 35 to 107 ms longer. A compile holds 224
+  MiB of working buffers, a 32 MiB read-back buffer and its shape's tables, which the memory budget counts; without a
+  budget they are kept for the next compiles. Mesa's lavapipe, allowed by the tests' switch only, compiles too. The
+  add-on's exports are unchanged.
 
 ### Changed
 

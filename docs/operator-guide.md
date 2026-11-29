@@ -434,7 +434,9 @@ The add-on answers a table's requests on one of four answer backends, and every 
   `metal` also compiles a table's column blocks on the GPU when a chain block changes them (below, "Column blocks
   compiled on the GPU").
 - `wgpu`: a GPU through Metal (macOS) or Vulkan (Linux): the table's cells and its blocks' compiled matrices stay on
-  the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
+  the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`). Where the GPU
+  offers the block build's workgroups, `wgpu` also compiles a table's column blocks on it (below, "Column blocks
+  compiled on the GPU").
 - `cpu`: the machine's cores, always there.
 
 **The setting** is an ordered list of backends, `cuda,metal,wgpu,cpu` by default: the sync modules' setting
@@ -481,7 +483,7 @@ is the sync modules' setting `deviceMemoryBudget`, or the add-on's `load` option
 table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
 block, held from the build to the release) plus the scratch of one call of 32 requests (`wgpu`: 13 MiB at
 2,048 × 2,048, 86 MiB at 14,336 × 34,816, 167 MiB at 32,768 × 32,768; `cuda` and `metal`: 14, 102 and 173 MiB) fit
-it, beside what `metal`'s compiles of column blocks hold (below, "Column blocks compiled on the GPU"). Each GPU
+it, beside what compiles of column blocks hold (below, "Column blocks compiled on the GPU"). Each GPU
 backend counts its own tables: with `metal` and `wgpu` both in use on one Mac, or `cuda` and `wgpu` on one card, the
 two may hold up to twice the budget. Without a budget only the device's limits and its refusals decide:
 `cuda` refuses a table whose cells, matrices and call of 32 are more than the card's memory before allocating
@@ -499,7 +501,7 @@ block compiled on the GPU has its compiled state read back to the host at once, 
 On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
 host bytes.
 
-**Column blocks compiled on the GPU** (`metal` and `cuda`; `wgpu` compiles none). For a table on `metal`, a column block compiled
+**Column blocks compiled on the GPU** (`metal`; `cuda` and `wgpu` below). For a table on `metal`, a column block compiled
 alone or prepared for a height (the blocks a chain block changes: the sync modules' `compileBlock` and `prepareBlock`)
 is compiled on the GPU with the IPIR benchmark's Metal block build kernels, compiled by the GPU's driver when the probe
 opens it. A table's build (at the start, when it gains rows) is still compiled on the CPU, on the build pool. Each
@@ -555,6 +557,38 @@ updates (the benchmark's 1-million set of six tables, 1.5 GiB on the card) 156 m
 32 made meanwhile answered in 16 ms (24 at most) against 7 ms otherwise; the benchmark's 5-million set (2.8 GiB of
 tables, the largest of its sets that the card's 5,737 MiB holds with six compiles at once) 173 ms, a call meanwhile
 33 ms (43 at most) against 16 otherwise.
+
+On `wgpu` (a GPU through Vulkan on Linux, or through Metal on a Mac whose setting puts `wgpu` before `metal`), the same
+blocks are compiled on the GPU with the IPIR benchmark's WebGPU block build, where the GPU offers 1,024 invocations a
+workgroup and 32 KB of workgroup memory: Apple's GPUs, NVIDIA's through Vulkan and Mesa's lavapipe do. A GPU that does
+not compiles none (its blocks are the CPU's, as before, silently), and answers all the same. The kernels are compiled by
+the GPU's driver: those every table shares when the probe opens it, and one of each table shape at that shape's first
+compile. `wgpu` gives the GPU one queue, which the calls share: a call made while blocks compile on the GPU waits for
+them there. A chain block's compiles, asked for at once, are gathered: the first runs, and those that come while it runs
+then run together, their collapse chains in one dispatch (as the benchmark builds a chain block). On an M4 Max one
+block's update took 51 ms at 4,096 × 12,288 and 59 ms at 14,336 × 34,816 (62 and 74 ms with a memory budget), against 96
+and 112 ms for the CPU's compile; a chain block's six updates 193 ms at 1 million outputs and 246 ms at 10 million (219
+and 267 ms with a budget), against 535 and 589 ms compiled on the CPU and copied, and a call of 32 made meanwhile waited
+about 35 to 50 ms longer than its table's usual time. On an RTX 2060 through Vulkan one block took 91 and 114 ms,
+against 369 and 449 ms on that host's CPU (about 30 ms of it the matrix read back over PCIe, a card without resizable
+BAR), and a chain block's six 262 ms at 1 million and 376 ms at 10 million (the six matrices read back included),
+against 2.0 s at 1 million on the CPU; a call meanwhile waited about 66 to 107 ms longer (median). With a memory budget,
+whose compiles make their buffers each time, it took 526 ms at 1 million, and at 10 million the card refused those
+buffers beside the tables (the CPU compiled the blocks, with the warning).
+
+- **What a `wgpu` compile holds on the GPU.** 224 MiB of working buffers, a 32 MiB read-back buffer and its table
+  shape's constant tables (under 2 MiB) while it runs (compiles that run together share 128 MiB of it), and the
+  block's own copy (`rows × 4 KiB` and 32 MiB) until the step that serves it is put in place. The memory budget counts
+  both, as on `metal`.
+- **Without a memory budget** the shapes' tables, each compile's own buffers and those of the largest set of compiles
+  that ran together are kept for the next (834 MiB for the six tables of the sync modules, measured), held until the
+  process ends. **With a budget** nothing is kept: each compile makes its buffers, which `wgpu` zero-fills before their
+  first use; on the RTX 2060 that doubled a chain block's time (526 ms at 1 million), on the M4 it added about 20 ms.
+- **Checked at the start and when it fails**, as on `metal`: the probe compiles its table's block and compares it with
+  the CPU's (`the wgpu answer backend compiles no column block on its device: …` when they differ), and a compile the
+  GPU fails or has no room for is the CPU's, with the warning `block N was compiled on the CPU: the wgpu backend did not
+  compile it on its device (…)`. On lavapipe (allowed only by the tests' switch) a compile of 2,048 rows takes about
+  0.5 s and the probe about 1.8 s.
 
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
