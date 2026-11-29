@@ -291,6 +291,8 @@ pub fn chain_block_run(
     let uploads = device.upload_counts();
     std::thread::scope(|s| {
         s.spawn(|| caller(tables, &calls, rate, 0.0, origin, &stop, &made, name));
+        // The caller stops however the chain blocks end, a panic included (the scope then waits for it and panics).
+        let _stop = StopOnDrop(&stop);
         for b in 0..blocks {
             // 5 ms before the due time of a call to table b (modulo their count), at about `interval` from the last.
             let period = 1e3 / rate;
@@ -424,6 +426,15 @@ pub fn chain_block_run(
         after.copies - uploads.copies,
         after.blocks - uploads.blocks
     );
+}
+
+/// Sets its flag when dropped.
+struct StopOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Every table answers a call of 32 as the CPU over its blocks, on backend `name`.
