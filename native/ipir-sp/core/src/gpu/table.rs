@@ -3,18 +3,13 @@
 
 use super::device::{scoped, Gpu, Pipelines};
 use super::kernels::{MAX_REQUESTS_PER_INVOCATION, PACK_ROWS, SCAN_COLUMNS};
+use crate::device::{Mode, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS, MAX_BATCH};
 use crate::{CheckedRequest, MatrixWords, ServedBlock};
-use ipir_sp_client::profile::{GADGET_DIGITS, HEADER_BYTES, KEY_BYTES, RESPONSE_BITS, RING};
+use ipir_sp_client::profile::{HEADER_BYTES, KEY_BYTES, RESPONSE_BITS, RING};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-/// Key words of a request, and columns of a block's compiled matrix (two limbs of [`RING`]).
-pub const KEY_WORDS: usize = GADGET_DIGITS * RING;
-/// Entries of a block's compiled matrix: [`RING`] rows × [`KEY_WORDS`] columns.
-pub const MATRIX_WORDS: usize = RING * KEY_WORDS;
-/// Bytes of a block's compiled matrix on the device (32 MiB).
-pub const MATRIX_BYTES: u64 = (MATRIX_WORDS * 4) as u64;
 /// Byte offset of a request's selection words: after the magic, the setup identifier and the key.
 const SELECTION_OFFSET: usize = HEADER_BYTES + KEY_BYTES;
 /// Invocations a dispatch should have at least, to keep the device busy; segments are made shorter until it has.
@@ -23,9 +18,6 @@ const TARGET_INVOCATIONS: u64 = 65_536;
 const SEGMENT_ROWS: [usize; 4] = [2048, 1024, 512, 256];
 /// The largest partial-sum buffer the first pass of a call makes; past it, segments get longer.
 const PARTIAL_BUDGET: u64 = 512 << 20;
-/// Most requests answered in one submission: a longer call is answered in batches of this many, so no call needs
-/// more scratch memory than a call of 32, which a table's placement reserved.
-pub const MAX_BATCH: usize = 32;
 /// Timestamps a timed call writes: the start and the end of its unpacking, first pass and packing.
 const STAMPS: u32 = 6;
 /// How long a call waits for the device before it is a failure.
@@ -174,29 +166,6 @@ impl Layout {
             out_bytes,
             scratch_bytes,
         }
-    }
-}
-
-/// What a call computes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// The answers, rounded and packed.
-    Answer,
-    /// The answers' coefficients before the rounding (first pass plus packing product, modulo 2^54).
-    Sums,
-    /// The first pass alone.
-    FirstPass,
-    /// The packing product alone.
-    Packing,
-}
-
-impl Mode {
-    fn scans(self) -> bool {
-        self != Mode::Packing
-    }
-
-    fn packs(self) -> bool {
-        self != Mode::FirstPass
     }
 }
 
@@ -445,10 +414,11 @@ impl DeviceTable {
     }
 
     /// Copies the cells and compiled matrices of `blocks` (a step's, or the steps' set since the last copy, each with its
-    /// matrix as [`words`] gives it) to the device, each block into its place in the chunks, in one submission, and
-    /// returns that submission. Each block's cells and matrix are staged in buffers of their own for the submission's
-    /// length (`rows × 4 KiB` and 32 MiB a block), so that one submission carries them all. The caller holds the
-    /// physical lock for writing and records the blocks there once this returns; on a failure it records none.
+    /// matrix as [`crate::device::words`] gives it) to the device, each block into its place in the chunks, in one
+    /// submission, and returns that submission. Each block's cells and matrix are staged in buffers of their own for the
+    /// submission's length (`rows × 4 KiB` and 32 MiB a block), so that one submission carries them all. The caller
+    /// holds the physical lock for writing and records the blocks there once this returns; on a failure it records
+    /// none.
     pub fn upload(
         &self,
         gpu: &Gpu,
@@ -745,20 +715,6 @@ impl DeviceTable {
         };
         Ok((bytes, device_ms))
     }
-}
-
-/// A block's compiled matrix as the device takes it: signed 32-bit words, [`RING`] × [`KEY_WORDS`].
-pub fn words(block: &ServedBlock) -> Result<MatrixWords, String> {
-    let words = block.matrix_words().map_err(|e| e.message().to_string())?;
-    if (words.rows, words.cols) != (RING, KEY_WORDS) {
-        return Err(format!(
-            "block {}'s compiled matrix is {} × {}, not {RING} × {KEY_WORDS}",
-            block.index(),
-            words.rows,
-            words.cols
-        ));
-    }
-    Ok(words)
 }
 
 /// Whether `held` holds `blocks` as its first blocks, the very same ones.

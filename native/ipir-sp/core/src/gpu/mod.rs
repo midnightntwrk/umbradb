@@ -22,6 +22,7 @@ pub mod kernels;
 mod table;
 
 use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
+use crate::device::{words, Mode, MATRIX_BYTES, MAX_BATCH};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
 use crate::{CheckedRequest, MatrixWords, Table, TableView};
 use device::{working_for, Gpu, Pipelines};
@@ -33,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 use table::{holds, DeviceTable};
-pub use table::{CallShape, Layout, Mode, MATRIX_BYTES, MAX_BATCH};
+pub use table::{CallShape, Layout};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -386,7 +387,7 @@ impl Inner {
             let physical = table.read();
             if physical.iter().any(Option::is_some) {
                 for block in table.pending(&physical).unwrap_or_default() {
-                    let words = table::words(&block).inspect_err(|why| table.fail(why))?;
+                    let words = words(&block).inspect_err(|why| table.fail(why))?;
                     converted.push((block, words));
                 }
             }
@@ -411,7 +412,7 @@ impl Inner {
             let submissions = catch_unwind(AssertUnwindSafe(|| -> Result<u64, String> {
                 if build {
                     for block in &pending {
-                        let words = table::words(block)?;
+                        let words = words(block)?;
                         let submission =
                             table.upload(&self.gpu, &self.pipelines, &[(block.clone(), words)])?;
                         table.wait_for(&self.gpu, submission)?;
@@ -423,7 +424,7 @@ impl Inner {
                     // Converted before the lock, unless a newer step came meanwhile.
                     let words = match converted.iter().position(|(c, _)| Arc::ptr_eq(c, block)) {
                         Some(at) => converted.swap_remove(at).1,
-                        None => table::words(block)?,
+                        None => words(block)?,
                     };
                     staged.push((block.clone(), words));
                 }
