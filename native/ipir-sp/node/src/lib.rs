@@ -311,8 +311,8 @@ fn current_backends() -> Option<Arc<Backends>> {
 /// How the answer backends of this process are chosen (`probe`).
 #[napi(object)]
 pub struct ProbeSettings {
-    /// The backends to try, in order (`cuda`, `metal`, `wgpu`, `cpu`); `cuda,metal,wgpu,cpu` by default. `cuda` is a
-    /// known name this add-on does not build, and so is `metal` off macOS: probed, each is `not-built`.
+    /// The backends to try, in order (`cuda`, `metal`, `wgpu`, `cpu`); `cuda,metal,wgpu,cpu` by default. A known name
+    /// this add-on does not build (`cuda` without its feature, `metal` off macOS) is probed as `not-built`.
     pub backends: Option<Vec<String>>,
     /// Bytes the add-on may hold on a device for its tables, each with one call's scratch.
     pub memory_budget: Option<f64>,
@@ -504,9 +504,9 @@ pub fn backends() -> Option<BackendsReport> {
 }
 
 /// For tests only: the next failure of `kind` (`open`, `set-block`, `call`) on the process's device backend (the first
-/// of the setting that passed its probe: `metal` or `wgpu`, the picked one when a device is picked) happens as an
-/// allocation the device refused; `lose` loses that device, as a driver reset loses it (for the rest of the process).
-/// False when the process has no device backend.
+/// of the setting that passed its probe: `cuda`, `metal` or `wgpu`, the picked one when a device is picked) happens as
+/// an allocation the device refused; `lose` loses that device, as a driver reset loses it (for the rest of the
+/// process). False when the process has no device backend.
 #[doc(hidden)]
 #[napi]
 pub fn inject_fault(kind: String) -> Result<bool> {
@@ -579,10 +579,10 @@ pub struct About {
     pub abi: u32,
     /// The crate's version.
     pub version: String,
-    /// The Cargo features it was built with (`fast-block-compile`, `metal`, `wgpu`); `metal` only where it builds
-    /// something, on macOS.
+    /// The Cargo features it was built with (`fast-block-compile`, `cuda` with `cuda-13` or `cuda-12`, `metal`,
+    /// `wgpu`); `metal` only where it builds something, on macOS.
     pub features: Vec<String>,
-    /// The answer backends it has, in the order a server tries them (`metal`, `wgpu`, `cpu`).
+    /// The answer backends it has, in the order a server tries them (`cuda`, `metal`, `wgpu`, `cpu`).
     pub backends: Vec<String>,
     /// The answer backends a setting may name, in the default order (`cuda`, `metal`, `wgpu`, `cpu`).
     pub known: Vec<String>,
@@ -593,6 +593,15 @@ pub fn about() -> About {
     let mut features = Vec::new();
     if cfg!(feature = "fast-block-compile") {
         features.push("fast-block-compile".to_string());
+    }
+    if cfg!(feature = "cuda") {
+        features.push("cuda".to_string());
+    }
+    if cfg!(feature = "cuda-13") {
+        features.push("cuda-13".to_string());
+    }
+    if cfg!(feature = "cuda-12") {
+        features.push("cuda-12".to_string());
     }
     if cfg!(all(feature = "metal", target_os = "macos")) {
         features.push("metal".to_string());

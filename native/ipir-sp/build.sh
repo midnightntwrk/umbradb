@@ -6,9 +6,14 @@
 #   ./build.sh native [cargo arguments]
 #                        build the add-on for this machine and place it at node/ipir-sp-server.node (git-ignored,
 #                        not in the npm package; `npm run build:native` runs this), with its default features: the
-#                        faster block compile and the GPU backends (`metal` on macOS, `wgpu`). The arguments go to
+#                        faster block compile and the GPU backends (`metal` on macOS, `wgpu`); on Linux, also the
+#                        `cuda` backend with the bindings of the NVRTC library the loader finds (`cuda-13` for
+#                        libnvrtc.so.13, else `cuda-12` for libnvrtc.so.12, looked for in LD_LIBRARY_PATH's folders
+#                        and the loader's cache), and without it where neither is found.
+#                        UMBRADB_IPIR_SP_CUDA_FEATURE=cuda-13, cuda-12 or none chooses outright. The arguments go to
 #                        `cargo build` (`--no-default-features` builds upstream's block compile without the GPU
-#                        backends; `--features …` adds features)
+#                        backends, and turns off the search for NVRTC; `--features …` adds features, and one that
+#                        names a CUDA feature replaces the search)
 #   ./build.sh wasm      build the WebAssembly and write wasm/ipir-sp-client.wasm, wasm/ipir-sp-client.wasm.sha256 and
 #                        the TypeScript layer's copy of the digest (src/private-sync/ipir-sp/client/wasm-digest.ts),
 #                        all committed
@@ -91,6 +96,45 @@ sha256() {
   shasum -a 256 "$1" | cut -d' ' -f1
 }
 
+# The Cargo feature of the CUDA bindings for this host, printed (nothing for none), and why on standard error:
+# UMBRADB_IPIR_SP_CUDA_FEATURE when set; on Linux, `cuda-13` when the loader can find libnvrtc.so.13 (in a folder of
+# LD_LIBRARY_PATH, or in its cache), else `cuda-12` for libnvrtc.so.12; else none. One build has the bindings of one
+# CUDA release (the two features do not build together).
+cuda_feature() {
+  if [[ -n "${UMBRADB_IPIR_SP_CUDA_FEATURE:-}" ]]; then
+    case "$UMBRADB_IPIR_SP_CUDA_FEATURE" in
+      cuda-13 | cuda-12) echo "$UMBRADB_IPIR_SP_CUDA_FEATURE" ;;
+      none) ;;
+      *)
+        echo "build.sh native: UMBRADB_IPIR_SP_CUDA_FEATURE is cuda-13, cuda-12 or none," \
+          "not $UMBRADB_IPIR_SP_CUDA_FEATURE" >&2
+        exit 2
+        ;;
+    esac
+    echo "build.sh native: the CUDA feature UMBRADB_IPIR_SP_CUDA_FEATURE names ($UMBRADB_IPIR_SP_CUDA_FEATURE)" >&2
+    return 0
+  fi
+  [[ "$(uname -s)" == Linux ]] || return 0
+  local found="" dir
+  local dirs=()
+  IFS=: read -r -a dirs <<< "${LD_LIBRARY_PATH:-}"
+  for dir in ${dirs[@]+"${dirs[@]}"}; do
+    [[ -n "$dir" && -d "$dir" ]] && found+="$(ls "$dir" | grep -E '^libnvrtc\.so\.[0-9]+$' || true)"$'\n'
+  done
+  local cache
+  cache="$(ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true)"
+  found+="$(grep -oE 'libnvrtc\.so\.[0-9]+' <<< "$cache" || true)"
+  local major
+  for major in 13 12; do
+    if grep -qx "libnvrtc\.so\.$major" <<< "$found"; then
+      echo "build.sh native: libnvrtc.so.$major found: the cuda backend, bindings of CUDA $major (cuda-$major)" >&2
+      echo "cuda-$major"
+      return 0
+    fi
+  done
+  echo "build.sh native: no NVRTC library of CUDA 13 or 12 found: the add-on is built without the cuda backend" >&2
+}
+
 # The TypeScript layer's copy of the digest $1.
 digest_ts() {
   cat <<EOF
@@ -107,7 +151,16 @@ EOF
 case "$1" in
   native)
     shift
-    cargo build --locked --release -p ipir-sp-node "$@"
+    # The CUDA bindings for this host, unless the arguments name a CUDA feature, or turn the default features off
+    # without UMBRADB_IPIR_SP_CUDA_FEATURE.
+    cuda=()
+    if ! printf '%s\n' "$@" | grep -q cuda; then
+      if [[ -n "${UMBRADB_IPIR_SP_CUDA_FEATURE:-}" ]] || ! printf '%s\n' "$@" | grep -qx -- --no-default-features; then
+        feature="$(cuda_feature)"
+        if [[ -n "$feature" ]]; then cuda=(--features "$feature"); fi
+      fi
+    fi
+    cargo build --locked --release -p ipir-sp-node ${cuda[@]+"${cuda[@]}"} "$@"
     case "$(uname -s)" in
       Darwin) lib="target/release/libipir_sp_node.dylib" ;;
       Linux) lib="target/release/libipir_sp_node.so" ;;
