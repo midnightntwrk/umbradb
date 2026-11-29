@@ -65,8 +65,14 @@ fn the_default_setting_tries_cuda_then_metal_then_wgpu_then_the_cpu() {
         Some("this add-on has no Metal backend")
     );
     assert!(metal.adapter.is_none() && metal.probe_ms.is_none());
-    // A backend that is not built is no warning: the default list names both native backends on every host.
-    assert!(!report.warnings.iter().any(|w| w.contains("metal")));
+    // A backend that is not built is no warning: the default list names both native backends on every host. (The
+    // warning of a `wgpu` that found no adapter names the APIs it tried, Metal among them, so only a warning's subject
+    // is read.)
+    assert!(!report
+        .warnings
+        .iter()
+        .any(|w| w.starts_with("the metal answer backend")
+            || w.starts_with("the cuda answer backend")));
     let wgpu = report.backend("wgpu").unwrap();
     match wgpu.state {
         BackendState::Picked => {
