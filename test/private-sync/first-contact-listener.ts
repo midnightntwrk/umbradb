@@ -1,3 +1,6 @@
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+
 import { modDust } from "../../src/features/mod-dust/mod-dust.js";
 import { MOD_SHIELDED_COMMITMENTS } from "../../src/features/mod-shielded-commitments/mod-shielded-commitments.js";
 import { MOD_SHIELDED_NULLIFIERS } from "../../src/features/mod-shielded-nullifiers/mod-shielded-nullifiers.js";
@@ -24,7 +27,11 @@ import { ALL_DUST_NAMES, DustModel, DustSubmodule, TEST_DUST_CHUNKS } from "./ta
  * engine of both modules is the caller's: the stand-in, or the add-on.
  */
 
-/** A listener of both sync modules, the chain's genesis (64 hex digits) and its head. */
+/**
+ * A listener of both sync modules, the chain's genesis (64 hex digits) and its head. `close` resolves once the modules'
+ * folder has stopped changing: a module is not told of a stop, so a file of a past height it began before the stop is
+ * still written after it, and the caller removes the folder next.
+ */
 export interface BothModules {
   readonly origin: string;
   readonly genesis: string;
@@ -72,6 +79,7 @@ export async function startBothModules(db: ProcessDatabase, engine: () => TableE
       async close() {
         try {
           await started.stop();
+          await settled(folder);
         } finally {
           await node.close();
         }
@@ -81,6 +89,42 @@ export async function startBothModules(db: ProcessDatabase, engine: () => TableE
     await handle?.stop().catch(() => undefined);
     await node.close();
     throw new Error(`${(error as Error).message}; log ${lines.slice(-15).join(" | ")}`);
+  }
+}
+
+/** Every file under `folder` with its size and time of change, one per line. */
+function listing(folder: string): string {
+  const lines: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else {
+        const stat = statSync(path, { throwIfNoEntry: false });
+        if (stat !== undefined) lines.push(`${path} ${stat.size} ${stat.mtimeMs}`);
+      }
+    }
+  };
+  try {
+    walk(folder);
+  } catch {
+    return `changing ${Date.now()}`;
+  }
+  return lines.sort().join("\n");
+}
+
+/** Waits until nothing under `folder` changed for `quiet` ms, at most `ms`. */
+async function settled(folder: string, quiet = 1_000, ms = 60_000): Promise<void> {
+  const until = Date.now() + ms;
+  let last = listing(folder);
+  let since = Date.now();
+  while (Date.now() - since < quiet && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const now = listing(folder);
+    if (now !== last) {
+      last = now;
+      since = Date.now();
+    }
   }
 }
 
