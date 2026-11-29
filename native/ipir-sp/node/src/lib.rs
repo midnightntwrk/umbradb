@@ -731,7 +731,8 @@ pub struct Built {
     pub build_ms: f64,
     /// The pool it ran on: `build` or `main`.
     pub pool: String,
-    /// What the caller should know: the build pool's threads could not lower their priority (said once a process).
+    /// What the caller should know: the build pool's threads could not lower their priority (said once a process); a
+    /// block of the build the GPU did not compile (the CPU did), and why.
     pub warnings: Vec<String>,
 }
 
@@ -799,7 +800,8 @@ fn copy_blocks(cells: &[u16], rows: u32) -> Result<Vec<Vec<u16>>> {
 
 /// What a build hands to the JavaScript thread, which registers the table.
 fn built(table: Table, masks: Vec<Vec<u8>>, build_ms: f64, pool: Pool) -> Resolver<Built> {
-    let warnings = pools::take_warning().into_iter().collect();
+    let mut warnings: Vec<String> = pools::take_warning().into_iter().collect();
+    warnings.extend(table.build_warnings().iter().cloned());
     Box::new(move |env| {
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
         let generation = table.generation() as f64;
