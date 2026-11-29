@@ -15,7 +15,9 @@ are not decided. Until an address is given here, a client is built against a ser
 
 A client reaches a server over TLS: the base URL is `https://<host>` (with `:<port>` when it is not 443), and every
 route below is the base URL followed by the route. UmbraDB's own listener (`listen.api`) speaks plain HTTP/1.1, so a
-deployment puts TLS in front of it.
+deployment puts TLS in front of it. The listener closes a connection idle for 5 seconds, so a client that computes
+longer between two requests (a scan, for one) opens a new connection for the next, or sends again on a new connection
+a request whose connection closed before any answer came.
 
 | Route | Answers | Its page |
 |---|---|---|
