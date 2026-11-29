@@ -12,7 +12,9 @@
 # The build is reproducible: the committed Cargo.lock (`--locked`), the profile `wasm` of Cargo.toml (fat LTO, one
 # codegen unit, `panic = "abort"`, symbols stripped), and this folder, the cargo registry's sources and the rustup
 # home remapped out of the binary (`--remap-path-prefix`), so the same sources and toolchain give the same bytes in
-# any folder. What else of the builder's setup could reach the bytes is kept out: cargo runs with an environment of its
+# any folder; and each crate compiled for the WebAssembly given a `-C metadata` of its own by wasm/rustc-wrapper.sh in
+# place of cargo's, which takes in the build machine's triple, so the same bytes on any host (macOS and Linux, arm64 and
+# x86-64). What else of the builder's setup could reach the bytes is kept out: cargo runs with an environment of its
 # own (none of the caller's RUSTUP_TOOLCHAIN, RUSTFLAGS, CARGO_PROFILE_*, CARGO_BUILD_*, CARGO_TARGET_*, RUSTC_WRAPPER,
 # CARGO_INCREMENTAL, ...) and a CARGO_HOME of its own, inside the target folder: it shares the caller's downloaded
 # index and packages, unpacks the sources itself, and has no configuration file, so no Cargo configuration of the user
@@ -68,7 +70,8 @@ build_wasm() {
     if [[ -n "${!name:-}" ]]; then passed+=("$name=${!name}"); fi
   done
   env -i PATH="$PATH" HOME="$HOME" RUSTUP_HOME="$rustup_home" CARGO_HOME="$home" CARGO_TARGET_DIR="$target" \
-    CARGO_ENCODED_RUSTFLAGS="${encoded%$'\037'}" ${passed[@]+"${passed[@]}"} \
+    RUSTC_WRAPPER="$HERE/wasm/rustc-wrapper.sh" CARGO_ENCODED_RUSTFLAGS="${encoded%$'\037'}" \
+    ${passed[@]+"${passed[@]}"} \
     cargo build --locked --profile wasm --target wasm32-unknown-unknown -p ipir-sp-wasm >&2
   echo "$target/wasm32-unknown-unknown/wasm/ipir_sp_wasm.wasm"
 }

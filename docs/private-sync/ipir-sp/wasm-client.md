@@ -10,7 +10,7 @@ with it, and how to rebuild it byte for byte. The setup it expands is the one of
 | | |
 |---|---|
 | File | `native/ipir-sp/wasm/ipir-sp-client.wasm`, 184,031 bytes |
-| SHA-256 | `45d7d6a9cad2a3f5cbfc53b7df566d047bfeae1ebbab4d0a6912782d6f59389c` (`ipir-sp-client.wasm.sha256` beside it) |
+| SHA-256 | `0811482a08ec20ac22c4cd82278709907151711fda45963bf8b9e4fc5bf81b3e` (`ipir-sp-client.wasm.sha256` beside it) |
 | Imports | `env.fill_random` only |
 | Exports | `memory`, the twelve functions below, and four names the toolchain adds ("Everything the module exports") |
 | Built by | `native/ipir-sp/build.sh wasm`, checked by `native/ipir-sp/build.sh --check` |
@@ -189,6 +189,12 @@ What fixes the bytes:
   rustup home (`/rustup`), so no path of the machine stays in the binary.
 - `--cfg getrandom_backend="custom"`, which sends `getrandom` 0.3's draws to the import (0.2's go there through its
   `custom` feature).
+- `wasm/rustc-wrapper.sh`, which `build.sh` gives cargo as its rustc wrapper: each crate compiled for the WebAssembly
+  gets a `-C metadata` made from its package's name and version, its name and type, and its features, in place of the
+  one cargo computes. Cargo's value for a crate takes in those of its build script and of the proc-macros it uses,
+  which are compiled for the build machine and take in its triple (the `host:` line of `rustc -vV`). The value reaches
+  every symbol's hash, rustc writes a module's functions in the order of their symbol names, and the linker keeps that
+  order: with cargo's values, macOS and Linux, arm64 and x86-64, gave the same functions in three different orders.
 - What `build.sh` keeps out of the build: it runs cargo with an environment of its own (none of the caller's
   `RUSTUP_TOOLCHAIN`, `RUSTFLAGS`, `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, `RUSTC_WRAPPER`,
   `CARGO_INCREMENTAL`; network and certificate settings pass) and with a `CARGO_HOME` of its own inside the target
@@ -203,14 +209,14 @@ What still depends on the builder:
   crates.io's sparse index. A builder that reaches crates.io another way (the git index, a mirror set up outside the
   repository's and the user's Cargo configuration) gets another name and other bytes.
 - The host's `rustup` and the platform it runs on: the toolchain's own binaries are rustup's for that platform. The
-  bytes are expected to be the same on every platform; that is checked by comparison, not assumed.
+  bytes are the same on the three platforms below; on another one, that is checked by comparison, not assumed.
 
 Each of these makes `--check` fail, never pass on other bytes: it rebuilds into an emptied folder and compares the
 result with the committed file byte for byte, and the committed file with its digest and the layer's digest.
 
-Where it was checked: on macOS (arm64), `--check` gave the committed bytes twice in a row and from a copy of the folder
-at another path. A rebuild on Linux, where the workflow's `wasm` job runs it, has not been recorded: until that job has
-run once, that the Linux build gives the same bytes is not shown.
+Where it was checked: `--check` gives the committed bytes on macOS (arm64), on Linux arm64 (Ubuntu 24.04, in a
+container) and on Linux x86-64 (Pop!_OS 24.04), the platform of the workflow's `wasm` job, each from a copy of the
+folder at a path of its own.
 
 ## In the npm package
 

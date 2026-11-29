@@ -221,7 +221,8 @@ jobs:
 
       - name: Rebuild and compare
         # Builds wasm/ipir-sp-client.wasm from nothing in a target folder of its own, with the paths of this machine
-        # remapped out, and fails unless its bytes and SHA-256 equal the committed ones.
+        # remapped out and each crate's metadata the same on every host (wasm/rustc-wrapper.sh), and fails unless its
+        # bytes and SHA-256 equal the committed ones.
         run: ./build.sh --check
 
   client:
