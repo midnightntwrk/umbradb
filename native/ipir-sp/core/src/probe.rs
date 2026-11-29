@@ -2,12 +2,14 @@
 //! at the first use, its report, and where a table is placed.
 //!
 //! A probe proves a backend before any table uses it: for a device backend (`cuda`, `metal`, `wgpu`), it opens the
-//! device, answers a call of 32 requests on a small table and compares the bytes with the CPU's, then allocates and
-//! frees one buffer of the largest size a table allocates ([`crate::device::probe_device`], the same for every device).
-//! The first listed backend that passes is the process's backend; a table is placed on it if it fits, else on the next
-//! listed backend that passed and takes it, down to the CPU when the CPU is listed. A known backend this build does not
-//! have (`cuda` without the feature `cuda-13` or `cuda-12`; `metal` off macOS or without its feature; `wgpu` without its
-//! feature), listed, is reported `not-built`, and the next listed backend is probed.
+//! device, answers a call of 32 requests on a small table and compares the bytes with the CPU's (on a device that
+//! compiles column blocks, `metal`, also the table's block compiled there against the CPU's compile: a difference
+//! leaves every block to the CPU, with a warning), then allocates and frees one buffer of the largest size a table
+//! allocates ([`crate::device::probe_device`], the same for every device). The first listed backend that passes is the
+//! process's backend; a table is placed on it if it fits, else on the next listed backend that passed and takes it,
+//! down to the CPU when the CPU is listed. A known backend this build does not have (`cuda` without the feature
+//! `cuda-13` or `cuda-12`; `metal` off macOS or without its feature; `wgpu` without its feature), listed, is reported
+//! `not-built`, and the next listed backend is probed.
 
 use crate::backend::{AnswerBackend, CpuBackend, CPU};
 use crate::device::{Device, DeviceAnswerBackend, DeviceBackend, ProbeOutcome, Probed};
@@ -299,6 +301,14 @@ impl Backends {
                 Ok(probed) => {
                     report.state = BackendState::Usable;
                     report.reason = None;
+                    if let Some(why) = outcome.compiles_refused {
+                        let line = format!(
+                            "the {name} answer backend compiles no column block on its device: {why}; the CPU \
+                             compiles them"
+                        );
+                        log.push(line.clone());
+                        warnings.push(line);
+                    }
                     usable.push(probed.answers());
                     devices.push(probed);
                 }

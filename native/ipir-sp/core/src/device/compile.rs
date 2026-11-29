@@ -106,18 +106,27 @@ impl Drop for Reserved {
 }
 
 /// What a device backend keeps for the compiles on its device: the constant tables by table shape, the bytes its
-/// compiles and their blocks hold, the test switch that sends every compile to the CPU, and the counts.
+/// compiles and their blocks hold, why the probe refused its compiles, the test switch that sends every compile to the
+/// CPU, and the counts.
 #[derive(Default)]
 pub(super) struct Builds {
     preps: Mutex<HashMap<usize, Arc<BuildPrep>>>,
     /// Bytes reserved by compiles under way and by blocks compiled and not installed.
     building: Arc<Mutex<u64>>,
+    /// Why the device compiles no block in this process: its compile of the probe's block failed or differed from the
+    /// CPU's.
+    pub(super) refused: Mutex<Option<String>>,
     /// For tests only: every compile is the CPU's.
     pub(super) on_cpu: AtomicBool,
     pub(super) counts: Mutex<CompileCounts>,
 }
 
 impl Builds {
+    /// Why the device compiles no block in this process, if the probe refused its compiles.
+    pub(super) fn refused(&self) -> Option<String> {
+        lock(&self.refused).clone()
+    }
+
     /// Bytes reserved by compiles under way and blocks compiled and not installed.
     pub(super) fn bytes(&self) -> u64 {
         *lock(&self.building)
