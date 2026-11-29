@@ -1,10 +1,13 @@
 //! The GPU device of a process, opened once through `wgpu`, and its compiled kernels.
 
+use super::build::BuildCache;
+use super::build_kernels::{INVOCATIONS, WORKGROUP_STORAGE};
 use super::kernels::{self, PARAMS_BYTES, WORKGROUP};
 use crate::probe::{DeviceLimits, Testing};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -49,17 +52,67 @@ pub struct Pipelines {
 }
 
 /// The process's GPU: one high-performance adapter, opened with its largest storage-buffer binding and buffer sizes,
-/// and timestamp queries when it has them.
+/// the workgroups a column block's compile needs when it has them, and timestamp queries when it has them.
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
     pub limits: wgpu::Limits,
     pub timestamps: bool,
+    /// Whether the device was opened with the workgroups of a column block's compile ([`block_build_limits`]), or why
+    /// not: then it compiles no block.
+    pub build_limits: Result<(), String>,
+    /// The block build's kernels and the buffers kept between compiles.
+    pub(super) build: BuildCache,
     lost: Arc<Mutex<Option<String>>>,
     /// Errors the device reported outside an error scope, by the table whose work raised them, if known.
     uncaptured: Arc<Mutex<Uncaptured>>,
     pipelines: Mutex<HashMap<bool, Arc<Pipelines>>>,
+}
+
+/// For tests only: devices opened from now on take their adapter's compute limits as WebGPU's defaults (256
+/// invocations a workgroup, 16 KB of workgroup memory), as an adapter without a column block's workgroups offers them.
+static DEFAULT_COMPUTE_LIMITS: AtomicBool = AtomicBool::new(false);
+
+/// For tests only: devices opened from now on in this process take their adapter's compute limits as WebGPU's
+/// defaults, so they compile no column block (a device opened before keeps its limits).
+#[doc(hidden)]
+pub fn take_compute_limits_as_defaults() {
+    DEFAULT_COMPUTE_LIMITS.store(true, Ordering::SeqCst);
+}
+
+/// Whether an adapter offering `offered` runs a column block's compile: 1,024 invocations a workgroup, 1,024 on x, and
+/// 32 KB of workgroup memory (the benchmark's `BLOCK_BUILD_LIMITS`). Why not, when it does not.
+pub fn block_build_limits(offered: &wgpu::Limits) -> Result<(), String> {
+    let short: Vec<String> = [
+        (
+            "invocations a workgroup",
+            offered.max_compute_invocations_per_workgroup,
+            INVOCATIONS,
+        ),
+        (
+            "invocations of a workgroup on x",
+            offered.max_compute_workgroup_size_x,
+            INVOCATIONS,
+        ),
+        (
+            "bytes of workgroup memory",
+            offered.max_compute_workgroup_storage_size,
+            WORKGROUP_STORAGE,
+        ),
+    ]
+    .into_iter()
+    .filter(|&(_, have, need)| have < need)
+    .map(|(what, have, need)| format!("{have} {what} where it needs {need}"))
+    .collect();
+    if short.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the adapter offers a column block's compile {}",
+            short.join(", ")
+        ))
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -103,8 +156,9 @@ struct Uncaptured {
 /// A device opened, or why none was.
 type Opened = Result<Arc<Gpu>, String>;
 
-/// How a device was opened: whether a software adapter was allowed, and the buffer limit a test set.
-type OpenedAs = (bool, Option<u64>);
+/// How a device was opened: whether a software adapter was allowed, the buffer limit a test set, and whether a test
+/// took the adapter's compute limits as the defaults.
+type OpenedAs = (bool, Option<u64>, bool);
 
 /// The devices opened in this process, by how they were opened: a process opens one device (tests may open others).
 static OPENED: Mutex<Vec<(OpenedAs, Opened)>> = Mutex::new(Vec::new());
@@ -114,12 +168,22 @@ static OPENED: Mutex<Vec<(OpenedAs, Opened)>> = Mutex::new(Vec::new());
 /// `testing.device_buffer_bytes` opens a device of its own that refuses larger buffers. (`testing.no_adapter` is the
 /// shared probe's: it opens no device.)
 pub fn open(testing: &Testing) -> Opened {
-    let key = (testing.allow_software, testing.device_buffer_bytes);
+    let defaults = DEFAULT_COMPUTE_LIMITS.load(Ordering::SeqCst);
+    let key = (
+        testing.allow_software,
+        testing.device_buffer_bytes,
+        defaults,
+    );
     let mut opened = lock(&OPENED);
     if let Some((_, result)) = opened.iter().find(|(as_, _)| *as_ == key) {
         return result.clone();
     }
-    let result = Gpu::open(testing.allow_software, testing.device_buffer_bytes).map(Arc::new);
+    let result = Gpu::open(
+        testing.allow_software,
+        testing.device_buffer_bytes,
+        defaults,
+    )
+    .map(Arc::new);
     opened.push((key, result.clone()));
     result
 }
@@ -142,7 +206,11 @@ pub fn api(info: &wgpu::AdapterInfo) -> String {
 }
 
 impl Gpu {
-    fn open(allow_software: bool, buffer_bytes: Option<u64>) -> Result<Self, String> {
+    fn open(
+        allow_software: bool,
+        buffer_bytes: Option<u64>,
+        default_compute: bool,
+    ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -161,12 +229,28 @@ impl Gpu {
                 describe(&info)
             ));
         }
-        let offered = adapter.limits();
-        let limits = wgpu::Limits {
+        let mut offered = adapter.limits();
+        let defaults = wgpu::Limits::downlevel_defaults();
+        if default_compute {
+            offered.max_compute_invocations_per_workgroup =
+                defaults.max_compute_invocations_per_workgroup;
+            offered.max_compute_workgroup_size_x = defaults.max_compute_workgroup_size_x;
+            offered.max_compute_workgroup_storage_size =
+                defaults.max_compute_workgroup_storage_size;
+        }
+        // The answers' kernels need the defaults; a column block's compile needs larger workgroups, asked for only when
+        // the adapter has them.
+        let build_limits = block_build_limits(&offered);
+        let mut limits = wgpu::Limits {
             max_buffer_size: offered.max_buffer_size,
             max_storage_buffer_binding_size: offered.max_storage_buffer_binding_size,
-            ..wgpu::Limits::downlevel_defaults()
+            ..defaults
         };
+        if build_limits.is_ok() {
+            limits.max_compute_invocations_per_workgroup = INVOCATIONS;
+            limits.max_compute_workgroup_size_x = INVOCATIONS;
+            limits.max_compute_workgroup_storage_size = WORKGROUP_STORAGE;
+        }
         let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         // A test's limit is the device's only: the tables are still laid out for `limits`.
         let required = match buffer_bytes {
@@ -220,6 +304,8 @@ impl Gpu {
             info,
             limits,
             timestamps,
+            build_limits,
+            build: BuildCache::default(),
             lost,
             uncaptured,
             pipelines: Mutex::new(HashMap::new()),
@@ -307,6 +393,25 @@ impl Gpu {
             finish_answer,
             finish_words,
         })
+    }
+
+    /// A compute pipeline of `entry` in `wgsl`, its layout the shader's own. Errors go to the error scope around it.
+    pub fn compute_pipeline(&self, label: &str, wgsl: &str, entry: &str) -> wgpu::ComputePipeline {
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+        self.device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
     }
 
     /// A buffer of `size` bytes (at least 4).
@@ -443,5 +548,39 @@ pub fn scoped<T>(gpu: &Gpu, body: impl FnOnce() -> T) -> Result<T, String> {
             _ => error.to_string(),
         }),
         None => gpu.check_lost().map(|()| value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_blocks_compile_needs_workgroups_of_1024_and_32_kb() {
+        let defaults = wgpu::Limits::downlevel_defaults();
+        let why = block_build_limits(&defaults).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "the adapter offers a column block's compile 256 invocations a workgroup where it needs 1024, 256 \
+                 invocations of a workgroup on x where it needs 1024, {} bytes of workgroup memory where it needs 32768",
+                defaults.max_compute_workgroup_storage_size
+            )
+        );
+        let enough = wgpu::Limits {
+            max_compute_invocations_per_workgroup: 1024,
+            max_compute_workgroup_size_x: 1024,
+            max_compute_workgroup_storage_size: 32768,
+            ..defaults.clone()
+        };
+        assert_eq!(block_build_limits(&enough), Ok(()));
+        let short = wgpu::Limits {
+            max_compute_workgroup_storage_size: 32767,
+            ..enough
+        };
+        assert_eq!(
+            block_build_limits(&short).unwrap_err(),
+            "the adapter offers a column block's compile 32767 bytes of workgroup memory where it needs 32768"
+        );
     }
 }

@@ -1,5 +1,5 @@
-//! The WGSL kernels of a column block's compile on the GPU through `wgpu` ([`super::build`]), made for one table shape
-//! from its constant tables ([`BuildPrep`]).
+//! The WGSL kernels of a column block's compile on the GPU through `wgpu` (`build.rs`), made for one table shape from
+//! its constant tables ([`BuildPrep`]).
 //!
 //! Taken from the NVIDIA benchmark (`midnight-experiments/ipir-benchmark-nvidia`, commit `88fe02c`),
 //! `gpu/block-build.ts`, Apache-2.0: each template below is the text of that file's template literal for the same

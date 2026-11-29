@@ -70,9 +70,11 @@ if (addon !== undefined && !addon.about.backends.includes("metal")) {
 
 /**
  * The device backends that compile a table's column blocks on the GPU (a block compiled alone or prepared) and install
- * them there from their copies on the GPU: their steps copy nothing from the host.
+ * them there from their copies on the GPU: their steps copy nothing from the host. `wgpu` compiles where its device was
+ * opened with the block build's workgroups (1,024 invocations, 32 KB of workgroup memory): every adapter these tests
+ * run on, the software adapter included.
  */
-const COMPILES_ON_THE_GPU: readonly string[] = ["cuda", "metal"];
+const COMPILES_ON_THE_GPU: readonly string[] = ["cuda", "metal", "wgpu"];
 
 /** The add-on's test-only hold of its pool work. */
 interface Hooks {

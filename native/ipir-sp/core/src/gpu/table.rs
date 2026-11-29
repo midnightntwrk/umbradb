@@ -280,40 +280,15 @@ impl WgpuTable {
                         bytemuck::cast_slice(&cells[c0 * rows..(c0 + n) * rows]),
                         wgpu::BufferUsages::STORAGE,
                     );
-                    for chunk in &self.cells {
-                        let params = gpu.params(&[
-                            rows as u64,
-                            (index * RING + c0) as u64,
-                            n as u64,
-                            chunk.row0 as u64,
-                            chunk.rows as u64,
-                            (self.layout.cols() / 2) as u64,
-                        ]);
-                        gpu.dispatch(
-                            &mut encoder,
-                            &pipelines.upload_cells,
-                            &[&slab, &chunk.buffer, &params],
-                            (n / 2 * chunk.rows) as u64,
-                            None,
-                        );
-                    }
+                    self.put_cells(gpu, pipelines, &mut encoder, &slab, index, c0, n);
                     sources.push(slab);
                 }
-                let chunk = &self.matrices[index / self.layout.matrices_per_chunk];
-                let words_at = (index - chunk.block0) * MATRIX_WORDS;
                 let source = gpu.filled(
                     "IPIR+SP block matrix",
                     bytemuck::cast_slice(&words.words),
                     wgpu::BufferUsages::STORAGE,
                 );
-                let params = gpu.params(&[RING as u64, KEY_WORDS as u64, words_at as u64]);
-                gpu.dispatch(
-                    &mut encoder,
-                    &pipelines.upload_matrix,
-                    &[&source, &chunk.buffer, &params],
-                    MATRIX_WORDS as u64,
-                    None,
-                );
+                self.put_matrix(gpu, pipelines, &mut encoder, &source, index);
                 sources.push(source);
             }
             let index = gpu.queue.submit([encoder.finish()]);
@@ -321,6 +296,78 @@ impl WgpuTable {
             drop(sources);
             index
         })
+    }
+
+    /// Puts blocks compiled on the device in their places, each from its pair there (`cells`: its cells column-major,
+    /// two a word; `matrix`: its compiled matrix row-major), with the kernels of [`WgpuTable::upload`], in one
+    /// submission, and returns it. Nothing is copied from the host. The caller holds the physical lock for writing.
+    pub fn install(
+        &self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        blocks: &[(usize, &wgpu::Buffer, &wgpu::Buffer)],
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        scoped(gpu, || {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            for &(index, cells, matrix) in blocks {
+                self.put_cells(gpu, pipelines, &mut encoder, cells, index, 0, RING);
+                self.put_matrix(gpu, pipelines, &mut encoder, matrix, index);
+            }
+            gpu.queue.submit([encoder.finish()])
+        })
+    }
+
+    /// Encodes the copy of columns `c0..c0 + n` of block `index` from `slab` (those columns' cells, column-major, two
+    /// a word) into every chunk of cells.
+    #[allow(clippy::too_many_arguments)]
+    fn put_cells(
+        &self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        encoder: &mut wgpu::CommandEncoder,
+        slab: &wgpu::Buffer,
+        index: usize,
+        c0: usize,
+        n: usize,
+    ) {
+        for chunk in &self.cells {
+            let params = gpu.params(&[
+                self.layout.rows as u64,
+                (index * RING + c0) as u64,
+                n as u64,
+                chunk.row0 as u64,
+                chunk.rows as u64,
+                (self.layout.cols() / 2) as u64,
+            ]);
+            gpu.dispatch(
+                encoder,
+                &pipelines.upload_cells,
+                &[slab, &chunk.buffer, &params],
+                (n / 2 * chunk.rows) as u64,
+                None,
+            );
+        }
+    }
+
+    /// Encodes the copy of block `index`'s compiled matrix from `source` (row-major `i32` words) into its chunk.
+    fn put_matrix(
+        &self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Buffer,
+        index: usize,
+    ) {
+        let chunk = &self.matrices[index / self.layout.matrices_per_chunk];
+        let words_at = (index - chunk.block0) * MATRIX_WORDS;
+        let params = gpu.params(&[RING as u64, KEY_WORDS as u64, words_at as u64]);
+        gpu.dispatch(
+            encoder,
+            &pipelines.upload_matrix,
+            &[source, &chunk.buffer, &params],
+            MATRIX_WORDS as u64,
+            None,
+        );
     }
 
     /// Waits until the device has run `submission`.
