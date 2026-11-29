@@ -290,7 +290,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   and date map count from the era's first block, which the manifest names with the Dust parameters in force, and the
   era's files live in a folder of their own (`era-<first block>`); a start is refused on a folder that holds anything
   but those, and each is checked as `mod-shielded`'s folder is. It needs the IPIR+SP add-on and
-  `core-ledger-parameters`, not `mod-shielded`. The client documents `docs/private-sync/dust/era.md`,
+  `core-ledger-parameters`, not `mod-shielded`. It logs the add-on's report of its answer backends once at start and
+  each of the add-on's warnings, as `mod-shielded` does. The client documents `docs/private-sync/dust/era.md`,
   `manifest-fields.md` and `generations-topic.md`, with the vector `test/private-sync/vectors/dust-generations/era.json`.
   Module guide §19, operator guide "Private Dust sync".
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has

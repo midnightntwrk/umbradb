@@ -6,10 +6,10 @@ import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/index.js";
 import { inMemoryBlock } from "../../../src/runner/in-memory-source.js";
 import { addonOrSkip } from "../../private-sync/ipir-sp/helpers.js";
-import { StandInEngine } from "../../private-sync/tables/follow/stand-in-engine.js";
 import { standInRequest } from "../../private-sync/tables/stand-in.js";
 import { expectedDateMap, sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { ALL_NAMES, ChainModel, ModelSubmodule } from "../../private-sync/tables/module/model.js";
+import { CALL_WARNING, PICKED, PROBE_WARNING, ReportingEngine } from "../../private-sync/tables/module/reporting-engine.js";
 import { PROCESS_BACKENDS } from "../../runner/process-backends.js";
 import { cursorReaches, manifestReaches, type Run, startRun, TEST_GLOBAL_TTL } from "./harness.js";
 
@@ -45,35 +45,6 @@ async function get(url: string, init: RequestInit = {}): Promise<{ status: numbe
 }
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
-
-const PROBE_WARNING = "the wgpu answer backend failed its probe: no GPU adapter (a test's)";
-const PICKED = "IPIR+SP answers are made by the cpu backend (setting cuda,wgpu,cpu)";
-const CALL_WARNING = "the wgpu backend failed to answer a call of 32 requests (a test's); the CPU answered it";
-
-/**
- * The stand-in engine with the add-on's report of its answer backends: its probe gives one warning to the handler it
- * was made with and lists it among its lines, as the add-on's does.
- */
-class ReportingEngine extends StandInEngine {
-  probes = 0;
-  readonly #onWarning: ((warning: string) => void) | undefined;
-
-  constructor(onWarning?: (warning: string) => void) {
-    super({ profile: IPIR_SP_1 });
-    this.#onWarning = onWarning;
-  }
-
-  async backends(): Promise<{ readonly log: readonly string[]; readonly warnings: readonly string[] }> {
-    this.probes++;
-    this.warn(PROBE_WARNING);
-    return { log: [PROBE_WARNING, PICKED], warnings: [PROBE_WARNING] };
-  }
-
-  /** Gives `warning` to the handler, as a table's answer gives one. */
-  warn(warning: string): void {
-    this.#onWarning?.(warning);
-  }
-}
 
 /** Whether `error` or one of its causes has a message matching `pattern`. */
 function caused(error: unknown, pattern: RegExp): boolean {

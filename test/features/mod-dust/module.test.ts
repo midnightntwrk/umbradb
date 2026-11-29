@@ -4,12 +4,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { HeldEras } from "../../../src/features/mod-dust/era.js";
+import { modDust } from "../../../src/features/mod-dust/mod-dust.js";
+import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { DateMapWriter, decodeDateMap } from "../../../src/private-sync/tables/files/index.js";
 import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/index.js";
 import { inMemoryBlock } from "../../../src/runner/in-memory-source.js";
 import { standInRequest } from "../../private-sync/tables/stand-in.js";
 import { sha256 } from "../../private-sync/tables/module/harness.js";
 import { ALL_DUST_NAMES, DustModel, DustSubmodule, dustFolder } from "../../private-sync/tables/module/dust-model.js";
+import { CALL_WARNING, PICKED, PROBE_WARNING, ReportingEngine } from "../../private-sync/tables/module/reporting-engine.js";
 import { PROCESS_BACKENDS } from "../../runner/process-backends.js";
 import { blockSeconds, cursorReaches, get, hex, manifestReaches, type Run, standInDust, startRun, TEST_DUST, TEST_GLOBAL_TTL } from "./harness.js";
 
@@ -354,6 +357,42 @@ describe.each(PROCESS_BACKENDS)("mod-dust on $name", (backend) => {
       expect(sub.starts.map(({ first }) => first)).toEqual([FORK]);
       expect(sub.starts[0]!.height).toBeGreaterThanOrEqual(FORK);
       expect(readdirSync(path)).toEqual([`era-${FORK}`]);
+    } finally {
+      await run.handle.stop();
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it("logs its engine's answer backends once at start, and each warning the engine gives with the module's prefix", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "warn").mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+    let engine: ReportingEngine | undefined;
+    const module = modDust((onWarning) => (engine = new ReportingEngine(onWarning))) as ModuleDeclaration;
+    const model = new DustModel("module backends", { eras: [0] });
+    const sub = new DustSubmodule(model, { id: "test-dust-all", names: ALL_DUST_NAMES });
+    const run = await startRun(await backend.database(), {
+      head: 4,
+      fork: 0,
+      folder: folder(),
+      module,
+      settings: { chunks: CHUNKS, startWithin: 1000 },
+      submodules: [sub],
+    });
+    try {
+      const until = Date.now() + 60_000;
+      while (!lines.some((l) => l.startsWith("mod-dust: serving at"))) {
+        if (Date.now() > until) throw new Error(`mod-dust did not start: ${lines.join(" | ")}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(engine!.probes).toBe(1);
+      // The report's lines once; its warning once, as the engine gave it, not again from the report.
+      expect(lines.filter((l) => l === `mod-dust: ${PICKED}`)).toHaveLength(1);
+      expect(lines.filter((l) => l === `mod-dust: ${PROBE_WARNING}`)).toHaveLength(1);
+      // A warning of a table while it runs (its GPU failed, the CPU answered).
+      engine!.warn(CALL_WARNING);
+      expect(lines.filter((l) => l === `mod-dust: ${CALL_WARNING}`)).toHaveLength(1);
     } finally {
       await run.handle.stop();
       spy.mockRestore();

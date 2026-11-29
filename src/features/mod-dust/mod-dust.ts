@@ -23,7 +23,10 @@
  *   no table and has no migration: its state is its folder of files, one folder per ledger era (`era-<first block>`),
  *   and its tables in memory, built again at each start.
  * - **The add-on.** At `on-start-db` it loads the IPIR+SP add-on (`npm run build:native`); without it the process is
- *   refused with the add-on's message. {@link modDust} takes the engine and, for tests, the era source.
+ *   refused with the add-on's message. {@link modDust} takes the engine and, for tests, the era source. It logs the
+ *   add-on's report of its answer backends once (the backend picked, a backend that failed its probe), and each
+ *   warning the add-on gives (a table's GPU that failed, the CPU answering), with the module's prefix, as
+ *   `mod-shielded` does. It passes no other option: the add-on's default backends, `cuda,wgpu,cpu`.
  * - **Requires** `blocks` (a block's hash and time, its ledger version), `chain-identity` (the genesis hash),
  *   `ledger-version` (the era, at `on-compute`), `ledger-parameters` (`globalTtl`, the Dust parameters) and `db`. It
  *   starts mid-chain: added to a database synced from 0, it reads what the core stored.
@@ -39,10 +42,12 @@ import { load } from "../../private-sync/ipir-sp/index.js";
 import type { TableEngine } from "../../private-sync/tables/follow/index.js";
 import { masksRoute, queryRoute, type RouteRefusal } from "../../private-sync/tables/index.js";
 import {
+  backendWarnings,
   fileRoute,
   GENERATIONS_MESSAGE,
   GENERATIONS_TOPIC,
   heightManifestRoute,
+  logBackends,
   manifestRoute,
   type ReadSource,
   SubmoduleRegistry,
@@ -124,8 +129,14 @@ export function dustRegistryOf(p: ProcessContext): SubmoduleRegistry {
   return registry;
 }
 
-/** `mod-dust` over the tables' engine `engine` gives (the add-on's `load()` for {@link MOD_DUST}). */
-export function modDust(engine: () => TableEngine, options: ModDustOptions = {}): DefinedModule<ModuleDeclaration> {
+/** Where the module's lines go: the console, as the module API gives a module no logger. */
+const log = (line: string): void => console.warn(line);
+
+/**
+ * `mod-dust` over the tables' engine `engine` gives (the add-on's `load({ onWarning })` for {@link MOD_DUST}), called
+ * with the handler that logs the engine's warnings.
+ */
+export function modDust(engine: (onWarning: (warning: string) => void) => TableEngine, options: ModDustOptions = {}): DefinedModule<ModuleDeclaration> {
   return defineModule({
     id: MOD_DUST_ID,
     version: UMBRADB_VERSION,
@@ -142,7 +153,8 @@ export function modDust(engine: () => TableEngine, options: ModDustOptions = {})
         const genesis = await genesisOf(w);
         if (genesis === null) throw new Error("mod-dust: the chain's identity is not recorded");
         // Without the add-on built, this throws its message, naming the command that builds it: the process is refused.
-        const tables = engine();
+        const tables = engine(backendWarnings(MOD_DUST_ID, log));
+        await logBackends(MOD_DUST_ID, tables, log);
         const registry = new SubmoduleRegistry(MOD_DUST_ID);
         const eras = options.eras?.() ?? new HeldEras();
         const core = new SyncModuleCore({
@@ -158,6 +170,7 @@ export function modDust(engine: () => TableEngine, options: ModDustOptions = {})
           chain: dustChainFacts(() => ledgerParameterReaderOf(p), eras),
           startWithin: settings.startWithin,
           windowHeights: settings.windowHeights,
+          log,
           ...(settings.chunks === undefined ? {} : { chunks: settings.chunks }),
           ...(settings.margins === undefined ? {} : { margins: settings.margins }),
         });
@@ -198,4 +211,4 @@ export function dustCoreOf(p: ProcessContext): SyncModuleCore {
 }
 
 /** `mod-dust` over the server's IPIR+SP add-on (see the module comment). */
-export const MOD_DUST = modDust(() => load());
+export const MOD_DUST = modDust((onWarning) => load({ onWarning }));

@@ -37,10 +37,12 @@ import { load } from "../../private-sync/ipir-sp/index.js";
 import type { TableEngine } from "../../private-sync/tables/follow/index.js";
 import { masksRoute, queryRoute, type RouteRefusal } from "../../private-sync/tables/index.js";
 import {
+  backendWarnings,
   fileRoute,
   GENERATIONS_MESSAGE,
   GENERATIONS_TOPIC,
   heightManifestRoute,
+  logBackends,
   manifestRoute,
   type ReadSource,
   SubmoduleRegistry,
@@ -113,28 +115,6 @@ export function shieldedRegistryOf(p: ProcessContext): SubmoduleRegistry {
 /** Where the module's lines go: the console, as the module API gives a module no logger. */
 const log = (line: string): void => console.warn(line);
 
-/** What an engine reports of its answer backends, when it has the add-on's `backends()`. */
-interface BackendsReport {
-  readonly log: readonly string[];
-  readonly warnings: readonly string[];
-}
-
-/**
- * Logs the engine's report of its answer backends, once, if it has one. Its warnings reached the engine's warning
- * handler already, so only its other lines are logged here; a probe that fails is logged, and the first table build
- * meets it again.
- */
-async function logBackends(engine: TableEngine): Promise<void> {
-  const backends = (engine as { backends?: () => Promise<BackendsReport> }).backends;
-  if (typeof backends !== "function") return;
-  try {
-    const report = await backends.call(engine);
-    for (const line of report.log) if (!report.warnings.includes(line)) log(`${MOD_SHIELDED_ID}: ${line}`);
-  } catch (error) {
-    log(`${MOD_SHIELDED_ID}: the probe of the IPIR+SP answer backends failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
 /**
  * `mod-shielded` over the tables' engine `engine` gives (the add-on's `load({ onWarning })` for {@link MOD_SHIELDED}),
  * called with the handler that logs the engine's warnings.
@@ -162,8 +142,8 @@ export function modShielded(engine: (onWarning: (warning: string) => void) => Ta
           );
         }
         // Without the add-on built, this throws its message, naming the command that builds it: the process is refused.
-        const tables = engine((warning) => log(`${MOD_SHIELDED_ID}: ${warning}`));
-        await logBackends(tables);
+        const tables = engine(backendWarnings(MOD_SHIELDED_ID, log));
+        await logBackends(MOD_SHIELDED_ID, tables, log);
         const registry = new SubmoduleRegistry("mod-shielded");
         const core = new SyncModuleCore({
           module: "mod-shielded",
