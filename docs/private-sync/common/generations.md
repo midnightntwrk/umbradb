@@ -18,7 +18,7 @@ one generation, never from parts of two. A file read with the `etag` of a manife
 |---|---|
 | `GET /<module>/manifest` | The latest manifest, its canonical bytes as `application/json`, with their SHA-256 as `ETag` |
 | `GET /<module>/<height>/manifest` | The manifest of a height of the window, its bytes as they were published |
-| `GET /<module>/file/<name>` | A file of the latest manifest, whole or by `Range`, at most 8 MiB an answer, its `ETag` the manifest's `etag`; for `mod-dust` also `spends-chunks`, the spend file's index, served with `spends` |
+| `GET /<module>/file/<name>` | A file of the latest manifest, whole or by `Range`, at most 8 MiB an answer, its `ETag` the manifest's `etag`; for `mod-dust` also `spends-chunks`, the spend file's index, served with `spends`: no manifest names its tag, its `ETag` is the SHA-256 of its current bytes, and it is read with no `If-Match` |
 | `POST /<module>/<height>/query/<name>` | A call to a name's tables ([calls.md](calls.md)) |
 | `GET /<module>/<height>/masks/<name>/<table>/<block>` | A column block's masks ([masks.md](masks.md)) |
 

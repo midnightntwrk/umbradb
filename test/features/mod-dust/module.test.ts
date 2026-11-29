@@ -65,7 +65,10 @@ async function expectFiles(origin: string, model: DustModel, era: number, height
     const file = await get(`${origin}/mod-dust/file/${name}`);
     expect(file.status, name).toBe(200);
     expect(hex(file.bytes), `${name} at ${height}`).toBe(hex(model.fileBytes(name, era, height)));
+    // Every file's ETag is the SHA-256 of its bytes; no manifest entry names the tag of spends-chunks.
+    expect(file.headers.get("etag"), name).toBe(`"${sha256(file.bytes)}"`);
     if (name !== "spends-chunks") expect(manifest[name].etag, name).toBe(sha256(file.bytes));
+    else expect(manifest[name], name).toBeUndefined();
     served[name] = file.bytes;
   }
   const dateMap = await get(`${origin}/mod-dust/file/date-map`);
