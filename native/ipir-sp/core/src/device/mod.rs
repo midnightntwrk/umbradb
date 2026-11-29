@@ -9,19 +9,21 @@
 //! the bookkeeping every device needs: which block the device holds at each index, a step's copy that waits for the
 //! calls made against the blocks it replaces, the CPU's answer when the device does not hold a call's blocks or the
 //! call's scratch does not fit the memory budget, the budget's count, the copy thread, and the faults tests inject
-//! ([`Fault`]). With them, what every device backend shares about a call: the sizes of a block's compiled matrix and
+//! ([`Fault`]); and one probe for every device backend ([`probe_device`]). With them, what every device backend shares about a call: the sizes of a block's compiled matrix and
 //! of a request's key, the most requests answered in one submission ([`MAX_BATCH`]), what a call computes ([`Mode`]),
 //! and a block's matrix as a device takes it ([`words`]).
 
 mod backend;
 mod ops;
 pub mod prep;
+mod probe;
 pub mod rns32;
 mod table;
 
-pub use backend::{DeviceBackend, Fault, UploadCounts};
+pub use backend::{DeviceAnswerBackend, DeviceBackend, Fault, UploadCounts};
 pub use ops::{
     words, Device, Footprint, Mode, NotOpened, Opened, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS,
     MAX_BATCH,
 };
 pub use prep::{BuildPrep, StageOutputs};
+pub use probe::{probe_device, ProbeOutcome, Probed};

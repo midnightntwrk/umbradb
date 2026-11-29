@@ -44,7 +44,7 @@ fn mib(bytes: u64) -> String {
 }
 
 /// What a panic said, when it said it as text.
-fn panic_text(panic: &(dyn Any + Send)) -> String {
+pub(super) fn panic_text(panic: &(dyn Any + Send)) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -172,7 +172,6 @@ enum Called {
 
 impl<D: Device> DeviceBackend<D> {
     /// A backend on `device`, timing each call on the device with `timing`, its tables held within `budget` bytes.
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     pub(crate) fn new(device: Arc<D>, timing: bool, budget: Option<u64>) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -290,6 +289,90 @@ impl<D: Device> DeviceBackend<D> {
             )),
             Called::OverBudget(why) => Err(AnswerFailure(why)),
         }
+    }
+}
+
+/// What every device backend has beyond [`AnswerBackend`], whatever its device: [`crate::Backends`] keeps its device
+/// backends by name as this, and tests reach a backend's shared hooks by its name. Each method is the
+/// [`DeviceBackend`] method of that name.
+pub trait DeviceAnswerBackend: AnswerBackend {
+    /// Bytes held on the device for every table open here.
+    fn total_device_bytes(&self) -> u64;
+    /// For tests only: the next `fault` fails as an allocation the device refused.
+    fn inject(&self, fault: Fault);
+    /// For tests only: holds the thread that copies tables' steps to the device before it copies, or lets it go.
+    fn hold_uploads(&self, hold: bool);
+    /// Whether the copies are held.
+    fn uploads_held(&self) -> bool;
+    /// The copies of tables' steps to the device since the backend was opened.
+    fn upload_counts(&self) -> UploadCounts;
+    /// For tests only: holds the copying thread after each copy it ended, or lets it go.
+    fn hold_ended_copies(&self, hold: bool);
+    /// For tests only: the copies the copying thread ended and waits after.
+    fn ended_copies_waiting(&self) -> usize;
+    /// For tests only: the priority the last thread that copied a table's steps to the device ran at.
+    fn upload_thread_priority(&self) -> Option<crate::Priority>;
+    /// The first pass alone, unrounded. For checks only.
+    fn first_pass(
+        &self,
+        view: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<u64>, AnswerFailure>;
+    /// The packing product alone. For checks only.
+    fn packing_product(
+        &self,
+        view: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<u64>, AnswerFailure>;
+}
+
+impl<D: Device> DeviceAnswerBackend for DeviceBackend<D> {
+    fn total_device_bytes(&self) -> u64 {
+        DeviceBackend::total_device_bytes(self)
+    }
+
+    fn inject(&self, fault: Fault) {
+        DeviceBackend::inject(self, fault)
+    }
+
+    fn hold_uploads(&self, hold: bool) {
+        DeviceBackend::hold_uploads(self, hold)
+    }
+
+    fn uploads_held(&self) -> bool {
+        DeviceBackend::uploads_held(self)
+    }
+
+    fn upload_counts(&self) -> UploadCounts {
+        DeviceBackend::upload_counts(self)
+    }
+
+    fn hold_ended_copies(&self, hold: bool) {
+        DeviceBackend::hold_ended_copies(self, hold)
+    }
+
+    fn ended_copies_waiting(&self) -> usize {
+        DeviceBackend::ended_copies_waiting(self)
+    }
+
+    fn upload_thread_priority(&self) -> Option<crate::Priority> {
+        DeviceBackend::upload_thread_priority(self)
+    }
+
+    fn first_pass(
+        &self,
+        view: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<u64>, AnswerFailure> {
+        DeviceBackend::first_pass(self, view, requests)
+    }
+
+    fn packing_product(
+        &self,
+        view: &TableView<'_>,
+        requests: &[CheckedRequest],
+    ) -> Result<Vec<u64>, AnswerFailure> {
+        DeviceBackend::packing_product(self, view, requests)
     }
 }
 
