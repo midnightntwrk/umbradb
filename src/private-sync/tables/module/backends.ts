@@ -1,9 +1,9 @@
 /**
  * The IPIR+SP add-on's answer backends as a sync module meets them: its settings `answerBackends` and
- * `deviceMemoryBudget`, the add-on's `load` options they give, the add-on's report logged once at the module's start
- * (the backend picked, a backend that failed its probe), and each warning the add-on gives while it runs (a table's
- * GPU that failed, the CPU answering), each line with the module's prefix. Both sync modules do this alike. Imports
- * nothing of UmbraDB.
+ * `deviceMemoryBudget`, the add-on's `load` options they give, the one setting the modules of a process share, the
+ * add-on's report logged once at the module's start (the backend picked, a backend that failed its probe), and each
+ * warning the add-on gives while it runs (a table's GPU that failed, the CPU answering), each line with the module's
+ * prefix. Both sync modules do this alike. Imports nothing of UmbraDB.
  */
 
 import { z } from "zod";
@@ -52,7 +52,7 @@ const deviceMemoryBudget = z.int({ error: NOT_BYTES }).min(1, { error: NOT_BYTES
  * - `deviceMemoryBudget`: bytes the add-on may hold on a GPU for all its tables (`load({ memoryBudget })`); without it,
  *   only the device's limits and its refusals decide.
  *
- * The add-on has one setting a process: every sync module of a process gives the same values.
+ * The add-on has one setting a process: every sync module of a process gives the same values ({@link moduleEngine}).
  */
 export const ANSWER_BACKEND_SETTINGS = {
   answerBackends: answerBackends.optional().meta({ kind: "operational" }),
@@ -79,6 +79,65 @@ export interface EngineOptions extends AnswerBackendOptions {
   readonly onWarning: (warning: string) => void;
 }
 
+/** A module's values, as the add-on compares them: no list is the default list. */
+interface Values {
+  readonly backends: readonly string[] | undefined;
+  readonly budget: number | undefined;
+}
+
+const valuesOf = (settings: AnswerBackendSettings): Values => ({
+  backends: settings.answerBackends,
+  budget: settings.deviceMemoryBudget,
+});
+
+const listOf = (values: Values): string => (values.backends ?? ANSWER_BACKENDS).join(",");
+
+const sameValues = (a: Values, b: Values): boolean => listOf(a) === listOf(b) && a.budget === b.budget;
+
+const shown = (values: Values): string =>
+  `answerBackends ${listOf(values)}${values.backends === undefined ? " (the default)" : ""} and deviceMemoryBudget ` +
+  `${values.budget ?? "none"}`;
+
+/**
+ * The one answer-backend setting of the sync modules that load one engine. The add-on probes its backends once a
+ * process, with the setting the first probe gives, and refuses another later (at a table's build, long after the
+ * start): so the first module to make its engine keeps its values here, and a later module whose values differ is
+ * refused at its start, naming both modules and both values. Values compare as the add-on compares them: no
+ * `answerBackends` is the default list, written out or not; the order is part of the list.
+ */
+export class AnswerBackendSetting {
+  #first: { readonly module: string; readonly values: Values } | undefined;
+
+  /**
+   * Makes `module`'s engine with `make`, given the add-on's options of its settings, once its values are those of the
+   * module that started first (or it is the first); throws, making nothing, when they differ. A module whose `make`
+   * throws leaves nothing kept.
+   */
+  claim<T>(module: string, settings: AnswerBackendSettings, make: (options: AnswerBackendOptions) => T): T {
+    const values = valuesOf(settings);
+    const first = this.#first;
+    if (first !== undefined && !sameValues(first.values, values)) {
+      throw new Error(
+        `${module} is refused: its ${shown(values)} differ from ${first.module}'s, which started first in this process: ` +
+          `${shown(first.values)}. The IPIR+SP add-on has one setting a process: give every sync module of the process ` +
+          "the same answerBackends and deviceMemoryBudget",
+      );
+    }
+    const made = make({
+      ...(values.backends === undefined ? {} : { backends: [...values.backends] }),
+      ...(values.budget === undefined ? {} : { memoryBudget: values.budget }),
+    });
+    this.#first ??= { module, values };
+    return made;
+  }
+}
+
+/**
+ * The setting of each engine function: the modules given one function share one setting. The two sync modules of the
+ * package are both given the layer's `load` itself, so a process's two modules over the add-on share one.
+ */
+const SETTINGS = new WeakMap<object, AnswerBackendSetting>();
+
 /** The warning handler a module loads the add-on with: each warning written by `log` with the module's prefix. */
 export function backendWarnings(module: string, log: (line: string) => void): (warning: string) => void {
   return (warning) => log(`${module}: ${warning}`);
@@ -86,8 +145,9 @@ export function backendWarnings(module: string, log: (line: string) => void): (w
 
 /**
  * `module`'s engine: `engine` called with the module's warning handler ({@link backendWarnings}) and the add-on's
- * options of its answer-backend settings (none when it gives none: the add-on's default). Whatever `engine` throws (the
- * add-on not built) is thrown as it is.
+ * options of its answer-backend settings (none when it gives none: the add-on's default). Refused, with nothing made,
+ * when another module given the same `engine` started first in this process with other values
+ * ({@link AnswerBackendSetting}). Whatever `engine` throws (the add-on not built) is thrown as it is.
  */
 export function moduleEngine(
   module: string,
@@ -95,11 +155,12 @@ export function moduleEngine(
   engine: (options: EngineOptions) => TableEngine,
   log: (line: string) => void,
 ): TableEngine {
-  return engine({
-    onWarning: backendWarnings(module, log),
-    ...(settings.answerBackends === undefined ? {} : { backends: [...settings.answerBackends] }),
-    ...(settings.deviceMemoryBudget === undefined ? {} : { memoryBudget: settings.deviceMemoryBudget }),
-  });
+  let setting = SETTINGS.get(engine);
+  if (setting === undefined) {
+    setting = new AnswerBackendSetting();
+    SETTINGS.set(engine, setting);
+  }
+  return setting.claim(module, settings, (options) => engine({ onWarning: backendWarnings(module, log), ...options }));
 }
 
 /** What an engine reports of its answer backends, when it has the add-on's `backends()`. */

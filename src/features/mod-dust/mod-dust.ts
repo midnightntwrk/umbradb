@@ -25,9 +25,11 @@
  * - **The add-on.** At `on-start-db` it loads the IPIR+SP add-on (`npm run build:native`); without it the process is
  *   refused with the add-on's message. {@link modDust} takes the engine function and, for tests, the era source. Its
  *   settings `answerBackends` and `deviceMemoryBudget` reach the add-on's `load`, as `mod-shielded`'s do, and must be
- *   the same as `mod-shielded`'s in one process. It logs the add-on's report of its answer backends once (the backend
- *   picked, a backend that failed its probe), and each warning the add-on gives (a table's GPU that failed, the CPU
- *   answering), with the module's prefix, as `mod-shielded` does.
+ *   the same as `mod-shielded`'s in one process: a start whose values differ from those it started with is refused,
+ *   naming both (`MOD_DUST` and `MOD_SHIELDED` are both given the layer's `load`, so they share one setting). It logs
+ *   the add-on's report of its answer backends once (the backend picked, a backend that failed its probe), and each
+ *   warning the add-on gives (a table's GPU that failed, the CPU answering), with the module's prefix, as
+ *   `mod-shielded` does.
  * - **Requires** `blocks` (a block's hash and time, its ledger version), `chain-identity` (the genesis hash),
  *   `ledger-version` (the era, at `on-compute`), `ledger-parameters` (`globalTtl`, the Dust parameters) and `db`. It
  *   starts mid-chain: added to a database synced from 0, it reads what the core stored.
@@ -140,7 +142,8 @@ const log = (line: string): void => console.warn(line);
 
 /**
  * `mod-dust` over the tables' engine `engine` gives (the add-on's `load` for {@link MOD_DUST}), called with the handler
- * that logs the engine's warnings and the add-on's options of the module's answer-backend settings.
+ * that logs the engine's warnings and the add-on's options of the module's answer-backend settings. The modules given
+ * one engine function share one answer-backend setting.
  */
 export function modDust(engine: (options: EngineOptions) => TableEngine, options: ModDustOptions = {}): DefinedModule<ModuleDeclaration> {
   return defineModule({
@@ -159,6 +162,7 @@ export function modDust(engine: (options: EngineOptions) => TableEngine, options
         const genesis = await genesisOf(w);
         if (genesis === null) throw new Error("mod-dust: the chain's identity is not recorded");
         // Without the add-on built, this throws its message, naming the command that builds it: the process is refused.
+        // So is a start whose answer-backend settings differ from those of the process's other sync module.
         const tables = moduleEngine(MOD_DUST_ID, settings, engine, log);
         await logBackends(MOD_DUST_ID, tables, log);
         const registry = new SubmoduleRegistry(MOD_DUST_ID);
@@ -216,5 +220,5 @@ export function dustCoreOf(p: ProcessContext): SyncModuleCore {
   return heldOf(p).core;
 }
 
-/** `mod-dust` over the server's IPIR+SP add-on: the layer's `load` (see the module comment). */
+/** `mod-dust` over the server's IPIR+SP add-on, given the layer's `load` itself (see the module comment). */
 export const MOD_DUST = modDust(load);

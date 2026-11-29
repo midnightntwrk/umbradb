@@ -4,12 +4,18 @@ import { z } from "zod";
 import { ANSWER_BACKENDS } from "../../../../src/private-sync/ipir-sp/index.js";
 import type { TableEngine } from "../../../../src/private-sync/tables/follow/index.js";
 import { IPIR_SP_1 } from "../../../../src/private-sync/tables/index.js";
-import { ANSWER_BACKEND_SETTINGS, type EngineOptions, moduleEngine } from "../../../../src/private-sync/tables/module/index.js";
+import {
+  ANSWER_BACKEND_SETTINGS,
+  AnswerBackendSetting,
+  type EngineOptions,
+  moduleEngine,
+} from "../../../../src/private-sync/tables/module/index.js";
 import { StandInEngine } from "../follow/stand-in-engine.js";
 
 /**
  * The answer-backend settings both sync modules take, `answerBackends` and `deviceMemoryBudget`: what they accept and
- * refuse, and the add-on's `load` options they give a module's engine.
+ * refuse, the add-on's `load` options they give, and the one setting the modules that load one engine share: the first
+ * module's values are kept, and a later module whose values differ is refused at its start, naming both.
  */
 
 const SETTINGS = z.object(ANSWER_BACKEND_SETTINGS);
@@ -60,8 +66,65 @@ describe("the answer-backend settings", () => {
   });
 });
 
+describe("the one answer-backend setting of the modules that load one engine", () => {
+  it("gives the add-on's load options of a module's settings; with none, none, so the add-on's default holds", () => {
+    const given: unknown[] = [];
+    const setting = new AnswerBackendSetting();
+    setting.claim("mod-shielded", {}, (options) => given.push(options));
+    setting.claim("mod-dust", { answerBackends: undefined, deviceMemoryBudget: undefined }, (options) => given.push(options));
+    const forced = new AnswerBackendSetting();
+    forced.claim("mod-shielded", { answerBackends: ["cpu"], deviceMemoryBudget: 1024 }, (options) => given.push(options));
+    forced.claim("mod-dust", { answerBackends: ["cpu"], deviceMemoryBudget: 1024 }, (options) => given.push(options));
+    expect(given).toEqual([{}, {}, { backends: ["cpu"], memoryBudget: 1024 }, { backends: ["cpu"], memoryBudget: 1024 }]);
+    expect(Object.keys(given[0] as object)).toEqual([]);
+  });
+
+  it("starts a later module with the same values, the default list written out being the same as none", () => {
+    const setting = new AnswerBackendSetting();
+    setting.claim("mod-shielded", {}, () => undefined);
+    expect(setting.claim("mod-dust", { answerBackends: ["cuda", "metal", "wgpu", "cpu"] }, () => "made")).toBe("made");
+    // The same module started again in the process (a library host's restart) with the same values.
+    expect(setting.claim("mod-shielded", {}, () => "again")).toBe("again");
+  });
+
+  it("refuses a later module whose values differ, naming both modules and both values, and makes no engine for it", () => {
+    const setting = new AnswerBackendSetting();
+    setting.claim("mod-shielded", {}, () => undefined);
+    let made = false;
+    expect(() => setting.claim("mod-dust", { answerBackends: ["wgpu", "cpu"] }, () => (made = true))).toThrow(
+      "mod-dust is refused: its answerBackends wgpu,cpu and deviceMemoryBudget none differ from mod-shielded's, which " +
+        "started first in this process: answerBackends cuda,metal,wgpu,cpu (the default) and deviceMemoryBudget none. " +
+        "The IPIR+SP add-on has one setting a process: give every sync module of the process the same answerBackends " +
+        "and deviceMemoryBudget",
+    );
+    expect(made).toBe(false);
+    const budgeted = new AnswerBackendSetting();
+    budgeted.claim("mod-dust", { answerBackends: ["cpu"], deviceMemoryBudget: 2048 }, () => undefined);
+    expect(() => budgeted.claim("mod-shielded", { answerBackends: ["cpu"] }, () => undefined)).toThrow(
+      "mod-shielded is refused: its answerBackends cpu and deviceMemoryBudget none differ from mod-dust's, which " +
+        "started first in this process: answerBackends cpu and deviceMemoryBudget 2048.",
+    );
+    // The same names in another order are another setting: the order is the order the backends are tried in.
+    expect(() => budgeted.claim("mod-shielded", { answerBackends: ["cpu"], deviceMemoryBudget: 2048 }, () => undefined)).not.toThrow();
+    const ordered = new AnswerBackendSetting();
+    ordered.claim("mod-shielded", { answerBackends: ["wgpu", "cpu"] }, () => undefined);
+    expect(() => ordered.claim("mod-dust", { answerBackends: ["cpu", "wgpu"] }, () => undefined)).toThrow(/^mod-dust is refused/);
+  });
+
+  it("keeps nothing of a module whose engine failed to be made: the next module's values are the first", () => {
+    const setting = new AnswerBackendSetting();
+    expect(() =>
+      setting.claim("mod-shielded", { answerBackends: ["cpu"] }, () => {
+        throw new Error("the IPIR+SP add-on is not built");
+      }),
+    ).toThrow("not built");
+    expect(setting.claim("mod-dust", { answerBackends: ["wgpu", "cpu"] }, () => "made")).toBe("made");
+    expect(() => setting.claim("mod-shielded", { answerBackends: ["cpu"] }, () => undefined)).toThrow(/differ from mod-dust's/);
+  });
+});
+
 describe("a sync module's engine", () => {
-  it("is made with the module's warning handler and the add-on's options of its settings; with none, no option", () => {
+  it("is made with the module's warning handler and settings; the modules given one engine share one setting, another engine has its own", () => {
     const lines: string[] = [];
     const log = (line: string): void => {
       lines.push(line);
@@ -75,9 +138,13 @@ describe("a sync module's engine", () => {
     expect(given[0]).toMatchObject({ backends: ["metal", "cpu"], memoryBudget: 4096 });
     given[0]!.onWarning("the wgpu backend failed to answer a call");
     expect(lines).toEqual(["mod-shielded: the wgpu backend failed to answer a call"]);
-    moduleEngine("mod-dust", {}, engine, log);
-    expect(Object.keys(given[1]!)).toEqual(["onWarning"]);
+    moduleEngine("mod-dust", { answerBackends: ["metal", "cpu"], deviceMemoryBudget: 4096 }, engine, log);
     given[1]!.onWarning("a warning");
     expect(lines.at(-1)).toBe("mod-dust: a warning");
+    expect(() => moduleEngine("mod-dust", {}, engine, log)).toThrow(/^mod-dust is refused: its answerBackends cuda,metal,wgpu,cpu \(the default\)/);
+    expect(given).toHaveLength(2);
+    // Another engine function: a setting of its own.
+    moduleEngine("mod-dust", {}, (options) => engine(options), log);
+    expect(Object.keys(given[2]!)).toEqual(["onWarning"]);
   });
 });

@@ -31,8 +31,9 @@ import { manifestReaches, startRun } from "./harness.js";
 
 /**
  * The answer-backend settings of the two sync modules, `answerBackends` and `deviceMemoryBudget`: in both modules'
- * settings, operational; each module's reach its engine; and a module given `["cpu"]` over the IPIR+SP add-on answers on
- * the CPU and says so. The add-on has one setting a process, and each test file runs in a process of its own: this file's add-on test
+ * settings, operational; each module's reach its engine; two modules of one process that give different values are
+ * refused at the start, naming both; and a module given `["cpu"]` over the IPIR+SP add-on answers on the CPU and says
+ * so. The add-on has one setting a process, and each test file runs in a process of its own: this file's add-on test
  * is the only one here that probes it (the others run on the stand-in engine).
  */
 
@@ -47,6 +48,14 @@ const folder = (): string => {
   folders.push(f);
   return f.path;
 };
+
+/** Whether `error` or one of its causes has a message matching `pattern`. */
+function caused(error: unknown, pattern: RegExp): boolean {
+  for (let at = error, n = 0; at !== undefined && at !== null && n < 10; at = (at as { cause?: unknown }).cause, n++) {
+    if (pattern.test(String((at as { message?: unknown }).message))) return true;
+  }
+  return false;
+}
 
 /** Every message of `error` and its causes, for a failure's text. */
 function messages(error: unknown): string {
@@ -133,6 +142,32 @@ describe("the answer-backend settings of both sync modules", () => {
     const plain = await startBoth(await backend.database(), (options) => engine(options), { shielded: {}, dust: {} });
     await plain.stop();
     expect(given.map((options) => Object.keys(options))).toEqual([["onWarning"], ["onWarning"]]);
+  }, 120_000);
+
+  it("refuse a start whose two sync modules give different values, naming both modules and both values", async () => {
+    const engine = (): TableEngine => new StandInEngine({ profile: IPIR_SP_1 });
+    const refused = await startBoth(await backend.database(), engine, {
+      shielded: { answerBackends: ["wgpu", "cpu"] },
+      dust: { answerBackends: ["cpu"], deviceMemoryBudget: 1 << 30 },
+    }).then(
+      async (run) => {
+        await run.stop();
+        return undefined;
+      },
+      (error: unknown) => error,
+    );
+    // The modules start in the process's order: whichever started second is refused, naming the first.
+    const shielded = "answerBackends wgpu,cpu and deviceMemoryBudget none";
+    const dust = `answerBackends cpu and deviceMemoryBudget ${1 << 30}`;
+    const either = [
+      `mod-dust is refused: its ${dust} differ from mod-shielded's, which started first in this process: ${shielded}.`,
+      `mod-shielded is refused: its ${shielded} differ from mod-dust's, which started first in this process: ${dust}.`,
+    ];
+    expect(
+      either.some((text) => caused(refused, new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))),
+      messages(refused),
+    ).toBe(true);
+    expect(caused(refused, /The IPIR\+SP add-on has one setting a process/)).toBe(true);
   }, 120_000);
 });
 
