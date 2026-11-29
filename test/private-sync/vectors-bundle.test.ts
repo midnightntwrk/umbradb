@@ -254,13 +254,15 @@ describe("every vector names what writes it", () => {
         expect(existsSync(path.join(ROOT, script!))).toBe(true);
       } else {
         expect(writer.kind).toBe("recorded");
-        // The query or the source is beside the files: a query file, or a JSON file that names its source or says
-        // what it holds.
+        // The query or the source is beside the files: a query file, or a JSON file that names its source (in words,
+        // or as the fields of where it was read) or says what it holds.
         const files = list.folders.find((f) => f.folder === set.folder)!.files.map((f) => f.path);
+        const named = (source: unknown): boolean =>
+          typeof source === "string" || (typeof source === "object" && source !== null && Object.keys(source).length > 0);
         const beside = files.some((f) => f.endsWith(".sql")) ||
           files.filter((f) => f.endsWith(".json")).some((f) => {
             const json = JSON.parse(read(`${VECTORS}/${set.folder}/${f}`)) as Record<string, unknown>;
-            return typeof json.source === "string" || typeof json.description === "string";
+            return named(json.source) || typeof json.description === "string";
           });
         expect(beside, set.folder).toBe(true);
       }

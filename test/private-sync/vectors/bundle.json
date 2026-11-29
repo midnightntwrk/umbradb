@@ -34,7 +34,8 @@
       "item": 5,
       "words": "Scan inputs and the entries that match",
       "folders": [
-        "commitments-file"
+        "commitments-file",
+        "poseidon"
       ]
     },
     {
@@ -263,7 +264,7 @@
       ],
       "documents": [
         "docs/private-sync/shielded/commitments-file.md#test-vectors",
-        "docs/private-sync/shielded/scan.md#test-vector"
+        "docs/private-sync/shielded/scan.md#test-vectors"
       ],
       "readers": [
         "test/private-sync/tables/shielded.test.ts",
@@ -298,8 +299,8 @@
         },
         {
           "path": "scan.json",
-          "bytes": 5037,
-          "sha256": "d6354dc758e1d055e7cce1ca2b82f3a84be8ef70ba2cd4c627bc83c69b89f64a"
+          "bytes": 5343,
+          "sha256": "582764ae18a7fd9466e1bda574c2de0e09e707f321d106d446a0cd7feae8b2c4"
         }
       ]
     },
@@ -923,8 +924,8 @@
       "files": [
         {
           "path": "entries.json",
-          "bytes": 3861,
-          "sha256": "61fd7c75a48ff43f87866162933ba16ee6aba9b587e023fe87b396e2d6074208"
+          "bytes": 3941,
+          "sha256": "ab45c6fc6d5e97d12b320a41fc1dcdc80f0e0e10d6c0dfaa0d62646f67a5ba1a"
         }
       ]
     },
@@ -975,6 +976,42 @@
           "path": "parameters.json",
           "bytes": 11558,
           "sha256": "5373f3a4aa95f8694aff6f34a6f0cffe09250d2a544443152309ed05d7699abb"
+        }
+      ]
+    },
+    {
+      "folder": "poseidon",
+      "about": "The Poseidon permutation of the ledger's hash of two elements (its shape, MDS matrix and round constants), hashes of pairs, whole permutations, and the scan's key and pads for a wallet of the scan's vector",
+      "items": [
+        5
+      ],
+      "documents": [
+        "docs/private-sync/shielded/scan.md#test-vectors"
+      ],
+      "readers": [
+        "test/private-sync/poseidon-vector.test.ts"
+      ],
+      "writers": [
+        {
+          "kind": "recorded",
+          "by": "parameters.json from midnight-circuits 7.3.0 (src/hash/poseidon/constants/blstrs.rs), the version the vendored ledger pins, named in the file's source field"
+        },
+        {
+          "kind": "write-mode",
+          "by": "UMBRADB_WRITE_VECTORS=1 npx vitest run test/private-sync/poseidon-vector.test.ts (hashes.json)"
+        }
+      ],
+      "checked": "Its test builds a plain permutation from parameters.json alone; it and the vendored package's hash both give every output of hashes.json, which written again gives the same bytes",
+      "files": [
+        {
+          "path": "hashes.json",
+          "bytes": 4639,
+          "sha256": "33ba966a1197534de9e2a0b64f7301827dfb0bc6e6a12a6c1d031d0e2b6f4ae2"
+        },
+        {
+          "path": "parameters.json",
+          "bytes": 18077,
+          "sha256": "778ac29b062965bcb1c83944a7291dbb54dba0471bbc235d0c46e306e799f82f"
         }
       ]
     },

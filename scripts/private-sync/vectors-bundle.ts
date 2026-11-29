@@ -106,7 +106,7 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
     folder: "commitments-file",
     about: "Commitments file entries of real Preprod outputs, the file of a recorded tape, the file of a test chain at each height, and its scan by two wallets",
     items: [5],
-    documents: [`${DOCS}/shielded/commitments-file.md#test-vectors`, `${DOCS}/shielded/scan.md#test-vector`],
+    documents: [`${DOCS}/shielded/commitments-file.md#test-vectors`, `${DOCS}/shielded/scan.md#test-vectors`],
     readers: ["test/private-sync/tables/shielded.test.ts", "test/features/mod-shielded-commitments/vectors.test.ts"],
     writers: [
       { kind: "recorded", by: "entries.json from the outputs of output-ciphertext/; preprod-0-10000.json by the read-only query in its source field" },
@@ -256,6 +256,18 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
     readers: ["test/private-sync/parameters-vector.test.ts"],
     writers: [{ kind: "recorded", by: "Ledger states retained by synced databases (test/ledger/fixtures/ledger-parameters/chains.json), named in the file's source field" }],
     checked: "Each answer is computed again by the module's code from the whole parameters it holds; the parameters are the chain's, taken from the record",
+  },
+  {
+    folder: "poseidon",
+    about: "The Poseidon permutation of the ledger's hash of two elements (its shape, MDS matrix and round constants), hashes of pairs, whole permutations, and the scan's key and pads for a wallet of the scan's vector",
+    items: [5],
+    documents: [`${DOCS}/shielded/scan.md#test-vectors`],
+    readers: ["test/private-sync/poseidon-vector.test.ts"],
+    writers: [
+      { kind: "recorded", by: "parameters.json from midnight-circuits 7.3.0 (src/hash/poseidon/constants/blstrs.rs), the version the vendored ledger pins, named in the file's source field" },
+      { kind: "write-mode", by: `${WRITE("test/private-sync/poseidon-vector.test.ts")} (hashes.json)` },
+    ],
+    checked: "Its test builds a plain permutation from parameters.json alone; it and the vendored package's hash both give every output of hashes.json, which written again gives the same bytes",
   },
   {
     folder: "read-record",
