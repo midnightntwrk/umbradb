@@ -228,14 +228,21 @@ fn calls_made_while_a_block_compiles_on_the_gpu_are_answered_with_the_cpus_bytes
     for t in [&on_cpu, &*on_device] {
         t.write(11, RING + 7, &run_cells(49, 31)).unwrap();
     }
-    // The compile on a thread of its own (no rayon worker: the GPU compiles), calls made from here until it ends.
+    // The compile on a thread of its own (no rayon worker: the GPU compiles), calls made from here once it started and
+    // until it ends.
     let origin = Instant::now();
     let table = on_device.clone();
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let compile_started = started.clone();
     let compiling = std::thread::spawn(move || {
         let start = origin.elapsed();
+        compile_started.store(true, std::sync::atomic::Ordering::SeqCst);
         let done = table.compile_block(1);
         (start, origin.elapsed(), done)
     });
+    while !started.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
     let mut calls = Vec::new();
     while !compiling.is_finished() {
         let start = origin.elapsed();
@@ -247,8 +254,11 @@ fn calls_made_while_a_block_compiles_on_the_gpu_are_answered_with_the_cpus_bytes
     assert!(done.warnings.is_empty(), "{:?}", done.warnings);
     on_cpu.compile_block(1).unwrap();
     let after = on_cpu.respond(&call).unwrap();
-    // Calls answered while the compile ran: begun after it started and answered before it ended.
-    let mut during = 0;
+    // Calls made while the compile ran (begun after it started and before it ended), and those of them also answered
+    // before it ended. The compile and the calls share `wgpu`'s one queue, so a call submitted after the compile's
+    // submission is answered after it: on a device that runs one submission after another (lavapipe), none may be
+    // answered within the compile, but every one is answered, with the CPU's bytes.
+    let (mut made, mut during) = (0, 0);
     for (start, end, answers) in &calls {
         assert_eq!(answers.backend, WGPU, "{:?}", answers.warnings);
         assert!(answers.warnings.is_empty(), "{:?}", answers.warnings);
@@ -262,13 +272,16 @@ fn calls_made_while_a_block_compiles_on_the_gpu_are_answered_with_the_cpus_bytes
             answers.bytes == expected.bytes,
             "an answer during the compile"
         );
-        if *start >= compile_start && *end <= compile_end {
-            during += 1;
+        if *start >= compile_start && *start < compile_end {
+            made += 1;
+            if *end <= compile_end {
+                during += 1;
+            }
         }
     }
     assert!(
-        during >= 1,
-        "no call was made and answered while the block compiled ({} calls, the compile {:?} to {:?})",
+        made >= 1,
+        "no call was made while the block compiled ({} calls, the compile {:?} to {:?})",
         calls.len(),
         compile_start,
         compile_end
@@ -280,7 +293,7 @@ fn calls_made_while_a_block_compiles_on_the_gpu_are_answered_with_the_cpus_bytes
     );
     assert!(answered.bytes == after.bytes);
     eprintln!(
-        "{during} calls of 4 answered while the block compiled ({:.1} ms)",
+        "{made} calls of 4 made while the block compiled, {during} of them answered within it ({:.1} ms)",
         (compile_end - compile_start).as_secs_f64() * 1e3
     );
 }
@@ -384,7 +397,8 @@ fn compiles_that_wait_together_run_as_one_set_and_each_equals_the_cpus() {
         .map(|(i, &(rows, served))| twin_tables(&device, rows, 2, served, 980 + i as u32))
         .collect();
     gpu.take_timings();
-    // While no set may start, the six compiles are asked for, each on a thread of its own; let go, one set takes them.
+    // While no set may start, the six compiles are asked for, each on a thread of its own; let go, one set takes them
+    // (as many as the device binds).
     gpu.hold_sets(true);
     std::thread::scope(|s| {
         let threads: Vec<_> = tables
@@ -409,12 +423,21 @@ fn compiles_that_wait_together_run_as_one_set_and_each_equals_the_cpus() {
             assert!(done.warnings.is_empty(), "{:?}", done.warnings);
         }
     });
+    // One set of six, or, on a device that binds fewer tables' slots at once (32 MiB each: lavapipe binds 128 MiB),
+    // sets of as many as it binds, one after another.
+    let limits = gpu.limits();
+    let binding = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size)
+        .min(1 << 30);
+    let most = ((binding / (32 << 20)) as usize).max(1);
+    let expected: Vec<usize> = (0..tables.len())
+        .map(|i| most.min(tables.len() - i / most * most))
+        .collect();
     let (builds, _) = gpu.take_timings();
-    assert_eq!(
-        builds.iter().map(|b| b.set).collect::<Vec<_>>(),
-        [6; 6],
-        "{builds:?}"
-    );
+    let mut sets: Vec<usize> = builds.iter().map(|b| b.set).collect();
+    sets.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(sets, expected, "{builds:?}");
     for (i, pair) in tables.iter().enumerate() {
         pair[0].compile_block(0).unwrap();
         same(pair, 990 + i as u64);
