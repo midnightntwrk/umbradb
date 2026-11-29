@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import type { IpirSpAddon } from "../../../src/private-sync/ipir-sp/index.js";
 import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./helpers.js";
@@ -10,6 +11,16 @@ import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./
  * keeps pool work in flight, between what it took at its call and its compile, while the test acts. Skipped, with the
  * reason, when the add-on is not built.
  */
+
+/**
+ * rayon's pool, where the block work runs, is made at the add-on's first piece of work in this process and sized to the
+ * cores, so on one core it has one thread. Work held there then keeps another table's work from starting: a server's
+ * second table waits until the first table's work ends, but a held piece never ends while the test waits for the
+ * other. So where this process has one core and the caller sets no size, the file asks rayon for two threads, before
+ * the add-on's first work; the test that needs them is skipped, by name, where the pool still has one.
+ */
+if (process.env.RAYON_NUM_THREADS === undefined && availableParallelism() < 2) process.env.RAYON_NUM_THREADS = "2";
+const POOL_THREADS = Number(process.env.RAYON_NUM_THREADS) || availableParallelism();
 
 const { addon, skip } = addonOrSkip();
 const RING = 2048;
@@ -44,18 +55,30 @@ function put(all: Uint16Array, row: number, col: number, cells: Uint16Array): vo
 
 describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a block in place${skip}`, () => {
   const ipir = addon as IpirSpAddon;
-  afterEach(() => hooks().testHold({ answers: "run", blockJobs: "run" }));
+  /** The tables the running test built, released after it whether it passed or not: none is left to a later test. */
+  const built: { readonly released: boolean; release(): void }[] = [];
+  afterEach(() => {
+    hooks().testHold({ answers: "run", blockJobs: "run" });
+    for (const table of built.splice(0)) if (!table.released) table.release();
+  });
+
+  /** `ipir.build`, the table kept for the release after the test. */
+  async function build(input: Parameters<IpirSpAddon["build"]>[0]): ReturnType<IpirSpAddon["build"]> {
+    const result = await ipir.build(input);
+    built.push(result.table);
+    return result;
+  }
 
   /** The masks of one block of `cells`, compiled by a table of its own. */
   async function masksOf(cells: Uint16Array): Promise<Uint8Array> {
-    const { table, blockMasks } = await ipir.build({ rows: ROWS, capacity: 1, cells });
+    const { table, blockMasks } = await build({ rows: ROWS, capacity: 1, cells });
     table.release();
     return blockMasks[0]!;
   }
 
   it("a compiled block is put in place when its promise settles, and the generation pairs answers with masks", async () => {
     const all = tableCells(ROWS, 2 * RING, 301);
-    const { table, blockMasks, generation } = await ipir.build({ rows: ROWS, capacity: 2, cells: all });
+    const { table, blockMasks, generation } = await build({ rows: ROWS, capacity: 2, cells: all });
     expect(generation).toBe(1);
     const a = record(0x1100);
     table.write(5, RING + 10, a);
@@ -96,7 +119,7 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
 
   it("a compile and a preparation take the cells written when they are called, not those written after", async () => {
     const all = tableCells(ROWS, RING, 311);
-    const { table, blockMasks } = await ipir.build({ rows: ROWS, capacity: 1, cells: all });
+    const { table, blockMasks } = await build({ rows: ROWS, capacity: 1, cells: all });
     hooks().testHold({ blockJobs: "hold" });
     // A preparation, then a write on the same tick: the prepared block is the cells at the call.
     const preparing = table.prepareBlock(0);
@@ -122,7 +145,7 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
 
   it("of two compiles of one block the later cells stay, and a compile across a serve is dropped", async () => {
     const all = tableCells(ROWS, 2 * RING, 321);
-    const { table } = await ipir.build({ rows: ROWS, capacity: 2, cells: all });
+    const { table } = await build({ rows: ROWS, capacity: 2, cells: all });
     const [a, b] = [record(0x4400), record(0x5500)];
     hooks().testHold({ blockJobs: "hold" });
     table.write(1, RING, a);
@@ -153,10 +176,11 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
     table.release();
   });
 
-  it("a table's compiles and preparations run one after another, another table's beside them", async () => {
+  const besideSkip = POOL_THREADS < 2 ? " (skipped: rayon's pool has one thread)" : "";
+  it.skipIf(POOL_THREADS < 2)(`a table's compiles and preparations run one after another, another table's beside them${besideSkip}`, async () => {
     const [a, b] = await Promise.all([
-      ipir.build({ rows: ROWS, capacity: 3, cells: tableCells(ROWS, RING, 341) }),
-      ipir.build({ rows: ROWS, capacity: 3, cells: tableCells(ROWS, RING, 342) }),
+      build({ rows: ROWS, capacity: 3, cells: tableCells(ROWS, RING, 341) }),
+      build({ rows: ROWS, capacity: 3, cells: tableCells(ROWS, RING, 342) }),
     ]);
     hooks().testHold({ blockJobs: "hold" });
     const work = [a.table.compileBlock(0), a.table.prepareBlock(1), a.table.compileBlock(0), a.table.prepareBlock(0)];
@@ -176,7 +200,7 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
 
   it("a panic in the add-on's work is reported as failed, and the work after it goes on", async () => {
     const cells = tableCells(ROWS, RING, 351);
-    const { table } = await ipir.build({ rows: ROWS, capacity: 1, cells });
+    const { table } = await build({ rows: ROWS, capacity: 1, cells });
     const w = await wallet({ rows: ROWS, cols: RING, masks: table.publishedMasks().bytes });
     const call = w.call([5]);
     hooks().testHold({ answers: "panic", blockJobs: "panic" });
@@ -201,7 +225,7 @@ describe.skipIf(addon === undefined)(`when the add-on takes cells and puts a blo
 
   it("a release with a compile and a preparation in flight: both end with their table, which is then gone", async () => {
     const before = ipir.tableCount();
-    const { table } = await ipir.build({ rows: ROWS, capacity: 2, cells: tableCells(ROWS, RING, 331) });
+    const { table } = await build({ rows: ROWS, capacity: 2, cells: tableCells(ROWS, RING, 331) });
     hooks().testHold({ blockJobs: "hold" });
     table.write(0, 0, Uint16Array.of(7));
     const compiling = table.compileBlock(0);
