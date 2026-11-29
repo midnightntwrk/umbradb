@@ -21,11 +21,13 @@ name: IPIR+SP crates
 # tables and the add-on with the native `cuda` backend, with CUDA 13's bindings and then CUDA 12's (the two exclude
 # each other), and runs the tables' tests with CUDA 13's: the runner has no NVIDIA card, driver or NVRTC, which the
 # backend loads at run time, so it builds there, its probe fails, its tests on a card are skipped with the probe's
-# reason and the CPU answers. Nothing here is in the npm package, so the workflow runs when the workspace, the
-# TypeScript over it or its tests (the table layer's files among them, whose layout the tables following the chain
-# take, and the shielded sync module's), the test vectors its crates read back, or this file changes, and weekly, so
-# that a new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without
-# a change.
+# reason and the CPU answers. `macos` builds the add-on on Apple silicon with the native `metal` backend (on by default
+# on macOS), prints the probe's report, and runs the tables' tests and the add-on's TypeScript tests: where the
+# runner's GPU passes the probe the GPU's tests run on it, where it does not they are skipped with the reason and the
+# CPU answers. Nothing here is in the npm package, so the workflow runs when the workspace, the TypeScript over it or
+# its tests (the table layer's files among them, whose layout the tables following the chain take, and the shielded
+# sync module's), the test vectors its crates read back, or this file changes, and weekly, so that a new advisory
+# against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -447,3 +449,65 @@ jobs:
           UMBRADB_IPIR_SP_CUDA_FEATURE: cuda-12
         run: ./build.sh native
 
+  macos:
+    name: the server's tables and add-on on macOS (Apple silicon)
+    runs-on: macos-15
+    # A cold release build of the crate graph with the `metal` backend and the add-on's, on a runner of three cores.
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # The add-on's TypeScript tests fail instead of skipping when it is not built. A GPU is not required: whether the
+      # runner's virtual GPU passes the `metal` and `wgpu` probes is for the probe to say (the step that prints its
+      # report); where it does not, the GPU's tests are skipped with the probe's reason and the CPU answers.
+      UMBRADB_IPIR_SP_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install the pinned toolchain
+        working-directory: native/ipir-sp
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+
+      - name: Tests of the server's tables
+        # With the default features, `metal` among them: the Metal backend's unit tests (its kernels' text against the
+        # benchmark's files), and its answers and block builds against the CPU's where the GPU passes the probe.
+        working-directory: native/ipir-sp
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-core
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the add-on
+        run: npm run build:native
+
+      - name: What the probe finds on this runner
+        # The add-on's report of its answer backends with the default setting: the backend picked, and for `metal` and
+        # `wgpu` the GPU they opened or why they failed. Its lines also go to the job's summary.
+        run: |
+          npx tsx --input-type=module --eval '
+          import { appendFileSync } from "node:fs";
+          import { load } from "./src/private-sync/ipir-sp/index.ts";
+          const addon = load();
+          const report = await addon.backends();
+          console.log(JSON.stringify({ features: addon.about.features, ...report }, null, 2));
+          const summary = process.env.GITHUB_STEP_SUMMARY;
+          if (summary) {
+            const lines = ["### IPIR+SP answer backends on this runner", ""];
+            for (const line of report.log) lines.push("- " + line);
+            appendFileSync(summary, lines.join("\n") + "\n");
+          }
+          '
+
+      - name: The TypeScript tests with the add-on
+        # The same files as the Linux job's, on the backend the probe picked.
+        run: >-
+          npx vitest run test/private-sync/ipir-sp test/private-sync/tables/follow test/private-sync/follow-routes.test.ts
+          test/private-sync/boundary.test.ts test/features/mod-shielded/addon.test.ts
