@@ -150,7 +150,10 @@ export interface IpirSpTestingSwitches {
  */
 export type IpirSpFault = "open" | "set-block" | "call" | "lose";
 
-/** The copies of tables' steps to the GPU, for tests: each copies every block set since the last, in one submission. */
+/**
+ * The copies of tables' steps to the GPU, for tests: each copies every block set since the last, in one submission; a
+ * block compiled on the GPU is installed there instead, from its compile's copy.
+ */
 export interface IpirSpUploads {
   /** Whether the thread that makes the copies is held ({@link IpirSpAddon.testing}'s `uploads(true)`). */
   readonly held: boolean;
@@ -162,6 +165,12 @@ export interface IpirSpUploads {
   readonly blocks: number;
   /** Calls queued for the GPU that the CPU answered on a thread for device calls, in this process. */
   readonly cpuAnswersOnDeviceThreads: number;
+  /** Blocks compiled on the GPU (a backend that compiles there), which reach it by an install, not a copy. */
+  readonly compiled: number;
+  /** Blocks put in place on the GPU from their compile's copy there. */
+  readonly installed: number;
+  /** Submissions those installs made. */
+  readonly installSubmissions: number;
 }
 
 /** The public setup of every table of a row count. */
@@ -585,8 +594,8 @@ export class IpirSpAddon {
     injectFault(fault: IpirSpFault): boolean;
     /**
      * Holds the thread that copies tables' steps to the GPU (`true`), so the GPU keeps the blocks it has until a call
-     * copies them itself, or lets it go (`false`); then gives the copies made. On the process's device backend, as
-     * `injectFault`; null when the process has none.
+     * copies them itself, or lets it go (`false`); then gives the copies and installs made. On the process's device
+     * backend, as `injectFault`; null when the process has none.
      */
     uploads(hold?: boolean): IpirSpUploads | null;
   };

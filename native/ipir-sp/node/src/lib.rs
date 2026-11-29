@@ -549,6 +549,12 @@ pub struct TestUploads {
     pub blocks: f64,
     /// Calls queued for the GPU that the CPU answered on a thread for device calls, in this process.
     pub cpu_answers_on_device_threads: f64,
+    /// Blocks compiled on the GPU (a backend that compiles there), which reach it by an install, not a copy.
+    pub compiled: f64,
+    /// Blocks put in place on the GPU from their compile's copy there.
+    pub installed: f64,
+    /// Submissions those installs made.
+    pub install_submissions: f64,
 }
 
 /// For tests only: holds the thread that copies tables' steps to the GPU (`hold` true), so the GPU keeps the blocks it
@@ -563,12 +569,16 @@ pub fn test_uploads(hold: Option<bool>) -> Option<TestUploads> {
         device.hold_uploads(hold);
     }
     let counts = device.upload_counts();
+    let compiles = device.compile_counts();
     Some(TestUploads {
         held: device.uploads_held(),
         copies: counts.copies as f64,
         submissions: counts.submissions as f64,
         blocks: counts.blocks as f64,
         cpu_answers_on_device_threads: CPU_ANSWERS_ON_DEVICE_THREADS.load(Ordering::SeqCst) as f64,
+        compiled: compiles.compiled as f64,
+        installed: compiles.installed as f64,
+        install_submissions: compiles.submissions as f64,
     })
 }
 
