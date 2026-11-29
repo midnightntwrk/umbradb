@@ -38,6 +38,31 @@ Every answer of a route, a refusal included, carries `X-Umbra-View: finalized`, 
 module's height: a client reads heights from the manifest and from a refusal's `latest`
 ([common/refusals.md](common/refusals.md#umbradbs-own-errors-on-these-routes)).
 
+## From a web page on another origin
+
+A browser shows a page the answer of a server on another origin only when the answer allows the page's origin, and
+asks the server first (a preflight, `OPTIONS`) before a request that sends `If-Match`, a `Range` of more than one
+range, or a body labelled `application/json` or `application/octet-stream`.
+
+- **With the core's setting `apiCorsOrigins`**, off by default, a page of an origin it allows calls the routes
+  directly. The operator sets `"*"`, any origin, or a list of exact origins as a browser sends them in `Origin`,
+  `https://<host>` or `https://<host>:<port>`, with no path and no trailing slash
+  ([operator guide](../operator-guide.md#web-pages-on-another-origin-apicorsorigins)). A preflight from an allowed
+  origin is answered `204` with the methods of its path and the request headers a page may send: `Content-Type`,
+  `If-Match` and `Range`. Every answer to an allowed origin, a refusal included, carries `Access-Control-Allow-Origin`
+  and lets the page read these answer headers: `Accept-Ranges`, `Allow`, `Content-Range`, `ETag`,
+  `Retry-After` (sent with `503 not-ready` and `409 height-ahead`), `X-Umbra-Config-Hash`, `X-Umbra-Hash`,
+  `X-Umbra-Height`, `X-Umbra-Version` and `X-Umbra-View`. A page of an origin the setting does not allow gets the
+  answer a server without the setting gives, which its browser hides from it.
+- **Without the setting** a preflight is answered `405` and no answer allows another origin, so the browser blocks
+  every request a page of another origin makes. Such a deployment serves a web wallet through a proxy on the page's
+  own origin, or its TLS front adds the same headers: `204` to a preflight with the methods and the request headers
+  above, and on every answer `Access-Control-Allow-Origin`, `Access-Control-Expose-Headers` naming the answer headers
+  above, and `Vary: Origin`.
+- **The WebSocket** takes an upgrade from a page of any origin, with the setting or without: a browser asks nothing
+  before one.
+- No answer allows credentials: the routes use no cookies and no logins.
+
 ## The genesis check
 
 Every manifest names the chain it serves, `genesis`: its genesis block's hash, 64 lower-case hex digits without `0x`.

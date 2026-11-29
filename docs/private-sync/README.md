@@ -1,7 +1,8 @@
 # Private sync: the client documents
 
 How to build a wallet client of UmbraDB's private sync from these documents and the test vectors alone, on Android,
-iOS or the Web, without reading UmbraDB's code.
+iOS or the Web (a page on another origin than the server's:
+[reaching-a-server.md](reaching-a-server.md#from-a-web-page-on-another-origin)), without reading UmbraDB's code.
 
 ## What private sync is
 
@@ -22,8 +23,8 @@ iOS or the Web, without reading UmbraDB's code.
 
 ## Reading order
 
-1. [reaching-a-server.md](reaching-a-server.md): the base URL, the first requests, the genesis check, and how to run a
-   server of one's own.
+1. [reaching-a-server.md](reaching-a-server.md): the base URL, the routes from a web page on another origin, the first
+   requests, the genesis check, and how to run a server of one's own.
 2. [common/README.md](common/README.md): what both modules share: binary routes, public files, the manifest and its
    rules, generations and the window, refusals, table layout, masks, calls, the date map, the topic, Merkle paths and
    the ledger parameters.
