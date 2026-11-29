@@ -14,14 +14,18 @@ name: IPIR+SP crates
 # tests of the WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) with each of
 # its features (`fast-block-compile`, `wgpu`) on and off, builds the server's N-API add-on with and without its GPU
 # backend and runs the TypeScript tests that need it, which elsewhere are skipped (the tables following the chain
-# through it among them, and the shielded sync module over it). The runners have no GPU: in `addon` the probe of the
-# `wgpu` backend fails, the CPU answers, the "no adapter" fall back runs for real and the GPU's own tests are skipped
-# with the probe's reason; `gpu-software` installs a software Vulkan adapter (Mesa's lavapipe) and runs the GPU's tests
-# on it, failing, not skipping, when no adapter passes the probe. Nothing here is in the npm package, so the workflow
-# runs when the workspace, the TypeScript over it or its tests (the table layer's files among them, whose layout the
-# tables following the chain take, and the shielded sync module's), the test vectors its crates read back, or this file
-# changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no longer serves the
-# pinned commit, shows without a change.
+# through it among them, and the shielded sync module over it). The Linux runners have no GPU: in `addon` the probe of
+# the `wgpu` backend fails, the CPU answers, the "no adapter" fall back runs for real and the GPU's own tests are
+# skipped with the probe's reason; `gpu-software` installs a software Vulkan adapter (Mesa's lavapipe) and runs the
+# GPU's tests on it, failing, not skipping, when no adapter passes the probe. `cuda` builds and lints the server's
+# tables and the add-on with the native `cuda` backend, with CUDA 13's bindings and then CUDA 12's (the two exclude
+# each other), and runs the tables' tests with CUDA 13's: the runner has no NVIDIA card, driver or NVRTC, which the
+# backend loads at run time, so it builds there, its probe fails, its tests on a card are skipped with the probe's
+# reason and the CPU answers. Nothing here is in the npm package, so the workflow runs when the workspace, the
+# TypeScript over it or its tests (the table layer's files among them, whose layout the tables following the chain
+# take, and the shielded sync module's), the test vectors its crates read back, or this file changes, and weekly, so
+# that a new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without
+# a change.
 
 permissions:
   contents: read
@@ -389,3 +393,57 @@ jobs:
         run: >-
           npx vitest run test/private-sync/ipir-sp/backends.test.ts test/private-sync/ipir-sp/shapes.test.ts
           test/private-sync/tables/follow/backends.test.ts test/private-sync/ipir-sp/past.test.ts
+
+  cuda:
+    name: the cuda backend built, without an NVIDIA card
+    runs-on: ubuntu-24.04
+    # Cold release builds of the server's tables and the add-on with each CUDA release's bindings, a lint of each, and
+    # the tables' tests once. The runner has no NVIDIA driver and no NVRTC: `cudarc` loads both at run time, so the
+    # backend builds here and its probe fails.
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: native/ipir-sp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+
+      - name: Lint the server's tables and the add-on with CUDA 13's bindings
+        # Every target of both crates, warnings as errors; `--no-deps` leaves the vendored crates, which keep upstream's
+        # code and its warnings, unlinted.
+        run: >-
+          cargo clippy --locked -p ipir-sp-core -p ipir-sp-node --all-targets --no-deps
+          --features ipir-sp-core/cuda-13,ipir-sp-node/cuda-13 -- -D warnings
+
+      - name: Build the add-on with CUDA 13's bindings
+        # As an NVIDIA host builds it (`npm run build:native` runs this script), the bindings named outright: here there
+        # is no NVRTC for the script to find.
+        env:
+          UMBRADB_IPIR_SP_CUDA_FEATURE: cuda-13
+        run: ./build.sh native
+
+      - name: Tests of the server's tables with CUDA 13's bindings
+        # The `cuda` backend's own unit tests run (its kernels' text against the benchmark's files, a block build's
+        # memory); its probe fails for want of the driver, so its tests on a card are skipped with that reason and the
+        # CPU answers.
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-core --features cuda-13
+
+      - name: Lint the server's tables and the add-on with CUDA 12's bindings
+        run: >-
+          cargo clippy --locked -p ipir-sp-core -p ipir-sp-node --all-targets --no-deps
+          --features ipir-sp-core/cuda-12,ipir-sp-node/cuda-12 -- -D warnings
+
+      - name: Build the add-on with CUDA 12's bindings
+        env:
+          UMBRADB_IPIR_SP_CUDA_FEATURE: cuda-12
+        run: ./build.sh native
+
