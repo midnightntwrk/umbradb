@@ -3,7 +3,7 @@
 //! past the served ones. After each change the two have the same masks file, blocks (cells, masks, matrix words, stored
 //! state), answers (the device's answered on it), answers at every earlier height and stored past states.
 //!
-//! Used by the stand-in's tests (`device_compile.rs`) and by each device backend that compiles (`metal_build.rs`).
+//! Used by the stand-in's tests (`device_compile.rs`) and by each device backend that compiles (`metal_build.rs`; `cuda` in `device_compile.rs`).
 #![allow(dead_code)]
 
 use crate::common::*;

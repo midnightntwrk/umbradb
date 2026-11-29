@@ -1,7 +1,7 @@
 //! The `cuda` backend on this host's NVIDIA card, through the hooks every device backend has: a call of 32 on the
 //! smallest table first, then the first pass and the packing product against upstream's unrounded values, a table
-//! allocated for its capacity, a changed block written and written back, calls at once, the copies' counts, the time a
-//! call reports, the card and its memory in the report, a table larger than the card going to the next backend, the
+//! allocated for its capacity, a changed block written and written back, calls at once, the copies' counts (and a step
+//! compiled on the card installed in one submission), the time a call reports, the card and its memory in the report, a table larger than the card going to the next backend, the
 //! default order and a forced `wgpu`, and every failure of the shared layer ending on the CPU (or the next listed
 //! backend) with the CPU's bytes. Each test is skipped, with the reason, where `cuda` did not pass its probe (a build
 //! without its feature, or a host without an NVIDIA card, its driver or a usable NVRTC), and fails there instead with
@@ -250,6 +250,8 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
     }
     let backends = process(Settings::default());
     let cuda = of(&backends);
+    // The blocks compiled on the CPU, so that each reaches the card as a copy from the host.
+    cuda.compile_on_cpu(true);
     let rows = 2048;
     let first = cells(rows, 2 * RING, 751);
     let table = on(&backends, CUDA, rows, 4, &first);
@@ -291,6 +293,32 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
         ),
         (1, 1, 3)
     );
+    // The same step with its blocks compiled on the card: the call installs the three from their copies there, in one
+    // submission, and copies nothing from the host.
+    cuda.compile_on_cpu(false);
+    cuda.hold_uploads(true);
+    let compiled = cuda.compile_counts();
+    let again = cells(rows, 3 * RING, 753);
+    let served = serve_step(&table, rows, &again);
+    assert_eq!((served.served, served.warnings.len()), (3, 0));
+    assert_eq!(cuda.compile_counts().compiled - compiled.compiled, 3);
+    let answers = table.respond(&call).unwrap();
+    cuda.hold_uploads(false);
+    assert_eq!(
+        (answers.backend.as_str(), answers.warnings.len()),
+        (CUDA, 0)
+    );
+    assert!(answers.bytes == upstream_answers(&upstream(rows, &again), &call));
+    let counts = cuda.compile_counts();
+    assert_eq!(
+        (
+            counts.installed - compiled.installed,
+            counts.submissions - compiled.submissions
+        ),
+        (3, 1)
+    );
+    assert_eq!(cuda.upload_counts(), after);
+    assert_eq!(cuda.building_bytes(), 0);
 }
 
 #[test]

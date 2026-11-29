@@ -19,7 +19,7 @@ mod common;
 use common::*;
 use ipir_sp_client::profile::RING;
 use ipir_sp_core::cuda::{build_footprint, CudaBackend};
-use ipir_sp_core::device::{BlockBuild, BuildPrep, Device, DeviceAnswerBackend, Fault};
+use ipir_sp_core::device::{BlockBuild, BuildPrep, Device, Fault};
 use ipir_sp_core::probe::CUDA;
 use ipir_sp_core::{Backends, Settings, Table, CPU};
 use rand_chacha::{
