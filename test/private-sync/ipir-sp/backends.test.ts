@@ -420,7 +420,9 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(before.held).toBe(true);
         const served = table.serve(await prepare());
         expect(served).toMatchObject({ served: [0, 1], warnings: [] });
-        expect(ipir.testing.uploads()).toEqual(before);
+        // Nothing reached the GPU yet (the preparations may have compiled the blocks there).
+        const meanwhile = ipir.testing.uploads()!;
+        expect({ ...meanwhile, compiled: before.compiled }).toEqual(before);
         // The call brings the step to the GPU itself, both blocks in one submission: copied from the host, or installed
         // from their copies on the GPU where the GPU compiled them.
         const answered = await table.answer(fresh.call.bytes);
