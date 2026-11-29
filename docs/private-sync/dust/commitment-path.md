@@ -149,9 +149,12 @@ which that height's roots are in force:
    `src/private-sync/merkle/path.ts`, the steps of [../common/merkle-path.md](../common/merkle-path.md)).
 3. **The wallet's local state.** A one-use `DustLocalState` holding the coin is built from the path alone: one collapsed
    update over the positions left of the coin whose hashes are the path's left siblings, the coin inserted at its
-   position, one single-hash update per non-empty right sibling; and the generation tree from the generation records.
-   Its commitment root must then be the manifest's `root`, and its generation root the manifest's
-   `generation-paths.root`.
+   position, one single-hash update per non-empty right sibling. A wallet holds only its own Night's generation record,
+   so the generation tree is built the same way from that record's path (`generation-paths`): one collapsed update over
+   the indexes left of the record (`applyGenerationCollapsedUpdate`), the record inserted at its index with the Night's
+   initial nonce (`insertGenerationInfo`), which lets the ledger find the coin's record, one single-hash update per
+   non-empty right sibling. Its commitment root must then be the manifest's `root`, and its generation root the
+   manifest's `generation-paths.root`.
 4. **The declared time.** The ledger checks a Dust spend against each tree's root in force at the time the spend
    declares, which may be up to `dustGracePeriodSeconds` (the manifest's `parameters`) before the block that holds it.
    A spend built from height h declares a time at or after h's `blockTime` and before the next height that changed a
