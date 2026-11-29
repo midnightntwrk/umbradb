@@ -9,6 +9,9 @@
 //! - calls made while blocks compile on the GPU are answered, with the CPU's bytes; tables of several shapes compiled
 //!   at once each equal the CPU's;
 //! - a step's blocks compiled on the GPU are installed in one submission, none copied from the host;
+//! - a table's build compiles every served block on the GPU and installs it there, none copied from the host, and
+//!   equals the CPU's; a block the GPU does not compile (a fault, a failed command buffer, no room in the memory
+//!   budget) is the CPU's, with a warning, and the build goes on;
 //! - a compile the shared layer fails, one whose command buffer fails, and one with no room in the memory budget are
 //!   the CPU's, with a warning; the build's footprint and the shapes it refuses.
 //!
@@ -186,17 +189,17 @@ fn a_table_whose_blocks_are_compiled_on_the_gpu_equals_one_compiled_on_the_cpu()
     let backends = process(Settings::default());
     let metal = backends.metal().unwrap();
     let t = run_of_changes(&placed_on(&backends), METAL);
-    // Every block compiled since the build was compiled on the GPU and installed from its copy there: the host copied
-    // only the build's two blocks.
+    // Every block, the build's two and the seven compiled since, was compiled on the GPU and installed from its copy
+    // there: the host copied none.
     let counts = metal.compile_counts();
     assert_eq!(
         (counts.compiled, counts.fell_back, counts.installed),
-        (7, 0, 7),
+        (9, 0, 9),
         "{counts:?}"
     );
     assert_eq!(
         metal.upload_counts().blocks,
-        2,
+        0,
         "no block compiled on the GPU was copied from the host"
     );
     assert_eq!(metal.building_bytes(), 0, "every copy installed is freed");
@@ -412,10 +415,16 @@ fn a_step_of_blocks_compiled_on_the_gpu_is_installed_in_one_submission_and_none_
     );
     assert_eq!(metal.upload_counts(), uploads);
     assert_eq!(metal.building_bytes(), 0);
-    // Without a memory budget, one set of working buffers is kept for the next compile of this shape (the compiles ran
-    // one after another, the probe's first).
+    // Without a memory budget, one set of working buffers is kept for the next compile of this shape and each compile
+    // that ran at once with it: the probe's, then the build's two blocks (at once, or one after the other), then the
+    // three prepared one after another.
     let need = metal.device().build_footprint(ROWS).unwrap();
-    assert_eq!(metal.kept_build_bytes(), need.working);
+    let kept = metal.kept_build_bytes();
+    assert!(
+        kept == need.working || kept == 2 * need.working,
+        "{kept} bytes kept, {} a set",
+        need.working
+    );
     let (_, installs) = metal.take_timings();
     assert_eq!(installs.last().map(|i| i.blocks), Some(3), "{installs:?}");
 }
@@ -469,10 +478,11 @@ fn a_build_that_fails_is_compiled_on_the_cpu_with_a_warning() {
         set.warnings[0]
     );
     same(&twins, 941);
+    // The build's two blocks were compiled on the GPU and installed; the two compiled since fell back.
     let counts = metal.compile_counts();
     assert_eq!(
         (counts.compiled, counts.fell_back, counts.installed),
-        (0, 2, 0),
+        (2, 2, 2),
         "{counts:?}"
     );
     assert_eq!(metal.building_bytes(), 0, "a failed compile holds nothing");
@@ -484,7 +494,7 @@ fn a_build_that_fails_is_compiled_on_the_cpu_with_a_warning() {
     assert!(done.warnings.is_empty(), "{:?}", done.warnings);
     on_cpu.compile_block(1).unwrap();
     same(&twins, 942);
-    assert_eq!(metal.compile_counts().compiled, 1);
+    assert_eq!(metal.compile_counts().compiled, 3);
 }
 
 #[test]
@@ -518,6 +528,9 @@ fn a_compile_without_room_in_the_memory_budget_is_the_cpus() {
     });
     let metal = backends.metal().unwrap();
     let twins = twin_tables(&placed_on(&backends), ROWS, 4, 2, 952);
+    // The build's blocks on the GPU (a call brings them there): what their compiles held is let go.
+    same(&twins, 952);
+    assert_eq!(metal.building_bytes(), 0);
     metal.hold_uploads(true);
     for t in &twins {
         t.write(1, 2, &run_cells(10, 62)).unwrap();
@@ -531,6 +544,117 @@ fn a_compile_without_room_in_the_memory_budget_is_the_cpus() {
     assert_eq!(metal.building_bytes(), 0);
     // With a budget, nothing is kept between compiles: the budget counted all the compile held.
     assert_eq!(metal.kept_build_bytes(), 0);
+}
+
+#[test]
+fn a_table_built_on_the_gpu_has_every_block_compiled_and_installed_there() {
+    if metal().is_none() {
+        return;
+    }
+    let backends = process(Settings::default());
+    let metal = backends.metal().unwrap();
+    let device = placed_on(&backends);
+    // Every served block of a build compiled on the GPU and installed there, none copied from the host; the table the
+    // CPU's.
+    let mut kept = Vec::new();
+    for (rows, capacity, served, salt) in [(ROWS, 4, 4, 961), (4096, 3, 3, 962), (6144, 2, 1, 963)]
+    {
+        let (counts, uploads) = (metal.compile_counts(), metal.upload_counts());
+        let twins = twin_tables(&device, rows, capacity, served, salt);
+        assert!(
+            twins[1].build_warnings().is_empty(),
+            "{:?}",
+            twins[1].build_warnings()
+        );
+        same(&twins, u64::from(salt));
+        let now = metal.compile_counts();
+        let served = served as u64;
+        assert_eq!(
+            (
+                now.compiled - counts.compiled,
+                now.fell_back - counts.fell_back,
+                now.installed - counts.installed
+            ),
+            (served, 0, served),
+            "{now:?}"
+        );
+        assert_eq!(metal.upload_counts(), uploads, "copied from the host");
+        assert_eq!(metal.building_bytes(), 0);
+        kept.push(twins);
+    }
+    // A fault of the shared layer at one block: that block is the CPU's, with the warning, the others the GPU's.
+    metal.inject(Fault::Compile);
+    let (counts, uploads) = (metal.compile_counts(), metal.upload_counts());
+    let faulted = twin_tables(&device, ROWS, 4, 3, 964);
+    let warnings = faulted[1].build_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(
+            " was compiled on the CPU: the metal backend did not compile it on its device (out of memory"
+        ),
+        "{}",
+        warnings[0]
+    );
+    same(&faulted, 964);
+    let now = metal.compile_counts();
+    assert_eq!(
+        (
+            now.compiled - counts.compiled,
+            now.fell_back - counts.fell_back,
+            now.installed - counts.installed
+        ),
+        (2, 1, 2),
+        "{now:?}"
+    );
+    assert_eq!(metal.upload_counts().blocks - uploads.blocks, 1);
+    // The GPU's own failure, once its command buffer ran, at one block.
+    metal.fail_next_builds(1);
+    let twins = twin_tables(&device, ROWS, 4, 2, 965);
+    let warnings = twins[1].build_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].ends_with(
+            "(the Metal command buffer of the block's compile failed (a test's switch))"
+        ),
+        "{}",
+        warnings[0]
+    );
+    same(&twins, 965);
+    // Released, the tables leave nothing on the GPU but the working buffers kept for later compiles.
+    drop((kept, faulted, twins));
+    assert_eq!(metal.total_device_bytes(), 0);
+    assert_eq!(metal.building_bytes(), 0);
+}
+
+#[test]
+fn a_build_without_room_in_the_memory_budget_is_compiled_on_the_cpu() {
+    let Some((metal, _)) = metal() else { return };
+    let need = metal.device().build_footprint(ROWS).unwrap();
+    let table = metal.device().footprint(ROWS, 4).unwrap();
+    // Half a compile's room beside the table and a call: every block of the build is the CPU's, with the warning.
+    let backends = process(Settings {
+        memory_budget: Some(table.resident + table.scratch + (need.working + need.block) / 2),
+        ..Settings::default()
+    });
+    let metal = backends.metal().unwrap();
+    let twins = twin_tables(&placed_on(&backends), ROWS, 4, 3, 971);
+    let warnings = twins[1].build_warnings();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w.contains("no room in the memory budget: a block's compile needs")),
+        "{warnings:?}"
+    );
+    same(&twins, 971);
+    let counts = metal.compile_counts();
+    assert_eq!(
+        (counts.compiled, counts.fell_back, counts.installed),
+        (0, 3, 0),
+        "{counts:?}"
+    );
+    assert_eq!(metal.upload_counts().blocks, 3);
+    assert_eq!(metal.building_bytes(), 0);
 }
 
 #[test]

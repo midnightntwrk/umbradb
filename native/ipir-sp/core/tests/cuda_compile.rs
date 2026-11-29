@@ -7,6 +7,9 @@
 //!   block, once served, equals the CPU's;
 //! - a compile the card does not make (a fault of the shared layer, no room in the memory budget) is the CPU's, with a
 //!   warning, and the table goes on with the CPU's bytes; what a compile holds is counted until its block is installed;
+//! - a table's build compiles every served block on the card and installs it there, none copied from the host, and
+//!   equals the CPU's; a block the card does not compile (a fault, no room in the memory budget) is the CPU's, with a
+//!   warning, and the build goes on;
 //! - the card's memory is back where it was once the tables are released.
 //!
 //! The run of changes compiled on the card beside a table on the CPU is in `device_compile.rs`. Each test is skipped,
@@ -286,6 +289,7 @@ fn a_compile_the_card_does_not_make_is_the_cpus_with_a_warning() {
         let own = backends.device(CUDA).unwrap();
         let on_card = on(&backends, rows, 2, &first);
         let (on_cpu, _) = table(rows, 2, &first);
+        let base = own.compile_counts();
         own.inject(Fault::Compile);
         for t in [&on_card, &on_cpu] {
             t.write(5, 100, &run).unwrap();
@@ -302,7 +306,14 @@ fn a_compile_the_card_does_not_make_is_the_cpus_with_a_warning() {
         on_cpu.compile_block(0).unwrap();
         assert_same(&on_card, &on_cpu, rows, 920);
         let counts = own.compile_counts();
-        assert_eq!((counts.compiled, counts.fell_back), (0, 1), "{counts:?}");
+        assert_eq!(
+            (
+                counts.compiled - base.compiled,
+                counts.fell_back - base.fell_back
+            ),
+            (0, 1),
+            "{counts:?}"
+        );
         assert_eq!(own.building_bytes(), 0, "a failed compile holds nothing");
     }
     // A memory budget that holds the table and a call of 32, and half a compile: the compile is the CPU's. With room
@@ -327,6 +338,10 @@ fn a_compile_the_card_does_not_make_is_the_cpus_with_a_warning() {
         let own = backends.device(CUDA).unwrap();
         let on_card = on(&backends, rows, 2, &first);
         let (on_cpu, _) = table(rows, 2, &first);
+        // The build's blocks on the card (a call brings them there): what their compiles held is let go.
+        assert_same(&on_card, &on_cpu, rows, 921);
+        assert_eq!(own.building_bytes(), 0);
+        let base = own.compile_counts();
         own.hold_uploads(true);
         for t in [&on_card, &on_cpu] {
             t.write(7, 2 * RING - 40, &run).unwrap();
@@ -351,12 +366,142 @@ fn a_compile_the_card_does_not_make_is_the_cpus_with_a_warning() {
         assert_eq!(own.building_bytes(), 0);
         let counts = own.compile_counts();
         assert_eq!(
-            (counts.compiled, counts.fell_back, counts.installed),
+            (
+                counts.compiled - base.compiled,
+                counts.fell_back - base.fell_back,
+                counts.installed - base.installed
+            ),
             if on_the_card { (1, 0, 1) } else { (0, 1, 0) },
             "{counts:?}"
         );
     }
     drop(backends);
+}
+
+#[test]
+fn a_table_built_on_the_card_has_every_block_compiled_and_installed_there() {
+    let _one = serial();
+    if cuda().is_none() {
+        return;
+    }
+    let only = Settings {
+        order: Some(vec![CUDA.to_string(), CPU.to_string()]),
+        ..Settings::default()
+    };
+    let backends = process(only.clone());
+    let cuda = backends.cuda().unwrap();
+    let own = backends.device(CUDA).unwrap();
+    // Once before the memory is read: the streams of the compiles a build makes at once exist from then on.
+    drop(on(&backends, 2048, 4, &cells(2048, 4 * RING, 960)));
+    let (free, total) = cuda.memory_settled().unwrap();
+    // Every served block of a build compiled on the card and installed there, none copied from the host; the table the
+    // CPU's.
+    let mut kept = Vec::new();
+    for (rows, capacity, served, salt) in [(2048, 4, 4, 961), (4096, 3, 3, 962), (6144, 2, 1, 963)]
+    {
+        let (counts, uploads) = (own.compile_counts(), own.upload_counts());
+        let first = cells(rows, served * RING, salt);
+        let on_card = on(&backends, rows, capacity, &first);
+        assert!(
+            on_card.build_warnings().is_empty(),
+            "{:?}",
+            on_card.build_warnings()
+        );
+        let (on_cpu, _) = table(rows, capacity, &first);
+        assert_same(&on_card, &on_cpu, rows, u64::from(salt));
+        let now = own.compile_counts();
+        let served = served as u64;
+        assert_eq!(
+            (
+                now.compiled - counts.compiled,
+                now.fell_back - counts.fell_back,
+                now.installed - counts.installed
+            ),
+            (served, 0, served),
+            "{now:?}"
+        );
+        assert_eq!(own.upload_counts(), uploads, "copied from the host");
+        assert_eq!(own.building_bytes(), 0);
+        kept.push(on_card);
+    }
+    // A fault of the shared layer at one block: that block is the CPU's, with the warning, the others the card's.
+    own.inject(Fault::Compile);
+    let (counts, uploads) = (own.compile_counts(), own.upload_counts());
+    let first = cells(2048, 3 * RING, 964);
+    let on_card = on(&backends, 2048, 4, &first);
+    let warnings = on_card.build_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(
+            " was compiled on the CPU: the cuda backend did not compile it on its device (out of memory"
+        ),
+        "{}",
+        warnings[0]
+    );
+    assert_same(&on_card, &table(2048, 4, &first).0, 2048, 964);
+    let now = own.compile_counts();
+    assert_eq!(
+        (
+            now.compiled - counts.compiled,
+            now.fell_back - counts.fell_back,
+            now.installed - counts.installed
+        ),
+        (2, 1, 2),
+        "{now:?}"
+    );
+    assert_eq!(own.upload_counts().blocks - uploads.blocks, 1);
+    drop((kept, on_card));
+    // Half a compile's room in the memory budget beside the table and a call: every block of the build is the CPU's.
+    {
+        let footprint = cuda.device().footprint(2048, 4).unwrap();
+        let need = build_footprint(2048);
+        let tight = process(Settings {
+            memory_budget: Some(
+                footprint.resident + footprint.scratch + (need.working + need.block) / 2,
+            ),
+            ..only.clone()
+        });
+        let own = tight.device(CUDA).unwrap();
+        let first = cells(2048, 3 * RING, 971);
+        let on_card = on(&tight, 2048, 4, &first);
+        let warnings = on_card.build_warnings();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.contains("no room in the memory budget: a block's compile needs")),
+            "{warnings:?}"
+        );
+        assert_same(&on_card, &table(2048, 4, &first).0, 2048, 971);
+        let counts = own.compile_counts();
+        assert_eq!(
+            (counts.compiled, counts.fell_back, counts.installed),
+            (0, 3, 0),
+            "{counts:?}"
+        );
+        assert_eq!(own.upload_counts().blocks, 3);
+    }
+    // Released, the tables leave nothing on the card.
+    assert_eq!(own.total_device_bytes(), 0);
+    assert_eq!(own.building_bytes(), 0);
+    let started = Instant::now();
+    let mut after = cuda.memory_settled().unwrap().0;
+    // Other programs share the card: give them a moment if they took memory meanwhile.
+    while after + (2 << 20) < free && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(200));
+        after = cuda.memory_settled().unwrap().0;
+    }
+    let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    eprintln!(
+        "the card's memory in use: {:.1} MiB before the builds, {:.1} MiB after the tables were released",
+        mib(total - free),
+        mib(total - after)
+    );
+    assert!(
+        after + (2 << 20) >= free,
+        "{:.1} MiB more in use than before the builds",
+        mib(free - after)
+    );
 }
 
 #[test]
@@ -368,6 +513,11 @@ fn the_cards_memory_is_back_where_it_was_once_the_tables_are_released() {
     let run = |held: bool| {
         let a = table_on(CUDA, rows, 3, &cells(rows, 2 * RING, 931));
         let b = table_on(CUDA, small, 2, &cells(small, RING, 932));
+        // The builds' blocks, compiled on the card, are installed there by a call each.
+        for (t, rows) in [(&a, rows), (&b, small)] {
+            let (call, _) = call_of(rows, 32, 935);
+            assert_eq!(t.respond(&call).unwrap().backend, CUDA);
+        }
         let (fresh, record) = (cells(rows, RING, 933), cells(small, RING, 934));
         if held {
             cuda.hold_uploads(true);
@@ -410,9 +560,10 @@ fn the_cards_memory_is_back_where_it_was_once_the_tables_are_released() {
     }
     assert_eq!(cuda.building_bytes(), 0);
     assert_eq!(cuda.total_device_bytes(), 0);
+    // Each run: the builds' three blocks and two blocks compiled on the card; the held run's two not installed.
     let counts = cuda.compile_counts();
-    assert_eq!(counts.compiled - before.compiled, 4, "{counts:?}");
-    assert_eq!(counts.installed - before.installed, 2, "{counts:?}");
+    assert_eq!(counts.compiled - before.compiled, 10, "{counts:?}");
+    assert_eq!(counts.installed - before.installed, 8, "{counts:?}");
     let mut after = cuda.memory_settled().unwrap().0;
     // Other programs share the card: give them a moment if they took memory meanwhile.
     while after + (2 << 20) < free && started.elapsed() < Duration::from_secs(10) {
