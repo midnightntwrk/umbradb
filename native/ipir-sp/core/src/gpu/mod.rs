@@ -51,13 +51,7 @@ impl DeviceBackend<Wgpu> {
     /// next call, and no table is placed on it again.
     #[doc(hidden)]
     pub fn destroy_device(&self) {
-        let gpu = &self.device().gpu;
-        gpu.device.destroy();
-        // The device reports its loss through its callback as it is polled.
-        let _ = gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        });
+        Device::lose(self.device());
     }
 
     /// For tests only: the device reports an error outside any error scope, raised while working for table `table`
@@ -189,5 +183,16 @@ impl Device for Wgpu {
     /// Resizable BAR, on an NVIDIA card under Vulkan that refused a buffer for memory.
     fn hint(&self, why: &str) -> Option<String> {
         resizable_bar_hint(self.gpu.info.vendor, &device::api(&self.gpu.info), why)
+    }
+
+    /// Destroys the device, as a driver reset or a removed card loses it.
+    fn lose(&self) -> bool {
+        self.gpu.device.destroy();
+        // The device reports its loss through its callback as it is polled.
+        let _ = self.gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
+        true
     }
 }

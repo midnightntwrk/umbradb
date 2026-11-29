@@ -312,6 +312,8 @@ pub trait DeviceAnswerBackend: AnswerBackend {
     fn ended_copies_waiting(&self) -> usize;
     /// For tests only: the priority the last thread that copied a table's steps to the device ran at.
     fn upload_thread_priority(&self) -> Option<crate::Priority>;
+    /// For tests only: loses the device for the rest of the process ([`Device::lose`]); false when the backend cannot.
+    fn lose(&self) -> bool;
     /// The first pass alone, unrounded. For checks only.
     fn first_pass(
         &self,
@@ -357,6 +359,10 @@ impl<D: Device> DeviceAnswerBackend for DeviceBackend<D> {
 
     fn upload_thread_priority(&self) -> Option<crate::Priority> {
         DeviceBackend::upload_thread_priority(self)
+    }
+
+    fn lose(&self) -> bool {
+        self.inner.device.lose()
     }
 
     fn first_pass(
