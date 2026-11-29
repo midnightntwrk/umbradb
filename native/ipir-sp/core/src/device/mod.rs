@@ -15,9 +15,16 @@
 //!
 //! What the native backends (Metal, CUDA) share about a call apart from their device: its threads and segments, and
 //! the requests' words in the layouts their kernels read ([`call`]).
+//!
+//! A column block compiled on a device: a device that compiles ([`Device::compiles`]) is given each block of a table
+//! placed on it that is compiled alone or prepared aside ([`BlockBuild`]: the cells and its shape's constant tables),
+//! returns what it read back and its copy of the block on the device ([`Built`]), and installs that copy when the
+//! step that serves the block is copied ([`Device::install`]); the host state is made from what it read back, so the
+//! block's bytes are the CPU's. What a compile holds counts against the memory budget ([`BuildFootprint`]).
 
 mod backend;
 pub mod call;
+mod compile;
 mod ops;
 pub mod prep;
 mod probe;
@@ -25,6 +32,7 @@ pub mod rns32;
 mod table;
 
 pub use backend::{DeviceAnswerBackend, DeviceBackend, Fault, UploadCounts};
+pub use compile::{BlockBuild, BuildFootprint, Built, CompileCounts};
 pub use ops::{
     words, Device, Footprint, Mode, NotOpened, Opened, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS,
     MAX_BATCH,

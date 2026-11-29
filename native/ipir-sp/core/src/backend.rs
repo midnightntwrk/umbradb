@@ -6,10 +6,13 @@
 //! placed on it, which it tells apart by their numbers. A table's part on a backend lives from [`AnswerBackend::open`]
 //! (allocated once, for the table's capacity, or refused) to [`TableChange::Released`]; between the two the backend is
 //! told of every block set and of the count of blocks served, one call a step ([`AnswerBackend::changes`]), and answers
-//! whole calls ([`AnswerBackend::answer_encoded`]).
+//! whole calls ([`AnswerBackend::answer_encoded`]). A backend whose device compiles column blocks is asked for each
+//! block of a table placed on it that is compiled alone or prepared aside ([`AnswerBackend::compile`]); the CPU
+//! compiles every other.
 
 use crate::{CheckedRequest, ServedBlock, TableView};
 use ipir_native_client::wire::{down, encode, packed_len};
+use ipir_sp::native::NativePublicSetup;
 use rayon::prelude::*;
 use reinspiring::{native_kernel::PreparedU16Query, ReinspiringError};
 use std::fmt;
@@ -156,6 +159,31 @@ pub trait AnswerBackend: Send + Sync {
     /// operator's report.
     fn device_errors(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Whether this backend compiles table `table`'s column blocks on its device now ([`AnswerBackend::compile`]): the
+    /// table's block work then runs on a thread of its own, which may wait for the device, instead of on rayon's pool.
+    /// It must not block: it is called on the JavaScript thread. False by default.
+    fn compiles(&self, _table: u64) -> bool {
+        false
+    }
+
+    /// Compiles column block `index` of table `table` (of public setup `setup`) from `cells` (`rows × RING`,
+    /// column-major) on the backend's device, when the backend compiles blocks. `None` by default, and when it does not
+    /// compile this one: the CPU compiles it, nothing said. `Some(Ok(block))`: a served block equal in every byte to
+    /// the CPU's compile of the same cells (its compiled state and masks read back from the device, its cells `cells`
+    /// itself), whose copy the device already holds, so the step that serves it copies nothing of it from the host.
+    /// `Some(Err(why))`: the device could not (a failure, no room in the memory budget, a lost device); the CPU
+    /// compiles the block, and the table says why in a warning. Called without the table's lock, on a thread that may
+    /// wait for the device, never on a rayon worker.
+    fn compile(
+        &self,
+        _table: u64,
+        _setup: &NativePublicSetup,
+        _index: usize,
+        _cells: &Arc<Vec<u16>>,
+    ) -> Option<Result<Arc<ServedBlock>, AnswerFailure>> {
+        None
     }
 }
 
