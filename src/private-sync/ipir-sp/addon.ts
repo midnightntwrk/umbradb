@@ -4,9 +4,9 @@
  * {@link load} throws one {@link IpirSpError} of kind `not-built`, naming the command that builds it, when it is
  * absent. A sync module calls `load()` when it starts and refuses to start with that error.
  *
- * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards, not built in this version) and
- * `metal` (Apple GPUs through Metal, called directly: built on macOS), `wgpu` (a GPU through Metal or Vulkan) and
- * `cpu`. A process probes the backends its setting lists ({@link LoadOptions.backends}), in order, once, before its
+ * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards; a known name this version does
+ * not build) and `metal` (Apple GPUs through Metal, called directly: built on macOS), `wgpu` (a GPU through Metal or
+ * Vulkan) and `cpu`. A process probes the backends its setting lists ({@link LoadOptions.backends}), in order, once, before its
  * first table ({@link IpirSpAddon.backends}); every backend gives the same bytes.
  */
 

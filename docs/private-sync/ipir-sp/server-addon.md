@@ -100,12 +100,14 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
 ## The answer backend
 
 - **Which backends, and one setting a process.** The add-on knows `cuda`, `metal`, `wgpu` and `cpu` and tries them in
-  that order by default (`load({ backends })`, each named once); this version builds `wgpu` and `cpu`, and reports the
-  native `cuda` and `metal` `not-built`, probing the next. A process's backends are probed once, with the setting of
-  the first probe (its list and `memoryBudget`): a later load that gives another is refused (`invalid`, "one process
-  has one setting"), the default list written out being the same as none. The sync modules pass their settings
-  `answerBackends` and `deviceMemoryBudget`, and a start whose two modules give different values is refused at that
-  start (`docs/operator-guide.md`, "Answer backends").
+  that order by default (`load({ backends })`, each named once); this version builds `metal` (on macOS only: Apple's
+  GPU through Metal, called directly), `wgpu` and `cpu`, and reports the native `cuda`, and `metal` off macOS,
+  `not-built`, probing the next. On a Mac `metal` and `wgpu` reach the same GPU, each on a command queue of its own:
+  `metal` answers when it passes its probe, `wgpu` when it does not. A process's backends are probed once, with the
+  setting of the first probe (its list and `memoryBudget`): a later load that gives another is refused (`invalid`,
+  "one process has one setting"), the default list written out being the same as none. The sync modules pass their
+  settings `answerBackends` and `deviceMemoryBudget`, and a start whose two modules give different values is refused
+  at that start (`docs/operator-guide.md`, "Answer backends").
 - **A step is put in place whole.** A build, a block put in place by `compileBlock` and a set served by `serve` change
   the table under one lock, then tell the answer backend of the step in one call (`AnswerBackend::changes`, which by
   default passes each change to `changed`). Neither may block: a device's upload is queued, not awaited.
@@ -122,8 +124,8 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   and its bytes do not depend on the backend.
 - **A change of placement is said once**: the answer that made or met it carries it (`placement`), and it is passed to
   `load({ onWarning })`; the answers in between carry their warning in their result only.
-- **A step reaches a GPU whole.** The GPU backend records a step's blocks at once when it is told, returns, and copies
-  them to the GPU together, in one submission, on a thread of its own or at the table's next call, once every call made
+- **A step reaches a GPU whole.** A GPU backend (`metal`, `wgpu`) records a step's blocks at once when it is told,
+  returns, and copies them to the GPU together, in one submission, on a thread of its own or at the table's next call, once every call made
   against the blocks the GPU holds has been answered: a call made before a step is answered by the GPU, from the blocks
   it was asked against. The GPU answers a call only when it holds exactly those blocks; otherwise the CPU answers it.
   So an answer says the generation of the blocks it was made with, whichever backend made it.

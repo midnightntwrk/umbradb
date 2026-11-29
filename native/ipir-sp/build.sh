@@ -5,8 +5,10 @@
 #
 #   ./build.sh native [cargo arguments]
 #                        build the add-on for this machine and place it at node/ipir-sp-server.node (git-ignored,
-#                        not in the npm package; `npm run build:native` runs this). The arguments go to `cargo build`
-#                        (`--no-default-features` builds upstream's block compile; `--features …` adds features)
+#                        not in the npm package; `npm run build:native` runs this), with its default features: the
+#                        faster block compile and the GPU backends (`metal` on macOS, `wgpu`). The arguments go to
+#                        `cargo build` (`--no-default-features` builds upstream's block compile without the GPU
+#                        backends; `--features …` adds features)
 #   ./build.sh wasm      build the WebAssembly and write wasm/ipir-sp-client.wasm, wasm/ipir-sp-client.wasm.sha256 and
 #                        the TypeScript layer's copy of the digest (src/private-sync/ipir-sp/client/wasm-digest.ts),
 #                        all committed
