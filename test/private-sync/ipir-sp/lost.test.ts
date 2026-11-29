@@ -19,7 +19,7 @@ describe.skipIf(addon === undefined)(`a lost GPU${skip}`, () => {
   const ipir = addon as IpirSpAddon;
 
   it.runIf(GPU_REQUIRED)("a GPU passed the probe, as UMBRADB_IPIR_SP_GPU_REQUIRED asks", () => {
-    expect(first?.backends[1]).toMatchObject({ name: "wgpu", state: "picked" });
+    expect(first?.backends.find((b) => b.name === "wgpu")).toMatchObject({ state: "picked" });
   });
 
   it.skipIf(!GPU)("sends its tables and later ones to the CPU, for the rest of the process", async () => {
@@ -44,7 +44,7 @@ describe.skipIf(addon === undefined)(`a lost GPU${skip}`, () => {
     expect(table.info()).toMatchObject({ backend: "cpu", deviceBytes: 0 });
     const report = await ipir.backends();
     expect(report.picked).toBe("cpu");
-    expect(report.backends[1]).toMatchObject({ name: "wgpu", state: "lost" });
+    expect(report.backends.find((b) => b.name === "wgpu")).toMatchObject({ state: "lost" });
     expect(report.warnings.join("\n")).toContain("a restart of the process brings the device back");
     const { table: later } = await ipir.build({ rows, capacity: 1, cells: cells.subarray(0, rows * RING) });
     expect(later.info().backend).toBe("cpu");

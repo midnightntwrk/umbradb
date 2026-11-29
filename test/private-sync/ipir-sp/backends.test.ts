@@ -3,6 +3,8 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
 import {
   type IpirSpAddon,
+  type IpirSpBackendReport,
+  type IpirSpBackends,
   IpirSpError,
   type IpirSpFault,
   type IpirSpTable,
@@ -32,6 +34,10 @@ const { addon, skip } = addonOrSkip();
 const RING = 2048;
 const MATRIX_BYTES = 2048 * 4096 * 4;
 const first = addon === undefined ? undefined : await addon.backends();
+
+/** The report's entry of backend `name`. */
+const named = (report: IpirSpBackends | undefined, name: string): IpirSpBackendReport | undefined =>
+  report?.backends.find((b) => b.name === name);
 const GPU = first?.picked === "wgpu";
 /** Whether the add-on was built with the GPU backend; without it the probe reports `wgpu` as not built. */
 const BUILT = addon?.about.features.includes("wgpu") ?? false;
@@ -73,19 +79,20 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
   }
 
   it.runIf(GPU_REQUIRED)("a GPU passed the probe, as UMBRADB_IPIR_SP_GPU_REQUIRED asks", () => {
-    expect(first?.backends[1]).toMatchObject({ name: "wgpu", state: "picked" });
+    expect(named(first, "wgpu")).toMatchObject({ state: "picked" });
   });
 
   it("the probe reports every backend, the one picked and why the others are not", () => {
     const report = first!;
-    expect(report.order).toEqual(["cuda", "wgpu", "cpu"]);
-    expect(report.backends.map((b) => b.name)).toEqual(["cuda", "wgpu", "cpu"]);
-    expect(report.backends[0]).toMatchObject({ state: "not-built", reason: "this add-on has no CUDA backend" });
-    expect(report.log[0]).toMatch(/^IPIR\+SP answers are made by the (wgpu|cpu) backend/);
-    const wgpu = report.backends[1]!;
+    expect(report.order).toEqual(["cuda", "metal", "wgpu", "cpu"]);
+    expect(report.backends.map((b) => b.name)).toEqual(["cuda", "metal", "wgpu", "cpu"]);
+    expect(named(report, "cuda")).toMatchObject({ state: "not-built", reason: "this add-on has no CUDA backend" });
+    expect(named(report, "metal")).toMatchObject({ state: "not-built", reason: "this add-on has no Metal backend" });
+    expect(report.log[0]).toMatch(/^IPIR\+SP answers are made by the (wgpu|cpu) backend .*\(setting cuda,metal,wgpu,cpu\)$/);
+    const wgpu = named(report, "wgpu")!;
     if (GPU) {
       expect(report.picked).toBe("wgpu");
-      expect(report.backends[2]!.state).toBe("usable");
+      expect(named(report, "cpu")!.state).toBe("usable");
       expect(wgpu.adapter).toEqual(expect.any(String));
       expect(wgpu.limits?.maxBufferSize).toBeGreaterThanOrEqual(1 << 28);
       expect(wgpu.probeMs).toBeGreaterThan(0);
@@ -108,7 +115,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
 
   it("takes a load that spells out the default list of backends as the setting that named none", async () => {
     const { load } = await import("../../../src/private-sync/ipir-sp/index.js");
-    const spelled = load({ path: ipir.path, ...withSwitches({ backends: ["cuda", "wgpu", "cpu"] }) });
+    const spelled = load({ path: ipir.path, ...withSwitches({ backends: ["cuda", "metal", "wgpu", "cpu"] }) });
     expect((await spelled.backends()).picked).toBe(first!.picked);
   });
 
@@ -145,15 +152,15 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
   it("a forced cpu opens no device; wgpu,cpu without an adapter answers on the CPU with the reason", async () => {
     let report = await ipir.testing.probeAgain(withSwitches({ backends: ["cpu"] }));
     expect(report.picked).toBe("cpu");
-    expect(report.backends.map((b) => b.state)).toEqual(["not-listed", "not-listed", "picked"]);
-    expect(report.backends[1]!.adapter).toBeNull();
+    expect(report.backends.map((b) => b.state)).toEqual(["not-listed", "not-listed", "not-listed", "picked"]);
+    expect(named(report, "wgpu")!.adapter).toBeNull();
     report = await ipir.testing.probeAgain(withSwitches({ backends: ["wgpu", "cpu"], testing: { noAdapter: true } }));
     expect(report.picked).toBe("cpu");
     if (BUILT) {
-      expect(report.backends[1]).toMatchObject({ state: "failed", reason: expect.stringContaining("no GPU adapter") });
+      expect(named(report, "wgpu")).toMatchObject({ state: "failed", reason: expect.stringContaining("no GPU adapter") });
       expect(report.warnings[0]).toContain("the wgpu answer backend failed its probe");
     } else {
-      expect(report.backends[1]).toMatchObject({ state: "not-built" });
+      expect(named(report, "wgpu")).toMatchObject({ state: "not-built" });
     }
     const { cells, cpu, w, call, expected } = await reference(2048, RING, 3);
     const { table } = await ipir.build({ rows: 2048, capacity: 1, cells });
@@ -174,11 +181,29 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
     });
   });
 
-  describe.skipIf(!GPU)(`on this machine's GPU${GPU ? "" : ` (skipped: ${first?.backends[1]?.reason ?? "no report"})`}`, () => {
+  it("a native backend this add-on does not build is not-built and the next listed answers; listed alone, nothing is built", async () => {
+    let report = await ipir.testing.probeAgain(withSwitches({ backends: ["metal", "cpu"] }));
+    expect(report.picked).toBe("cpu");
+    expect(named(report, "metal")).toMatchObject({ state: "not-built", reason: "this add-on has no Metal backend", adapter: null, probeMs: null });
+    expect(named(report, "wgpu")).toMatchObject({ state: "not-listed" });
+    expect(report.log).toEqual(["IPIR+SP answers are made by the cpu backend (setting metal,cpu)"]);
+    expect(report.warnings).toEqual([]);
+    report = await ipir.testing.probeAgain(withSwitches({ backends: ["metal"] }));
+    expect(report.picked).toBeNull();
+    await expect(ipir.build({ rows: 2048, capacity: 1, cells: tableCells(2048, RING) })).rejects.toMatchObject({
+      kind: "unavailable",
+      message: expect.stringContaining(
+        "no IPIR+SP answer backend of the setting metal passed its probe: cuda: not-listed (not in the answer backends' " +
+          "setting); metal: not-built (this add-on has no Metal backend)",
+      ),
+    });
+  });
+
+  describe.skipIf(!GPU)(`on this machine's GPU${GPU ? "" : ` (skipped: ${named(first, "wgpu")?.reason ?? "no report"})`}`, () => {
     it("a kernel with one constant changed fails the probe with answers that differ, and the CPU is picked", async () => {
       const report = await ipir.testing.probeAgain(withSwitches({ testing: { kernelFault: true } }));
       expect(report.picked).toBe("cpu");
-      expect(report.backends[1]).toMatchObject({ state: "failed", reason: expect.stringMatching(/^answers differ from the CPU's/) });
+      expect(named(report, "wgpu")).toMatchObject({ state: "failed", reason: expect.stringMatching(/^answers differ from the CPU's/) });
       expect((await ipir.testing.probeAgain(withSwitches())).picked).toBe("wgpu");
     });
 
@@ -476,7 +501,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       const call = w.call(Array.from({ length: 32 }, (_, i) => (i * 31 + 2) % rows));
       const answered = await table.answer(call.bytes);
       expect(answered.answers.length).toBe(32 * responseBytes(2 * RING));
-      if (report.backends[1]!.limits?.timestamps) expect(answered.deviceMs).toBeGreaterThan(0);
+      if (named(report, "wgpu")!.limits?.timestamps) expect(answered.deviceMs).toBeGreaterThan(0);
       else expect(answered.deviceMs).toBeNull();
       for (const t of [table, cpu]) t.release();
       w.free();
