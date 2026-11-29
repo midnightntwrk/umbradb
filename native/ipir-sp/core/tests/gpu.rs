@@ -891,16 +891,36 @@ fn the_copy_thread_runs_at_the_process_priority_when_a_build_thread_starts_it() 
     };
     let build = pools::status().unwrap()[1].priority.clone();
     eprintln!("the copy thread: {copy}; the build pool: {build}");
-    assert_ne!(
-        copy.to_string(),
-        build,
-        "the copy thread ran at the build pool's priority"
-    );
     if cfg!(target_os = "macos") {
+        // The build pool's threads are of the utility class, the copy thread of the process's default class.
         assert_eq!(copy.to_string(), "qos default");
+        assert_ne!(
+            copy.to_string(),
+            build,
+            "the copy thread ran at the build pool's priority"
+        );
     }
     if cfg!(target_os = "linux") {
-        assert_eq!(copy, pools::thread_priority(), "the process's nice value");
+        let process = pools::thread_priority();
+        assert_eq!(copy, process, "the copy thread at the process's nice value");
+        // The build pool is lowered to nice BUILD_NICE, and left at the process's value when that is higher already: in
+        // a process that starts at BUILD_NICE or more (a scheduler that renices user processes does that), the copy
+        // thread and the build pool then hold the same value.
+        let ipir_sp_core::Priority::Nice(nice) = process else {
+            panic!("the process's nice value: {process}");
+        };
+        assert_eq!(
+            build,
+            format!("nice {}", nice.max(pools::BUILD_NICE)),
+            "the build pool's nice value"
+        );
+        if nice < pools::BUILD_NICE {
+            assert_ne!(
+                copy.to_string(),
+                build,
+                "the copy thread ran at the build pool's priority"
+            );
+        }
     }
 }
 
