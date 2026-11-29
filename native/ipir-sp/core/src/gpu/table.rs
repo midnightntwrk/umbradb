@@ -194,14 +194,16 @@ struct MatrixChunk {
 /// A table's part on the GPU: its cells in chunks of whole rows and its blocks' compiled matrices in chunks of whole
 /// blocks, allocated for its capacity.
 pub struct WgpuTable {
+    /// The table's number in the process: the device's errors raised while working for it are its.
+    pub number: u64,
     pub layout: Layout,
     cells: Vec<CellChunk>,
     matrices: Vec<MatrixChunk>,
 }
 
 impl WgpuTable {
-    /// Allocates the buffers of a table for its whole capacity (the device zero-fills them).
-    pub fn allocate(gpu: &Gpu, layout: Layout) -> Result<Self, String> {
+    /// Allocates the buffers of table `number` for its whole capacity (the device zero-fills them).
+    pub fn allocate(gpu: &Gpu, number: u64, layout: Layout) -> Result<Self, String> {
         let row_bytes = (layout.cols() * 2) as u64;
         let (cells, matrices) = scoped(gpu, || {
             let mut cells = Vec::new();
@@ -237,6 +239,7 @@ impl WgpuTable {
             (cells, matrices)
         })?;
         Ok(Self {
+            number,
             layout,
             cells,
             matrices,

@@ -23,9 +23,9 @@ mod table;
 
 use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
 use crate::device::table::{holds, DeviceTable};
-use crate::device::{words, Footprint, Mode, MATRIX_BYTES, MAX_BATCH};
+use crate::device::{words, Device, Footprint, Mode, NotOpened, Opened, MATRIX_BYTES, MAX_BATCH};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
-use crate::{CheckedRequest, MatrixWords, Table, TableView};
+use crate::{CheckedRequest, MatrixWords, ServedBlock, Table, TableView};
 use device::{working_for, Gpu, Pipelines};
 use ipir_sp_client::profile::RING;
 use std::any::Any;
@@ -129,10 +129,8 @@ impl Drop for Permit<'_> {
 const SCRATCH_WITHOUT_BUDGET: u64 = 1 << 30;
 
 struct Inner {
-    gpu: Arc<Gpu>,
-    pipelines: Arc<Pipelines>,
+    device: Arc<Wgpu>,
     budget: Option<u64>,
-    chunk_limit: u64,
     timing: bool,
     /// The tables open here. Held only to look a table up, add or remove one: never while the device works, so that
     /// a table told of a change never waits for another's allocation.
@@ -184,23 +182,12 @@ enum Called {
 }
 
 impl WgpuBackend {
-    fn new(
-        gpu: Arc<Gpu>,
-        pipelines: Arc<Pipelines>,
-        settings: &Settings,
-        budget: Option<u64>,
-    ) -> Self {
-        let binding = gpu.binding_limit();
+    fn new(device: Arc<Wgpu>, timing: bool, budget: Option<u64>) -> Self {
         Self {
             inner: Arc::new(Inner {
-                chunk_limit: settings
-                    .testing
-                    .chunk_bytes
-                    .map_or(binding, |forced| forced.min(binding)),
-                gpu,
-                pipelines,
+                device,
                 budget,
-                timing: settings.timing,
+                timing,
                 tables: Mutex::new(HashMap::new()),
                 opening: Mutex::new(()),
                 gate: Gate::default(),
@@ -214,12 +201,12 @@ impl WgpuBackend {
 
     /// The adapter in a few words (`Apple M4 Max, integrated GPU, Metal`).
     pub fn adapter(&self) -> String {
-        self.inner.gpu.describe()
+        self.inner.device.gpu.describe()
     }
 
     /// The device's limits that decide how tables are laid out.
     pub fn limits(&self) -> DeviceLimits {
-        self.inner.gpu.device_limits()
+        self.inner.device.gpu.device_limits()
     }
 
     /// Bytes held on the device for every table open here.
@@ -277,9 +264,10 @@ impl WgpuBackend {
     /// next call, and no table is placed on it again.
     #[doc(hidden)]
     pub fn destroy_device(&self) {
-        self.inner.gpu.device.destroy();
+        let gpu = &self.inner.device.gpu;
+        gpu.device.destroy();
         // The device reports its loss through its callback as it is polled.
-        let _ = self.inner.gpu.device.poll(wgpu::PollType::Wait {
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(std::time::Duration::from_secs(10)),
         });
@@ -290,7 +278,7 @@ impl WgpuBackend {
     #[doc(hidden)]
     pub fn provoke_uncaptured_error(&self, table: Option<u64>) {
         let _working = table.map(working_for);
-        self.inner.gpu.provoke_uncaptured_error();
+        self.inner.device.gpu.provoke_uncaptured_error();
     }
 
     /// For tests only: the priority the last thread that copied a table's steps to the device ran at, as the system
@@ -386,7 +374,6 @@ impl Inner {
     /// A failure ends the table's use of the device; the table's next call reports it, and its table moves to the CPU.
     /// `copier` is true on the thread that copies steps ([`Inner::schedule_upload`]), false on a call's.
     fn bring_up_to_date(&self, table: &DeviceTable<WgpuTable>, copier: bool) -> Result<(), String> {
-        let _working = working_for(table.number);
         // A step's matrices, turned into words outside the lock that calls read under.
         let mut converted: Vec<(Arc<crate::ServedBlock>, MatrixWords)> = Vec::new();
         {
@@ -417,16 +404,14 @@ impl Inner {
             // A panic of the copy is the copy's failure, with what it said.
             let submissions = catch_unwind(AssertUnwindSafe(|| -> Result<u64, String> {
                 if build {
+                    let mut submissions = 0;
                     for block in &pending {
                         let words = words(block)?;
-                        let submission = table.part.upload(
-                            &self.gpu,
-                            &self.pipelines,
-                            &[(block.clone(), words)],
-                        )?;
-                        table.part.wait_for(&self.gpu, submission)?;
+                        submissions +=
+                            self.device
+                                .copy(&table.part, &[(block.clone(), words)], true)?;
                     }
-                    return Ok(pending.len() as u64);
+                    return Ok(submissions);
                 }
                 let mut staged = Vec::with_capacity(pending.len());
                 for block in &pending {
@@ -437,8 +422,7 @@ impl Inner {
                     };
                     staged.push((block.clone(), words));
                 }
-                table.part.upload(&self.gpu, &self.pipelines, &staged)?;
-                Ok(1)
+                self.device.copy(&table.part, &staged, false)
             }))
             .unwrap_or_else(|panic| {
                 Err(format!(
@@ -482,11 +466,8 @@ impl Inner {
         let scratch = (0..requests)
             .step_by(MAX_BATCH)
             .map(|at| {
-                table
-                    .part
-                    .layout
-                    .call(served, MAX_BATCH.min(requests - at), mode)
-                    .scratch_bytes
+                self.device
+                    .scratch(&table.part, served, MAX_BATCH.min(requests - at), mode)
             })
             .max()
             .unwrap_or(0);
@@ -601,14 +582,15 @@ impl Inner {
             table.fail(&why);
             return Err(AnswerFailure(why));
         }
-        self.gpu.check_lost().map_err(AnswerFailure)?;
+        if let Some(why) = self.device.lost() {
+            return Err(AnswerFailure(why));
+        }
         let blocks = view.blocks();
         let served = blocks.len();
         let (scratch, room, over) = self.scratch(&table, served, requests.len(), mode);
         if let Some(why) = over {
             return Ok(Called::OverBudget(why));
         }
-        let _working = working_for(table.number);
         // Each turn either answers, or copies the blocks set since the last turn; blocks set without end would keep it
         // turning, so after a few turns the CPU answers. A copy is made holding no room of the gate: it may wait for
         // calls that need room.
@@ -631,9 +613,9 @@ impl Inner {
                     let mut bytes = Vec::new();
                     let mut device_ms: Option<f64> = None;
                     for batch in requests.chunks(MAX_BATCH) {
-                        let (out, ms) = table
-                            .part
-                            .run(&self.gpu, &self.pipelines, served, batch, mode, self.timing)
+                        let (out, ms) = self
+                            .device
+                            .run(&table.part, served, batch, mode, self.timing)
                             .map_err(|why| {
                                 table.fail(&why);
                                 AnswerFailure(why)
@@ -647,7 +629,7 @@ impl Inner {
                     }
                     // An error the device reported outside a scope while working for this table is this table's; one
                     // raised outside any table's work fails no table.
-                    let uncaptured = self.gpu.take_uncaptured_for(table.number);
+                    let uncaptured = self.device.reported(table.number);
                     if !uncaptured.is_empty() {
                         let why = format!("the device reported {}", uncaptured.join("; "));
                         table.fail(&why);
@@ -711,8 +693,12 @@ impl AnswerBackend for WgpuBackend {
                     .to_string(),
             ));
         }
-        inner.gpu.check_lost().map_err(AnswerFailure)?;
-        let layout = Layout::new(rows, capacity, inner.chunk_limit, inner.gpu.binding_limit())
+        if let Some(why) = inner.device.lost() {
+            return Err(AnswerFailure(why));
+        }
+        let footprint = inner
+            .device
+            .footprint(rows, capacity)
             .map_err(AnswerFailure)?;
         // One allocation at a time, so each is checked with those before it; the tables' map is held only to read and
         // to add, so that a table told of a change does not wait for this allocation.
@@ -724,16 +710,16 @@ impl AnswerBackend for WgpuBackend {
                 let scratch = tables
                     .values()
                     .map(|t| t.footprint.scratch)
-                    .chain([layout.scratch])
+                    .chain([footprint.scratch])
                     .max()
                     .unwrap_or(0);
                 (resident, scratch)
             };
-            if resident + layout.resident + scratch > budget {
+            if resident + footprint.resident + scratch > budget {
                 return Err(AnswerFailure(format!(
                     "it needs {} on the device ({} of cells, {} of compiled matrices) and {} for a call of 32; the \
                      memory budget of {} has {} beside the {} of the tables already there",
-                    mib(layout.resident),
+                    mib(footprint.resident),
                     mib((rows * capacity * RING * 2) as u64),
                     mib(capacity as u64 * MATRIX_BYTES),
                     mib(scratch),
@@ -743,14 +729,10 @@ impl AnswerBackend for WgpuBackend {
                 )));
             }
         }
-        let part = {
-            let _working = working_for(table);
-            WgpuTable::allocate(&inner.gpu, layout).map_err(AnswerFailure)?
-        };
-        let footprint = Footprint {
-            resident: layout.resident,
-            scratch: layout.scratch,
-        };
+        let part = inner
+            .device
+            .allocate(table, rows, capacity)
+            .map_err(AnswerFailure)?;
         let allocated = DeviceTable::new(table, footprint, part, capacity);
         lock(&inner.tables).insert(table, Arc::new(allocated));
         Ok(())
@@ -796,7 +778,7 @@ impl AnswerBackend for WgpuBackend {
         let Some(device) = inner.table(table) else {
             return Ask::default();
         };
-        if device.failed().is_some() || inner.gpu.check_lost().is_err() {
+        if device.failed().is_some() || inner.device.lost().is_some() {
             return Ask::default();
         }
         if inner
@@ -823,11 +805,133 @@ impl AnswerBackend for WgpuBackend {
     }
 
     fn lost(&self) -> Option<String> {
-        self.inner.gpu.check_lost().err()
+        self.inner.device.lost()
     }
 
     fn device_errors(&self) -> Vec<String> {
-        self.inner.gpu.unattributed()
+        self.inner.device.unattributed()
+    }
+}
+
+/// The `wgpu` backend's device: the process's GPU through `wgpu`, its kernels, and the largest buffer a table binds
+/// (the device's limit, or a test's smaller one).
+pub struct Wgpu {
+    gpu: Arc<Gpu>,
+    pipelines: Arc<Pipelines>,
+    chunk_limit: u64,
+}
+
+impl Wgpu {
+    fn layout(&self, rows: usize, capacity: usize) -> Result<Layout, String> {
+        Layout::new(rows, capacity, self.chunk_limit, self.gpu.binding_limit())
+    }
+}
+
+impl Device for Wgpu {
+    const NAME: &'static str = WGPU;
+    type Table = WgpuTable;
+
+    /// Opens the process's GPU (see `device::open` for the test switches it honours) and compiles the kernels.
+    fn open(settings: &Settings) -> Result<Opened<Self>, NotOpened> {
+        let gpu = device::open(&settings.testing).map_err(|why| NotOpened {
+            why,
+            adapter: None,
+            limits: None,
+        })?;
+        let (adapter, limits) = (gpu.describe(), gpu.device_limits());
+        let pipelines = gpu
+            .pipelines(settings.testing.kernel_fault)
+            .map_err(|why| NotOpened {
+                why,
+                adapter: Some(adapter.clone()),
+                limits: Some(limits),
+            })?;
+        let binding = gpu.binding_limit();
+        let chunk_limit = settings
+            .testing
+            .chunk_bytes
+            .map_or(binding, |forced| forced.min(binding));
+        Ok(Opened {
+            device: Wgpu {
+                gpu,
+                pipelines,
+                chunk_limit,
+            },
+            adapter,
+            limits: Some(limits),
+        })
+    }
+
+    fn footprint(&self, rows: usize, capacity: usize) -> Result<Footprint, String> {
+        let layout = self.layout(rows, capacity)?;
+        Ok(Footprint {
+            resident: layout.resident,
+            scratch: layout.scratch,
+        })
+    }
+
+    fn allocate(&self, number: u64, rows: usize, capacity: usize) -> Result<WgpuTable, String> {
+        let layout = self.layout(rows, capacity)?;
+        let _working = working_for(number);
+        WgpuTable::allocate(&self.gpu, number, layout)
+    }
+
+    fn scratch(&self, table: &WgpuTable, served: usize, count: usize, mode: Mode) -> u64 {
+        table.layout.call(served, count, mode).scratch_bytes
+    }
+
+    /// One submission for all of `blocks`, waited for with `wait`.
+    fn copy(
+        &self,
+        table: &WgpuTable,
+        blocks: &[(Arc<ServedBlock>, MatrixWords)],
+        wait: bool,
+    ) -> Result<u64, String> {
+        let _working = working_for(table.number);
+        let submission = table.upload(&self.gpu, &self.pipelines, blocks)?;
+        if wait {
+            table.wait_for(&self.gpu, submission)?;
+        }
+        Ok(1)
+    }
+
+    fn run(
+        &self,
+        table: &WgpuTable,
+        served: usize,
+        requests: &[CheckedRequest],
+        mode: Mode,
+        timing: bool,
+    ) -> Result<(Vec<u8>, Option<f64>), String> {
+        let _working = working_for(table.number);
+        table.run(&self.gpu, &self.pipelines, served, requests, mode, timing)
+    }
+
+    fn lost(&self) -> Option<String> {
+        self.gpu.check_lost().err()
+    }
+
+    /// The chunk limit: no buffer of a table is larger.
+    fn largest_buffer(&self) -> u64 {
+        self.chunk_limit
+    }
+
+    fn try_allocate(&self, bytes: u64) -> Result<(), String> {
+        self.gpu.try_allocate(bytes)
+    }
+
+    /// Errors outside an error scope raised while working for table `number`.
+    fn reported(&self, number: u64) -> Vec<String> {
+        self.gpu.take_uncaptured_for(number)
+    }
+
+    fn unattributed(&self) -> Vec<String> {
+        self.gpu.unattributed()
+    }
+
+    /// Resizable BAR, on an NVIDIA card under Vulkan that refused a buffer for memory.
+    fn hint(&self, why: &str) -> Option<String> {
+        resizable_bar_hint(self.gpu.info.vendor, &device::api(&self.gpu.info), why)
     }
 }
 
@@ -886,46 +990,33 @@ pub(crate) fn probe(settings: &Settings) -> ProbeOutcome {
         result: Err(why),
         hint,
     };
-    let gpu = match device::open(&settings.testing) {
-        Ok(gpu) => gpu,
-        Err(why) => return fail(None, None, why, None),
+    let opened = match Wgpu::open(settings) {
+        Ok(opened) => opened,
+        Err(not) => return fail(not.adapter, not.limits, not.why, None),
     };
-    let (adapter, limits) = (Some(gpu.describe()), Some(gpu.device_limits()));
-    let hint = |why: &str| resizable_bar_hint(gpu.info.vendor, &device::api(&gpu.info), why);
-    let pipelines = match gpu.pipelines(settings.testing.kernel_fault) {
-        Ok(pipelines) => pipelines,
-        Err(why) => return fail(adapter, limits, why, None),
-    };
+    let device = Arc::new(opened.device);
+    let (adapter, limits) = (Some(opened.adapter), opened.limits);
     // The probe's table on a backend of its own, outside the budget: the budget is for the tables of the process.
-    let trial = Arc::new(WgpuBackend::new(
-        gpu.clone(),
-        pipelines.clone(),
-        settings,
-        None,
-    ));
+    let trial = Arc::new(WgpuBackend::new(device.clone(), settings.timing, None));
     if let Err(why) = check_answers(&trial) {
-        let hint = hint(&why);
+        let hint = device.hint(&why);
         return fail(adapter, limits, why, hint);
     }
-    // The largest buffer a table binds: the chunk limit (a test may set it lower than the device's), within the budget.
-    let largest = settings
-        .testing
-        .chunk_bytes
-        .map_or(gpu.binding_limit(), |chunk| chunk.min(gpu.binding_limit()));
+    // The largest buffer a table allocates, within the budget.
+    let largest = device.largest_buffer();
     let largest = settings
         .memory_budget
         .map_or(largest, |budget| budget.min(largest));
-    if let Err(why) = gpu.try_allocate(largest) {
+    if let Err(why) = device.try_allocate(largest) {
         let why = format!(
             "the device refused a buffer of {largest} bytes, the largest a table binds ({why})"
         );
-        let hint = hint(&why);
+        let hint = device.hint(&why);
         return fail(adapter, limits, why, hint);
     }
     let backend = Arc::new(WgpuBackend::new(
-        gpu,
-        pipelines,
-        settings,
+        device,
+        settings.timing,
         settings.memory_budget,
     ));
     ProbeOutcome {
