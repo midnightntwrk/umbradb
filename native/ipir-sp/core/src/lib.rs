@@ -51,18 +51,20 @@
 //! a second pool of a quarter of the cores whose threads run at a lower priority ([`pools::spawn_build`]), so that a
 //! build gives way to answers. A table's bytes are the same whichever pool built it.
 //!
-//! `unsafe` code is denied but in two modules: the private one of the two system calls a thread's priority takes on
-//! Linux and on macOS, and [`metal`]'s calls into Metal.
-//! The answer backends ([`probe`]): `cpu`, always; `metal` on macOS with the feature of that name ([`metal`]: Apple's
-//! GPU through Metal, called directly); `wgpu` with the feature of that name ([`gpu`]: Metal on macOS, Vulkan on
-//! Linux); `cuda`, the native NVIDIA backend, a known name this build does not have. A process probes the backends its
-//! setting lists, in order (`cuda,metal,wgpu,cpu` by default), at its first use ([`Backends::probe`]); a table is
-//! placed on the first that passed and takes it ([`Table::build_placed`], [`Backends::placement`]). Every backend gives
-//! the same bytes.
+//! `unsafe` code is denied but in three modules: the private one of the two system calls a thread's priority takes on
+//! Linux and on macOS, [`metal`]'s calls into Metal, and [`cuda`]'s calls into CUDA.
+//! The answer backends ([`probe`]): `cpu`, always; `cuda` with the feature `cuda-13` or `cuda-12` ([`cuda`]: an NVIDIA
+//! card through CUDA, called directly); `metal` on macOS with the feature of that name ([`metal`]: Apple's GPU through
+//! Metal, called directly); `wgpu` with the feature of that name ([`gpu`]: Metal on macOS, Vulkan on Linux). A process
+//! probes the backends its setting lists, in order (`cuda,metal,wgpu,cpu` by default), at its first use
+//! ([`Backends::probe`]); a table is placed on the first that passed and takes it ([`Table::build_placed`],
+//! [`Backends::placement`]). Every backend gives the same bytes.
 
 #![deny(unsafe_code)]
 
 mod backend;
+#[cfg(feature = "cuda")]
+pub mod cuda;
 pub mod device;
 mod error;
 #[cfg(feature = "wgpu")]
