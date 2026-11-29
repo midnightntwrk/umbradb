@@ -130,11 +130,16 @@ feature on for every crate of one command, so the commands stay apart:
 The workflow `.github/workflows/ipir-sp.yml` runs the copy check, the sources check, upstream's tests in both builds,
 the native server's tests in both builds, the checks in both builds, the client's tests, `build.sh --check`, the
 client's TypeScript tests, `core`'s tests with each feature on and off, and the add-on's build with and without the GPU
-backend, each with its TypeScript tests (GitHub's runners are Linux without a GPU: there `metal` is not built, the
-probe of `wgpu` fails, the CPU answers, and the GPU's tests are skipped with that reason), and, in a job of its own, the GPU's tests on a software Vulkan
-adapter (Mesa's lavapipe) with both variables above set, so that the kernels and the GPU's failure paths run in the
-gate, on every change under this folder or the TypeScript that uses it, and reports published advisories against
-`Cargo.lock` (weekly too, without blocking).
+backend, each with its TypeScript tests (on Linux runners without a GPU: there `metal` is not built, the probe of
+`wgpu` fails, the CPU answers, and the GPU's tests are skipped with that reason); in a job of its own, the GPU's tests
+on a software Vulkan adapter (Mesa's lavapipe) with both variables above set, so that the kernels and the GPU's failure
+paths run in the gate; in another, `core` and the add-on built and linted with `cuda-13` and with `cuda-12`, and
+`core`'s tests with `cuda-13` (no NVIDIA card or driver there: `cuda`'s probe fails, its tests on a card are skipped,
+its unit tests run); and on macOS on Apple silicon, `core`'s tests and the add-on's with `metal`, the GPU required
+nowhere (the job prints the probe's report: where the runner's GPU does not pass it, the GPU's tests are skipped). It
+runs on every change under this folder or the TypeScript that uses it, and reports published advisories against
+`Cargo.lock` (weekly too, without blocking). What it does not run (an NVIDIA card, column blocks compiled on a real
+GPU, the measurements) is listed, with the commands, in `docs/operator-guide.md`, "What the workflow checks".
 
 ## Changing the vendored crates
 

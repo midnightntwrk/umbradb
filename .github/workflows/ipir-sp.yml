@@ -24,10 +24,12 @@ name: IPIR+SP crates
 # reason and the CPU answers. `macos` builds the add-on on Apple silicon with the native `metal` backend (on by default
 # on macOS), prints the probe's report, and runs the tables' tests and the add-on's TypeScript tests: where the
 # runner's GPU passes the probe the GPU's tests run on it, where it does not they are skipped with the reason and the
-# CPU answers. Nothing here is in the npm package, so the workflow runs when the workspace, the TypeScript over it or
-# its tests (the table layer's files among them, whose layout the tables following the chain take, and the shielded
-# sync module's), the test vectors its crates read back, or this file changes, and weekly, so that a new advisory
-# against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a change.
+# CPU answers. The tests on an NVIDIA card, the block builds on a real GPU and the measurements are run by hand
+# (docs/operator-guide.md, "What the workflow checks"). Nothing here is in the npm package, so the workflow runs when
+# the workspace, the TypeScript over it or its tests (the table layer's files among them, whose layout the tables
+# following the chain take, and the shielded sync module's), the test vectors its crates read back, or this file
+# changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no longer serves the
+# pinned commit, shows without a change.
 
 permissions:
   contents: read
