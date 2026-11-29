@@ -25,7 +25,12 @@ const CHILD = fileURLToPath(new URL("./pools.child.ts", import.meta.url));
 
 /** The add-on's entries for tests, and the table functions the tests call by handle. */
 interface Testing {
-  build(rows: number, capacity: number, cells: Uint16Array, options?: { pool?: string }): Promise<{ handle: number }>;
+  build(
+    rows: number,
+    capacity: number,
+    cells: Uint16Array,
+    options?: { pool?: string; backend?: string },
+  ): Promise<{ handle: number }>;
   write(handle: number, row: number, col: number, cells: Uint16Array): number[];
   respond(handle: number, call: Uint8Array): Promise<{ answers: Uint8Array; count: number }>;
   publishedMasks(handle: number): { bytes: Uint8Array };
@@ -116,7 +121,8 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
     const rows = 2048;
     const cells = tableCells(rows, 2 * RING, 32);
     const raw = testing();
-    const { handle } = await raw.build(rows, 3, cells, { pool: "main" });
+    // On the CPU: a table on a GPU that compiles blocks (`metal`) compiles them there, on a thread of its own.
+    const { handle } = await raw.build(rows, 3, cells, { pool: "main", backend: "cpu" });
     expect(raw.write(handle, 5, 2 * RING, Uint16Array.of(7, 8, 9))).toEqual([2]);
     const w = await wallet({ rows, cols: 2 * RING, masks: raw.publishedMasks(handle).bytes });
     const call = w.call(rowsRead(rows));

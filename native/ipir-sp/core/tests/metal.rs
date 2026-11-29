@@ -260,7 +260,9 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
         (1, 2, 2),
         "the build's two blocks, in one copy of one submission a block"
     );
-    // While the copies are held, a step of three blocks (two replaced, one added) is served: it returns at once.
+    // While the copies are held, a step of three blocks (two replaced, one added), compiled on the CPU, is served: it
+    // returns at once. (Blocks the GPU compiled are installed instead: `metal_build.rs`.)
+    metal.compile_on_cpu(true);
     metal.hold_uploads(true);
     let fresh = cells(rows, 3 * RING, 752);
     let served = serve_step(&table, rows, &fresh);
@@ -269,6 +271,7 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
     // The next call copies the step itself: one copy, one submission, the three blocks.
     let answers = table.respond(&call).unwrap();
     metal.hold_uploads(false);
+    metal.compile_on_cpu(false);
     assert_eq!(
         (answers.backend.as_str(), answers.warnings.len()),
         (METAL, 0)
@@ -425,7 +428,12 @@ fn a_memory_budget_places_a_table_that_does_not_fit_on_the_next_backend() {
 
 #[test]
 fn a_table_past_the_kernels_limits_is_refused_by_the_backend() {
-    let Some(metal) = metal() else { return };
+    if metal().is_none() {
+        return;
+    }
+    // A backend of its own: the tests' shared one holds the tables of the tests running beside this one.
+    let backends = process(Settings::default());
+    let metal = of(&backends);
     // More than 32,768 rows, and more than 2^30 cells: refused before anything is allocated, so such a table goes to
     // the next backend of its placement. (The profile refuses both shapes too, so no table of the crate reaches here.)
     for (rows, capacity) in [(34_816, 1), (32_768, 17)] {
