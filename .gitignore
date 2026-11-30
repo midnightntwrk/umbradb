@@ -19,6 +19,8 @@ reports/
 dist/
 # The browser build's output (`npm run build:browser`; not part of the npm package)
 dist-browser/
+# The IPIR+SP Cargo workspace's build output (native/ipir-sp/README.md)
+native/ipir-sp/target/
 
 # v1.0.0-infosec-signoff (G19): locally generated Preview test wallet -- never commit a key
 nix/midnight-env/test-wallets/preview-test-wallet.json

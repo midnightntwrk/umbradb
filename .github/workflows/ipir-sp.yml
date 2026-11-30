@@ -1,0 +1,148 @@
+name: IPIR+SP crates
+
+# The IPIR+SP Cargo workspace (native/ipir-sp/README.md). `copy` checks that the vendored crates are upstream's pinned
+# commit, less the paths native/ipir-sp/vendor/ORIGIN.md leaves out, and that every package of the workspace's lock is
+# one of its crates or comes from crates.io with a checksum; `test` runs the vendored crates' own tests in release with
+# the locked dependency graph, on the toolchain native/ipir-sp/rust-toolchain.toml pins, with their default features
+# and then with every feature as upstream's own workflow runs them (the native server's and client's tests and
+# upstream's recorded wire vectors compile only then), and upstream's degree-2,048 round trip; `advisories`
+# reports published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package,
+# so the workflow runs when the workspace or this file changes, and weekly, so that a new advisory against the unchanged
+# lock, or an upstream that no longer serves the pinned commit, shows without a change.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "native/ipir-sp/**"
+      - ".github/workflows/ipir-sp.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "native/ipir-sp/**"
+      - ".github/workflows/ipir-sp.yml"
+  schedule:
+    # Weekly, Mondays.
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  # Pull requests by number, pushes by ref.
+  group: ipir-sp-${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  copy:
+    name: vendored copy equals upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with a fresh archive of the pinned commit
+        # The script fetches only the pinned commit, by its hash, so a moved branch or tag upstream cannot change what
+        # is compared.
+        run: native/ipir-sp/vendor/check-copy.sh https://github.com/valargroup/ipir-sp.git
+
+      - name: Where the workspace's packages come from
+        # Fails on a package of native/ipir-sp/Cargo.lock from anywhere but crates.io or without a checksum, a [patch] or
+        # [replace] in a manifest, or a Cargo configuration folder cargo would read here, and on a checksum that differs
+        # from upstream's lock at the pinned commit; prints how the lock differs from upstream's.
+        run: native/ipir-sp/vendor/check-sources.sh https://github.com/valargroup/ipir-sp.git
+
+  test:
+    name: cargo test (release)
+    runs-on: ubuntu-24.04
+    # Cold release builds of the crate graph (thin LTO, one codegen unit), with default features and with all of them,
+    # and the tests take a while; there is no cache, so nothing restored from an earlier run enters the build.
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: native/ipir-sp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        # With no toolchain named, `rustup toolchain install` installs the one rust-toolchain.toml names, with its
+        # components and targets; rustup itself stays the runner's. `python3` (the runner's) runs reinspiring's
+        # reference oracle in its unit tests.
+        run: |
+          rustup --version
+          rustup toolchain install --no-self-update
+          rustc --version
+          python3 --version
+
+      - name: Tests of the five vendored crates, default features
+        # Keeps the one test that exists only without `cuda` (ipir-sp's tests/backend_errors.rs).
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
+
+      - name: Tests of the five vendored crates with every feature, as upstream runs them
+        # Upstream's command (.github/workflows/inspiring-crate.yml at the pinned commit), in release. A command of its
+        # own, so that these features do not join the run above. `native-reinspiring` compiles ipir-sp's tests of the
+        # native server and client this design answers with (tests/native_flow.rs, tests/offline_online_flow.rs,
+        # tests/reusable_flow.rs) and upstream's recorded wire vectors of the native client
+        # (tests/native_client_fixture.rs); `cuda` compiles the CUDA path, whose tests need an NVIDIA GPU and are
+        # `#[ignore]`d.
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel --all-features
+
+      - name: Upstream's degree-2,048 round trip
+        # `#[ignore]`d as a long cryptographic check; upstream's workflow runs it by name, in release.
+        run: cargo test --locked --release -p reinspiring --test native_flow native_paper_degree_roundtrip -- --ignored
+
+  advisories:
+    name: published advisories against the lock (reported, not blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy (the release supply-chain.yml pins, checked by its SHA-256)
+        # The same version-pinned official release as supply-chain.yml's image scan, verified by content before it runs,
+        # rather than a third-party action.
+        run: |
+          set -euo pipefail
+          VER=0.72.0
+          SHA256=bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${VER}/trivy_${VER}_Linux-64bit.tar.gz" \
+            -o "$RUNNER_TEMP/trivy.tgz"
+          echo "${SHA256}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c - || {
+            echo "::error::Trivy tarball checksum mismatch: refusing to run an unverified scanner."
+            exit 1
+          }
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" --version
+
+      - name: Scan native/ipir-sp's lock files
+        # Cargo.lock, and the uv.lock files of the vendored Python oracles. A match is listed in the job's summary and
+        # raised as a warning, and fails nothing; a scan that cannot run fails the job.
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/advisories.json"
+          "$RUNNER_TEMP/trivy" fs --scanners vuln --exit-code 0 --no-progress --format json --output "$report" \
+            native/ipir-sp
+          found="$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$report")"
+          {
+            echo "### Published advisories against native/ipir-sp's lock files: $found"
+            jq -r '.Results[]? | .Target as $lock | .Vulnerabilities[]? |
+              "- `\($lock)`: \(.PkgName) \(.InstalledVersion): \(.VulnerabilityID) (\(.Severity))" +
+              (if .FixedVersion then ", fixed in \(.FixedVersion)" else "" end)' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$found" != 0 ]; then
+            echo "::warning::$found published advisories match packages of native/ipir-sp's lock files (job summary)"
+          fi

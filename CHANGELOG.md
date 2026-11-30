@@ -18,6 +18,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR
+  Apache-2.0`; one file holds code of YPIR, MIT, named in `NOTICE` with its licence), copied unchanged into
+  `vendor/ipir-sp/` with `vendor/ORIGIN.md`, the licence texts, `vendor/check-copy.sh`, which compares every path of
+  the copy with upstream's commit, and `vendor/check-sources.sh`, which checks that every package of the lock comes
+  from crates.io with a checksum. The workflow `ipir-sp.yml` runs both checks and the crates' tests, with their default
+  features and with all of them as upstream does, and reports published advisories against the lock weekly. Not in
+  the npm package; nothing uses it yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

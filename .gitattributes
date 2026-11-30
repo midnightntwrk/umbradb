@@ -1,3 +1,5 @@
 # Vendored ledger builds (vendor/ledger/README.md): their bytes are pinned by SHA256SUMS and their patches are
 # applied with `git apply`, so no end-of-line conversion may touch them.
 vendor/ledger/** -text
+# The vendored IPIR+SP crates (native/ipir-sp/vendor/ORIGIN.md) are compared byte for byte with upstream's commit.
+native/ipir-sp/vendor/ipir-sp/** -text
