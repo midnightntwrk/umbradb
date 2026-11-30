@@ -563,14 +563,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   MiB of working buffers, a 32 MiB read-back buffer and its shape's tables, which the memory budget counts; without a
   budget they are kept for the next compiles. Mesa's lavapipe, allowed by the tests' switch only, compiles too. The
   add-on's exports are unchanged.
-- The IPIR+SP add-on builds a whole table on the GPU (`metal`, `cuda`): at a start, and when a table gains rows and is
-  built again, the table is placed first and its blocks are compiled on the GPU four at once (as the IPIR benchmark
-  builds them), each put in place there as it comes, none copied from the host; every block equals the CPU's compile.
-  A block the GPU does not compile (a fault, no room in the memory budget) is the CPU's, on the build pool, and the
-  build's `warnings` say why. From the cells to every block on the GPU, the benchmark's 1-million table took 112 ms on
-  an M4 Max and 166 ms on an RTX 2060, its 10-million table 319 and 593 ms, against 1.2 s, 3.4 s, 4.5 s and 12.2 s
-  compiled on the CPU's build pool and copied. Another table's calls wait longer during such a build than during one
-  on the CPU (the operator guide has the figures).
+- The IPIR+SP add-on builds a whole table on the GPU (`metal`, `cuda`, `wgpu`): at a start, and when a table gains rows
+  and is built again, the table is placed first and its blocks are compiled on the GPU, each put in place there as it
+  comes, none copied from the host; every block equals the CPU's compile. A build on the main pool (a start, before
+  anything is answered) compiles four blocks at once, as the IPIR benchmark builds a table; a build on the build pool (a
+  rebuild or a split while the tables answer) compiles one at a time, so that another table's calls wait about as long
+  as during a build on the CPU (four at once made them wait up to 0.2 s longer on an M4 Max). A block the GPU does not
+  compile (a fault, no room in the memory budget) is the CPU's, on the build's pool, and the build's `warnings` say why.
+  From the cells to every block on the GPU, four at once, the benchmark's 1-million table took 112 ms through Metal and
+  223 ms through `wgpu` on an M4 Max and 166 ms through CUDA on an RTX 2060, its 10-million table 319, 665 and 593 ms,
+  against 1.2 s and 4.5 s on the M4's CPU and 3.4 s and 12.2 s on the RTX 2060 host's, compiled on the build pool and
+  copied; one at a time about twice as long as four.
 
 ### Changed
 

@@ -146,8 +146,10 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   CPU's; the step that serves it puts it in place from the GPU's copy, not from the host, under the table's lock as a
   copy is. A compile the GPU fails, or has no room for in the memory budget, is the CPU's: `compileBlock`'s `warnings`
   say why, and for a prepared block `serveBlocks`' `warnings`. A GPU whose compile of the probe's block differs from the
-  CPU's compiles none (the probe's report says why, once). A build's blocks (`build`) are compiled on the GPU too, four
-  at once, each put in place there as it comes, before the table answers anything; a block the GPU does not compile is
+  CPU's compiles none (the probe's report says why, once). A build's blocks (`build`) are compiled on the GPU too, each
+  put in place there as it comes, before the table answers anything: four at once for a build on the main pool, one at
+  a time for a build on the build pool (`build`'s `pool`, the build pool by default), which leaves the GPU to the other
+  tables' calls; a block the GPU does not compile is
   the CPU's, on the build's pool, and `build`'s `warnings` say why. A `compileBlock` result's `hintsMs` and `packingMs`
   are 0 for a block the GPU compiled, and `compileMs` the whole. The add-on's exports do not change.
 - **A call the GPU answers is answered on the add-on's threads for device calls**, four of them, which wait while the
