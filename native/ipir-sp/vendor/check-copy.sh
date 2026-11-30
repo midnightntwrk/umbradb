@@ -5,15 +5,19 @@
 #
 # <upstream> is a clone of https://github.com/valargroup/ipir-sp (a local path) or a git URL. The script takes a fresh
 # `git archive` of the pinned commit's five crate folders, removes the paths ORIGIN.md lists as left out (each must be
-# in the archive and absent from the copy), and compares the rest with vendor/ipir-sp/ file by file: every path, its
-# contents, file type and executable bit. It prints the paths left out and exits 0 when nothing else differs, 1 when
-# anything does, and 2 on a usage or git error.
+# in the archive and absent from the copy), gives the paths ORIGIN.md lists as renamed their name here (each must be in
+# the archive and absent from the copy under upstream's name), and compares the rest with vendor/ipir-sp/ file by file:
+# every path, its contents, file type and executable bit. It prints the paths left out and renamed and exits 0 when
+# nothing else differs, 1 when anything does, and 2 on a usage or git error.
 set -euo pipefail
 
 commit=791b5287a26e4fe021f6f1a8fe70b7ab23849787
 crates="inspiring reinspiring ipir-native-client ipir-sp simplepir-kernel"
 # The paths of the archive that are not copied (ORIGIN.md, "What was copied and what was left out").
 left_out="inspiring/bench ipir-sp/bench inspiring/fuzz reinspiring/fuzz inspiring/Makefile inspiring/.cargo inspiring/Cargo.lock"
+# The paths of the archive that are copied under another name, `<name>.upstream.md` for `<name>.md` (ORIGIN.md, "What
+# was copied and what was left out").
+renamed="inspiring/SECURITY.md reinspiring/SECURITY.md"
 
 vendor_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 copy="$vendor_dir/ipir-sp"
@@ -61,6 +65,20 @@ for path in $left_out; do
   rm -rf "${fresh:?}/$path"
   echo "left out: $path"
 done
+for path in $renamed; do
+  here="${path%.md}.upstream.md"
+  if [ -e "$copy/$path" ]; then
+    echo "check-copy: $path is listed as renamed but is in the copy under upstream's name" >&2
+    status=1
+  fi
+  if [ -e "$fresh/$path" ]; then
+    mv "$fresh/$path" "$fresh/$here"
+  else
+    echo "check-copy: $path is listed as renamed but is not in upstream's $commit" >&2
+    status=1
+  fi
+  echo "renamed: $path -> $here"
+done
 
 # Contents. No name is skipped: a file the archive does not have fails the check whatever it is called, a Finder
 # `.DS_Store` in a working tree included (git ignores it, but a forced `git add` does not).
@@ -81,6 +99,6 @@ if ! diff <(listing "$fresh") <(listing "$copy") > "$work/modes"; then
 fi
 
 if [ "$status" = 0 ]; then
-  echo "check-copy: vendor/ipir-sp/ is upstream's $commit, less the paths left out"
+  echo "check-copy: vendor/ipir-sp/ is upstream's $commit, less the paths left out, two files renamed"
 fi
 exit "$status"

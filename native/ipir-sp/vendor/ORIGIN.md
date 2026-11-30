@@ -64,6 +64,11 @@ Every file the commit tracks in the five crate folders, except:
 - `inspiring/Makefile`, `inspiring/.cargo/` (its `config.toml` holds a comment only), `inspiring/Cargo.lock` (unused
   inside a workspace).
 
+Two files are copied under another name, their bytes unchanged: `inspiring/SECURITY.md` and `reinspiring/SECURITY.md`
+are `SECURITY.upstream.md` here. This repository's `CODEOWNERS` gives every file named `SECURITY.md` to the teams that
+own the repository's security policy, and these two are upstream's notes on its crates, not that policy. The copied
+documents that link to them still name `SECURITY.md`.
+
 Kept: sources, tests and their fixtures, benches and examples (the manifests name them), the Python reference oracles
 and the security certificate checker under `tools/` (the unit tests of `reinspiring` run
 `tools/python-oracle/native_reference.py` with `python3`), and each crate's README, SECURITY, SPEC and other notes.
@@ -75,8 +80,8 @@ some links in the copied documents point to files that are not here.
 
 ## Local changes
 
-None to any copied file: `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths
-left out above.
+None to the contents of any copied file: `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit,
+less the paths left out above, with the two files renamed above under their name here.
 
 Differences in how the crates are built here, all outside the copied files:
 
