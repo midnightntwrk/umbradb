@@ -378,12 +378,14 @@ jobs:
 
       - name: The GPU's tests of the server's tables on the software adapter
         # The kernels against upstream's values, every backend against the CPU's bytes at every default shape, the
-        # probe, a refused buffer, a lost device, every failure ending on the CPU, and a table on each backend answering
-        # its earlier heights on the CPU (past.rs).
+        # probe, a refused buffer, a lost device, every failure ending on the CPU, a table on each backend answering its
+        # earlier heights on the CPU (past.rs), and column blocks and whole tables compiled on the adapter, word for
+        # word the CPU's (gpu_build.rs; gpu_build_limits.rs for a device opened without the build's workgroups).
         working-directory: native/ipir-sp
         run: >-
           cargo test --locked --release --no-fail-fast -p ipir-sp-core
-          --test gpu --test gpu_lost --test backends --test probe --test kernels --test past
+          --test gpu --test gpu_lost --test gpu_build --test gpu_build_limits
+          --test backends --test probe --test kernels --test past
 
       - name: Install dependencies
         run: npm ci

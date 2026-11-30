@@ -728,7 +728,8 @@ that changes the add-on, the TypeScript over it or their tests, on `main`, and w
 - On Linux without a GPU: the server's tables with each Cargo feature on and off, and the add-on's TypeScript tests.
   `wgpu` finds no adapter and the CPU answers; `metal` is not built on Linux.
 - On Linux with a software Vulkan adapter (Mesa's lavapipe): `wgpu`'s tests with a GPU required: its answers against
-  the CPU's bytes, a step's copies, the memory budget, its failures and a lost device.
+  the CPU's bytes, a step's copies, the memory budget, its failures and a lost device, and its column blocks and whole
+  tables compiled on the adapter against the CPU's compile.
 - On Linux, `cuda` built and linted with CUDA 13's bindings and with CUDA 12's, and the tables' tests with CUDA 13's.
   The runner has no NVIDIA card, driver or NVRTC, which the build does not need: the probe reports the driver's
   library not found, `cuda`'s tests on a card are skipped with that reason, and its own unit tests (its kernels' text
