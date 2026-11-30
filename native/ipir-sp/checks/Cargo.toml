@@ -18,6 +18,10 @@ rayon = "1"
 serde_json = "1.0"
 sha2 = "0.10"
 
+[dev-dependencies]
+# The packing-state timing example reads a file with the operating system's cache off for it (`F_NOCACHE`).
+libc = "0.2"
+
 [features]
 # The faster block compile of patch 0002 (../patches/README.md), on by default as in the product's build.
 # `--no-default-features` builds upstream's compile; the checks pass in both builds.

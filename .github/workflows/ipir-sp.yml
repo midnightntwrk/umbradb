@@ -21,6 +21,7 @@ on:
     paths:
       - "native/ipir-sp/**"
       - "test/private-sync/vectors/setup-identifier/**"
+      - "test/private-sync/vectors/answer-at-a-height/**"
       - ".github/workflows/ipir-sp.yml"
   push:
     branches:
@@ -28,6 +29,7 @@ on:
     paths:
       - "native/ipir-sp/**"
       - "test/private-sync/vectors/setup-identifier/**"
+      - "test/private-sync/vectors/answer-at-a-height/**"
       - ".github/workflows/ipir-sp.yml"
   schedule:
     # Weekly, Mondays.
@@ -118,7 +120,7 @@ jobs:
           -p reinspiring -p ipir-native-client -p ipir-sp --features reinspiring/fast-block-compile
 
       - name: Tests of the native server
-        # ipir-sp's module `native`, which patches 0003 and 0004 change and test, compiles only with ipir-sp's feature
+        # ipir-sp's module `native`, which patches 0003 to 0005 change and test, compiles only with ipir-sp's feature
         # `native-reinspiring`; upstream's tests of the native server run with it too. Upstream's compile here.
         run: cargo test --locked --release --no-fail-fast -p ipir-sp --features native-reinspiring
 

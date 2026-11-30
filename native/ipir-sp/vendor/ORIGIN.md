@@ -95,6 +95,10 @@ changes and why in `../patches/README.md`:
 - `0004-take-records-back.patch`: `ipir-sp`'s `NativeServer::respond` is cut into its stages (`read_request`,
   `first_pass`, `pack_response`), with the same output, and `NativeServer::take_back` takes changed cells back from a
   first pass.
+- `0005-answer-chosen-matrix.patch`: `ipir-sp` gains `pack_blocks`, which packs each column block of an answer with the
+  packing state chosen for it, `NativeServer::respond_earlier`, the answer at an earlier state, and
+  `packing_state_to_bytes` / `packing_state_from_bytes`, a block's packing state written to bytes under a label and
+  read back; it adds `memmap2` (already in the lock, through `reinspiring`) to `ipir-sp`'s dependencies.
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.
@@ -106,7 +110,8 @@ Differences in how the crates are built here, all outside the copied files:
   unit), and its `overflow-checks = false` for `valar-spiral-rs` in dev builds. Upstream's `release-with-debug`
   profile is not carried.
 - `../Cargo.lock` is upstream's root `Cargo.lock` at this commit, less the 20 packages only `nullifier-pir` needed. No
-  package was added and no version or checksum changed; `check-sources.sh` (below) shows it.
+  package was added and no version or checksum changed (`check-sources.sh`, below, shows it); `ipir-sp`'s entry lists
+  `memmap2`, which patch 0005 adds to its dependencies.
 - Toolchain 1.92.0 (`../rust-toolchain.toml`) instead of upstream's 1.89.0; on it the crates build and pass the tests
   the workflow runs: with their default features, with every feature as upstream's own workflow runs them (only then
   are `ipir-sp`'s tests of the native server and client and upstream's recorded wire vectors of the native client

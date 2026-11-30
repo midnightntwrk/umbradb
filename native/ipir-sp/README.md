@@ -49,7 +49,7 @@ runs by name. The CUDA tests need an NVIDIA GPU and stay `#[ignore]`d. Upstream'
 (`vendor/ORIGIN.md`). The build output goes to `target/`, which git ignores. Patch 0002's feature `fast-block-compile`
 (the faster block compile, `patches/README.md`) is off in the vendored crates, so the first command tests upstream's
 code and the fourth the same crates with the feature (the second, with every feature, has it on too). `ipir-sp`'s native
-server (its module `native`, where patches 0003 and 0004 change it, with their own tests) compiles only with its feature
+server (its module `native`, where patches 0003 to 0005 change it, with their own tests) compiles only with its feature
 `native-reinspiring`, so the fifth and sixth commands test it, without and with the faster block compile. The checks run
 as commands of their own: they turn on `native-reinspiring`, which would otherwise change which of upstream's tests run,
 and `fast-block-compile` by default; `--no-default-features` runs them on upstream's compile. Cargo turns a feature on
