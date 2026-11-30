@@ -1244,6 +1244,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipir-sp-client"
+version = "0.0.0"
+dependencies = [
+ "ipir-native-client",
+ "ipir-sp",
+ "ipir-sp-client",
+ "rand_chacha 0.3.1",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "ipir-sp-wasm"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "ipir-sp-client",
+ "sha2",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

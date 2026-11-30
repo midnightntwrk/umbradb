@@ -43,6 +43,7 @@ const CORE_ARCH = {
   "**/src/library/**": { lines: 90, branches: 85 },
   // Public modules shipped with the package (token-metadata): the default for `src/**`.
   "**/src/features/**": { lines: 90, branches: 85 },
+  "**/src/private-sync/**": { lines: 90, branches: 85 },
   // The default for `src/**`, added with the ledger adapters' directory.
   "**/src/ledger/**": { lines: 90, branches: 85 },
   // The default for `src/**`, added with the block trace's directory.
