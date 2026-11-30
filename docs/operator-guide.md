@@ -627,11 +627,15 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 
 - **Its submodules** are modules of their own, each enabled with an entry beside it. `mod-shielded-commitments` writes
   the commitments file, 36 bytes a shielded output (about 360 MB at 10 million outputs), in the folder's
-  `mod-shielded-commitments/`; it has no settings. A name is published only when every submodule that gives a part of
-  it runs: `commitments` needs its table's submodule too, and `paths` and `date-map` need `commitments`.
+  `mod-shielded-commitments/`; it has no settings. `mod-shielded-outputs` gives the table of `commitments`, the
+  records a wallet reads by PIR: it writes nothing, and its table (about 1.5 GB of cells and packing in memory at 10
+  million outputs, twice that while it is rebuilt) is built from the stored outputs at each start; its chunk is `mod-shielded`'s
+  `chunks.commitments`. A name is published only when every submodule that gives a part of it runs: `commitments`
+  needs both, and `paths` and `date-map` need `commitments`.
 
   ```ts
   MOD_SHIELDED_COMMITMENTS.entry({ start: 0, config: {} }),
+  MOD_SHIELDED_OUTPUTS.entry({ start: 0, config: {} }),
   ```
 
 - **Its settings**, all operational (none changes what the database holds):

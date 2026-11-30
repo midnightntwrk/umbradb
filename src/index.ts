@@ -63,6 +63,7 @@ export { TOKEN_METADATA, TokenMetadataRevisionGap, TokenMetadataStartAfterDataba
 export { TOKEN_METADATA_API } from "./features/token-metadata-api/token-metadata-api.js";
 export { MOD_SHIELDED } from "./features/mod-shielded/mod-shielded.js";
 export { MOD_SHIELDED_COMMITMENTS } from "./features/mod-shielded-commitments/mod-shielded-commitments.js";
+export { MOD_SHIELDED_OUTPUTS } from "./features/mod-shielded-outputs/mod-shielded-outputs.js";
 export { hexBytes } from "./config/core-settings.js";
 export { coreEntry, defineConfig, type Entry, type UmbraConfig, versionEntry } from "./config/entries.js";
 export type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "./db/api.js";

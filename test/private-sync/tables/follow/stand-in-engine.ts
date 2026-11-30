@@ -40,6 +40,9 @@ import { filler, isStandInRequest, requestRow } from "../stand-in.js";
  * whose state's cells are not its cells then gives other bytes, as the scheme's packing would; a block that changed but
  * is given no state is refused, as the add-on refuses it. Its states are taken, and its files read, when it is called;
  * a state read from its file stays loaded, as the add-on keeps it, until it is unloaded again.
+ *
+ * With `cellsInAnswers`, an answer carries the cells of the row it answers in the clear instead (`answerCells` reads
+ * them back), so a test can cut records from the answer of each height as a wallet does from a decoded one.
  */
 
 /** An error of a kind, as the add-on's layer gives them. */
@@ -65,11 +68,32 @@ export interface StandInOptions {
   readonly answerHook?: () => Promise<void> | void;
   /** Awaited inside every store of a replaced block's state, before its file is written. */
   readonly storeHook?: (block: StandInPastBlock) => Promise<void> | void;
+  /**
+   * An answer is the row's cells answered, 2 bytes a cell little-endian, then zeros to the answer's length (a
+   * mispacked one stays drawn bytes); by default it is bytes drawn from those cells.
+   */
+  readonly cellsInAnswers?: boolean;
 }
 
 const sha = (bytes: Uint8Array | string): string => createHash("sha256").update(bytes).digest("hex");
 
 const bytesOf = (cells: Uint16Array): Uint8Array => new Uint8Array(cells.buffer, cells.byteOffset, cells.byteLength);
+
+/** An answer of `size` bytes to `request` for the row's `cells` (see {@link StandInOptions.cellsInAnswers}). */
+function answerOf(options: StandInOptions, kind: "answer" | "mispacked", cells: Uint16Array, request: Uint8Array, size: number): Uint8Array {
+  if (options.cellsInAnswers !== true || kind === "mispacked") return filler(`${kind}/${sha(bytesOf(cells))}/${sha(request)}`, size);
+  if (2 * cells.length > size) throw new StandInError("invalid", `${cells.length} cells do not fit an answer of ${size} bytes`);
+  const out = new Uint8Array(size);
+  const view = new DataView(out.buffer);
+  cells.forEach((cell, i) => view.setUint16(2 * i, cell, true));
+  return out;
+}
+
+/** The `cols` cells an answer of an engine with `cellsInAnswers` carries. */
+export function answerCells(answer: Uint8Array, cols: number): Uint16Array {
+  const view = new DataView(answer.buffer, answer.byteOffset, answer.byteLength);
+  return Uint16Array.from({ length: cols }, (_, i) => view.getUint16(2 * i, true));
+}
 
 export class StandInEngine implements TableEngine {
   readonly profile: Profile;
@@ -267,7 +291,7 @@ export class StandInTable implements EngineTable {
         if (block === undefined) return;
         for (let c = 0; c < profile.ring; c++) cells[b * profile.ring + c] = block[c * this.rows + row]!;
       });
-      out.set(filler(`answer/${sha(bytesOf(cells))}/${sha(request)}`, size), i * size);
+      out.set(answerOf(this.#engine.options, "answer", cells, request, size), i * size);
     });
     return { answers: out, generation };
   }
@@ -321,7 +345,7 @@ export class StandInTable implements EngineTable {
       then.forEach((block, b) => {
         for (let c = 0; c < ring; c++) cells[b * ring + c] = block[c * this.rows + row]!;
       });
-      out.set(filler(`${packed ? "answer" : "mispacked"}/${sha(bytesOf(cells))}/${sha(request)}`, size), i * size);
+      out.set(answerOf(this.#engine.options, packed ? "answer" : "mispacked", cells, request, size), i * size);
     });
     return { answers: out, generation };
   }
