@@ -311,6 +311,84 @@ export interface VmLog extends LogItem {
   physicalSegment: number;
 }
 
+/** The Dust parameters (the ledger's `DustParameters`), as the package gives them. */
+export interface DustParameterValues {
+  /** A Night's Dust cap: the specks each of its stars generates at most (`night_dust_ratio`, a `u64`). */
+  readonly nightDustRatio: bigint;
+  /** The specks each star generates, and once its Night is spent loses, a second (`generation_decay_rate`, a `u32`). */
+  readonly generationDecayRate: bigint;
+  /** How far before its block a Dust spend's declared time may be, in seconds (`dust_grace_period`). */
+  readonly dustGracePeriodSeconds: bigint;
+}
+
+/**
+ * The fee prices (the ledger's `FeePrices`), each a `FixedPoint` as the integer it holds: the value × 2^64, an `i128`.
+ * The package gives each as the number `fixedPointNumber` computes.
+ */
+export interface FeePriceValues {
+  /** The price of a full block in the average cost dimension, in DUST. */
+  readonly overallPrice: bigint;
+  /** The factor of the read time dimension. */
+  readonly readFactor: bigint;
+  /** The factor of the compute time dimension. */
+  readonly computeFactor: bigint;
+  /** The factor of the block usage dimension. */
+  readonly blockUsageFactor: bigint;
+  /** The factor of the bytes written and churned dimensions. */
+  readonly writeFactor: bigint;
+}
+
+/** The fee prices' names, in the order the parameters serialize them. */
+export const FEE_PRICE_NAMES = Object.freeze([
+  "overallPrice",
+  "readFactor",
+  "computeFactor",
+  "blockUsageFactor",
+  "writeFactor",
+] as const satisfies readonly (keyof FeePriceValues)[]);
+
+/** The fee prices' length in the parameters' serialization: five `FixedPoint`s, each an `i128` little-endian. */
+export const FEE_PRICES_BYTES = 80;
+
+/**
+ * A `FixedPoint` as the package gives it to JavaScript: its integer over 2^64 as a double, rounded as the ledger's
+ * `f64::from(FixedPoint)` rounds it (`i128 as f64`, to nearest, then an exact division by 2^64).
+ */
+export function fixedPointNumber(value: bigint): number {
+  return Number(value) / 2 ** 64;
+}
+
+/**
+ * What the ledger adapter reads of the ledger parameters after a block ({@link ApplyOutput.parameterValues}), with
+ * the block's own package: the Dust parameters from the package's accessors, and from the parameters' serialization
+ * `global_ttl`, which no package exposes, and the fee prices as the ledger holds them (`src/ledger/adapter.ts`
+ * `parameterValuesOf`, which checks each against the package).
+ */
+export interface LedgerParameterValues {
+  /** The tag the serialization starts with: `ledger-parameters[v5]` (ledger 8) or `ledger-parameters[v8]` (ledger 9). */
+  readonly tag: string;
+  /**
+   * `global_ttl`, in seconds, as the parameters hold it. Ledger 9 keeps the zswap and Dust roots this long; ledger 8
+   * kept the Dust roots this long and the zswap roots 3,600 s, fixed in its code.
+   */
+  readonly globalTtl: bigint;
+  readonly dust: DustParameterValues;
+  readonly feePrices: FeePriceValues;
+  /**
+   * Where the fee prices' {@link FEE_PRICES_BYTES} bytes start in the serialization. The ledger changes them at every
+   * block; every other byte only by governance or with the ledger's version.
+   */
+  readonly feePricesOffset: number;
+}
+
+/**
+ * Parameters the adapter did not read, and why: a layout it does not know, or a value that does not match the
+ * package's. Applying the block does not fail on them; a module that needs the values refuses the block.
+ */
+export interface UnreadParameterValues {
+  readonly unread: string;
+}
+
 /** What applying a block produced, as plain data. */
 export interface ApplyOutput {
   /** One per transaction, in {@link ApplyInput.transactions}' order. */
@@ -320,6 +398,8 @@ export interface ApplyOutput {
   logs: VmLog[];
   /** The ledger parameters after the block, in the ledger's tagged serialization. */
   parameters: Uint8Array;
+  /** What the adapter read of {@link parameters}, or why it did not. */
+  parameterValues: LedgerParameterValues | UnreadParameterValues;
 }
 
 /** {@link LedgerPackage.apply}'s result: the state after the block, which stays in the worker, and the plain output. */

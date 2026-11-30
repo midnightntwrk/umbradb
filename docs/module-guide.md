@@ -817,6 +817,25 @@ configSchema: z.object({
   record's hash), naming the event and the field; a server without it applies such a block. Both modules fail the
   block on a Dust event whose values the adapter did not read (`UnreadDustFields`), with the adapter's reason; a server
   without them applies it.
+- **Ledger parameters.** The `ledger-state` item also has `parameterValues`: what the ledger adapter read of the
+  parameters after the block with the block's package (`global_ttl`, the Dust parameters, the fee prices as fixed-point
+  integers, and where the fee prices sit in the bytes), or `{ unread }` with why it could not; the apply does not fail
+  on them (a WebAssembly trap still ends the ledger worker). `core-ledger-parameters` (needs `core-ledger-state`; from 0
+  or a restored backup) keeps the parameters in force after each block: `globalTtl` (the ledger parameter `global_ttl`,
+  in seconds, as the parameters hold it at every height: how long a Dust path's root stays accepted, and the longest an
+  intent may live), `shieldedRootTtl` (how long a shielded path's root stays accepted, in seconds: 3,600 under ledger 8,
+  fixed in its code, and `global_ttl` from ledger 9 on), the Dust parameters, the fee prices and the whole
+  serialization. What changes only by governance or with the ledger's version is answered from in-memory maps from the
+  height each value takes effect at, rebuilt at each start from `core_ledger_parameters.changes` (one row a change:
+  `global_ttl`, `shielded_root_ttl`, `night_dust_ratio`, `generation_decay_rate`, `dust_grace_period`, `parameters`,
+  `fee_prices_offset`); the fee prices are stored per height in `core_ledger_parameters.fee_prices` (80 bytes); the
+  latest height's parameters are cached. Its `block` item `ledger-parameters`, read with
+  `ledgerParametersItemOf(block)`, is the parameters after the block (`LedgerParametersAt`); its `process` item, read
+  with `ledgerParameterReaderOf(processContext)` (`LedgerParameterReader`), gives `governanceAt(height)` from the maps,
+  null above the last height they cover (the block being computed included: read it from the block item), and
+  `at(height, read)` for a committed height. Its route `GET /core-ledger-parameters/v1/parameters` (`?height=`, the
+  latest by default) is in [`private-sync/common/parameters.md`](private-sync/common/parameters.md). It fails a block
+  whose parameters the adapter did not read, naming why; a server without it applies such a block.
 - **Contract logs.** Require `contract-logs`, not a provider: the operator picks one, and one may hand over to the
   other at a height. `core-contract-logs-full` (needs `vm-logs`; from 0 or a restored backup) stores the logs the ledger
   emitted while applying the block. `core-contract-logs-fast` (development only; any start height) reads them from the
@@ -841,7 +860,7 @@ configSchema: z.object({
 
 Their entries are written as for the others: `CORE_LEDGER_STATE.entry({ start: 0, config: {} })`,
 `CORE_CONTRACT_STATES`, `CORE_CONTRACT_LOGS_FULL`, `CORE_CONTRACT_LOGS_FAST`, `CORE_DUST_GENERATIONS`,
-`CORE_DUST_SPENDS`.
+`CORE_DUST_SPENDS`, `CORE_LEDGER_PARAMETERS`.
 
 ## 10. Ready-made tables: cursor and height-versioned
 

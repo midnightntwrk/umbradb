@@ -49,6 +49,13 @@ export {
   dustSpendsItemOf,
 } from "./backbone/core-dust-spends/core-dust-spends.js";
 export type { DustRow } from "./backbone/dust-events.js";
+export {
+  CORE_LEDGER_PARAMETERS,
+  type LedgerParameterReader,
+  type LedgerParametersAt,
+  ledgerParameterReaderOf,
+  ledgerParametersItemOf,
+} from "./backbone/core-ledger-parameters/core-ledger-parameters.js";
 export { CORE_LEDGER_STATE, retainedStatesOf } from "./backbone/core-ledger-state/core-ledger-state.js";
 export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
 export type { CoreVersion } from "./config/build.js";
@@ -68,7 +75,9 @@ export type {
   DustEventFields,
   DustFirstCoin,
   DustGenerationUpdate,
+  DustParameterValues,
   DustSpend,
+  FeePriceValues,
   LedgerEvent,
   LedgerPackage,
   LedgerTask,

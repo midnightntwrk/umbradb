@@ -71,7 +71,7 @@ function applied(height: bigint, rest: Partial<AppliedState> = {}): AppliedState
       dustGenerationFirstFree: 5n,
       dustGenerationRoot: Uint8Array.of(0x73, 3),
     },
-    output: { results: [], events: [], logs: [], parameters: Uint8Array.of(1) },
+    output: { results: [], events: [], logs: [], parameters: Uint8Array.of(1), parameterValues: { unread: "a test output" } },
     contracts: [],
     batch: { inserts: [], rootCounts: [] },
     ...rest,
@@ -288,6 +288,7 @@ describe("core-ledger-state's parts", () => {
           ],
           logs: [],
           parameters: Uint8Array.of(1),
+          parameterValues: { unread: "a test output" },
         },
       }),
     );

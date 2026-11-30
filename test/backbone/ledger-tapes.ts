@@ -112,7 +112,13 @@ export const RUNTIME_2_1 = eventsRuntime(2_001_100, V2_0);
 const V9_PACKAGE = new URL("../../vendor/ledger/v9/pkg/midnight_ledger_wasm_v9_fs.js", import.meta.url).href;
 
 /** An empty apply output (a {@link LedgerScenarioOptions.rootsOnly} scenario's). */
-const NO_OUTPUT: ApplyOutput = Object.freeze({ results: [], events: [], logs: [], parameters: new Uint8Array(0) });
+const NO_OUTPUT: ApplyOutput = Object.freeze({
+  results: [],
+  events: [],
+  logs: [],
+  parameters: new Uint8Array(0),
+  parameterValues: { unread: "a test output" },
+});
 
 /**
  * `DistributeReserve(amount)` of `ledger`: the variant 5, then the amount as a SCALE compact integer. It is the

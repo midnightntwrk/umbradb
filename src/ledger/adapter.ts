@@ -59,6 +59,9 @@
  *   two of an event's values agree is that module's to check. A trap of the package ends the worker, as anywhere.
  * - Contract logs become {@link VmLog}s, numbered in emission order, where the version decodes them (v9); they are
  *   dropped where it does not (v8).
+ * - The parameters after the block come with their serialization and the values {@link parameterValuesOf} reads of
+ *   them (`global_ttl`, the Dust parameters, the fee prices); what it cannot read is carried as a reason, so the
+ *   parameters do not fail the apply. A trap of the package ends the worker, as anywhere.
  */
 
 import { createHash } from "node:crypto";
@@ -67,10 +70,12 @@ import type { LedgerRelease } from "./releases.js";
 import type {
   AppliedBlock,
   ApplyInput,
+  FeePriceValues,
   LedgerEvent,
   LedgerEventKind,
   LedgerName,
   LedgerPackage,
+  LedgerParameterValues,
   LogEventType,
   LogItem,
   NodeBatch,
@@ -79,10 +84,11 @@ import type {
   StateHandle,
   StateSummary,
   TransactionResult,
+  UnreadParameterValues,
   VmLog,
   ZswapEvidence,
 } from "./types.js";
-import { type DustEventFields, type UnreadDustFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
+import { type DustEventFields, FEE_PRICE_NAMES, fixedPointNumber, type UnreadDustFields, ZSWAP_CIPHERTEXT_BYTES } from "./types.js";
 
 /** A resource cost in the ledger's dimensions (`SyntheticCost`). */
 export interface SyntheticCost {
@@ -95,6 +101,17 @@ export interface SyntheticCost {
 
 export interface RawParameters {
   serialize(): Uint8Array;
+  /** A new object each read, freed by the reader. */
+  readonly transactionCostModel: { serialize(): Uint8Array };
+  /** A new object each read, freed by the reader. */
+  readonly dust: {
+    readonly nightDustRatio: bigint;
+    readonly generationDecayRate: bigint;
+    readonly dustGracePeriodSeconds: bigint;
+    serialize(): Uint8Array;
+  };
+  /** Plain numbers: each `FixedPoint` as {@link fixedPointNumber} gives it. */
+  readonly feePrices: Readonly<Record<(typeof FEE_PRICE_NAMES)[number], number>>;
 }
 
 export interface RawEvent {
@@ -713,6 +730,158 @@ export function networkIdOf(state: Pick<RawState, "toString">): string {
   return JSON.parse(rendered) as string;
 }
 
+/**
+ * The layouts of the ledger parameters' serialization this adapter reads, by their tag. Every one is the fields of
+ * `LedgerParameters` in order (`ledger/src/structure.rs`): the cost model, the limits, the Dust parameters, the five
+ * fee prices, `global_ttl`, two `FixedPoint`s, a `u32`, a `u128`, and under ledger 9 `min_block_price`. The limits
+ * are eight integers (the transaction byte limit, two dismiss times, the block limits' five dimensions), a
+ * `FixedPoint`, and under ledger 9 `max_contract_metadata_size`. The tag changes whenever a nested layout does (the
+ * ledger's tag enforcement test), so a tag not here is refused rather than read.
+ */
+const PARAMETER_LAYOUTS: Readonly<Record<string, { readonly ledger9: boolean }>> = Object.freeze({
+  // Ledger 8.1 (`ledger-8.1.0` to `8.1.2`).
+  "ledger-parameters[v5]": Object.freeze({ ledger9: false }),
+  // Ledger 9.1 (`ledger-9.1.0.0-rc.3` to `9.1.0.1`).
+  "ledger-parameters[v8]": Object.freeze({ ledger9: true }),
+});
+
+/** Where a ledger serialization's tag (`midnight:<tag>:`) ends, and the tag; throws for bytes without one. */
+function taggedHead(bytes: Uint8Array, what: string): { readonly tag: string; readonly length: number } {
+  const tag = tagOf(bytes);
+  if (tag === null) throw new Error(`${what} without a ledger tag`);
+  return { tag, length: "midnight:".length + tag.length + 1 };
+}
+
+/** What {@link parameterLayoutOf} reads of the parameters' serialization. */
+export interface ParameterLayout {
+  readonly tag: string;
+  readonly feePrices: FeePriceValues;
+  readonly feePricesOffset: number;
+  readonly globalTtl: bigint;
+}
+
+/**
+ * `global_ttl` and the fee prices, read from the parameters' tagged serialization `bytes` by their layout
+ * ({@link PARAMETER_LAYOUTS}), with two anchors from the same parameters' package objects: `costModel` and `dust`,
+ * the tagged serializations of their cost model and Dust parameters, whose bodies must be the bytes at their places.
+ * The integers are the ledger's compact ones (`serialize/src/util.rs` `ScaleBigInt`), a `FixedPoint` and a `Duration`
+ * an `i128` little-endian; the last field must end at the last byte. Throws, naming what does not match, for an
+ * unknown tag or anything that does not fit.
+ */
+export function parameterLayoutOf(bytes: Uint8Array, costModel: Uint8Array, dust: Uint8Array): ParameterLayout {
+  const head = taggedHead(bytes, "parameters");
+  const layout = PARAMETER_LAYOUTS[head.tag];
+  if (layout === undefined) throw new Error(`parameters of a layout this adapter does not read: ${head.tag}`);
+  let at = head.length;
+  const take = (length: number, what: string): Uint8Array => {
+    if (at + length > bytes.length) throw new Error(`the parameters end inside ${what}, at byte ${at}`);
+    const taken = bytes.subarray(at, at + length);
+    at += length;
+    return taken;
+  };
+  const body = (tagged: Uint8Array, what: string): void => {
+    const part = tagged.subarray(taggedHead(tagged, what).length);
+    const found = take(part.length, what);
+    if (!Buffer.from(found).equals(Buffer.from(part))) throw new Error(`the parameters do not hold ${what} at byte ${at - part.length}`);
+  };
+  // An `i128` little-endian.
+  const signed = (what: string): bigint => {
+    const field = take(16, what);
+    let value = 0n;
+    for (let i = 15; i >= 0; i--) value = (value << 8n) | BigInt(field[i] as number);
+    return BigInt.asIntN(128, value);
+  };
+  // A compact unsigned integer of at most `most` bytes: its first byte's two low bits give its length (1, 2, 4, or 4
+  // more than its upper six bits).
+  const compact = (most: number, what: string): bigint => {
+    const first = take(1, what)[0] as number;
+    const mode = first & 0b11;
+    const rest = mode === 0 ? 0 : mode === 1 ? 1 : mode === 2 ? 3 : (first >> 2) + 4;
+    if (mode === 3 && rest > most) throw new Error(`${what} is longer than ${most} bytes`);
+    const tail = take(rest, what);
+    if (mode !== 3) {
+      let value = BigInt(first);
+      tail.forEach((byte, i) => {
+        value |= BigInt(byte) << BigInt(8 * (i + 1));
+      });
+      return value >> 2n;
+    }
+    let value = 0n;
+    for (let i = tail.length - 1; i >= 0; i--) value = (value << 8n) | BigInt(tail[i] as number);
+    return value;
+  };
+  body(costModel, "the cost model");
+  for (let i = 0; i < 8; i++) compact(8, "a limit");
+  signed("the block withdrawal minimum multiple");
+  if (layout.ledger9) compact(8, "the contract metadata limit");
+  body(dust, "the Dust parameters");
+  const feePricesOffset = at;
+  const feePrices: FeePriceValues = {
+    overallPrice: signed("the fee prices"),
+    readFactor: signed("the fee prices"),
+    computeFactor: signed("the fee prices"),
+    blockUsageFactor: signed("the fee prices"),
+    writeFactor: signed("the fee prices"),
+  };
+  const globalTtl = signed("global_ttl");
+  signed("the cost dimension minimum ratio");
+  signed("the price adjustment parameter");
+  compact(4, "the bridge fee");
+  compact(16, "the bridge minimum");
+  if (layout.ledger9) signed("the minimum block price");
+  if (at !== bytes.length) throw new Error(`the parameters hold ${bytes.length - at} bytes after their last field`);
+  return { tag: head.tag, feePrices, feePricesOffset, globalTtl };
+}
+
+/** The largest value a stored seconds count takes: a PostgreSQL `bigint`. */
+const SECONDS_LIMIT = 2n ** 63n;
+
+/**
+ * What the adapter reads of `parameters`, the ledger parameters after a block, whose tagged serialization is `bytes`
+ * ({@link LedgerParameterValues}): the Dust parameters from the package's accessors, `global_ttl` and the fee prices
+ * by {@link parameterLayoutOf}, each fee price checked against the package's number. Anything it cannot read, or that
+ * is not in its form (an integer in its range), gives the reason instead ({@link UnreadParameterValues}), so applying a
+ * block does not fail on the parameters. A `WebAssembly.RuntimeError` is passed on: a trap leaves the package in no
+ * known state, and the worker ends its thread on one (`./worker/run.ts`).
+ */
+export function parameterValuesOf(parameters: RawParameters, bytes: Uint8Array): LedgerParameterValues | UnreadParameterValues {
+  let costModel: RawParameters["transactionCostModel"] | undefined;
+  let dust: RawParameters["dust"] | undefined;
+  try {
+    costModel = parameters.transactionCostModel;
+    dust = parameters.dust;
+    const layout = parameterLayoutOf(bytes, costModel.serialize(), dust.serialize());
+    const prices = parameters.feePrices;
+    for (const name of FEE_PRICE_NAMES) {
+      const read = fixedPointNumber(layout.feePrices[name]);
+      if (read !== prices[name]) throw new Error(`the fee price ${name} read as ${read}, the package's is ${String(prices[name])}`);
+    }
+    const within = (value: unknown, limit: bigint, what: string): bigint => {
+      if (typeof value !== "bigint" || value < 0n || value >= limit) {
+        throw new Error(`${what} is not an integer from 0 below 2^${limit.toString(2).length - 1}: ${String(value)}`);
+      }
+      return value;
+    };
+    return {
+      tag: layout.tag,
+      globalTtl: within(layout.globalTtl, SECONDS_LIMIT, "global_ttl"),
+      dust: {
+        nightDustRatio: within(dust.nightDustRatio, U64_LIMIT, "the night Dust ratio"),
+        generationDecayRate: within(dust.generationDecayRate, 2n ** 32n, "the generation decay rate"),
+        dustGracePeriodSeconds: within(dust.dustGracePeriodSeconds, SECONDS_LIMIT, "the Dust grace period"),
+      },
+      feePrices: layout.feePrices,
+      feePricesOffset: layout.feePricesOffset,
+    };
+  } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) throw error;
+    return { unread: error instanceof Error ? error.message : String(error) };
+  } finally {
+    freeGot(costModel);
+    freeGot(dust);
+  }
+}
+
 const asRaw = (state: StateHandle): RawState => state as unknown as RawState;
 const asHandle = (state: RawState): StateHandle => state as unknown as StateHandle;
 
@@ -900,8 +1069,9 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
       const after = timed("postBlockUpdate", () => raw.postBlockUpdateExact(state, blockTime, fullness));
       const afterParameters = after.parameters;
       const serialized = afterParameters.serialize();
+      const parameterValues = parameterValuesOf(afterParameters, serialized);
       free(afterParameters);
-      return { state: asHandle(after), output: { results, events, logs, parameters: serialized } };
+      return { state: asHandle(after), output: { results, events, logs, parameters: serialized, parameterValues } };
     } finally {
       for (const intermediate of made) free(intermediate);
       free(strictness);

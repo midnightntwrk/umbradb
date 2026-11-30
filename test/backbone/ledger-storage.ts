@@ -318,9 +318,10 @@ export const nodeLayoutTests = () => describe("core-ledger-state's tables hold a
       const text = readFileSync(join(REPOSITORY, file), "utf8");
       expect(text, file).not.toMatch(/\.serialize\(\)/);
     }
-    // The adapter serializes parameters and events, never a state (its genesis state is deserialized from the node's).
+    // The adapter serializes parameters and events, never a state (its genesis state is deserialized from the node's):
+    // the parameters after a block, and their cost model and Dust parameters, which anchor the reading of their values.
     const adapter = readFileSync(join(REPOSITORY, "src/ledger/adapter.ts"), "utf8");
-    expect([...adapter.matchAll(/(\w+)\.serialize\(\)/g)].map((m) => m[1]).sort()).toEqual(["afterParameters", "event"]);
+    expect([...adapter.matchAll(/(\w+)\.serialize\(\)/g)].map((m) => m[1]).sort()).toEqual(["afterParameters", "costModel", "dust", "event"]);
   });
 
   it("no stored value of a run is a whole serialized state (checked on the database the run leaves)", { timeout: PATIENCE_MS * 2 }, async () => {
