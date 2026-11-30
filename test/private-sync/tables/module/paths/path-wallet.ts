@@ -89,7 +89,11 @@ export class PathWallet {
   }
 
   async #get(path: string, init: RequestInit = {}): Promise<Response> {
-    const response = await fetch(`${this.base}/${path}`, init);
+    // One connection per request. The server shares this process, and a test's ledger calls between two requests can
+    // hold the event loop longer than the server keeps an idle connection: a request sent on a reused one is then reset.
+    const headers = new Headers(init.headers);
+    headers.set("connection", "close");
+    const response = await fetch(`${this.base}/${path}`, { ...init, headers });
     const body = init.body as Uint8Array | undefined;
     this.asked.push({ method: init.method ?? "GET", path, bytes: body?.byteLength ?? 0 });
     return response;
