@@ -1,0 +1,198 @@
+{
+ "about": "Expected values of the checks of patch 0001 (the setup without the column count), as recorded on 2026-11-24 for the vendored crates at 791b528 with the patch applied. The tests of this crate compare with them; a value that changes is a finding, not an update to make here.",
+ "recorded": "2026-11-24",
+ "profile": {
+  "d": 2048,
+  "q_bits": 54,
+  "p_bits": 16,
+  "gadget": "2^19 x 2",
+  "secrets": "Gaussian",
+  "output": "two-mask",
+  "published_mask_bits": 29,
+  "query_bits": 49,
+  "query_rounding": "nearest",
+  "response_bits": 22,
+  "setup": "NativePublicSetup::new_without_columns, seed = snapshot = 32 zero bytes"
+ },
+ "one_request_two_widths": {
+  "rows": 2048,
+  "cols": [
+   2048,
+   4096
+  ],
+  "rows_checked": [
+   0,
+   1,
+   1234,
+   2047
+  ],
+  "request_bytes": 40228,
+  "answer_bytes": {
+   "2048": 5700,
+   "4096": 11332
+  },
+  "phase_error_log2": {
+   "narrow": [
+    34.16,
+    34.53,
+    33.93,
+    34.07
+   ],
+   "wide": [
+    34.16,
+    34.53,
+    34.1,
+    34.07
+   ],
+   "limit": 37
+  }
+ },
+ "request_bytes": {
+  "rows": [
+   2048,
+   8192
+  ],
+  "cols": [
+   2048,
+   4096,
+   8192,
+   16384
+  ],
+  "formula": "36 + 27648 + ceil(rows * 49 / 8)",
+  "bytes": {
+   "2048": 40228,
+   "8192": 77860
+  }
+ },
+ "noise_certificate": {
+  "tools": "upstream's native_noise report (format native-noise-two-mask-rounded-v1) for <rows> <cols> 54 29 --two-mask, with new_without_columns and zero seeds; reinspiring/tools/security/certify_native.py --screens, unchanged",
+  "reports": {
+   "random-r16384-c2048": {
+    "rows": 16384,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "random",
+    "setup_id": "2dfea405f6fec5293531324693b8365bc478a0beef518de79061523a163e319b",
+    "certified_failure_bits": 266,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 230,
+    "max_deterministic_error": "11134633376"
+   },
+   "random-r2048-c2048": {
+    "rows": 2048,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "random",
+    "setup_id": "e3c3440da6949391aa12bd4a4f981ec2aa2e17062a6da0b05bd035cfad20161e",
+    "certified_failure_bits": 294,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 290,
+    "max_deterministic_error": "3542873888"
+   },
+   "random-r2048-c4096": {
+    "rows": 2048,
+    "cols": 4096,
+    "blocks": 2,
+    "cells": "random",
+    "setup_id": "e3c3440da6949391aa12bd4a4f981ec2aa2e17062a6da0b05bd035cfad20161e",
+    "certified_failure_bits": 293,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 289,
+    "max_deterministic_error": "3542873888"
+   },
+   "random-r32768-c2048": {
+    "rows": 32768,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "random",
+    "setup_id": "4d806fa4c104699c351b93439ab71f62df213fc6ad9859cdbd16816eda585303",
+    "certified_failure_bits": 230,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 165,
+    "max_deterministic_error": "19762472432"
+   },
+   "random-r32768-c32768": {
+    "rows": 32768,
+    "cols": 32768,
+    "blocks": 16,
+    "cells": "random",
+    "setup_id": "4d806fa4c104699c351b93439ab71f62df213fc6ad9859cdbd16816eda585303",
+    "certified_failure_bits": 219,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 160,
+    "max_deterministic_error": "19819581968"
+   },
+   "random-r32768-c4096": {
+    "rows": 32768,
+    "cols": 4096,
+    "blocks": 2,
+    "cells": "random",
+    "setup_id": "4d806fa4c104699c351b93439ab71f62df213fc6ad9859cdbd16816eda585303",
+    "certified_failure_bits": 228,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 164,
+    "max_deterministic_error": "19791509664"
+   },
+   "random-r8192-c2048": {
+    "rows": 8192,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "random",
+    "setup_id": "b0d78abc29dcfc16bb461ec8f4b254ec670098d8e10b91b5d7a78ac43033ea6a",
+    "certified_failure_bits": 285,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 266,
+    "max_deterministic_error": "6815624960"
+   },
+   "worst-r16384-c2048": {
+    "rows": 16384,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "all 0xFFFF",
+    "setup_id": "2dfea405f6fec5293531324693b8365bc478a0beef518de79061523a163e319b",
+    "certified_failure_bits": 228,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 228,
+    "max_deterministic_error": "19599720448"
+   },
+   "worst-r2048-c2048": {
+    "rows": 2048,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "all 0xFFFF",
+    "setup_id": "e3c3440da6949391aa12bd4a4f981ec2aa2e17062a6da0b05bd035cfad20161e",
+    "certified_failure_bits": 295,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 295,
+    "max_deterministic_error": "4567564288"
+   },
+   "worst-r32768-c2048": {
+    "rows": 32768,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "all 0xFFFF",
+    "setup_id": "4d806fa4c104699c351b93439ab71f62df213fc6ad9859cdbd16816eda585303",
+    "certified_failure_bits": 172,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 172,
+    "max_deterministic_error": "36779327488"
+   },
+   "worst-r8192-c2048": {
+    "rows": 8192,
+    "cols": 2048,
+    "blocks": 1,
+    "cells": "all 0xFFFF",
+    "setup_id": "b0d78abc29dcfc16bb461ec8f4b254ec670098d8e10b91b5d7a78ac43033ea6a",
+    "certified_failure_bits": 274,
+    "meets_128": true,
+    "worst_case_query_screen_bits": 274,
+    "max_deterministic_error": "11009916928"
+   }
+  },
+  "block0_identical_across_widths": {
+   "r2048 c2048 vs c4096": true,
+   "r32768 c2048 vs c4096": true,
+   "r32768 c2048 vs c32768": true
+  }
+ }
+}

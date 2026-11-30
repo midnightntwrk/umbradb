@@ -5,7 +5,8 @@ services: a wallet sends an encrypted request for one row of a table, the server
 the server learns nothing about which row was read. UmbraDB does not implement the scheme itself. It uses the Rust
 crates of `valargroup/ipir-sp` (`https://github.com/valargroup/ipir-sp`) at commit
 `791b5287a26e4fe021f6f1a8fe70b7ab23849787` (2026-11-04), copied into this repository under
-`native/ipir-sp/vendor/ipir-sp/`. `native/ipir-sp/vendor/ORIGIN.md` records how the copy was made and how to check it.
+`native/ipir-sp/vendor/ipir-sp/`, with UmbraDB's patches applied. `native/ipir-sp/vendor/ORIGIN.md` records how the
+copy was made and how to check it, and `native/ipir-sp/patches/README.md` what each patch changes and why.
 
 | Crate | Version | What a client uses it for |
 |---|---|---|
@@ -22,8 +23,10 @@ upstream does not name: a client that ships the crate carries that notice as wel
 (`native/ipir-sp/vendor/LICENSE-YPIR-MIT`). Their lattice arithmetic comes from `valar-spiral-rs` 0.5.3-rc.1 on
 crates.io (Valar's fork of `spiral-rs`), also pinned by upstream.
 
-A client written in Rust can take the same crates from crates.io, where each is published at the version above. Pin
-`ipir-native-client` exactly (`=0.1.0-rc.1`); its published manifest pins `reinspiring =0.1.3-rc.1`, which pins
-`inspiring =0.1.0-rc.3` and `valar-spiral-rs =0.5.3-rc.1`, so the arithmetic is the server's. The repository's copy is
-the reference: where it differs from upstream, `native/ipir-sp/vendor/ORIGIN.md` lists the changes (today there are
-none).
+A client written in Rust can take `reinspiring`, `inspiring` and `valar-spiral-rs` from crates.io, where each is
+published at the version above: `reinspiring =0.1.3-rc.1` pins `inspiring =0.1.0-rc.3` and `valar-spiral-rs
+=0.5.3-rc.1`, so the arithmetic is the server's. The repository's copy is the reference: where it differs from
+upstream, `native/ipir-sp/patches/` holds the changes. Today there is one, in `ipir-native-client`: the setup without
+the column count (`NativePublicSetup::new_without_columns`, `setup-identifier.md`), which the crates.io release
+`0.1.0-rc.1` does not have. So a Rust client takes `ipir-native-client` from the repository's copy, with its
+dependencies pinned as above.

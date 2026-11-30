@@ -1,13 +1,13 @@
 # Origin of `vendor/ipir-sp/`
 
 The folders under `vendor/ipir-sp/` are copies of five crates of IPIR+SP, the private information retrieval scheme of
-the Zcash wallet services.
+the Zcash wallet services, with the local patches of `../patches/` applied.
 
 | | |
 |---|---|
 | Repository | `https://github.com/valargroup/ipir-sp` |
 | Commit | `791b5287a26e4fe021f6f1a8fe70b7ab23849787` (2026-11-04, "ci: use GitHub-hosted runners for Rust checks (#45)"), crate `ipir-sp` 0.1.0-rc.8 |
-| Copied with | `git archive 791b528 inspiring reinspiring ipir-native-client ipir-sp simplepir-kernel \| tar -x`, then the paths below left out |
+| Copied with | `git archive 791b528 inspiring reinspiring ipir-native-client ipir-sp simplepir-kernel \| tar -x`, then the paths below left out and the patches applied: `../patches/apply.sh` |
 
 ## Crates and the licence each declares
 
@@ -80,8 +80,14 @@ some links in the copied documents point to files that are not here.
 
 ## Local changes
 
-None to the contents of any copied file: `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit,
-less the paths left out above, with the two files renamed above under their name here.
+The patches under `../patches/`, nothing else. Each is a unified diff against upstream's files, listed with what it
+changes and why in `../patches/README.md`:
+
+- `0001-setup-without-columns.patch`: `ipir-native-client` gains `NativePublicSetup::new_without_columns`, a setup
+  identifier that does not hash the column count.
+
+`check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
+two files renamed above under their name here, with those patches applied.
 
 Differences in how the crates are built here, all outside the copied files:
 
@@ -102,10 +108,12 @@ Differences in how the crates are built here, all outside the copied files:
 native/ipir-sp/vendor/check-copy.sh <clone of ipir-sp, or https://github.com/valargroup/ipir-sp.git>
 ```
 
-It prints the paths left out and exits 0 when the copy equals the commit's archive less those paths (every path, its
-contents, file type and executable bit), and 1 when anything else differs. No name is skipped: a Finder `.DS_Store` in
-a working tree fails it too, so delete one before running it there. The workflow `.github/workflows/ipir-sp.yml` runs
-it on every change under `native/ipir-sp/`.
+It has `../patches/apply.sh` build the tree afresh (the commit's archive, less the paths left out, with the patches
+applied) in a scratch folder, prints the paths left out and the patches applied, and exits 0 when the copy equals that
+tree (every path, its contents, file type and executable bit) and 1 when anything differs or a patch does not apply. So
+a change to the copy that no patch makes fails, and so does a patch file that no longer matches the copy. No name is
+skipped: a Finder `.DS_Store` in a working tree fails it too, so delete one before running it there. The workflow
+`.github/workflows/ipir-sp.yml` runs it on every change under `native/ipir-sp/`.
 
 ## When upstream cannot be reached
 
@@ -146,6 +154,8 @@ and is not checked. The workflow runs it beside the copy check.
 
 ## Taking a new copy
 
-To move to a newer upstream commit: archive the five folders of the new commit as above, remove the paths left out,
-update the commit in this file, in `check-copy.sh` and in `check-sources.sh`, start `../Cargo.lock` again from
-upstream's root lock at that commit (pruned the same way), and run the crates' tests.
+To move to a newer upstream commit: update the commit in this file, in `../patches/apply.sh` and in `check-sources.sh`,
+remove `vendor/ipir-sp/` and run `../patches/apply.sh <upstream> vendor/ipir-sp` (it archives the five folders, removes
+the paths left out and applies the patches; `../patches/README.md` says what to do with a patch that no longer applies),
+start `../Cargo.lock` again from upstream's root lock at that commit (pruned the same way), and run the crates' tests
+and the checks of `../checks/`.

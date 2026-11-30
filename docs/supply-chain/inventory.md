@@ -17,9 +17,9 @@ locked rev is the real pin behind a range).
 - **Vendored ledger WASM:** 2 runtime packages (ledger v8, v9) built in this repository from pinned
   `midnight-ledger` commits plus the patches in `vendor/ledger/`, every output file pinned by SHA-256 and rebuilt
   and compared by CI (§9).
-- **Vendored IPIR+SP crates:** 5 Rust crates copied unchanged from one `valargroup/ipir-sp` commit into
-  `native/ipir-sp/vendor/`, with 295 crates.io packages in their `Cargo.lock`, each with a checksum (§10). Not in the
-  npm package.
+- **Vendored IPIR+SP crates:** 5 Rust crates copied from one `valargroup/ipir-sp` commit into
+  `native/ipir-sp/vendor/`, with the patches of `native/ipir-sp/patches/` applied, and 295 crates.io packages in their
+  `Cargo.lock`, each with a checksum (§10). Not in the npm package.
 
 ---
 
@@ -223,20 +223,21 @@ package, outside `npm audit`'s scope. To update one, change its version and inte
 ## 10. Vendored IPIR+SP crates (`native/ipir-sp/`)
 
 Source: `native/ipir-sp/vendor/ORIGIN.md`, `native/ipir-sp/Cargo.toml`, `native/ipir-sp/Cargo.lock`,
-`native/ipir-sp/rust-toolchain.toml` (`native/ipir-sp/README.md`). The private information retrieval scheme of the
-Zcash wallet services, copied as source rather than depended on: five crates of one commit, unchanged, checked against
-a fresh archive of that commit by `native/ipir-sp/vendor/check-copy.sh` in `.github/workflows/ipir-sp.yml`, which also
-runs their tests (with default features, with every feature as upstream's workflow does, and upstream's degree-2,048
-round trip). Nothing under `native/` is in the npm package. Their crates.io graph is pinned by the workspace's
-`Cargo.lock`: upstream's own lock at that commit less the packages of the crate not copied, 295 crates.io packages,
-each with its checksum (97 of them with default features, test and benchmark dependencies included; the rest come
-with optional features). Renovate is kept off the workspace, so these pins move only with a new copy; the workflow's
-`advisories` job reports published advisories against the lock weekly, without blocking (Trivy, the release
-`supply-chain.yml` pins).
+`native/ipir-sp/rust-toolchain.toml` (`native/ipir-sp/README.md`). The private information retrieval scheme of the Zcash
+wallet services, copied as source rather than depended on: five crates of one commit with UmbraDB's numbered patches
+applied (`native/ipir-sp/patches/`), checked against a fresh archive of that commit plus the patches by
+`native/ipir-sp/vendor/check-copy.sh` in `.github/workflows/ipir-sp.yml`, which also runs their tests (with default
+features, with every feature as upstream's workflow does, and upstream's degree-2,048 round trip) and the checks of the
+patches (`native/ipir-sp/checks/`, UmbraDB's own crate, whose dependencies are all among the lock's packages). Nothing
+under `native/` is in the npm package. Their crates.io graph is pinned by the workspace's `Cargo.lock`: upstream's own
+lock at that commit less the packages of the crate not copied, 295 crates.io packages, each with its checksum (97 of
+them with default features, test and benchmark dependencies included; the rest come with optional features). Renovate is
+kept off the workspace, so these pins move only with a new copy; the workflow's `advisories` job reports published
+advisories against the lock weekly, without blocking (Trivy, the release `supply-chain.yml` pins).
 
 | Component | Version/Pin | Pinning | Source | Purpose | Update-watch |
 |---|---|---|---|---|---|
-| `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` (`native/ipir-sp/vendor/ipir-sp/`) | 0.1.0-rc.3, 0.1.3-rc.1, 0.1.0-rc.1, 0.1.0-rc.8, 0.1.0-rc.4 | exact commit `791b5287a26e4fe021f6f1a8fe70b7ab23849787`; the copy compared file by file in CI | github.com/valargroup/ipir-sp (also on crates.io at these versions) | The IPIR+SP scheme: ring packing, the server's answer, the wallet's request and decoding | `valargroup/ipir-sp` commits; the crates' crates.io releases |
+| `inspiring`, `reinspiring`, `ipir-native-client`, `ipir-sp`, `simplepir-kernel` (`native/ipir-sp/vendor/ipir-sp/`) | 0.1.0-rc.3, 0.1.3-rc.1, 0.1.0-rc.1, 0.1.0-rc.8, 0.1.0-rc.4 | exact commit `791b5287a26e4fe021f6f1a8fe70b7ab23849787`, plus the patches of `native/ipir-sp/patches/`; the copy compared file by file in CI | github.com/valargroup/ipir-sp (also on crates.io at these versions) | The IPIR+SP scheme: ring packing, the server's answer, the wallet's request and decoding | `valargroup/ipir-sp` commits; the crates' crates.io releases |
 | YPIR's bit-packing helpers, in `ipir-native-client/src/bits.rs` | YPIR `a73e550a` (the file compared) | part of the copied commit | github.com/menonsamir/ypir, MIT, "Copyright (c) 2024, Samir Menon" (`native/ipir-sp/vendor/LICENSE-YPIR-MIT`; upstream does not name it) | Packs the wire formats' coefficients into bytes | with a new copy of upstream |
 | `valar-spiral-rs` | 0.5.3-rc.1 | exact (`=`) in the workspace manifest, checksum in `Cargo.lock` | crates.io | The lattice arithmetic (NTT, polynomials, sampling) the crates build on: Valar's fork of `spiral-rs` | upstream's pin |
 | The crates.io graph of the five crates | 295 packages | exact versions and checksums in `Cargo.lock` | crates.io | Their dependencies (`rayon`, `rand`, `sha2`, `serde`, …) | with a new copy of upstream |
