@@ -72,7 +72,7 @@ if (addon !== undefined && !addon.about.backends.includes("metal")) {
  * The device backends that compile a table's column blocks on the GPU (a block compiled alone or prepared) and install
  * them there from their copies on the GPU: their steps copy nothing from the host.
  */
-const COMPILES_ON_THE_GPU: readonly string[] = ["metal"];
+const COMPILES_ON_THE_GPU: readonly string[] = ["cuda", "metal"];
 
 /** The add-on's test-only hold of its pool work. */
 interface Hooks {
@@ -420,19 +420,32 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(before.held).toBe(true);
         const served = table.serve(await prepare());
         expect(served).toMatchObject({ served: [0, 1], warnings: [] });
-        expect(ipir.testing.uploads()).toEqual(before);
-        // The call brings the GPU up to date itself: a backend that compiles the blocks on the GPU installs both from
-        // their copies there (nothing copied from the host), any other copies both in one submission.
+        // Nothing reached the GPU yet (the preparations may have compiled the blocks there).
+        const meanwhile = ipir.testing.uploads()!;
+        expect({ ...meanwhile, compiled: before.compiled }).toEqual(before);
+        // The call brings the step to the GPU itself, both blocks in one submission: copied from the host, or installed
+        // from their copies on the GPU where the GPU compiled them.
         const answered = await table.answer(fresh.call.bytes);
         expect(answered).toMatchObject({ backend: device, warnings: [], generation: served.generation });
         expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
         const after = ipir.testing.uploads()!;
-        const copied = COMPILES_ON_THE_GPU.includes(device) ? 0 : 1;
-        expect([after.copies, after.submissions, after.blocks]).toEqual([
-          before.copies + copied,
-          before.submissions + copied,
-          before.blocks + 2 * copied,
-        ]);
+        const onTheGpu = after.compiled - before.compiled;
+        expect(onTheGpu).toBe(COMPILES_ON_THE_GPU.includes(device) ? 2 : 0);
+        if (onTheGpu === 2) {
+          expect([after.copies, after.blocks, after.installed, after.installSubmissions]).toEqual([
+            before.copies,
+            before.blocks,
+            before.installed + 2,
+            before.installSubmissions + 1,
+          ]);
+        } else {
+          expect([after.copies, after.submissions, after.blocks, after.installed]).toEqual([
+            before.copies + 1,
+            before.submissions + 1,
+            before.blocks + 2,
+            before.installed,
+          ]);
+        }
       } finally {
         ipir.testing.uploads(false);
       }

@@ -14,6 +14,8 @@
 //!   failed install fails the table as a failed copy does, recorded before the copy ends.
 //! - The probe compiles its table's block on the device and compares it with the CPU's: a device whose compile differs
 //!   answers, and the CPU compiles every block.
+//! - The same run of changes on the `cuda` backend, on this host's NVIDIA card, where it passed its probe: every block
+//!   compiled on the card and installed there, the tables the same at every height.
 
 mod common;
 mod followed;
@@ -25,7 +27,7 @@ use ipir_native_client::wire::{down, encode};
 use ipir_sp::native::{pack_blocks, packing_state_from_bytes, NativeServerRequest};
 use ipir_sp_client::profile::RING;
 use ipir_sp_core::device::{probe_device, words, DeviceAnswerBackend, Fault, MATRIX_BYTES};
-use ipir_sp_core::probe::{Settings, Testing};
+use ipir_sp_core::probe::{Settings, Testing, CUDA};
 use ipir_sp_core::{AnswerBackend, Run, Table, CPU};
 use reinspiring::native::NativePreprocessed;
 use stand_in::{stand_in, NAME, SCRATCH, WORKING};
@@ -132,6 +134,36 @@ fn a_table_whose_blocks_are_compiled_on_a_device_equals_one_compiled_on_the_cpu(
     );
     assert_eq!(backend.building_bytes(), 0, "every copy installed is freed");
     // Past blocks stored by both tables are the same bytes, and answer earlier heights the same.
+    t.check_stored(514);
+}
+
+#[test]
+fn a_table_whose_blocks_are_compiled_on_cuda_equals_one_compiled_on_the_cpu() {
+    let Some(cuda) = device_or_skip(CUDA) else {
+        return;
+    };
+    let device = probed().placement(Some(CUDA)).unwrap()[0].clone();
+    assert_eq!(device.name(), CUDA);
+    let (compiled, uploaded) = (cuda.compile_counts(), cuda.upload_counts());
+    let t = run_of_changes(&device, CUDA);
+    // Every block compiled since the build was compiled on the card and installed from its copy there: the host copied
+    // only the build's two blocks.
+    let counts = cuda.compile_counts();
+    assert_eq!(
+        (
+            counts.compiled - compiled.compiled,
+            counts.fell_back - compiled.fell_back,
+            counts.installed - compiled.installed
+        ),
+        (7, 0, 7),
+        "{counts:?}"
+    );
+    assert_eq!(
+        cuda.upload_counts().blocks - uploaded.blocks,
+        2,
+        "no block compiled on the card was copied from the host"
+    );
+    assert_eq!(cuda.building_bytes(), 0, "every copy installed is freed");
     t.check_stored(514);
 }
 

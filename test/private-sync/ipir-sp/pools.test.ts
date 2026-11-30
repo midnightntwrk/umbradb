@@ -11,11 +11,12 @@ import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./
 /**
  * The add-on's two pools: full builds on the build pool (a quarter of the cores, no more than the main pool's threads,
  * its threads named and at a lower priority, read back from the system: nice 10 on Linux, the utility QoS class on
- * macOS), answers and a block's compile on the main pool; a build that holds no libuv thread; a pool's builds one after
- * another; the same bytes from either pool; a build's error and panic reaching its promise; builds counted while they
- * wait and run; the build pool's size; the warning of a build pool whose priority could not be lowered. The add-on's
- * test-only hold keeps builds at their start while a test acts, so no test depends on how long a build takes. Skipped,
- * with the reason, when the add-on is not built (`npm run build:native`). No test here times anything.
+ * macOS), answers and a block's compile on the main pool (a block a GPU compiles: on a thread of its own); a build that
+ * holds no libuv thread; a pool's builds one after another; the same bytes from either pool; a build's error and panic
+ * reaching its promise; builds counted while they wait and run; the build pool's size; the warning of a build pool
+ * whose priority could not be lowered. The add-on's test-only hold keeps builds at their start while a test acts, so
+ * no test depends on how long a build takes. Skipped, with the reason, when the add-on is not built (`npm run
+ * build:native`). No test here times anything.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -117,7 +118,7 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
     expect(onMain.filter((name) => !isMainThread(name))).toEqual([]);
   });
 
-  it("answers and compiles a block on the main pool's threads while builds run on the build pool", async () => {
+  it("answers and compiles a block on the main pool's threads (or a GPU) beside builds on the build pool", async () => {
     const rows = 2048;
     const cells = tableCells(rows, 2 * RING, 32);
     const raw = testing();
@@ -130,12 +131,18 @@ describe.skipIf(addon === undefined)(`the add-on's pools${skip}`, () => {
     const held = holdBuilds();
     const builds = [0, 1].map(() => ipir.build({ rows, capacity: 6, cells: others }));
     await held.untilHeld();
+    const onTheGpuBefore = ipir.testing.uploads()?.compiled ?? 0;
     // The call takes the two served blocks when it is made, before the compile can serve the third.
     const [compiled, answered] = await Promise.all([raw.testWitnessCompile(handle, 2), raw.respond(handle, call.bytes)]);
     // The builds were held all along: the compile and the answer ran beside them.
     expect(ipir.pools().build).toMatchObject({ running: 1, waiting: 1 });
-    expect(compiled.length).toBeGreaterThan(0);
-    expect(compiled.filter((name) => !isMainThread(name))).toEqual([]);
+    if ((ipir.testing.uploads()?.compiled ?? 0) > onTheGpuBefore) {
+      // A table on a GPU that compiles blocks: compiled there, on a thread of its own; no thread of a pool compiled it.
+      expect(compiled).toEqual([]);
+    } else {
+      expect(compiled.length).toBeGreaterThan(0);
+      expect(compiled.filter((name) => !isMainThread(name))).toEqual([]);
+    }
     expect(answered.count).toBe(4);
     call.decode(answered.answers).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
     held.release();

@@ -16,20 +16,32 @@
 //! CPU's answers. Which blocks the device holds, when a step is copied, which calls the CPU answers instead and what a
 //! failure does are the shared bookkeeping's ([`crate::device`]).
 //!
+//! A column block of a table placed here that is compiled alone or prepared aside is compiled on the card (`build.rs`):
+//! the benchmark's CUDA block build (`cuda_build.cu`, compiled by NVRTC in the probe with the fetch's kernels), on a
+//! stream of its own apart from the answers' and the copies' streams, its buffers allocated for the compile alone. Its
+//! two masks and its compiled matrix are read back, so the table keeps the block's state on the host as if the CPU had
+//! compiled it; its cells and matrix stay on the card until the step that serves the block puts them in place with the
+//! layout kernels, with no copy from the host. A compile that fails or has no room is the CPU's, with a warning.
+//!
 //! A CUDA error fails its call (the table moves to the CPU); one that leaves the context unusable (an illegal address,
 //! a failed launch, an uncorrectable memory error: [`gone`]) loses the device for the process. A table larger than the
 //! card's memory is refused before anything is allocated, and one the card has no room for now is refused by its
-//! allocation: either goes to the next backend.
+//! allocation: either goes to the next backend. A block's compile larger than the card is refused the same way.
 //!
-//! `unsafe` code here is the calls into the CUDA libraries that take raw pointers or leave memory unset, and the kernel
-//! launches; each block says why it holds.
+//! `unsafe` code here is the calls into the CUDA libraries that take raw pointers or leave memory unset, the kernel
+//! launches, the block build's constants passed by value, and the page-locked host memory a compile reads back into;
+//! each block says why it holds.
 
 #![allow(unsafe_code)]
 
+mod build;
+
+pub use build::{footprint as build_footprint, CompileTimes, CudaBlock, Traced};
+
 use crate::device::call::{lay_keys, lay_query, variants, Plan, PARTIAL_BUDGET};
 use crate::device::{
-    Device, DeviceBackend, Footprint, Mode, NotOpened, Opened, KEY_WORDS, MATRIX_BYTES,
-    MATRIX_WORDS, MAX_BATCH,
+    BlockBuild, BuildFootprint, Built, Device, DeviceBackend, Footprint, Mode, NotOpened, Opened,
+    KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS, MAX_BATCH,
 };
 use crate::probe::{DeviceLimits, Settings, CUDA};
 use crate::{CheckedRequest, MatrixWords, ServedBlock};
@@ -74,6 +86,17 @@ impl DeviceBackend<Cuda> {
     /// The card's free and total bytes now, used by every process.
     pub fn memory(&self) -> Result<(u64, u64), String> {
         self.device().gpu.memory()
+    }
+
+    /// For tests: the card's free and total bytes once every stream of this process's device has run its work, so that
+    /// memory freed on a stream is back with the driver (its pool gives freed memory back at a synchronisation).
+    #[doc(hidden)]
+    pub fn memory_settled(&self) -> Result<(u64, u64), String> {
+        let gpu = &self.device().gpu;
+        gpu.ctx
+            .synchronize()
+            .map_err(|e| gpu.failed("the device's work was not waited for", e))?;
+        gpu.memory()
     }
 }
 
@@ -216,14 +239,18 @@ struct Kernels {
     packs: HashMap<(u32, u32), CudaFunction>,
 }
 
-/// The process's CUDA device: the primary context of the first device, a stream for calls and one for copies, opened
-/// once (a process opens one device), and its kernels compiled once for each `fault`.
+/// The process's CUDA device: the primary context of the first device, a stream for calls, one for copies and one for
+/// each block's compile under way, opened once (a process opens one device), its kernels compiled once for each
+/// `fault`, and the block build's once.
 struct Gpu {
     ctx: Arc<CudaContext>,
     /// Calls, and the probe's buffer.
     answers: Arc<CudaStream>,
-    /// A table's zero-fill, and the blocks a copy puts in place.
+    /// A table's zero-fill, and the blocks a copy or an install puts in place.
     copies: Arc<CudaStream>,
+    /// The streams of blocks' compiles with their page-locked staging, idle: a compile takes one (or a new one) and
+    /// gives it back.
+    build_streams: Mutex<Vec<build::Lane>>,
     name: String,
     compute: (i32, i32),
     total: u64,
@@ -232,6 +259,7 @@ struct Gpu {
     nvrtc: i32,
     lost: Mutex<Option<String>>,
     kernels: Mutex<HashMap<bool, Arc<Kernels>>>,
+    build: Mutex<Option<Arc<build::BuildKernels>>>,
 }
 
 /// The device opened in this process, or why none was.
@@ -288,8 +316,10 @@ impl Gpu {
             CudaContext::new(0).map_err(|e| format!("no CUDA device opened: {}", said(&e)))?;
         // SAFETY: every buffer of a table is written on the copies' stream, which is waited for before the copy
         // returns, and read on the answers' stream only after that (the bookkeeping orders a table's copy before its
-        // calls); a call's buffers live on the answers' stream alone; so cudarc's events between streams are not
-        // needed.
+        // calls); a call's buffers live on the answers' stream alone; a block's compile allocates, writes and reads
+        // its buffers on its own stream and waits for it before it returns, and the install that reads the block's
+        // cells and matrix on the copies' stream waits for that stream before the shared layer frees them (on the
+        // compile's stream); so cudarc's events between streams are not needed.
         unsafe { ctx.disable_event_tracking() };
         let stream = || {
             ctx.new_stream()
@@ -316,8 +346,10 @@ impl Gpu {
             ctx,
             answers,
             copies,
+            build_streams: Mutex::new(Vec::new()),
             lost: Mutex::new(None),
             kernels: Mutex::new(HashMap::new()),
+            build: Mutex::new(None),
         })
     }
 
@@ -373,6 +405,17 @@ impl Gpu {
         }
         let kernels = Arc::new(self.compile(fault)?);
         compiled.insert(fault, kernels.clone());
+        Ok(kernels)
+    }
+
+    /// The block build's kernels, compiled once.
+    fn build_kernels(&self) -> Result<Arc<build::BuildKernels>, String> {
+        let mut compiled = lock(&self.build);
+        if let Some(kernels) = compiled.as_ref() {
+            return Ok(kernels.clone());
+        }
+        let kernels = Arc::new(build::BuildKernels::compile(self)?);
+        *compiled = Some(kernels.clone());
         Ok(kernels)
     }
 
@@ -497,6 +540,7 @@ fn grid(blocks: (u32, u32, u32)) -> LaunchConfig {
 pub struct Cuda {
     gpu: Arc<Gpu>,
     kernels: Arc<Kernels>,
+    build: Arc<build::BuildKernels>,
 }
 
 /// A table's part on the device: its cells and its blocks' compiled matrices, allocated for its capacity.
@@ -530,6 +574,35 @@ impl Cuda {
             .map_err(|e| self.gpu.failed("a kernel was not launched", e))
     }
 
+    /// Puts one block in place at `index` of `table` on `stream`, from its cells (column-major, `rows` × 2,048) and its
+    /// compiled matrix (2,048 rows of 4,096 words) on the device, with the layout kernels.
+    fn put(
+        &self,
+        stream: &Arc<CudaStream>,
+        table: &CudaTable,
+        index: usize,
+        cells: &CudaSlice<u16>,
+        matrix: &CudaSlice<i32>,
+    ) -> Result<(), String> {
+        let (rows32, at) = (table.rows as u32, index as u32);
+        self.launch(
+            stream,
+            &self.kernels.put_cells,
+            (rows32.div_ceil(THREADS), RING as u32, 1),
+            |a| {
+                a.arg(cells).arg(&table.cells).arg(&rows32).arg(&at);
+            },
+        )?;
+        self.launch(
+            stream,
+            &self.kernels.put_matrix,
+            (KEY_WORDS as u32 / THREADS, RING as u32, 1),
+            |a| {
+                a.arg(matrix).arg(&table.mats).arg(&at);
+            },
+        )
+    }
+
     /// The bytes of a table of `rows` rows for `capacity` blocks: its cells and its matrices.
     fn sizes(rows: usize, capacity: usize) -> (u64, u64) {
         (
@@ -543,8 +616,8 @@ impl Device for Cuda {
     const NAME: &'static str = CUDA;
     type Table = CudaTable;
 
-    /// Opens the first CUDA device (once a process) and compiles the kernels with NVRTC (once a process for each
-    /// `kernel_fault`).
+    /// Opens the first CUDA device (once a process) and compiles the kernels with NVRTC (the fetch's once a process for
+    /// each `kernel_fault`, the block build's once).
     fn open(settings: &Settings) -> Result<Opened<Self>, NotOpened> {
         let gpu = Gpu::process().map_err(|why| NotOpened {
             why,
@@ -552,15 +625,21 @@ impl Device for Cuda {
             limits: None,
         })?;
         let (adapter, limits) = (gpu.describe(), gpu.limits());
+        let not_opened = |why| NotOpened {
+            why,
+            adapter: Some(adapter.clone()),
+            limits: Some(limits),
+        };
         let kernels = gpu
             .kernels(settings.testing.kernel_fault)
-            .map_err(|why| NotOpened {
-                why,
-                adapter: Some(adapter.clone()),
-                limits: Some(limits),
-            })?;
+            .map_err(not_opened)?;
+        let build = gpu.build_kernels().map_err(not_opened)?;
         Ok(Opened {
-            device: Cuda { gpu, kernels },
+            device: Cuda {
+                gpu,
+                kernels,
+                build,
+            },
             adapter,
             limits: Some(limits),
         })
@@ -619,7 +698,7 @@ impl Device for Cuda {
         blocks: &[(Arc<ServedBlock>, MatrixWords)],
         _wait: bool,
     ) -> Result<u64, String> {
-        let (gpu, kernels, rows) = (&self.gpu, &self.kernels, table.rows);
+        let (gpu, rows) = (&self.gpu, table.rows);
         let stream = &gpu.copies;
         let mut staged: Option<(CudaSlice<u16>, CudaSlice<i32>)> = None;
         for (block, words) in blocks {
@@ -644,23 +723,7 @@ impl Device for Cuda {
                 .memcpy_htod(block.cells(), cells)
                 .and_then(|()| stream.memcpy_htod(&words.words, matrix))
                 .map_err(|e| gpu.failed("a block's copy to the device failed", e))?;
-            let (rows32, at) = (rows as u32, index as u32);
-            self.launch(
-                stream,
-                &kernels.put_cells,
-                (rows32.div_ceil(THREADS), RING as u32, 1),
-                |a| {
-                    a.arg(&*cells).arg(&table.cells).arg(&rows32).arg(&at);
-                },
-            )?;
-            self.launch(
-                stream,
-                &kernels.put_matrix,
-                (KEY_WORDS as u32 / THREADS, RING as u32, 1),
-                |a| {
-                    a.arg(&*matrix).arg(&table.mats).arg(&at);
-                },
-            )?;
+            self.put(stream, table, index, cells, matrix)?;
         }
         gpu.wait(stream)?;
         drop(staged);
@@ -820,6 +883,34 @@ impl Device for Cuda {
         lock(&self.gpu.lost)
             .get_or_insert_with(|| "the device was lost (a test's switch)".to_string());
         true
+    }
+
+    /// The card compiles column blocks: every block of a table placed here that is compiled alone or prepared aside.
+    fn compiles(&self) -> bool {
+        true
+    }
+
+    /// A compile's working buffers and its block's cells and matrix ([`crate::cuda::build_footprint`]); refused when they are more
+    /// than the card's memory, or the rows are not whole polynomials.
+    fn build_footprint(&self, rows: usize) -> Result<BuildFootprint, String> {
+        build::fits(rows, self.gpu.total)
+    }
+
+    /// Compiles the block on a build stream of its own, reads its masks and matrix back, and keeps its cells and
+    /// matrix on the card ([`CudaBlock`]).
+    fn compile(&self, build: &BlockBuild<'_>) -> Result<Built, String> {
+        self.compile_traced(build, false).map(|traced| traced.built)
+    }
+
+    /// Puts each block a compile left on the card in place with the layout kernels, on the copies' stream, and waits
+    /// for it (each block's buffers are freed on its compile's stream once this returns); one submission.
+    fn install(
+        &self,
+        table: &CudaTable,
+        blocks: &[(usize, &(dyn Any + Send + Sync))],
+        _wait: bool,
+    ) -> Result<u64, String> {
+        self.install_blocks(table, blocks)
     }
 }
 
