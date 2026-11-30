@@ -60,10 +60,16 @@ fn metal_not_built() -> &'static str {
     }
 }
 
-/// The native backends this build does not have, with the reason the probe gives: `cuda` everywhere, and `metal` off
-/// macOS (or without its feature).
+/// The native backends this build does not have, with the reason the probe gives: `cuda` without its feature (`cuda-13`
+/// or `cuda-12`), and `metal` off macOS (or without its feature).
 fn not_built() -> Vec<(&'static str, &'static str)> {
-    let mut absent = vec![("cuda", "this add-on has no CUDA backend")];
+    let mut absent = Vec::new();
+    if !ipir_sp_core::backends().contains(&"cuda") {
+        absent.push((
+            "cuda",
+            "this add-on was built without the Cargo feature `cuda-13` or `cuda-12`",
+        ));
+    }
     if !ipir_sp_core::backends().contains(&"metal") {
         absent.push(("metal", metal_not_built()));
     }
@@ -93,7 +99,7 @@ fn the_default_setting_tries_cuda_then_metal_then_wgpu_then_the_cpu() {
     // Each device backend this build has is probed in the setting's order; the first that passed is picked, the CPU
     // otherwise (a host without a GPU, CI's).
     let mut first = None;
-    for name in ["metal", "wgpu"] {
+    for name in ["cuda", "metal", "wgpu"] {
         let device = report.backend(name).unwrap();
         match device.state {
             BackendState::Picked | BackendState::Usable => {
@@ -277,10 +283,16 @@ fn a_build_names_a_backend_that_passed() {
             .contains("no answer backend \"abacus\"; it knows cuda, metal, wgpu, cpu"),
         "{unknown}"
     );
+    // Not built, or built and failed here (no adapter): not usable either way.
     let cuda = backends.placement(Some("cuda")).err().unwrap();
+    let state = if ipir_sp_core::backends().contains(&"cuda") {
+        "failed"
+    } else {
+        "not-built"
+    };
     assert!(
         cuda.message()
-            .contains("not usable in this process: not-built"),
+            .contains(&format!("not usable in this process: {state}")),
         "{cuda}"
     );
     assert_eq!(backends.placement(Some("cpu")).unwrap().len(), 1);

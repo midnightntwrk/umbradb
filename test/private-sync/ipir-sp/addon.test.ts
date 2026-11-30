@@ -56,10 +56,18 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
     expect(ipir.about.backends).toContain("cpu");
     expect(ipir.about.known).toEqual(["cuda", "metal", "wgpu", "cpu"]);
     expect(ipir.about.known).toEqual([...ANSWER_BACKENDS]);
-    for (const feature of ipir.about.features) expect(["fast-block-compile", "metal", "wgpu"]).toContain(feature);
+    const features = ["fast-block-compile", "cuda", "cuda-13", "cuda-12", "metal", "wgpu"];
+    for (const feature of ipir.about.features) expect(features).toContain(feature);
+    // The native CUDA backend is built with the bindings of one CUDA release, and is tried first.
+    const cuda = ipir.about.features.includes("cuda");
+    expect(ipir.about.backends.includes("cuda")).toBe(cuda);
+    if (cuda) {
+      expect(ipir.about.features.filter((f) => f.startsWith("cuda-"))).toHaveLength(1);
+      expect(ipir.about.backends.indexOf("cuda")).toBe(0);
+    }
     // The native Metal backend builds on macOS only, and is then tried before `wgpu`.
     if (process.platform !== "darwin") expect(ipir.about.backends).not.toContain("metal");
-    if (ipir.about.backends.includes("metal")) expect(ipir.about.backends.indexOf("metal")).toBe(0);
+    if (ipir.about.backends.includes("metal")) expect(ipir.about.backends.indexOf("metal")).toBe(cuda ? 1 : 0);
     const setup = ipir.setup(2048);
     expect(setup.profile).toMatchObject({ name: "ipir-sp-1", ring: 2048, qBits: 54, pBits: 16, maskBits: 29 });
     expect(setup.rows).toBe(2048);

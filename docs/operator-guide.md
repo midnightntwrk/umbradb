@@ -420,7 +420,12 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
 
 The add-on answers a table's requests on one of four answer backends, and every one gives the same bytes:
 
-- `cuda`: NVIDIA cards through CUDA, natively. A known name; this version does not build it.
+- `cuda`: NVIDIA cards through CUDA, natively: the table's cells and its blocks' compiled matrices stay on the card,
+  and a call's requests are answered in one launch of each of its kernels (the IPIR benchmark's CUDA kernels, compiled
+  by NVRTC when the probe opens the card). Built by `npm run build:native` on a Linux host where it finds NVRTC ("What
+  an NVIDIA host needs", below); not on macOS. Tried first. On an RTX 2060 a call of 32 at 4,096 × 12,288 took
+  22.0 ms on `cuda`, 29.0 on `wgpu` and 346 on the CPU; a call of 1 about 1.8 ms on either GPU backend and 10.0 on the
+  CPU.
 - `metal`: Apple GPUs through Metal, natively: the table's cells and its blocks' compiled matrices stay on the device,
   and a call's requests are answered in one pass of each of its kernels (the IPIR benchmark's Metal kernels, compiled
   by the GPU's driver when the probe opens it). Built by default on macOS (`npm run build:native`); on Linux it is not
@@ -433,28 +438,32 @@ The add-on answers a table's requests on one of four answer backends, and every 
 **The setting** is an ordered list of backends, `cuda,metal,wgpu,cpu` by default: the sync modules' setting
 `answerBackends` (in the entries of `mod-shielded` and `mod-dust`, below), or the add-on's `load` option `backends` for
 a program that loads the add-on itself. A list names each backend once, and at least one. When the process first uses
-the add-on it probes each listed backend in order. A backend this version does not build (`cuda`; `metal` on Linux)
-is reported `not-built` at once, without a warning, and the next is probed. For a GPU backend (`metal`, `wgpu`), the
-probe opens the GPU (`metal` compiles its kernels then: its probe took a quarter of a second on an M4 Max), answers a
-call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU and compares the bytes, then allocates and frees
-one buffer of the largest size a table allocates there (`wgpu`: 1 GiB at most; `metal`: 8 GiB, the matrices of its
-widest table, or the device's largest buffer when smaller), or of the memory budget when that is smaller. The first
+the add-on it probes each listed backend in order. A backend this add-on was not built with (`cuda` where the build
+found no NVRTC, and on macOS; `metal` on Linux) is reported `not-built` at once, without a warning, and the next is
+probed. For a GPU backend (`cuda`, `metal`, `wgpu`), the probe opens the GPU (`cuda` loads the driver's library and
+NVRTC and compiles its kernels then: its probe took about a second on an RTX 2060; `metal` compiles its kernels then:
+a quarter of a second on an M4 Max), answers a call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU
+and compares the bytes, then allocates and frees one buffer of the largest size a table allocates there (`wgpu`: 1 GiB
+at most; `metal`: 8 GiB, the matrices of its widest table, or the device's largest buffer when smaller; `cuda`: 256
+MiB, the largest buffer of partial sums a call makes, so that a probe never holds much of a card other work shares),
+or of the memory budget when that is smaller. The first
 backend that passes answers the process's tables; the ones after it that pass take the tables that do not fit it. The
 probe runs on a thread of its own, its work on a pool of its own; builds asked for meanwhile wait for it on their pool,
 and the report (`backends()`) never waits for it. A buffer the GPU refuses during the probe, or a probe that panics,
 fails the backend like any refusal: the next listed backend answers. On a Mac, a `metal` that fails its probe leaves the
-tables to `wgpu` on the same GPU.
+tables to `wgpu` on the same GPU; on an NVIDIA host, a `cuda` that fails its probe leaves them to `wgpu` through
+Vulkan on the same card.
 
 **One version, forced** by the list:
 
 - `["cpu"]`: the CPU alone; no GPU is opened.
-- One backend alone (`["metal"]` on a Mac, `["wgpu"]`; `["cuda"]` once it is built) is strict: when it does not pass
+- One backend alone (`["cuda"]` on an NVIDIA host, `["metal"]` on a Mac, `["wgpu"]`) is strict: when it does not pass
   its probe, the process builds no table. The sync modules log the probe's report at the process's start (`no IPIR+SP
   answer backend of the setting wgpu passed its probe`), their tables are refused with it, and their routes answer
   `503 not-ready`; a table it does not take is refused with the figures. Use it where answering at the CPU's speed is
   worse than not serving.
-- One backend and then `cpu` (`["wgpu", "cpu"]`, to keep a Mac on `wgpu`; `["metal", "cpu"]`): that backend where it
-  passes, the CPU where it does not, never another GPU path.
+- One backend and then `cpu` (`["wgpu", "cpu"]`, to keep a Mac or an NVIDIA host on `wgpu`; `["cuda", "cpu"]`,
+  `["metal", "cpu"]`): that backend where it passes, the CPU where it does not, never another GPU path.
 - A software GPU (llvmpipe, lavapipe, SwiftShader) is never picked: the cores answer faster than an emulated GPU.
 
 **One setting a process.** The add-on probes once a process, with one setting. Both sync modules of a process give
@@ -468,12 +477,17 @@ has one setting a process: give every sync module of the process the same answer
 is the sync modules' setting `deviceMemoryBudget`, or the add-on's `load` option `memoryBudget`. A
 table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
 block, held from the build to the release) plus the scratch of one call of 32 requests (`wgpu`: 13 MiB at
-2,048 × 2,048, 86 MiB at 14,336 × 34,816, 167 MiB at 32,768 × 32,768; `metal`: 14, 102 and 173 MiB) fit it. Each GPU
-backend counts its own tables: with `metal` and `wgpu` both in use on one Mac, the two may hold up to twice the budget.
-Without a budget only the device's limits and its refusals decide. A table that does not fit is answered by the CPU;
-it never fails the build. While a step of a table (a block compiled again, a set of blocks served together) is copied
-to the GPU, its blocks' cells and compiled matrices are held there once more for the copy's length (`rows × 4 KiB` and
-32 MiB a block), outside the budget; a table's build is copied a block at a time, so it holds one block's more.
+2,048 × 2,048, 86 MiB at 14,336 × 34,816, 167 MiB at 32,768 × 32,768; `cuda` and `metal`: 14, 102 and 173 MiB) fit
+it. Each GPU backend counts its own tables: with `metal` and `wgpu` both in use on one Mac, or `cuda` and `wgpu` on one
+card, the two may hold up to twice the budget. Without a budget only the device's limits and its refusals decide:
+`cuda` refuses a table whose cells, matrices and call of 32 are more than the card's memory before allocating
+anything (the table's `info()` says `the cuda backend did not take the table (a table of R rows for C column blocks
+needs N MiB on the device (…), more than the card's M MiB)`), and one the card has no room for now when its
+allocation fails (`… out of memory: the CUDA device refused a buffer of … bytes …`). A table that does not fit is
+answered by the next listed backend that takes it, the CPU last; it never fails the build. While a step of a table (a
+block compiled again, a set of blocks served together) is copied to the GPU, its blocks' cells and compiled matrices
+are held there once more for the copy's length (`rows × 4 KiB` and 32 MiB a block; `cuda` stages one block at a
+time), outside the budget; a table's build is copied a block at a time, so it holds one block's more.
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
 answers it: the block's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment.
@@ -483,18 +497,57 @@ host bytes.
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
 - `IPIR+SP answers are made by the metal backend on Apple M4 Max, integrated GPU, Metal (setting
-  cuda,metal,wgpu,cpu)`: the backend picked, and the GPU it opened (on Linux, `wgpu` and the Vulkan device). A backend
-  not built is not logged: `backends()` reports it `not-built`.
+  cuda,metal,wgpu,cpu)`: the backend picked, and the GPU it opened (on an NVIDIA host, `cuda on NVIDIA GeForce RTX
+  2060, compute 7.5, 5737 MiB (5217 MiB free), CUDA 13.0 driver, NVRTC 13.0`: the card, its memory and its free
+  memory at the probe, the CUDA release the driver supports and NVRTC's; on Linux without `cuda`, `wgpu` and the
+  Vulkan device). A backend not built is not logged: `backends()` reports it `not-built`.
 - `the wgpu answer backend failed its probe: …` (or `the metal answer backend …`), with the reason: `no GPU adapter …`
   (no GPU, or no Vulkan driver on Linux), `no Metal device …`, `the only adapter is a software one …`, `the Metal
   compiler refused the kernels …`, `answers differ from the CPU's on the probe's table …` (a driver or device fault:
-  report it), `the device refused a buffer of … bytes, the largest a table binds …`. The next backend answers.
+  report it), `the device refused a buffer of … bytes, the largest a table binds …`, and `cuda`'s own (below). The
+  next backend answers.
 - `no IPIR+SP answer backend of the setting … passed its probe`: with a strict list, nothing can answer.
 - On an NVIDIA card driven through Vulkan whose buffers are refused for memory: `… resizable BAR is likely off.` Check
   it with `nvidia-smi -q -d MEMORY`: a `BAR1` total below the framebuffer's total means it is off; turn it on in the
   firmware's settings. The `cuda` backend does not have this problem. A Vulkan layer that hides
   `VK_EXT_memory_budget` (the IPIR benchmark repository's `tools/hide-memory-budget-layer/`) works around it for a
   developer; the add-on neither ships nor loads it.
+
+**What an NVIDIA host needs** for the `cuda` backend (the rest of the add-on needs none of it):
+
+- Linux on x86-64 with the NVIDIA driver: `nvidia-smi` lists the card and prints, top right, the CUDA release the
+  driver supports (`CUDA Version: 13.0`). Its library `libcuda.so.1` is loaded when the probe opens the card. The
+  first CUDA device is used (`CUDA_VISIBLE_DEVICES` in the process's environment chooses which). Resizable BAR is not
+  needed.
+- NVRTC, CUDA's runtime compiler (`libnvrtc.so.13` or `libnvrtc.so.12`, from the CUDA toolkit or the
+  `cuda-nvrtc-<major>-<minor>` package), of the driver's CUDA release or older within the same major release, where the
+  loader finds it (the loader's cache, or a folder of `LD_LIBRARY_PATH` in the process's environment).
+- The add-on built on that host with NVRTC present: `npm run build:native` adds the bindings of the NVRTC it finds
+  (`cuda-13` for `libnvrtc.so.13`, else `cuda-12`) and says which; `UMBRADB_IPIR_SP_CUDA_FEATURE=cuda-13`, `cuda-12` or
+  `none` chooses outright. `about.features` lists `cuda` and the release. An add-on built where no NVRTC was found
+  reports ``cuda: not-built (this add-on was built without the Cargo feature `cuda-13` or `cuda-12`)``: build it
+  again on the host once NVRTC is installed.
+- The driver keeps the kernels it compiles for the card in its cache (`~/.nv/ComputeCache`, or `CUDA_CACHE_PATH`); the
+  first probe on a host compiles them, later ones read them.
+
+`cuda`'s probe failures, each with what it means; the next listed backend answers:
+
+- `the CUDA driver library (libcuda, part of the NVIDIA driver) was not found …`: no NVIDIA driver, or its library is
+  not on the loader's path.
+- `the NVRTC library (libnvrtc, of the CUDA toolkit or its NVRTC package) was not found …`: install NVRTC as above, or
+  put its folder in `LD_LIBRARY_PATH`.
+- `the NVRTC library found lacks the function nvrtcGetNVVM that this add-on's bindings for CUDA 12 call: it is of
+  another CUDA release …`: the add-on was built for another CUDA release than the NVRTC the process loads (here CUDA
+  12's bindings over CUDA 13's NVRTC). Build it again on the host (`npm run build:native` picks the bindings of the
+  NVRTC it finds), or put an NVRTC of the add-on's release first in `LD_LIBRARY_PATH`.
+- `the driver refused the kernels NVRTC compiled: … (CUDA_ERROR_UNSUPPORTED_PTX_VERSION). The NVRTC library loaded is
+  of CUDA 13.4, newer than the CUDA 13.0 the driver supports …`: NVRTC is newer than the driver, which cannot load
+  what it compiles. Put the NVRTC library of the driver's release (here `libnvrtc.so.13` of CUDA 13.0, with its
+  `libnvrtc-builtins.so.13.0`) first in `LD_LIBRARY_PATH`, or update the driver.
+- `no CUDA device opened: … (CUDA_ERROR_NO_DEVICE)`: no card the process may use (`CUDA_VISIBLE_DEVICES`, a container
+  started without the GPU).
+- `NVRTC refused the kernels …` or `answers differ from the CPU's on the probe's table …`: a fault of the toolkit,
+  the driver or the card: report it.
 
 **While it runs.** A step of a table returns at once: its blocks reach the GPU together, in one submission, a moment
 later, on a thread of their own (at the process's priority, whatever thread made the step) or with the table's next
@@ -517,7 +570,9 @@ and its bytes on the device.
   `onWarning`; the warnings of the answers in between stay in their results, so a module's log gets one line per
   change, not one per answer.
 - A device that is lost (a driver reset, a card removed; for `metal`, a command buffer that reports the device removed
-  or the process's access to the GPU revoked) gets no table again: every table on it is answered by the CPU from its
+  or the process's access to the GPU revoked; for `cuda`, an error after which CUDA refuses all work of the process:
+  an illegal address, a failed or timed-out launch, an uncorrectable memory error, the driver shutting down) gets no
+  table again: every table on it is answered by the CPU from its
   next call, tables built later go to the next listed backend, and `backends()` reports the backend as `lost`, with the
   reason, and the next backend as picked. **A restart of the process brings the GPU back.**
 - An error the GPU reports outside any table's work fails no table; the report's log shows the latest few.

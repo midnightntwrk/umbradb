@@ -3,7 +3,8 @@
 # not ship. The TypeScript layer `src/private-sync/ipir-sp/` loads it.
 #
 # The faster block compile (`fast-block-compile`) and the GPU backends (`metal`, built on macOS only, and `wgpu`) are on
-# by default; `../build.sh native --no-default-features` builds upstream's compile without the GPU backends, and
+# by default, and `../build.sh native` adds the native `cuda` backend (`cuda-13` or `cuda-12`) where it finds NVRTC;
+# `../build.sh native --no-default-features` builds upstream's compile without the GPU backends, and
 # `--no-default-features --features fast-block-compile` the faster compile without them.
 [package]
 name = "ipir-sp-node"
@@ -25,6 +26,12 @@ fast-block-compile = ["ipir-sp-core/fast-block-compile"]
 metal = ["ipir-sp-core/metal"]
 # The answer backend on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux).
 wgpu = ["ipir-sp-core/wgpu"]
+# The native answer backend on an NVIDIA card through CUDA, with the bindings of CUDA 13 or 12 (the release of the
+# host's NVRTC library); `../build.sh native` adds the one it finds. Not a default: a build without it reports the
+# backend `cuda` as not built.
+cuda = ["ipir-sp-core/cuda"]
+cuda-12 = ["cuda", "ipir-sp-core/cuda-12"]
+cuda-13 = ["cuda", "ipir-sp-core/cuda-13"]
 
 [dependencies]
 ipir-sp-client = { path = "../client" }

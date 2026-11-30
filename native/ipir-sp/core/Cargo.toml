@@ -27,6 +27,14 @@ metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 # The answer on a GPU through `wgpu` (Metal on macOS, Vulkan on Linux): the WGSL kernels of `src/gpu/`. Without it
 # the probe reports the backend `wgpu` as not built and tables are answered by the CPU.
 wgpu = ["dep:wgpu", "dep:bytemuck"]
+# The native answer on an NVIDIA card through CUDA, called directly: the CUDA kernels of `src/cuda/`, compiled by NVRTC
+# at the probe. Build with `cuda-13` or `cuda-12`, after the CUDA release of the NVRTC library the host loads
+# (`libnvrtc.so.13` or `libnvrtc.so.12`; `../build.sh native` picks it): `cuda` alone chooses no bindings and does not
+# build. The driver library and NVRTC are loaded at run time, so a build runs where they are absent and its probe fails
+# there. Without these features the probe reports the backend `cuda` as not built. One build has one of the two.
+cuda = ["dep:cudarc"]
+cuda-12 = ["cuda", "cudarc/cuda-12000"]
+cuda-13 = ["cuda", "cudarc/cuda-13000"]
 
 [dependencies]
 ipir-native-client = { path = "../vendor/ipir-sp/ipir-native-client" }
@@ -38,6 +46,9 @@ sha2 = "0.10"
 bytemuck = { version = "1", optional = true }
 # Only the Metal and Vulkan backends and the WGSL front end: no DirectX 12, no OpenGL, no WebGPU-in-a-browser.
 wgpu = { version = "=30.0.2", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
+# The `cuda` backend's bindings to the CUDA driver and NVRTC, both loaded at run time: the version the vendored
+# `simplepir-kernel` names, without its default libraries (cuBLAS, cuRAND, the runtime).
+cudarc = { version = "=0.17.3", optional = true, default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading"] }
 
 # The build pool's threads lower their priority, and read it back, through the C library (`src/priority.rs`).
 [target.'cfg(unix)'.dependencies]

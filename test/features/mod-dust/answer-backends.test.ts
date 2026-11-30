@@ -12,15 +12,19 @@ import { get, startRun } from "./harness.js";
  * `mod-dust` over the IPIR+SP add-on with `answerBackends` naming one backend the add-on does not have: the list is
  * strict (no `cpu` after it), so the process has no answer backend. The module logs that at its start, and its tables
  * are refused with the add-on's message, naming the setting and the probe's report; its routes answer `not-ready`.
- * Neither native backend is built in this version; the test names the one this host's platform cannot have (CUDA on
- * macOS, Metal elsewhere). In a process of its own, as every test file: the add-on has one setting a process.
+ * The test names the native backend this host's add-on does not build: CUDA on macOS (built only with its feature,
+ * which `build.sh native` adds where it finds NVRTC), Metal elsewhere. In a process of its own, as every test file: the
+ * add-on has one setting a process.
  * Skipped without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1`.
  */
 
 const { addon, skip } = addonOrSkip();
 const backend = PROCESS_BACKENDS.find((b) => b.kind === "pglite") ?? PROCESS_BACKENDS[0]!;
 const ABSENT = process.platform === "darwin" ? "cuda" : "metal";
-const REASON = process.platform === "darwin" ? "this add-on has no CUDA backend" : "this add-on has no Metal backend";
+const REASON =
+  process.platform === "darwin"
+    ? "this add-on was built without the Cargo feature `cuda-13` or `cuda-12`"
+    : "this add-on has no Metal backend";
 
 describe.skipIf(addon === undefined)(`mod-dust over the add-on with answerBackends ["${ABSENT}"]${skip}`, () => {
   const folder = dustFolder();

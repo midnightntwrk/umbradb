@@ -1450,6 +1450,7 @@ name = "ipir-sp-core"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
+ "cudarc",
  "ipir-native-client",
  "ipir-sp",
  "ipir-sp-client",

@@ -560,7 +560,8 @@ fn the_probe_fails_on_answers_that_differ_and_the_cpu_is_picked() {
     assert!(wgpu.probe_ms.is_some() && wgpu.adapter.is_some());
     assert_eq!(report.picked.as_deref(), Some("cpu"));
     assert!(report.warnings.iter().any(|w| w.contains("answers differ")));
-    // The good kernels pass on the same device (picked, or usable after the `metal` backend on a Mac).
+    // The good kernels pass on the same device (picked, or usable after a native backend: `metal` on a Mac, `cuda` on
+    // an NVIDIA host).
     let good = probed().report().backend("wgpu").unwrap();
     assert!(
         matches!(good.state, BackendState::Picked | BackendState::Usable),

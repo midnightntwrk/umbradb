@@ -100,10 +100,12 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
 ## The answer backend
 
 - **Which backends, and one setting a process.** The add-on knows `cuda`, `metal`, `wgpu` and `cpu` and tries them in
-  that order by default (`load({ backends })`, each named once); this version builds `metal` (on macOS only: Apple's
-  GPU through Metal, called directly), `wgpu` and `cpu`, and reports the native `cuda`, and `metal` off macOS,
-  `not-built`, probing the next. On a Mac `metal` and `wgpu` reach the same GPU, each on a command queue of its own:
-  `metal` answers when it passes its probe, `wgpu` when it does not. A process's backends are probed once, with the
+  that order by default (`load({ backends })`, each named once); this version builds `cuda` (where `npm run
+  build:native` finds NVRTC, with the bindings of its CUDA release: an NVIDIA card through CUDA, called directly),
+  `metal` (on macOS only: Apple's GPU through Metal, called directly), `wgpu` and `cpu`, and reports a native backend
+  it was not built with `not-built`, probing the next. `cuda` and `wgpu` reach the same NVIDIA card, as `metal` and
+  `wgpu` the same Apple GPU, each on queues or streams of its own: the native one answers when it passes its probe,
+  `wgpu` when it does not. A process's backends are probed once, with the
   setting of the first probe (its list and `memoryBudget`): a later load that gives another is refused (`invalid`,
   "one process has one setting"), the default list written out being the same as none. The sync modules pass their
   settings `answerBackends` and `deviceMemoryBudget`, and a start whose two modules give different values is refused
@@ -124,10 +126,11 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   and its bytes do not depend on the backend.
 - **A change of placement is said once**: the answer that made or met it carries it (`placement`), and it is passed to
   `load({ onWarning })`; the answers in between carry their warning in their result only.
-- **A step reaches a GPU whole.** A GPU backend (`metal`, `wgpu`) records a step's blocks at once when it is told,
-  returns, and copies them to the GPU together, in one submission, on a thread of its own or at the table's next call, once every call made
-  against the blocks the GPU holds has been answered: a call made before a step is answered by the GPU, from the blocks
-  it was asked against. The GPU answers a call only when it holds exactly those blocks; otherwise the CPU answers it.
+- **A step reaches a GPU whole.** A GPU backend (`cuda`, `metal`, `wgpu`) records a step's blocks at once when it is
+  told, returns, and copies them to the GPU together, in one submission, on a thread of its own or at the table's next
+  call, once every call made against the blocks the GPU holds has been answered: a call made before a step is answered
+  by the GPU, from the blocks it was asked against. The GPU answers a call only when it holds exactly those blocks;
+  otherwise the CPU answers it.
   So an answer says the generation of the blocks it was made with, whichever backend made it.
 - **A call the GPU answers is answered on the add-on's threads for device calls**, four of them, which wait while the
   device works; a call the CPU answers (a table on the CPU, or one whose GPU failed) is answered on the add-on's main

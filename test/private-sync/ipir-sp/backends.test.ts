@@ -51,8 +51,14 @@ const SETTING = { backends: [DEVICE ?? "cpu", "cpu"] };
 /** Whether the add-on was built with the GPU backend; without it the probe reports `wgpu` as not built. */
 const BUILT = addon?.about.features.includes("wgpu") ?? false;
 const NO_WGPU = BUILT ? "failed (no GPU adapter" : "not-built (";
-/** The native backends this add-on does not build, with the probe's reason: `cuda`, and `metal` off macOS. */
-const NOT_BUILT: [string, string][] = [["cuda", "this add-on has no CUDA backend"]];
+/**
+ * The native backends this add-on does not build, with the probe's reason: `cuda` without its feature (`build.sh native`
+ * adds it where it finds NVRTC), and `metal` off macOS.
+ */
+const NOT_BUILT: [string, string][] = [];
+if (addon !== undefined && !addon.about.backends.includes("cuda")) {
+  NOT_BUILT.push(["cuda", "this add-on was built without the Cargo feature `cuda-13` or `cuda-12`"]);
+}
 if (addon !== undefined && !addon.about.backends.includes("metal")) {
   NOT_BUILT.push([
     "metal",

@@ -5,7 +5,8 @@
 //! - macOS: the thread's QoS class, set to utility. A thread's nice value cannot be set alone there.
 //! - Elsewhere nothing is changed and nothing is read.
 //!
-//! `unsafe` code, as in the `metal` backend's module only: each block is one call of the C library through `libc`.
+//! `unsafe` code, as in the native backends' modules (`metal`, `cuda`) only: each block is one call of the C library
+//! through `libc`.
 
 #![allow(unsafe_code)]
 
