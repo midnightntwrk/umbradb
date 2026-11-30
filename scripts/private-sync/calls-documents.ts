@@ -15,12 +15,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   answerBytes,
   blockMasksBytes,
+  blocksHolding,
+  blocksToDownload,
   callLayout,
   callLimits,
   DEFAULT_RETRY_AFTER,
   IPIR_SP_1,
   type Manifest,
   MAX_CALL_TABLES,
+  masksToDownload,
   nullifierReadMasks,
   parseManifest,
   queryNames,
@@ -40,6 +43,7 @@ export const CALLS_DOCUMENTS = Object.freeze({
 });
 const VECTORS = "test/private-sync/vectors/calls/";
 const MANIFEST_VECTORS = "test/private-sync/vectors/manifest/";
+const SETUP_IDENTIFIERS = "test/private-sync/vectors/setup-identifier/identifiers.json";
 
 const read = (path: string): string => readFileSync(REPOSITORY + path, "utf8");
 const vector = (file: string): any => JSON.parse(read(VECTORS + file));
@@ -226,12 +230,17 @@ function callsDocument(): string {
 function masksDocument(): string {
   const masks: any[] = vector("masks.json").masks;
   const fifty = manifest("mod-shielded", "shielded-50-million.json");
+  const ahead = manifest("mod-shielded", "shielded-table-0-ahead.json");
   const rows = masks.map((entry: any, i: number) => [
     MANIFESTS[i]![0],
     `${n(entry.sync.length)} (${n(entry.sync.length * entry.blockBytes)} bytes)`,
     entry.history.length === 0 ? "none" : `${n(entry.history.length)} (${n(entry.history.length * entry.blockBytes)} bytes)`,
   ]);
   const shielded = masks[0];
+  // The masks file's header: the setup identifier a wallet computes, as its vectors give it.
+  const setups: { hashInput: string }[] = JSON.parse(read(SETUP_IDENTIFIERS)).setups;
+  const hashed = setups[0]!.hashInput.length / 2;
+  if (setups.some((setup) => setup.hashInput.length / 2 !== hashed)) throw new Error(`every setup identifier of ${SETUP_IDENTIFIERS} hashes ${hashed} bytes`);
   return `${[
     "# Masks",
     "",
@@ -241,22 +250,23 @@ function masksDocument(): string {
     "",
     "- `GET /<module>/<height>/masks/<name>/<table>/<block>`: a height of the window, a name with a table at that height, a table k from 0 to `tables` − 1 and a column block from 0 to `cols` / `ring` − 1 (`maskRoute`). Any other name, table or block is `404` in UmbraDB's envelope, code `not-found`.",
     `- The answer is one column block's masks: ${n(masksBytes)} bytes under \`ipir-sp-1\`, two masks of ${p.maskBits / 2} bits for each of the block's ${n(p.ring)} columns, with no header.`,
+    `- **The client's masks file.** A client decodes with a table's masks as one file: a header (its magic and the table's setup identifier), then every block's first mask in block order, then every block's second mask; [../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md#the-masks) gives its bytes. A wallet puts it together from the blocks it downloaded: for a table two blocks wide or more, the blocks' masks laid one after another decode nothing. The route serves no header, so a wallet computes the setup identifier itself: the SHA-256 of ${n(hashed)} bytes in which only the table's rows vary (the name's \`rows\` in the manifest), as [../ipir-sp/setup-identifier.md](../ipir-sp/setup-identifier.md#the-setup-identifier) gives it. [identifiers.json](../../../${SETUP_IDENTIFIERS}) holds those bytes and the identifier for each of the ${setups.length} row counts, to check a wallet's code against.`,
     "- It is served as any file route of UmbraDB (see [binary-routes.md](binary-routes.md)): whole (`200`, sent chunked) or one byte range by `Range` (`206`).",
     "- **No `ETag`.** The height in the path names one state of the block, so the bytes at a path never change. Send no `If-Match`: one naming a tag fails with `412`, since there is no tag to match; `If-Match: *` passes. (UmbraDB still sends `Cache-Control: no-store` on every answer of a route.)",
     "- The `genesis` parameter, required, and the refusals are those of the query route (`…/masks/<name>/<table>/<block>?genesis=<64 hex digits>`): see [refusals.md](refusals.md).",
     "",
     "## Which blocks a wallet downloads",
     "",
-    "- **At a sync**: every block holding records, in every table of every name it queries at a sync (`masksToDownload`). Never only the blocks its own records are in, which would tell the server where they are: the list depends on the manifest alone.",
-    "- **When it returns**: the blocks that changed since the manifest of its copy and every block of a unit new to it, as [manifest.md](manifest.md#what-changed-since-the-wallets-copy) gives them (`changesSince`), so that it ends with the masks a fresh wallet downloads; after a rebuild or a split, every block of that name.",
-    "- **The nullifier table only to read where a coin was spent.** A wallet learns that a coin is spent from the nullifier file's 7 bytes, so a sync downloads none of the nullifier table's masks. A wallet that shows where a coin was spent reads the table at a time of its own, when its history is opened, not when the spend arrives (a read the moment a spend arrives would show the server that this wallet had a coin spent just then). It downloads then the masks of every block holding records of the nullifier tables at the height it reads (`nullifierReadMasks`), never only the block of its record, and keeps none of them after the read: a block's masks change when a record is written to it, and a returning wallet's list (`changesSince`) has none of this table's, so each read downloads them again at its own height.",
+    "- **At a sync**: every block the route serves, 0 to `cols` / `ring` − 1, in every table of every name it queries at a sync that holds records (`masksToDownload`, `blocksToDownload`). Every table of a name serves the blocks of its fullest table, table 0, and every answer is `cols` wide, so a table whose records stop a block short of table 0's still needs that block's masks (it holds zeros): the client takes a table's masks file only whole. Never only the blocks its own records are in, which would tell the server where they are: the list depends on the manifest alone.",
+    "- **When it returns**: the blocks that changed since the manifest of its copy and every block served since, as [manifest.md](manifest.md#what-changed-since-the-wallets-copy) gives them (`changesSince`), so that it ends with the masks a fresh wallet downloads; after a rebuild or a split, every block of that name.",
+    "- **The nullifier table only to read where a coin was spent.** A wallet learns that a coin is spent from the nullifier file's 7 bytes, so a sync downloads none of the nullifier table's masks. A wallet that shows where a coin was spent reads the table at a time of its own, when its history is opened, not when the spend arrives (a read the moment a spend arrives would show the server that this wallet had a coin spent just then). It downloads then the masks of every block the route serves of the nullifier tables at the height it reads (`nullifierReadMasks`), never only the block of its record, and keeps none of them after the read: a block's masks change when a record is written to it, and a returning wallet's list (`changesSince`) has none of this table's, so each read downloads them again at its own height.",
     `- **An empty table** lists no block: what a wallet sends it is in [calls.md](calls.md#a-call-is-built-for-the-height-its-route-names). The route still serves every block below \`cols\` / \`ring\`.`,
     "",
     `At the vector manifests (${vectorLink("masks.json")} lists every route):`,
     "",
     table(["Manifest", "Blocks at a sync", "Blocks to read where a coin was spent"], rows),
     "",
-    `For example, at Mainnet's height ${n(shielded.height)} a shielded wallet downloads ${shielded.sync.map(code).join(", ")} after the module's prefix, each with its \`genesis\` parameter; at 50 million outputs a nullifier read downloads ${n(nullifierReadMasks(fifty).length)} blocks, every block holding records of the ${fifty.names.nullifiers!.tables === 1 ? "one nullifier table" : `${fifty.names.nullifiers!.tables} nullifier tables`}.`,
+    `For example, at Mainnet's height ${n(shielded.height)} a shielded wallet downloads ${shielded.sync.map(code).join(", ")} after the module's prefix, each with its \`genesis\` parameter; at 50 million outputs a nullifier read downloads ${n(nullifierReadMasks(fifty).length)} blocks, every block of the ${fifty.names.nullifiers!.tables === 1 ? "one nullifier table" : `${fifty.names.nullifiers!.tables} nullifier tables`}. At ${n(ahead.names.commitments!.entries!)} outputs (\`shielded-table-0-ahead.json\` in the manifest vectors) table 0 of \`commitments\` holds records in ${blocksHolding(ahead, "commitments", 0)} blocks and tables 1 and 2 in ${blocksHolding(ahead, "commitments", 1)}; a wallet downloads ${blocksToDownload(ahead, "commitments")} of each, ${masksToDownload(ahead, ["commitments"]).length} in all.`,
     "",
     "## Test vectors",
     "",

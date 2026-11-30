@@ -170,6 +170,20 @@ adheres to [Semantic Versioning](https://semver.org/).
   (`servedState`) refuses a manifest that splits a name into more. The client documents `calls.md`, `masks.md` and
   `refusals.md` in `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their
   vectors in `test/private-sync/vectors/calls/`.
+- The private sync tables follow the chain (`src/private-sync/tables/follow/`, server code that the table layer's own
+  index does not export). A sync module's names are built at a start from a source of their records, with room for
+  one chunk, the nullifier name among them as a name of records (a nullifier's 33-byte record at its entry's position);
+  at each chain block every changed column block of every table is compiled aside, and publishing serves every table of
+  every name in one synchronous call, so a call is answered with the tables of the height it read. A failure while a
+  height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its next layout (a
+  new chunk, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one height; a
+  build that fails is reported and tried again after a backoff by height.
+  A name no layout of 8 tables or fewer holds stops following, reported, and the others go on. The follower fills the
+  query and masks routes' seams for the height it serves: a call enters when it is made, and one processed after its
+  height left is refused as gone; its errors have a kind (`FollowError`), the add-on's `busy` among them. A record's
+  bytes as a table's cells, and the runs of cells a change writes, are pure functions of the table layer (`cells.ts`),
+  described in `docs/private-sync/common/table-layout.md`. `bench/private-sync/table-follow.ts` times a chain block's
+  work at the 10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
+import { HEADER_BYTES, masksBytes as clientMasksBytes } from "../../../src/private-sync/ipir-sp/client/sizes.js";
 import {
+  blockMasksBytes,
   blocksHolding,
   blocksOfLeaves,
   callOf,
@@ -159,7 +161,7 @@ describe("records, blocks and masks of each name", () => {
     expect([0, 1].map((k) => recordsIn(split, "nullifiers", k))).toEqual([150_001, 150_000]);
   });
 
-  it("lists the masks a wallet downloads at a sync by route, every block holding records of every name it queries then", () => {
+  it("lists the masks a wallet downloads at a sync by route, every block served of every name it queries then", () => {
     const s = shieldedMainnet();
     expect(queryNames(s)).toEqual(["commitments", "nullifiers", "paths"]);
     expect(syncNames(s)).toEqual(["commitments", "paths"]);
@@ -181,7 +183,7 @@ describe("records, blocks and masks of each name", () => {
     expect(() => masksToDownload(s, ["date-map"])).toThrow(/has no table/);
   });
 
-  it("gives the masks of a nullifier read: every block holding records of every nullifier table at the height read, none at a sync", () => {
+  it("gives the masks of a nullifier read: every block served of every nullifier table at the height read, none at a sync", () => {
     expect(nullifierReadMasks(shieldedMainnet()).map((p) => p.route)).toEqual(["3605000/masks/nullifiers/0/0"]);
     const fifty = nullifierReadMasks(shielded50Million());
     expect(fifty).toHaveLength(23);
@@ -189,15 +191,15 @@ describe("records, blocks and masks of each name", () => {
       { name: "nullifiers", table: 0, block: 0, route: maskRoute(8861000, "nullifiers", 0, 0) },
       { name: "nullifiers", table: 0, block: 22, route: maskRoute(8861000, "nullifiers", 0, 22) },
     ]);
-    // A block the table allocates but no record has reached yet is not read.
+    // A block the table serves that no record has reached yet is read too: every answer is `cols` wide.
     const wide = patched(shieldedMainnet(), { names: { nullifiers: { cols: 4096 } } });
-    expect(nullifierReadMasks(wide).map((p) => p.route)).toEqual(["3605000/masks/nullifiers/0/0"]);
+    expect(nullifierReadMasks(wide).map((p) => p.route)).toEqual(["3605000/masks/nullifiers/0/0", "3605000/masks/nullifiers/0/1"]);
     expect(masksToDownload(shielded50Million()).some((p) => p.name === "nullifiers")).toBe(false);
     expect(nullifierReadMasks(patched(shieldedMainnet(), { names: { nullifiers: { entries: 0 } } }))).toEqual([]);
     expect(() => nullifierReadMasks(dustMainnet())).toThrow(/has no name nullifiers/);
   });
 
-  it("gives a nullifier read every block holding records, with several tables and at block edges, the block of every record among them", () => {
+  it("gives a nullifier read every block served, with several tables and at block edges, the block of every record among them", () => {
     const base = shieldedMainnet();
     let edges = 0;
     for (const tables of [1, 2, 3, 5]) {
@@ -207,14 +209,12 @@ describe("records, blocks and masks of each name", () => {
         for (const blocks of [0, 1, 2]) {
           for (const step of [-tables - 1, -tables, -1, 0, 1, tables - 1, tables]) {
             const entries = Math.max(0, blocks * perBlock * tables + step);
-            // Table k holds the keys k, k + N, k + 2N, … below `entries`; its blocks are those its last key reaches.
-            const held: string[] = [];
-            for (let k = 0; k < tables; k++) {
-              const count = entries > k ? Math.floor((entries - 1 - k) / tables) + 1 : 0;
-              for (let b = 0; b * perBlock < count; b++) held.push(`${k}/${b}`);
-            }
+            // Table k holds the keys k, k + N, k + 2N, … below `entries`. Every table serves the blocks of the fullest,
+            // table 0, whose last key reaches block ⌈fullest / P⌉ − 1; a read takes them all in every table.
             const fullest = entries > 0 ? Math.floor((entries - 1) / tables) + 1 : 0;
             const cols = Math.max(1, Math.ceil(fullest / perBlock)) * 2048;
+            const held: string[] = [];
+            for (let k = 0; entries > 0 && k < tables; k++) for (let b = 0; b < cols / 2048; b++) held.push(`${k}/${b}`);
             const m = patched(base, { names: { nullifiers: { entries, tables, rows, cols } } });
             const read = nullifierReadMasks(m);
             expect(read.map((p) => `${p.table}/${p.block}`), `${entries} in ${tables} × ${rows}`).toEqual(held);
@@ -235,10 +235,10 @@ describe("records, blocks and masks of each name", () => {
   });
 
   /**
-   * Every block holding records of every name read at a sync, written from the manifest's fields alone: per table k,
-   * blocks 0 to ⌈⌈(records − k) / N⌉ / P⌉ × S − 1, records being `entries` or the groups of the tree.
+   * Every block served of every name read at a sync, written from the manifest's fields alone: per table k, blocks 0
+   * to `cols` / 2,048 − 1, for a name whose records (`entries`, or the groups of the tree) are not 0.
    */
-  function everyBlockHoldingRecords(m: Manifest): string[] {
+  function everyBlockServed(m: Manifest): string[] {
     const out: string[] = [];
     const names = m.module === "mod-shielded" ? ["commitments", "paths"] : ["paths", "first-coins", "generation-paths"];
     for (const name of names) {
@@ -247,18 +247,16 @@ describe("records, blocks and masks of each name", () => {
       const group = name.endsWith("paths");
       const tree = name === "paths" ? (m.module === "mod-shielded" ? m.names.commitments!.entries! : e.leaves!) : m.names["first-coins"]?.entries;
       const records = group ? Math.ceil(tree! / 256) : e.entries!;
-      const perUnit = group ? e.rows! : e.rows! * Math.floor(2048 / Math.ceil(e.tableBytes! / 2));
-      for (let k = 0; k < e.tables!; k++) {
-        const blocks = Math.ceil(Math.max(0, Math.ceil((records - k) / e.tables!)) / perUnit) * (group ? 2 : 1);
-        for (let b = 0; b < blocks; b++) out.push(`${m.height}/masks/${name}/${k}/${b}`);
+      for (let k = 0; records > 0 && k < e.tables!; k++) {
+        for (let b = 0; b < e.cols! / 2048; b++) out.push(`${m.height}/masks/${name}/${k}/${b}`);
       }
     }
     return out;
   }
 
-  it("lists every block holding records of every name read at a sync, whichever records are the wallet's", () => {
+  it("lists every block served of every name read at a sync, whichever records are the wallet's", () => {
     for (const m of [shieldedMainnet(), dustMainnet(), shielded50Million()]) {
-      expect(masksToDownload(m).map((p) => p.route)).toEqual(everyBlockHoldingRecords(m));
+      expect(masksToDownload(m).map((p) => p.route)).toEqual(everyBlockServed(m));
     }
     // Generated manifests: two to four tables and other row counts, as `returning-wallet.test.ts` checks them too.
     const rng = seeded(0x3a5c);
@@ -267,7 +265,7 @@ describe("records, blocks and masks of each name", () => {
       const c = tablesFor(IPIR_SP_1, 98, outputs, rng.int(1, 4));
       const g = tablesFor(IPIR_SP_1, 8192, Math.ceil(outputs / 256), rng.int(1, 4));
       const m = patched(shieldedMainnet(), { names: { commitments: { entries: outputs, ...c }, paths: g } });
-      expect(masksToDownload(m).map((p) => p.route), JSON.stringify(m.names)).toEqual(everyBlockHoldingRecords(m));
+      expect(masksToDownload(m).map((p) => p.route), JSON.stringify(m.names)).toEqual(everyBlockServed(m));
     }
   });
 
@@ -298,6 +296,26 @@ describe("records, blocks and masks of each name", () => {
     expect(placeKey(m, "nullifiers", 38_052)).toMatchObject({ table: 0, index: 38_052, unit: 0, row: 317, slot: 12, firstColumn: 204, lastColumn: 220 });
     expect(() => placeKey(m, "nullifiers", 38_053)).toThrow(/nullifiers has 38053 records at height 3605000, no key 38053/);
     expect(() => pathOf(m, "paths", 38053)).toThrow(/tree has 38053 leaves, no position 38053/);
+  });
+
+  it("lists every block the route serves in every table, so each table's masks file is the length the client takes, also when table 0 holds a block more than the others", () => {
+    const fifty = shielded50Million();
+    const P = tablesOf(fifty, "commitments").recordsPerBlock;
+    // 57 blocks of records and one, two or three more: table 0 opens block 19 first, tables 1 and 2 after it. Every
+    // table serves 20 blocks all the same (the fullest table's), and every answer is 40,960 columns wide.
+    for (const entries of [57 * P + 1, 57 * P + 2, 57 * P + 3]) {
+      const m = patched(fifty, { names: { commitments: { entries }, nullifiers: { entries } } });
+      const t = tablesOf(m, "commitments");
+      expect(t.cols).toBe(40_960);
+      const listed = masksToDownload(m, ["commitments"]);
+      for (let k = 0; k < t.tables; k++) {
+        const blocks = listed.filter((p) => p.table === k).map((p) => p.block);
+        expect(blocks, `table ${k} at ${entries} entries`).toEqual(Array.from({ length: t.cols / m.profile.ring }, (_, b) => b));
+        // The client refuses a masks file of another length than its header and every block's two masks at `cols`.
+        expect(HEADER_BYTES + blocks.length * blockMasksBytes(m.profile), `table ${k} at ${entries} entries`).toBe(clientMasksBytes(t.cols));
+      }
+    }
+    expect([0, 1, 2].map((k) => blocksHolding(patched(fifty, { names: { commitments: { entries: 57 * P + 1 } } }), "commitments", k))).toEqual([20, 19, 19]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { changesSince, type Manifest, type MaskPart, nullifierReadMasks, tablesFor } from "../../../src/private-sync/tables/index.js";
+import { changesSince, type Manifest, type MaskPart, masksToDownload, nullifierReadMasks, tablesFor } from "../../../src/private-sync/tables/index.js";
 import { dustMainnet, type Patch, patched, shielded50Million, shieldedMainnet } from "./manifests.js";
 
 const h = (label: string): string => createHash("sha256").update(label).digest("hex");
@@ -96,7 +96,7 @@ describe("what changed since the wallet's copy", () => {
     });
   });
 
-  describe("a unit that held no record in the copy is read whole", () => {
+  describe("a block new to the wallet is read whole; one it held is read again when written", () => {
     const pathsMasks = (copy: Manifest, now: Manifest) => changesSince(copy, now).names.find((n) => n.name === "paths")?.masks;
 
     it("a tree that was empty: the first unit, both halves, from 0 to 100 leaves", () => {
@@ -105,12 +105,23 @@ describe("what changed since the wallet's copy", () => {
       expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/0/0", "paths/0/1"));
     });
 
-    it("two tables: table 1's first unit opens with group 1, both its halves", () => {
-      // 256 leaves are group 0 (table 0); 300 open group 1, table 1's first record, at offsets 0 to 43.
+    it("two tables: table 1's first unit, served as zeros since table 0's, is read again only in the half group 1 wrote", () => {
+      // 256 leaves are group 0 (table 0); 300 open group 1, table 1's first record, at offsets 0 to 43. The copy's
+      // wallet already holds both blocks of table 1's unit 0: every table serves the fullest table's blocks.
       const two = { paths: { tables: 2 } };
       const copy = at(shieldedMainnet(), H, { commitments: { entries: 256 }, ...two });
       const now = at(copy, H + 1, { commitments: { entries: 300 }, ...two });
-      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/1/0", "paths/1/1"));
+      expect(masksToDownload(copy, ["paths"]).map((p) => `${p.table}/${p.block}`)).toEqual(["0/0", "0/1", "1/0", "1/1"]);
+      expect(pathsMasks(copy, now)).toEqual(masks(H + 1, "paths/1/0"));
+    });
+
+    it("a block more served: every table's new block, though only table 0 has a record there", () => {
+      // 2 tables of 2,048 rows, 41 records a row: 83,968 records a block a table. 167,937 records put one in table
+      // 0's block 1; both tables serve two blocks from then on.
+      const two = { commitments: { tables: 2, rows: 2048 } };
+      const copy = at(shieldedMainnet(), H, { commitments: { ...two.commitments, entries: 167_936, cols: 2048 } });
+      const now = at(copy, H + 1, { commitments: { ...two.commitments, entries: 167_937, cols: 4096 } });
+      expect(changesSince(copy, now).names[0]!.masks).toEqual(masks(H + 1, "commitments/0/1", "commitments/1/1"));
     });
 
     it("a record table: a new unit is the block of its new records, as before", () => {
@@ -298,7 +309,7 @@ describe("what changed since the wallet's copy", () => {
     expect(changesSince(copy, now).names.map((n) => [n.name, n.why, n.file?.kind, n.masks.length])).toEqual([["nullifiers", "updated", "entries", 0]]);
   });
 
-  it("a wallet that reads its history, syncs, then reads it again: no step lists nullifier masks, and the second read downloads every block holding records at its own height, the block written since the first read among them", () => {
+  it("a wallet that reads its history, syncs, then reads it again: no step lists nullifier masks, and the second read downloads every block served at its own height, the block written since the first read among them", () => {
     // One nullifier table of 2,048 rows: 245,760 records a block.
     const table = (entries: number, cols: number) => ({ nullifiers: { entries, tables: 1, rows: 2048, cols } });
     const first = at(shieldedMainnet(), 1000, table(100, 2048));
@@ -319,7 +330,7 @@ describe("what changed since the wallet's copy", () => {
   it("a rebuild (rows change): every block of the new shape, whatever was appended", () => {
     const copy = at(shieldedMainnet(), H, { commitments: { entries: 100_000, cols: 4096 } });
     // At 4,096 rows one block holds 167,936 records: the appended record alone would be in block 0 of the new shape,
-    // but every record moved, so every block holding records is read again (here the one).
+    // but every record moved, so every block served is read again (here the one).
     const now = at(copy, H + 1, { commitments: { entries: 100_001, rows: 4096, cols: 2048 } });
     expect(changesSince(copy, now).names[0]).toEqual({
       name: "commitments",
@@ -328,7 +339,14 @@ describe("what changed since the wallet's copy", () => {
       masks: masks(H + 1, "commitments/0/0"),
     });
     const bigger = at(copy, H + 1, { commitments: { entries: 100_001, rows: 2048, cols: 6144 }, paths: {} });
-    expect(changesSince(copy, bigger).names[0]!.why).toBe("updated");
+    expect(changesSince(copy, bigger).names[0]).toMatchObject({ why: "updated", masks: masks(H + 1, "commitments/0/1", "commitments/0/2") });
+  });
+
+  it("a copy that served more blocks than now: another layout of the same shape, every block again", () => {
+    // A server never narrows a layout it serves; a copy of 3 blocks and a manifest of 2 are of two layouts.
+    const copy = at(shieldedMainnet(), H, { commitments: { entries: 100_000, cols: 6144 } });
+    const now = at(copy, H + 1, { commitments: { entries: 100_001, cols: 4096 } });
+    expect(changesSince(copy, now).names[0]).toMatchObject({ why: "rebuilt", masks: masks(H + 1, "commitments/0/0", "commitments/0/1") });
   });
 
   it("a split (tables change): every block of every table", () => {

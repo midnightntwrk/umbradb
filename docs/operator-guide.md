@@ -407,8 +407,9 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
     of the cores would make a build about twice as long as half: an estimate, not a measurement. Run the script on the
     server itself (`--build-threads N` for another size) to see what its cores do.
 - **Answers in flight** are bounded per process: 64 by default (the layer's `load({ maxAnswersInFlight })`). Above the
-  bound a call is refused at once, nothing answered, and the route answers 503 with `Retry-After`; the wallet calls
-  again. A call of more than 32 requests is refused as malformed.
+  bound a call is refused at once, nothing answered; the query route has no refusal of its own for it, so the wallet
+  gets a failure of the server, 500 (below, "What bounds the calls"). A call of more than 32 requests is refused as
+  malformed.
 - **Memory.** A table holds the cells of its whole capacity (2 bytes a cell, committed by the operating system as
   they are written) and 33.6 MB of compiled state per column block it serves; a block prepared for the next height
   holds its own cells and compiled state until it is served, and a table keeps at most its capacity of them. The
@@ -492,6 +493,88 @@ and its bytes on the device.
   from its next call, tables built later go to the next listed backend, and `backends()` reports the backend as `lost`,
   with the reason, and the next backend as picked. **A restart of the process brings the GPU back.**
 - An error the GPU reports outside any table's work fails no table; the report's log shows the latest few.
+
+### The tables following the chain
+
+A sync module's tables follow the chain through the table layer's follower (`src/private-sync/tables/follow/`): each
+name (`commitments`, `nullifiers`, `paths`; for Dust `paths`, `first-coins`, `generation-paths`) is one or more
+tables of the add-on, built at a start and changed at each chain block.
+
+- **A start** builds every name from the records the database holds at the start's height, with room for one chunk
+  (below), on the main pool, before any route answers: the start uses every core. That holds for the first sync module
+  of a process; a module started beside other answers (the second sync module, or a follower started again after it
+  stopped) passes `pool: "build"`, so that its full builds do not slow them. It is a full build every time; a restart
+  builds again (column blocks stored on disk and loaded at a restart come later).
+- **A chain block** compiles again only the column blocks its records change, on the main pool: one table's blocks
+  one after another, the tables beside each other. Usually that is one block per table, the open one where records are
+  appended (a nullifier's record at its entry's position in the nullifier file, as any record); a first coin whose
+  Night is spent changes the block of its record in `first-coins` and the half of its group in `generation-paths`,
+  wherever they are. Nothing a wallet is answered with changes until the whole height is compiled; then every table of
+  the module is served at once, so a call is answered with the tables of the height it read. A height whose work takes
+  longer than its budget is published late, never skipped. A module prepares one height at a time, and publishes or
+  discards it before it prepares the next.
+- **Calls during a chain block.** The follower holds, orders and limits no call: a call enters when it is made, also
+  while a chain block's blocks compile (on the same pool), and is answered with the tables of the height served. When
+  a module publishes its next height, a call already processed is answered with the tables of the height it read; a
+  call processed after, for the height before, is answered `410 height-gone` with the new height, and the wallet asks
+  again.
+- **What bounds the calls.** The core's read pool (10 sessions by default): every route handler runs inside a read and
+  makes one add-on call per table of the name, so a name of N tables can have 10 × N calls in flight, past the add-on's
+  bound of 64 answers in flight when N is 7 or more. A call refused by that bound (`busy`) reaches the query route as a
+  failure of the server (500): the route has no refusal of its own for it.
+- **When a table is rebuilt or split.** When a name's room left falls under its margin, its next layout is built in
+  the background on the build pool from the database at the height just published: a new chunk at a larger shape, or
+  one more table when no shape within 2^30 cells holds the records. The chain goes on meanwhile on the current tables;
+  at the first height after the build ends, the chain blocks since are written to the new tables and the name switches
+  to them at once, every table together. Every wallet then downloads that name's masks again. Until the switch the
+  process holds both layouts (that name's memory twice); the old tables are released at the switch, once their last
+  answer ends. A chain block that does not fit before the build ends waits for it; with none under way, a build sized
+  for the block runs on the main pool and the height waits for it. A background build that fails is reported to the
+  module (with no handler, the first failure of a run is written to the console) and tried again 2, 4, 8, … heights
+  later, at most 128 apart.
+- **A name no allowed layout holds.** A name has at most 8 tables, the most a call takes. When its next layout would
+  need more, that is reported and the name goes on while its tables hold its records. At the chain block they no longer
+  hold, the name stops following: that is reported once, its tables are released, its calls are refused, and the
+  module's other names go on. A start in that state starts the other names.
+- **The options of a followed name**: `chunk`, the room a build adds, in records (groups of 256 leaves for a group
+  table); the defaults are about 6 months of Mainnet's growth (`NAMED_TABLES`): 28,000 outputs, 28,000 nullifiers, 110
+  groups of shielded leaves, 38,000 groups of Dust commitments, 110,000 first coins, 420 groups of generation leaves.
+  `margin`, the room left under which the next layout is built: by default a twentieth of the chunk, at least 2,400
+  records or 10 groups and at most half the chunk. Both are first values, to be set again from measured fills.
+- **Memory.** Every table is resident: its cells for its whole capacity and 33.6 MB a served column block (the add-on's
+  memory, above). The follower reports the bytes of each table, and of a layout being built (`memory()`). A full build
+  reads the database one unit of column blocks at a time; the JavaScript side holds one unit (a block of records:
+  64 MiB at 16,384 rows; a group table's two blocks: 80 MiB at 10,240 rows, 160 MiB for the Dust `paths` at 20,480
+  rows) and yields between the pieces it reads and every 65,536 items inside one, so routes keep answering while a
+  rebuild is filled.
+- **What a chain block costs, measured** on 2026-11-26 on an Apple M4 Max (16 cores, 48 GB; load 17, 14 and 10 from
+  other work when it started) with `npx tsx bench/private-sync/table-follow.ts --out results.json`: each sync module
+  alone, its tables at the shapes of 10 million records plus the default chunk (`commitments` 16,384 × 30,720,
+  `nullifiers` 8,192 × 34,816, the shielded `paths` 10,240 × 16,384; the Dust `paths` 20,480 × 16,384, `first-coins`
+  12,288 × 26,624, `generation-paths` 10,240 × 16,384), on the CPU, from the preparation called to the height served.
+  The budget is 1 s. The nullifier table measured was the earlier one of buckets (36-byte records); it is now a table of
+  33-byte records by the entry's position, 8,192 × 22,528 at 10 million plus its chunk, not timed since.
+
+  | Chain block | `mod-shielded`, median (largest) | `mod-dust`, median (largest) |
+  |---|---|---|
+  | A usual block: one record of each table | 263 ms (279) | 290 ms (515) |
+  | 1,200 records filling the open block and starting the next | 613 ms | 638 ms |
+  | 1,200 outputs, nullifiers and leaves | 463 ms (576) | |
+  | One Night spent: a first coin and its generation leaf changed in place | | 170 ms (224) |
+  | Four Nights spent, in four blocks of each table | | 691 ms (700) |
+  | Every served block of `first-coins` (12) and every half of `generation-paths` (8) changed in place | | 1,723 ms (1,740) |
+  | Beside 2 calls of 32 requests a second: a usual block | 259 ms (272) | 285 ms (335) |
+  | Beside the calls: 1,200 records; four Nights; every block | 551 ms (691) | 799 ms (996); 2,291 ms (2,557) |
+
+  A column block's compile took 140 to 370 ms (about a third its hints, two thirds its packing); a table's blocks
+  compile one after another, the tables beside each other, so a height costs about its busiest table's compiles.
+  Serving a height took 1 to 15 ms, placing its records under 10 ms. Only the last Dust case goes over 1 s: 12 blocks of
+  `first-coins` one after another; it needs the blocks built on the GPU. The calls meanwhile took 666 ms (`mod-shielded`)
+  and 797 ms (`mod-dust`) at the median, at most 3.4 and 4.1 s, those held behind a block's compiles at the gate the
+  follower then had (at most 2 calls inside the add-on, none let in while a block compiled); that gate is gone, and the
+  calls beside a chain block have not been timed since. A start built `mod-shielded`'s tables in 15.3 s (2.88 GiB:
+  `commitments` 1.41, `nullifiers` 0.91, `paths` 0.56) and `mod-dust`'s in 8.4 s (2.33 GiB: `paths` 0.75, `first-coins`
+  1.02, `generation-paths` 0.56), on the main pool. Run the script on the server itself to see what its cores do.
 
 ## Backups
 

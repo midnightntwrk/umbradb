@@ -11,23 +11,37 @@
  *   holding the new leaves (`blocksOfLeaves`): a group's record is two blocks, leaves 0 to 127 in the first and 128
  *   to 255 in the second, so a group that was already in the copy is read again only in the half or halves that
  *   gained leaves. A block that was full and stayed so is not read again.
- * - **Masks of a table that carries `changed`** (`first-coins`, `generation-paths`): the blocks holding records whose
- *   `changed` is above the copy's height. `changed` is the last height any cell of the block changed, appended
- *   records included, so a block that only gained records is read again by it.
- * - **Every block of a unit new to the wallet**, in every table it keeps masks of: the units that hold records now and
- *   held none in the copy, every block of them, though a record may have written only one (a new group unit's second
- *   half has no leaf until its group passes 128). The wallet ends with the masks a fresh wallet downloads: every block
- *   holding records.
+ * - **Masks of a table that carries `changed`** (`first-coins`, `generation-paths`): the blocks whose `changed` is
+ *   above the copy's height. `changed` is the last height any cell of the block changed, appended records included,
+ *   so a block that only gained records is read again by it.
+ * - **Every block new to the wallet**, in every table it keeps masks of: the blocks served now past those it held,
+ *   from the copy's `cols` / `ring` to `cols` / `ring` − 1 in every table (all of them when the copy's name held no
+ *   record), though a record may have written none of them (a table behind table 0 serves its new blocks as zeros).
+ *   A block it held already, written since, is among the blocks above; one written by nothing since keeps its masks.
+ *   The wallet ends with the masks a fresh wallet downloads: every block served, in every table.
  * - **No masks of `nullifiers`**, whatever changed in it: a match on the nullifier file's 7 bytes is a spend, so the
  *   table is not read at a sync, and a wallet keeps none of its masks between reads. A wallet that shows where a coin
  *   was spent downloads them at the height it reads (`nullifierReadMasks`) and drops them after the read, so it never
  *   decodes a record with masks of a block written since.
  * - **Everything of a name again** when its `rows`, `tables` or the profile changed (a rebuild or a split moves every
- *   record), and **everything of the module** when `genesis` changed, or, for Dust, `eraFirstHeight` (a new chain or
- *   ledger era: the wallet drops its files). A name the copy did not have is read whole; a name gone is dropped.
+ *   record), or when it serves fewer blocks than the copy did (a server never narrows a layout it serves, so the copy
+ *   is of another layout), and **everything of the module** when `genesis` changed, or, for Dust, `eraFirstHeight` (a
+ *   new chain or ledger era: the wallet drops its files). A name the copy did not have is read whole; a name gone is
+ *   dropped.
  */
 
-import { blocksOfLeaves, fileEntries, maskRoute, masksOf, type MaskPart, type Range, spendEntry, tablesOf, treeSize } from "./derive.js";
+import {
+  blocksOfLeaves,
+  blocksToDownload,
+  fileEntries,
+  maskRoute,
+  masksOf,
+  type MaskPart,
+  type Range,
+  spendEntry,
+  tablesOf,
+  treeSize,
+} from "./derive.js";
 import { type Manifest, manifestNames, type NameDescription, tableOfName } from "./manifest.js";
 import { fullGroups, recordsInTable } from "./placement.js";
 
@@ -128,19 +142,16 @@ function blocksOfKeys(now: Manifest, name: string, [first, end]: Range): MaskPar
 }
 
 /**
- * Per table, every block of the units that hold records now and held none in the copy: units ⌈records of table k in
- * the copy / P⌉ to ⌈records of table k now / P⌉ − 1. The wallet has no mask of them, and a fresh wallet downloads every
- * block of a unit holding records, both halves of a group unit included, whichever of them a record wrote.
+ * Per table, the blocks a wallet downloads now and held no mask of in the copy: blocks `blocksToDownload` of the copy
+ * to `blocksToDownload` now − 1, the same in every table. A fresh wallet downloads every block served, both halves of
+ * a group unit and a table's blocks that no record reached included.
  */
-function blocksOfNewUnits(copy: Manifest, now: Manifest, name: string): MaskPart[] {
-  const before = tablesOf(copy, name).records;
-  const t = tablesOf(now, name);
-  const s = t.geometry.blocksPerRecord;
+function blocksNewToWallet(copy: Manifest, now: Manifest, name: string): MaskPart[] {
+  const b0 = blocksToDownload(copy, name);
+  const b1 = blocksToDownload(now, name);
   const parts: MaskPart[] = [];
-  for (let k = 0; k < t.tables; k++) {
-    const u0 = Math.ceil(recordsInTable(before, t.tables, k) / t.recordsPerBlock);
-    const u1 = Math.ceil(recordsInTable(t.records, t.tables, k) / t.recordsPerBlock);
-    for (let b = u0 * s; b < u1 * s; b++) parts.push({ name, table: k, block: b, route: maskRoute(now.height, name, k, b) });
+  for (let k = 0; k < tablesOf(now, name).tables; k++) {
+    for (let b = b0; b < b1; b++) parts.push({ name, table: k, block: b, route: maskRoute(now.height, name, k, b) });
   }
   return parts;
 }
@@ -152,7 +163,7 @@ function joined(a: readonly MaskPart[], b: readonly MaskPart[]): MaskPart[] {
   return [...byKey.values()].sort((x, y) => x.table - y.table || x.block - y.block);
 }
 
-/** The blocks holding records whose `changed` is above the copy's height. */
+/** The blocks a wallet downloads whose `changed` is above the copy's height. */
 function changedBlocks(copy: Manifest, now: Manifest, name: string): MaskPart[] {
   const changed = now.names[name]!.changed!;
   return masksOf(now, name).filter((p) => changed[p.table]![p.block]! > copy.height);
@@ -189,7 +200,12 @@ function since(copy: Manifest, now: Manifest, description: NameDescription): Nam
   if (syncedMasks(description)) {
     const t0 = tablesOf(copy, name);
     const t1 = tablesOf(now, name);
-    if (t0.rows !== t1.rows || t0.tables !== t1.tables || copy.profile.name !== now.profile.name) {
+    if (
+      t0.rows !== t1.rows ||
+      t0.tables !== t1.tables ||
+      copy.profile.name !== now.profile.name ||
+      blocksToDownload(now, name) < blocksToDownload(copy, name)
+    ) {
       why = "rebuilt";
       masks = masksOf(now, name);
     } else {
@@ -197,7 +213,7 @@ function since(copy: Manifest, now: Manifest, description: NameDescription): Nam
       if (hasChanged) changed = changedBlocks(copy, now, name);
       else if (description.tree !== undefined) changed = blocksOfLeaves(now, name, [treeSize(copy, name), treeSize(now, name)]);
       else if (entry.entries! > old.entries!) changed = blocksOfKeys(now, name, [old.entries!, entry.entries!]);
-      masks = joined(changed, blocksOfNewUnits(copy, now, name));
+      masks = joined(changed, blocksNewToWallet(copy, now, name));
     }
   }
   if (file === undefined && masks.length === 0) return undefined;

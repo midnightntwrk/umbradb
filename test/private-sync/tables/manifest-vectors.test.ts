@@ -36,7 +36,7 @@ describe("the manifest vectors", () => {
 
   it("derived.json: each manifest's files, tables, groups and masks", () => {
     const v = vectorJson("derived.json");
-    expect(v.manifests).toHaveLength(3);
+    expect(v.manifests).toHaveLength(4);
     for (const entry of v.manifests) {
       const m = vectorManifest(entry.module, entry.manifest);
       expect(entry.names.map((n: any) => n.name)).toEqual(Object.keys(m.names));
@@ -72,7 +72,20 @@ describe("the manifest vectors", () => {
       expect(masksToDownload(m).map((p) => p.route)).toEqual(entry.masks);
       if (m.module === "mod-shielded") expect(nullifierReadMasks(m).map((p) => p.route)).toEqual(entry.nullifierReadMasks);
       else expect(entry.nullifierReadMasks).toBeUndefined();
+      // Every table of a name lists every block the route serves, 0 to cols / ring − 1, whichever blocks hold its
+      // records: each answer is `cols` wide.
+      for (const n of entry.names.filter((x: any) => x.table !== undefined)) {
+        const routes = [...entry.masks, ...(entry.nullifierReadMasks ?? [])].filter((r: string) => r.split("/")[2] === n.name);
+        for (let k = 0; k < n.table.tables && n.table.records > 0; k++) {
+          const blocks = routes.filter((r: string) => Number(r.split("/")[3]) === k).map((r: string) => Number(r.split("/")[4]));
+          expect(blocks, `${entry.manifest} ${n.name} table ${k}`).toEqual(Array.from({ length: n.table.cols / m.profile.ring }, (_, b) => b));
+        }
+      }
     }
+    // One manifest whose table 0 holds a block of records more than its other tables: each still lists every block.
+    const ahead = v.manifests.find((e: any) => e.manifest === "shielded-table-0-ahead.json");
+    expect(ahead.names[0].table.blocksHoldingRecords).toEqual([20, 19, 19]);
+    expect(ahead.masks.filter((r: string) => r.includes("/commitments/"))).toHaveLength(60);
   });
 
   it("derived.json: single entries' bytes, where the spend file is read from, and the date map's pointers", () => {

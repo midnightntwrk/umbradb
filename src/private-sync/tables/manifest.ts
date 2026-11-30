@@ -76,9 +76,9 @@ export interface NameDescription {
   /** For a group table: the name and field that give its tree's size. */
   readonly tree?: { readonly name: string; readonly field: "entries" | "leaves" };
   /**
-   * For a name with a table, when a wallet queries it: `sync`, at a sync, so it keeps the masks of the blocks holding
-   * records current; `history`, only to show where a coin was spent, downloading then the masks of every block holding
-   * records at the height it reads, never at a sync.
+   * For a name with a table, when a wallet queries it: `sync`, at a sync, so it keeps the masks of every block served
+   * current; `history`, only to show where a coin was spent, downloading then the masks of every block served at the
+   * height it reads, never at a sync.
    */
   readonly readAt?: "sync" | "history";
   /** What `file/<name>` holds, for the client document. */

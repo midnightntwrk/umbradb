@@ -17,11 +17,12 @@ import { seeded } from "./random.js";
 
 /**
  * A returning wallet holds the masks it downloaded at its copy's height and applies what `changesSince` lists: it must
- * end with exactly the masks a fresh wallet downloads at the new height, and every block whose content changed must be
- * among those it reads again. Checked over generated pairs of manifests (fixed seed), with copies that end at the
- * edges of units, groups and halves, for every name a wallet keeps masks of, one to four tables, and rebuilds and
- * splits. The nullifier table, whose masks a wallet keeps none of, is generated too: no step lists its masks, its file
- * is read from the count held, and a history read at the new height takes every block holding records.
+ * end with exactly the masks a fresh wallet downloads at the new height (every block served, in every table, of a
+ * name with records), and every block whose content changed must be among those it reads again. Checked over
+ * generated pairs of manifests (fixed seed), with copies that end at the edges of units, groups and halves, for every
+ * name a wallet keeps masks of, one to four tables, and rebuilds and splits. The nullifier table, whose masks a wallet
+ * keeps none of, is generated too: no step lists its masks, its file is read from the count held, and a history read
+ * at the new height takes every block served.
  */
 
 const p = shieldedMainnet().profile;
@@ -57,12 +58,14 @@ function served(rng: Rng, l: Layout, bytes: number, records: number, spare: bool
   return Math.min(cols, Math.floor(Math.min(maxColsFor(p, g), p.maxCells / l.rows) / unit) * unit);
 }
 
-/** Per table, the blocks of the units that hold records of `records`: units [0, ⌈records in table k / P⌉). */
-function blocksHolding(name: string, l: Layout, records: number): Set<string> {
+/**
+ * The blocks a wallet downloads of a name of `records` records whose tables serve `cols` columns: every block served,
+ * [0, `cols` / ring) in every table, the fullest table's blocks; none when it has no record.
+ */
+function blocksServed(name: string, l: Layout, records: number, cols: number): Set<string> {
   const out = new Set<string>();
-  for (let k = 0; k < l.tables; k++) {
-    const units = Math.ceil(inTable(records, l.tables, k) / l.perUnit);
-    for (let b = 0; b < units * l.blocksPerRecord; b++) out.add(`${name}/${k}/${b}`);
+  for (let k = 0; records > 0 && k < l.tables; k++) {
+    for (let b = 0; b < cols / p.ring; b++) out.add(`${name}/${k}/${b}`);
   }
   return out;
 }
@@ -115,11 +118,11 @@ interface Pair {
   readonly copy: Manifest;
   readonly now: Manifest;
   readonly changedContent: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Per name, the blocks holding records in the copy and now, by the layouts (independent of the library). */
+  /** Per name, the blocks a wallet downloads in the copy and now, by the layouts and columns (independent of the library). */
   readonly holding: ReadonlyMap<string, readonly [ReadonlySet<string>, ReadonlySet<string>]>;
   readonly rebuilt: ReadonlySet<string>;
   /** The nullifier name of a shielded pair: its layouts and its entries in the copy and now. */
-  readonly nullifiers?: { readonly before: Layout; readonly after: Layout; readonly n0: number; readonly n1: number };
+  readonly nullifiers?: { readonly before: Layout; readonly after: Layout; readonly n0: number; readonly n1: number; readonly cols: readonly [number, number] };
 }
 
 /** Now's layout: the copy's, or with probability 1/8 rebuilt with more rows or split into more tables. */
@@ -131,6 +134,19 @@ function laterLayout(rng: Rng, bytes: number, l: Layout & { capacity: number }, 
 }
 
 const same = (a: Layout, b: Layout): boolean => a.tables === b.tables && a.rows === b.rows;
+
+/** Now's columns: a server never serves fewer blocks than before on a layout it keeps, at least the copy's then. */
+const wider = (l0: Layout, l1: Layout, before: number, now: number): number => (same(l0, l1) ? Math.max(before, now) : now);
+
+/** Per table, the blocks of the units that hold records of `records`: units [0, ⌈records in table k / P⌉). */
+function blocksWithRecords(name: string, l: Layout, records: number): Set<string> {
+  const out = new Set<string>();
+  for (let k = 0; k < l.tables; k++) {
+    const units = Math.ceil(inTable(records, l.tables, k) / l.perUnit);
+    for (let b = 0; b < units * l.blocksPerRecord; b++) out.add(`${name}/${k}/${b}`);
+  }
+  return out;
+}
 
 /**
  * A shielded pair. The nullifier name's counts and layouts come from `nullifierRng`, so the other names' pairs are
@@ -146,29 +162,36 @@ function shieldedPair(rng: Rng, nullifierRng: Rng): Pair {
   const t1 = Math.min(most, t0 + growth(rng, rng.int(0, 1) === 0 ? c : g, rng.int(0, 1) === 0 ? 1 : 256));
   const c1 = laterLayout(rng, 98, c, t1);
   const g1 = laterLayout(rng, GROUP_RECORD_BYTES, g, Math.ceil(t1 / 256));
-  const names = (cl: Layout, gl: Layout, t: number, spare: boolean) => ({
-    commitments: { entries: t, tables: cl.tables, rows: cl.rows, cols: served(rng, cl, 98, t, spare) },
-    paths: { tables: gl.tables, rows: gl.rows, cols: served(rng, gl, GROUP_RECORD_BYTES, Math.ceil(t / 256), spare) },
+  const names = (cl: Layout, gl: Layout, t: number, cols: readonly [number, number]) => ({
+    commitments: { entries: t, tables: cl.tables, rows: cl.rows, cols: cols[0] },
+    paths: { tables: gl.tables, rows: gl.rows, cols: cols[1] },
   });
   // The nullifier table: up to about 160 million records of 33 bytes, so up to two splits from its first layout.
   const nl = layoutFor(nullifierRng, 33, Math.floor(10 ** (nullifierRng.next() * 8.2)));
   const n0 = edgeCount(nullifierRng, nl, nl.capacity, 1);
   const n1 = Math.min(nl.capacity, n0 + growth(nullifierRng, nl, 1));
   const nl1 = laterLayout(nullifierRng, 33, nl, n1);
-  const nullifiers = (l: Layout, n: number, spare: boolean) => ({ entries: n, tables: l.tables, rows: l.rows, cols: served(nullifierRng, l, 33, n, spare) });
-  const copy = patched(shieldedMainnet(), { names: { ...names(c, g, t0, true), nullifiers: nullifiers(nl, n0, true) } });
-  const now = patched(shieldedMainnet(), { top: { height: H + rng.int(1, 40) }, names: { ...names(c1, g1, t1, false), nullifiers: nullifiers(nl1, n1, false) } });
+  const cols0 = [served(rng, c, 98, t0, true), served(rng, g, GROUP_RECORD_BYTES, Math.ceil(t0 / 256), true)] as const;
+  const cols1 = [
+    wider(c, c1, cols0[0], served(rng, c1, 98, t1, false)),
+    wider(g, g1, cols0[1], served(rng, g1, GROUP_RECORD_BYTES, Math.ceil(t1 / 256), false)),
+  ] as const;
+  const nCols0 = served(nullifierRng, nl, 33, n0, true);
+  const nCols1 = wider(nl, nl1, nCols0, served(nullifierRng, nl1, 33, n1, false));
+  const nullifiers = (l: Layout, n: number, cols: number) => ({ entries: n, tables: l.tables, rows: l.rows, cols });
+  const copy = patched(shieldedMainnet(), { names: { ...names(c, g, t0, cols0), nullifiers: nullifiers(nl, n0, nCols0) } });
+  const now = patched(shieldedMainnet(), { top: { height: H + rng.int(1, 40) }, names: { ...names(c1, g1, t1, cols1), nullifiers: nullifiers(nl1, n1, nCols1) } });
   return {
     copy,
     now,
-    nullifiers: { before: nl, after: nl1, n0, n1 },
+    nullifiers: { before: nl, after: nl1, n0, n1, cols: [nCols0, nCols1] },
     changedContent: new Map([
       ["commitments", blocksOfNewRecords("commitments", c1, t0, t1)],
       ["paths", blocksOfNewLeaves("paths", g1, t0, t1)],
     ]),
     holding: new Map([
-      ["commitments", [blocksHolding("commitments", c, t0), blocksHolding("commitments", c1, t1)]],
-      ["paths", [blocksHolding("paths", g, Math.ceil(t0 / 256)), blocksHolding("paths", g1, Math.ceil(t1 / 256))]],
+      ["commitments", [blocksServed("commitments", c, t0, cols0[0]), blocksServed("commitments", c1, t1, cols1[0])]],
+      ["paths", [blocksServed("paths", g, Math.ceil(t0 / 256), cols0[1]), blocksServed("paths", g1, Math.ceil(t1 / 256), cols1[1])]],
     ]),
     rebuilt: new Set([...(same(c, c1) ? [] : ["commitments"]), ...(same(g, g1) ? [] : ["paths"])]),
   };
@@ -196,8 +219,10 @@ function dustPair(rng: Rng): Pair {
   const fl = laterLayout(rng, 64, f, f1);
   const gl = laterLayout(rng, GROUP_RECORD_BYTES, gp, Math.ceil(f1 / 256));
 
-  const fCols = [served(rng, f, 64, f0, true), served(rng, fl, 64, f1, false)] as const;
-  const gCols = [served(rng, gp, GROUP_RECORD_BYTES, Math.ceil(f0 / 256), true), served(rng, gl, GROUP_RECORD_BYTES, Math.ceil(f1 / 256), false)] as const;
+  const fCols0 = served(rng, f, 64, f0, true);
+  const fCols = [fCols0, wider(f, fl, fCols0, served(rng, fl, 64, f1, false))] as const;
+  const gCols0 = served(rng, gp, GROUP_RECORD_BYTES, Math.ceil(f0 / 256), true);
+  const gCols = [gCols0, wider(gp, gl, gCols0, served(rng, gl, GROUP_RECORD_BYTES, Math.ceil(f1 / 256), false))] as const;
   // The copy's heights, at or below its height; now's: a block whose records were appended to, or changed in place,
   // gets a height after the copy's. A block served now that no record has written (a new unit's second half, a table
   // behind table 0) gets the height it was first served, or 0, which a server may write for a block never written.
@@ -206,8 +231,8 @@ function dustPair(rng: Rng): Pair {
   const gCopy = changedList(gp, gCols[0], copyHeight);
   const appendedF = blocksOfNewRecords("first-coins", fl, f0, f1);
   const appendedG = blocksOfNewLeaves("generation-paths", gl, f0, f1);
-  const holdingF = blocksHolding("first-coins", f, f0);
-  const holdingG = blocksHolding("generation-paths", gp, Math.ceil(f0 / 256));
+  const holdingF = blocksWithRecords("first-coins", f, f0);
+  const holdingG = blocksWithRecords("generation-paths", gp, Math.ceil(f0 / 256));
   const later = (name: string, appended: Set<string>, holding: Set<string>, before: number[][], l: Layout, l0: Layout) => (k: number, b: number) => {
     const at = `${name}/${k}/${b}`;
     if (!same(l, l0)) return height;
@@ -218,9 +243,11 @@ function dustPair(rng: Rng): Pair {
   const fNow = changedList(fl, fCols[1], later("first-coins", appendedF, holdingF, fCopy, fl, f));
   const gNow = changedList(gl, gCols[1], later("generation-paths", appendedG, holdingG, gCopy, gl, gp));
   const names = (l: Layout, cols: number, extra: object) => ({ tables: l.tables, rows: l.rows, cols, ...extra });
+  const dCols0 = served(rng, d, GROUP_RECORD_BYTES, Math.ceil(d0 / 256), true);
+  const dCols1 = wider(d, dl, dCols0, served(rng, dl, GROUP_RECORD_BYTES, Math.ceil(d1 / 256), false));
   const copy = patched(dustMainnet(), {
     names: {
-      paths: names(d, served(rng, d, GROUP_RECORD_BYTES, Math.ceil(d0 / 256), true), { leaves: d0 }),
+      paths: names(d, dCols0, { leaves: d0 }),
       "first-coins": names(f, fCols[0], { entries: f0, changed: fCopy }),
       "generation-paths": names(gp, gCols[0], { changed: gCopy }),
     },
@@ -228,7 +255,7 @@ function dustPair(rng: Rng): Pair {
   const now = patched(dustMainnet(), {
     top: { height },
     names: {
-      paths: names(dl, served(rng, dl, GROUP_RECORD_BYTES, Math.ceil(d1 / 256), false), { leaves: d1 }),
+      paths: names(dl, dCols1, { leaves: d1 }),
       "first-coins": names(fl, fCols[1], { entries: f1, changed: fNow }),
       "generation-paths": names(gl, gCols[1], { changed: gNow }),
     },
@@ -243,9 +270,9 @@ function dustPair(rng: Rng): Pair {
       ["generation-paths", changedAbove("generation-paths", gNow)],
     ]),
     holding: new Map([
-      ["paths", [blocksHolding("paths", d, Math.ceil(d0 / 256)), blocksHolding("paths", dl, Math.ceil(d1 / 256))]],
-      ["first-coins", [holdingF, blocksHolding("first-coins", fl, f1)]],
-      ["generation-paths", [holdingG, blocksHolding("generation-paths", gl, Math.ceil(f1 / 256))]],
+      ["paths", [blocksServed("paths", d, Math.ceil(d0 / 256), dCols0), blocksServed("paths", dl, Math.ceil(d1 / 256), dCols1)]],
+      ["first-coins", [blocksServed("first-coins", f, f0, fCols[0]), blocksServed("first-coins", fl, f1, fCols[1])]],
+      ["generation-paths", [blocksServed("generation-paths", gp, Math.ceil(f0 / 256), gCols[0]), blocksServed("generation-paths", gl, Math.ceil(f1 / 256), gCols[1])]],
     ]),
     rebuilt: new Set([...(same(d, dl) ? [] : ["paths"]), ...(same(f, fl) ? [] : ["first-coins"]), ...(same(gp, gl) ? [] : ["generation-paths"])]),
   };
@@ -260,7 +287,7 @@ describe("a returning wallet against a fresh one, over generated pairs of manife
       const pair = i % 2 === 0 ? shieldedPair(rng, nullifierRng) : dustPair(rng);
       const { copy, now } = pair;
       const what = `pair ${i}: ${JSON.stringify(copy.names)} → ${JSON.stringify(now.names)}`;
-      // The fresh wallet's masks are every block holding records, as the layouts give them.
+      // The fresh wallet's masks are every block served, in every table, as the layouts and columns give them.
       const fresh = new Set(masksToDownload(now).map(key));
       expect(fresh, what).toEqual(new Set([...pair.holding.values()].flatMap(([, n]) => [...n])));
       expect(heldAfter(copy, now), what).toEqual(fresh);
@@ -272,7 +299,7 @@ describe("a returning wallet against a fresh one, over generated pairs of manife
           seen.rebuilt++;
           continue;
         }
-        // An updated name: exactly the blocks holding records whose content changed, and the blocks new to the wallet.
+        // An updated name: exactly the blocks served whose content changed, and the blocks new to the wallet.
         const opened = [...after].filter((b) => !before.has(b));
         const changed = [...(pair.changedContent.get(n.name) ?? [])].filter((b) => after.has(b));
         expect(listed, `${n.name} of ${what}`).toEqual(new Set([...changed, ...opened]));
@@ -280,17 +307,17 @@ describe("a returning wallet against a fresh one, over generated pairs of manife
         if (n.name.endsWith("paths") && changed.length === 1) seen.halfOnly++;
       }
       if (pair.nullifiers !== undefined) {
-        const { before, after, n0, n1 } = pair.nullifiers;
+        const { before, after, n0, n1, cols } = pair.nullifiers;
         const n = changesSince(copy, now).names.find((x) => x.name === "nullifiers");
         // No mask of the nullifier table at any step, whatever changed in it; its file from the count held, 7 bytes an entry.
         expect(n?.masks ?? [], what).toEqual([]);
         const file = n1 > n0 ? { kind: "entries", entries: [[n0, n1]], bytes: [[7 * n0, 7 * n1]], ifMatch: now.names.nullifiers!.etag } : undefined;
         expect(n?.file, what).toEqual(file);
-        // A history read at the new height: every block holding records, as the layout gives them.
-        const held = blocksHolding("nullifiers", after, n1);
+        // A history read at the new height: every block served, in every table, as the layout gives them.
+        const held = blocksServed("nullifiers", after, n1, cols[1]);
         expect(new Set(nullifierReadMasks(now).map(key)), what).toEqual(held);
         if (!same(before, after)) seen.nullifiersRebuilt++;
-        else if ([...held].some((b) => !blocksHolding("nullifiers", before, n0).has(b))) seen.nullifierUnitsOpened++;
+        else if ([...held].some((b) => !blocksServed("nullifiers", before, n0, cols[0]).has(b))) seen.nullifierUnitsOpened++;
       }
       seen.pairs++;
     }
