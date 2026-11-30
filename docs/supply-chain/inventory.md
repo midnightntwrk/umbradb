@@ -231,14 +231,14 @@ applied (`native/ipir-sp/patches/`), checked against a fresh archive of that com
 features, with every feature as upstream's workflow does, and upstream's degree-2,048 round trip) and the checks of the
 patches (`native/ipir-sp/checks/`, UmbraDB's own crate, whose dependencies are all among the lock's packages). UmbraDB's
 other crates there are the wallet's client (`client/`, `wasm/`) and the server's tables with their N-API add-on
-(`core/`, `node/`); only the add-on brings packages of its own: the napi crates and 9 more (below). `core/` also names
-`libc` (0.2.186, already in the graph through upstream's crates) for the two system calls that lower and read back a
-build thread's priority. Nothing under `native/` is in the npm package. Their crates.io graph is pinned by the
-workspace's `Cargo.lock`: upstream's own lock at that commit less the packages of the crate not copied, 295 crates.io
-packages, each with its checksum (97 of them with default features, test and benchmark dependencies included; the rest
-come with optional features). Renovate is kept off the workspace, so these pins move only with a new copy; the
-workflow's `advisories` job reports published advisories against the lock weekly, without blocking (Trivy, the release
-`supply-chain.yml` pins).
+(`core/`, `node/`); only the add-on brings packages of its own: the napi crates and 9 more, and the `wgpu` crates of its
+GPU backend and 51 more (below). `core/` also names `libc` (0.2.186, already in the graph through upstream's crates) for
+the two system calls that lower and read back a build thread's priority. Nothing under `native/` is in the npm package.
+Their crates.io graph is pinned by the workspace's `Cargo.lock`: upstream's own lock at that commit less the packages of
+the crate not copied, 295 crates.io packages, each with its checksum (97 of them with default features, test and
+benchmark dependencies included; the rest come with optional features). Renovate is kept off the workspace, so these
+pins move only with a new copy; the workflow's `advisories` job reports published advisories against the lock weekly,
+without blocking (Trivy, the release `supply-chain.yml` pins).
 
 | Component | Version/Pin | Pinning | Source | Purpose | Update-watch |
 |---|---|---|---|---|---|
@@ -250,6 +250,8 @@ workflow's `advisories` job reports published advisories against the lock weekly
 | The wallet's WebAssembly, `native/ipir-sp/wasm/ipir-sp-client.wasm` (committed) | its SHA-256 in `ipir-sp-client.wasm.sha256` and in `src/private-sync/ipir-sp/client/wasm-digest.ts` | built by `native/ipir-sp/build.sh wasm` from `native/ipir-sp/wasm/` and `native/ipir-sp/client/`, the vendored `ipir-native-client`, `reinspiring` and `inspiring`, and the crates.io packages below, with `Cargo.lock`, the toolchain above, the profile `wasm` and the remapped paths fixing its bytes; the job `wasm` of `ipir-sp.yml` rebuilds it from nothing and compares (`build.sh --check`) | this repository | The wallet's IPIR+SP client on the Web (`docs/private-sync/ipir-sp/wasm-client.md`); the TypeScript layer refuses other bytes | with a change to the client or the crates it links |
 | `napi`, `napi-sys`, `napi-derive`, `napi-derive-backend`, `napi-build` | 3.16.1, 3.4.1, 3.7.0, 7.0.0, 2.6.0 | `napi`, `napi-derive` and `napi-build` exact (`=`) in `native/ipir-sp/node/Cargo.toml`; every version and checksum in `Cargo.lock` | crates.io (napi-rs) | The server's N-API add-on (`native/ipir-sp/node/`), built on the host by `npm run build:native`, never shipped | napi-rs releases |
 | The add-on's other new crates.io packages | 9 packages | exact versions and checksums in `Cargo.lock` | crates.io | What the napi crates build on (`ctor`, `libloading`, `futures`, `syn` 3, …) | with the napi crates |
+| `wgpu`, `wgpu-core`, `wgpu-hal`, `wgpu-types`, `naga` | 30.0.2, 30.0.2, 30.0.2, 30.0.2, 30.0.0 | `wgpu` exact (`=`) in `native/ipir-sp/core/Cargo.toml`, without its default features (only Metal, Vulkan and the WGSL front end); `naga` exact, a dev-dependency (the kernels' check); every version and checksum in `Cargo.lock` | crates.io (gfx-rs) | The add-on's GPU backend (`native/ipir-sp/core/src/gpu/`, the Cargo feature `wgpu`, on by default in the add-on): its WGSL kernels on Metal and Vulkan | wgpu releases |
+| The GPU backend's other new crates.io packages | 51 packages | exact versions and checksums in `Cargo.lock` | crates.io | What `wgpu` builds on, for every target the lock covers (`ash` for Vulkan, `objc2-metal` for Metal, `gpu-allocator`, `windows` and others never built on macOS or Linux) | with `wgpu` |
 
 The WebAssembly links 39 crates of the 44 its build resolves (`cargo tree -p ipir-sp-wasm --target
 wasm32-unknown-unknown -e normal`; the other five, `proc-macro2`, `quote`, `syn`, `thiserror-impl` and
@@ -284,3 +286,8 @@ and BSD-3-Clause texts with each package's copyright line, and for the others th
   as one choice beside MIT and Apache-2.0.
 - **The IPIR+SP add-on's crates** (`native/ipir-sp/node/`, built on the host, never shipped): the five napi crates
   MIT; the 9 packages they bring MIT (`convert_case`), ISC (`libloading`) or `MIT OR Apache-2.0` (the other seven).
+  The GPU backend's 56 new packages (the five `wgpu` and `naga` crates and 51 more) and the seven `wasm-bindgen`,
+  `js-sys` and `web-sys` packages `wgpu` moved to newer versions (wasm32 only: none is built here), 63 in all:
+  `MIT OR Apache-2.0` or the same with Zlib as a third choice (53), MIT only (7: `block2`, `cfg_aliases`,
+  `libm`, `objc2`, `objc2-encode`, `objc2-foundation`, `ordered-float`), Apache-2.0 only (`codespan-reporting`,
+  `spirv`), Zlib only (`foldhash` 0.2).

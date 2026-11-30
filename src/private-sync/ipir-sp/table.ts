@@ -24,8 +24,15 @@ export interface IpirSpTableInfo {
   readonly generation: number;
   /** The setup identifier (32 bytes). */
   readonly setupId: Uint8Array;
-  /** The backend that answers it. */
+  /** The backend that answers it now. */
   readonly backend: string;
+  /**
+   * Why it is not on the first backend of its placement (the process's backend, unless its build named another): the
+   * backends that did not take it, or the one that failed, and why. Null when it is.
+   */
+  readonly backendReason: string | null;
+  /** Bytes its backend holds on the device for it: one figure from the build to the release; 0 on the CPU. */
+  readonly deviceBytes: number;
   /** Whether it can gain blocks. */
   readonly growable: boolean;
   /** Bytes of the cells allocated for the whole capacity. */
@@ -114,7 +121,23 @@ export interface IpirSpAnswers {
   readonly generation: number;
   /** The backend that answered. */
   readonly backend: string;
+  /**
+   * What the caller should know of this answer: the CPU answered it after the table's GPU failed (each answer of the
+   * table says so while the CPU answers it), its scratch did not fit the GPU's memory budget, …
+   */
   readonly warnings: readonly string[];
+  /**
+   * The device's own time for the call, in milliseconds, when the process times its calls (`load`'s `timing`) and
+   * its device has timestamp queries: from the start of the requests' unpacking to the end of the packing (the last
+   * step, adding the partial sums, rounding and packing them, is not timed). Null otherwise.
+   */
+  readonly deviceMs: number | null;
+  /**
+   * A change of the table's placement this call made or met, said once and also passed to `load`'s `onWarning`: the
+   * table moved to the CPU after its GPU failed (until its next step, or for good, or until the process restarts when
+   * the device was lost), or was placed on the GPU again. Null when nothing changed.
+   */
+  readonly placement: string | null;
 }
 
 /** Masks with the generation they belong to, read in one step. */
@@ -125,11 +148,25 @@ export interface IpirSpMasks {
   readonly generation: number;
 }
 
+/** A call's answers as the add-on gives them. Internal. */
+interface AddonAnswers {
+  readonly answers: Uint8Array;
+  readonly count: number;
+  readonly generation: number;
+  readonly backend: string;
+  readonly warnings: readonly string[];
+  readonly deviceMs?: number | null;
+  readonly placement?: string | null;
+}
+
+/** What the add-on says a table is. Internal. */
+type AddonTableInfo = Omit<IpirSpTableInfo, "backendReason"> & { readonly backendReason?: string | null };
+
 /** The add-on's table functions (`native/ipir-sp/node/src/lib.rs`). Internal. */
 export interface TableModule {
   write(handle: number, row: number, col: number, cells: Uint16Array): number[];
   compileBlock(handle: number, block: number): Promise<IpirSpCompiled>;
-  respond(handle: number, call: Uint8Array): Promise<IpirSpAnswers>;
+  respond(handle: number, call: Uint8Array): Promise<AddonAnswers>;
   masks(handle: number, block: number): IpirSpMasks;
   publishedMasks(handle: number): IpirSpMasks;
   prepareBlock(
@@ -148,7 +185,7 @@ export interface TableModule {
   serveBlocks(handle: number, prepared: number[]): IpirSpServed;
   discardPrepared(handle: number, prepared: number): boolean;
   release(handle: number): boolean;
-  info(handle: number): IpirSpTableInfo | null;
+  info(handle: number): AddonTableInfo | null;
 }
 
 /** Releases tables that were garbage-collected without `release()`; a finalizer has no caller to throw to. */
@@ -268,14 +305,17 @@ export class IpirSpTable {
   }
 
   /**
-   * As {@link IpirSpTable.respond}, with the count, the generation the answers were made at, the backend that answered
-   * and the warnings (also reported).
+   * As {@link IpirSpTable.respond}, with the count, the generation the answers were made at, the backend that answered,
+   * the warnings, and a change of the table's placement. Only the change of placement is passed to `load`'s
+   * `onWarning`, once: an answer's own warnings stay in its result, so a table the CPU answers after its GPU failed
+   * does not call the handler at the rate of its answers.
    */
   async answer(call: Uint8Array): Promise<IpirSpAnswers> {
     if (!(call instanceof Uint8Array)) throw new IpirSpError("invalid", "a call is a Uint8Array");
     const answers = await this.#await((handle) => this.#module.respond(handle, call));
-    for (const warning of answers.warnings) this.#onWarning(warning);
-    return { ...answers, answers: plain(answers.answers) };
+    const placement = answers.placement ?? null;
+    if (placement !== null) this.#onWarning(placement);
+    return { ...answers, answers: plain(answers.answers), deviceMs: answers.deviceMs ?? null, placement };
   }
 
   /**
@@ -363,7 +403,7 @@ export class IpirSpTable {
   info(): IpirSpTableInfo {
     const info = this.#call((handle) => this.#module.info(handle));
     if (info === null) throw new IpirSpError("released", "the add-on holds this IPIR+SP table no more");
-    return { ...info, setupId: plain(info.setupId) };
+    return { ...info, setupId: plain(info.setupId), backendReason: info.backendReason ?? null };
   }
 
   /** Frees the table; an answer in flight keeps it until it ends. Idempotent. */

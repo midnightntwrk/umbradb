@@ -3,7 +3,8 @@
  * that has not used it. Loads the add-on at `argv[2]` with `buildThreads` `argv[3]`, builds a small table, tries
  * another size, and prints what it saw as one line of JSON. With `argv[4]` `refuse-lowering`, the add-on is first told
  * (a test-only entry) that every build thread's lowering of its priority fails, and the line says what two builds and
- * `onWarning` carried instead.
+ * `onWarning` carried instead; the CPU alone is its answer backend, so that a probe's warning (no GPU here) is none
+ * of them.
  */
 
 import { createRequire } from "node:module";
@@ -15,7 +16,12 @@ const cells = new Uint16Array(rows * 2048);
 if (mode === "refuse-lowering") {
   (createRequire(import.meta.url)(file) as { testRefuseLowering(): void }).testRefuseLowering();
   const onWarning: string[] = [];
-  const ipir = load({ path: file, buildThreads: threads, onWarning: (warning) => onWarning.push(warning) });
+  const ipir = load({
+    path: file,
+    buildThreads: threads,
+    backends: ["cpu"],
+    onWarning: (warning) => onWarning.push(warning),
+  });
   const warnings: (readonly string[])[] = [];
   for (let i = 0; i < 2; i++) {
     const built = await ipir.build({ rows, capacity: 1, cells });

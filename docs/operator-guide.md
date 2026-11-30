@@ -415,6 +415,84 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
   add-on tells Node's garbage collector of each table's memory, so a table dropped without being released is freed
   soon.
 
+### Answer backends
+
+The add-on answers a table's requests on one of three answer backends, and every one gives the same bytes:
+
+- `cuda`: NVIDIA cards through CUDA. A known name; this version does not build it.
+- `wgpu`: a GPU through Metal (macOS) or Vulkan (Linux): the table's cells and its blocks' compiled matrices stay on
+  the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
+- `cpu`: the machine's cores, always there.
+
+**The setting** is the add-on's `load` option `backends`, an ordered list of backends, `cuda,wgpu,cpu` by default; a
+program that loads the add-on passes its own. When the process first uses the add-on it probes each listed backend in
+order: for `wgpu`, it opens the GPU, answers a call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU
+and compares the bytes, then allocates and frees one buffer of the largest size a table binds (1 GiB at most). The
+first backend that passes answers the process's tables; the ones after it that pass take the tables that do not fit
+it. The probe runs on a thread of its own, its work on a pool of its own; builds asked for meanwhile wait for it on
+their pool, and the report (`backends()`) never waits for it. A buffer the GPU refuses during the probe, or a probe
+that panics, fails `wgpu` like any refusal: the next listed backend answers.
+
+- `cpu` alone: no GPU is opened.
+- A list without `cpu` (`wgpu`, or later `cuda,wgpu`) is strict: when none of its backends passes, the process builds
+  no table and the module refuses to start, with the probe's report in the error; a table none of them takes is
+  refused with the figures. Use it where answering at the CPU's speed is worse than not starting.
+- A software GPU (llvmpipe, lavapipe, SwiftShader) is never picked: the cores answer faster than an emulated GPU.
+
+**The memory budget** (optional, in bytes) is what the add-on may hold on a GPU: for a card shared with other work. A
+table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
+block, held from the build to the release) plus the scratch of one call of 32 requests (13 MiB at 2,048 × 2,048, 86 MiB
+at 14,336 × 34,816, 167 MiB at 32,768 × 32,768) fit it. Without a budget only the device's limits and its refusals
+decide. A table that does not fit is answered by the CPU; it never fails the build. While a step of a table (a block
+compiled again, a set of blocks served together) is copied to the GPU, its blocks' cells and compiled matrices are held
+there once more for the copy's length (`rows × 4 KiB` and 32 MiB a block), outside the budget; a table's build is
+copied a block at a time, so it holds one block's more.
+
+**What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
+answers it: the block's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment.
+On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
+host bytes.
+
+**What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
+
+- `IPIR+SP answers are made by the wgpu backend on Apple M4 Max, integrated GPU, Metal (setting cuda,wgpu,cpu)`: the
+  backend picked, and the GPU it opened.
+- `the wgpu answer backend failed its probe: …`, with the reason: `no GPU adapter …` (no GPU, or no Vulkan driver on
+  Linux), `the only adapter is a software one …`, `answers differ from the CPU's on the probe's table …` (a driver or
+  device fault: report it), `the device refused a buffer of … bytes, the largest a table binds …`. The next backend
+  answers.
+- `no IPIR+SP answer backend of the setting … passed its probe`: with a strict list, nothing can answer.
+- On an NVIDIA card driven through Vulkan whose buffers are refused for memory: `… resizable BAR is likely off.` Check
+  it with `nvidia-smi -q -d MEMORY`: a `BAR1` total below the framebuffer's total means it is off; turn it on in the
+  firmware's settings. The `cuda` backend does not have this problem. A Vulkan layer that hides
+  `VK_EXT_memory_budget` (the IPIR benchmark repository's `tools/hide-memory-budget-layer/`) works around it for a
+  developer; the add-on neither ships nor loads it.
+
+**While it runs.** A step of a table returns at once: its blocks reach the GPU together, in one submission, a moment
+later, on a thread of their own (at the process's priority, whatever thread made the step) or with the table's next
+call, once every call made before the step has been answered by the GPU from the blocks it was asked against. A call
+made after the step gets the step's blocks. A table's build reaches the GPU a block at a time, one submission a block.
+A call waits for the device on one of the add-on's four threads for device calls, never on a worker of the pool that
+answers on the CPU; a call the CPU will answer (its table's GPU failed or was lost) is queued on that pool and holds no
+thread for device calls. A table's `info()` gives the backend that answers it, why it is not on the process's backend,
+and its bytes on the device.
+
+**When the GPU fails.** An answer is never lost to a device.
+
+- A call whose GPU fails (a buffer it refuses, an error it reports while working for that table) is answered by the
+  CPU, with the warning `the wgpu backend failed to answer a call of N requests (…); the CPU answered it`. The table is
+  then answered by the CPU until its next step, each answer with a warning that says why; the call after that step
+  places it on the GPU again. A table is placed on the GPU again at most three times in a row (a call the GPU answers
+  starts the count over); after the third failure in a row the CPU answers it until it is rebuilt. The other tables
+  stay on the GPU.
+- Each change of a table's placement is said once, in the answer that made or met it (`placement`) and to the layer's
+  `onWarning`; the warnings of the answers in between stay in their results, so a module's log gets one line per
+  change, not one per answer.
+- A device that is lost (a driver reset, a card removed) gets no table again: every table on it is answered by the CPU
+  from its next call, tables built later go to the next listed backend, and `backends()` reports the backend as `lost`,
+  with the reason, and the next backend as picked. **A restart of the process brings the GPU back.**
+- An error the GPU reports outside any table's work fails no table; the report's log shows the latest few.
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first

@@ -12,6 +12,7 @@ pub struct CheckedRequest {
     digest: [u8; 32],
     keys: NativeKeys,
     query: Vec<u64>,
+    bytes: Vec<u8>,
 }
 
 impl CheckedRequest {
@@ -28,6 +29,11 @@ impl CheckedRequest {
     /// The query: one word a row, lifted to the ring (modulo q).
     pub fn query(&self) -> &[u64] {
         &self.query
+    }
+
+    /// The request's bytes as they arrived (a device backend unpacks the key and the query from them itself).
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
@@ -76,6 +82,7 @@ pub(crate) fn check(setup: &NativePublicSetup, bytes: &[u8]) -> Result<CheckedRe
         digest: Sha256::digest(bytes).into(),
         keys,
         query: up(&query, q, p.query_bits()),
+        bytes: bytes.to_vec(),
     })
 }
 

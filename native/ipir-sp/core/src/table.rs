@@ -1,6 +1,6 @@
 //! A table allocated for a capacity of column blocks, compiled and answered block by block.
 
-use crate::backend::{AnswerBackend, CpuBackend, TableChange, CPU};
+use crate::backend::{AnswerBackend, Ask, CpuBackend, TableChange, CPU};
 use crate::lane::Lane;
 use crate::pools::{self, Pool, Witness};
 use crate::request::{self, CheckedRequest};
@@ -15,7 +15,7 @@ use reinspiring::{
 };
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -37,24 +37,45 @@ static NEXT_PREPARED: AtomicU64 = AtomicU64::new(1);
 /// Every change of what answers see (a block put in place, a set of prepared blocks served) raises the table's
 /// generation by one; a snapshot, an answer and the masks carry the generation they were read at, so a caller pairs
 /// an answer with the masks that decode it.
+///
+/// A table is placed on one answer backend when it is built (the first of its placement that takes it), and moves to
+/// the CPU for good when that backend fails, when it is told of a change or when it answers; every answer after that
+/// carries a warning. The table keeps its CPU state (every block's cells and compiled state) whatever answers it, so
+/// the CPU can answer at any moment.
 pub struct Table {
     number: u64,
     setup: NativePublicSetup,
     growable: bool,
     capacity: usize,
     context: HintContext,
-    backend: Arc<dyn AnswerBackend>,
+    placed: RwLock<Placed>,
     /// Preparations begun and not finished ([`Table::begin_prepare`]); they count against the cap with the prepared
     /// blocks kept.
     preparing: Arc<AtomicUsize>,
     /// The table's block work, one piece after another ([`Table::queue_block_work`]).
     lane: Arc<Lane>,
-    /// Set when the backend panicked when told of a change: its state may lag the table's, so the CPU answers.
-    backend_failed: AtomicBool,
     /// The pool whose threads built it ([`pools::current`] when it was built).
     built_on: Pool,
     state: RwLock<State>,
 }
+
+/// The backend that answers a table, and why it is not the first of the table's placement, if it is not.
+struct Placed {
+    backend: Arc<dyn AnswerBackend>,
+    reason: Option<String>,
+    /// Set when the table moved to the CPU because its backend failed: the warning every answer carries since.
+    failed: Option<String>,
+    /// The backend the table failed on, while the table may be placed on it again ([`PLACE_AGAIN`]).
+    home: Option<Arc<dyn AnswerBackend>>,
+    /// Times the table was placed on `home` again since `home` last answered one of its calls.
+    tries: u32,
+    /// Set at a step after a failure: the table's next call places it on `home` again.
+    again: bool,
+}
+
+/// How many times in a row a table whose device failed is placed on it again, one try at each of its steps, before the
+/// CPU answers it for good (until it is rebuilt). A call the device answers resets the count.
+pub const PLACE_AGAIN: u32 = 3;
 
 /// The query polynomials prepared for the hints, as upstream's build prepares them once per table.
 struct HintContext {
@@ -181,6 +202,26 @@ impl ServedBlock {
     }
 }
 
+/// A call made to a table ([`Table::ask`]): the served blocks it is answered with, and what the table's backend keeps
+/// for it until it is answered (a device keeps those blocks for it); dropped once the call is answered.
+pub struct AskedCall {
+    snapshot: Snapshot,
+    ask: Ask,
+}
+
+impl AskedCall {
+    /// The served blocks the call is answered with ([`Table::respond_at`]).
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    /// Whether a device should answer the call: it is queued for a thread that waits on the device, else for the
+    /// CPU's pool.
+    pub fn on_device(&self) -> bool {
+        self.ask.on_device
+    }
+}
+
 /// The served blocks of a table at one moment ([`Table::snapshot`]): the state an answer that starts now answers
 /// with, however long it waits to run, and the masks that decode its answers.
 #[derive(Clone)]
@@ -271,13 +312,21 @@ pub struct ServedSet {
     pub warnings: Vec<String>,
 }
 
-/// One state of a table, as an answer sees it: the compiled blocks served when it was taken.
+/// One state of a table, as an answer sees it: the compiled blocks served when it was taken, and the table's
+/// generation then.
 pub struct TableView<'a> {
     table: &'a Table,
+    generation: u64,
     blocks: Vec<Arc<ServedBlock>>,
 }
 
 impl TableView<'_> {
+    /// The table's generation this state is: an answer made with exactly these blocks is that generation's, and the
+    /// masks of that generation decode it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The table's number, unique in the process ([`TableChange`] names tables by it).
     pub fn number(&self) -> u64 {
         self.table.number
@@ -384,6 +433,12 @@ pub struct Answers {
     pub backend: String,
     /// What the caller should know, such as a backend that failed and the CPU that answered instead.
     pub warnings: Vec<String>,
+    /// The device's own time for the call, in milliseconds, when its backend times calls (the timing code only): from
+    /// the start of the unpacking to the end of the packing.
+    pub device_ms: Option<f64>,
+    /// A change of the table's placement this call made or met, said once: the table moved to the CPU after its device
+    /// failed, or was placed on the device again. The warnings of the answers after it repeat the state, not this.
+    pub placement: Option<String>,
 }
 
 /// What a table is.
@@ -397,6 +452,11 @@ pub struct TableInfo {
     pub generation: u64,
     pub setup_id: [u8; 32],
     pub backend: String,
+    /// Why the table is not on the first backend of its placement (the process's backend, unless the build named
+    /// another): the backends that did not take it, or the one that failed, and why.
+    pub backend_reason: Option<String>,
+    /// Bytes the backend holds on its device for the table (0 on the CPU): the same from the build to the release.
+    pub device_bytes: u64,
     /// Whether the table can gain blocks (its setup does not hash the column count).
     pub growable: bool,
     /// Bytes of the cells allocated for the whole capacity (pages the operating system commits as they are written).
@@ -415,6 +475,7 @@ impl Table {
     /// Allocates a table of `rows` rows for `capacity` column blocks, and compiles and serves `blocks`: the cells of
     /// its first blocks, each `rows × RING` column-major (cell (row, col) of a block at `col * rows + row`), at least
     /// one and at most `capacity`. The other blocks' cells are zeros. Returns the table and each served block's masks.
+    /// The table is answered by `backend`, or by the CPU when `backend` does not take it.
     ///
     /// Runs on the current rayon pool: called inside `ThreadPool::install`, or in a job of [`pools::spawn_build`], all
     /// of its work stays in that pool.
@@ -424,7 +485,7 @@ impl Table {
         blocks: Vec<Vec<u16>>,
         backend: Arc<dyn AnswerBackend>,
     ) -> Result<(Self, Vec<Vec<u8>>), Error> {
-        Self::build_with(rows, capacity, blocks, backend, None)
+        Self::build_placed_with(rows, capacity, blocks, &with_cpu(backend), None)
     }
 
     /// [`Table::build`], noting in `witness` the threads that compiled the blocks' hints. For tests only.
@@ -436,14 +497,26 @@ impl Table {
         backend: Arc<dyn AnswerBackend>,
         witness: &Witness,
     ) -> Result<(Self, Vec<Vec<u8>>), Error> {
-        Self::build_with(rows, capacity, blocks, backend, Some(witness))
+        Self::build_placed_with(rows, capacity, blocks, &with_cpu(backend), Some(witness))
     }
 
-    fn build_with(
+    /// As [`Table::build`], placed on the first backend of `placement` that takes the table ([`AnswerBackend::open`]).
+    /// When none does, the build is refused ([`crate::ErrorKind::Unavailable`]) with each one's reason; a placement
+    /// that ends with the CPU always places the table.
+    pub fn build_placed(
         rows: usize,
         capacity: usize,
         blocks: Vec<Vec<u16>>,
-        backend: Arc<dyn AnswerBackend>,
+        placement: &[Arc<dyn AnswerBackend>],
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        Self::build_placed_with(rows, capacity, blocks, placement, None)
+    }
+
+    fn build_placed_with(
+        rows: usize,
+        capacity: usize,
+        blocks: Vec<Vec<u16>>,
+        placement: &[Arc<dyn AnswerBackend>],
         witness: Option<&Witness>,
     ) -> Result<(Self, Vec<Vec<u8>>), Error> {
         if capacity == 0 {
@@ -461,7 +534,7 @@ impl Table {
                 ))
             })?
             .into_native();
-        Self::assemble(setup, true, blocks, backend, witness)
+        Self::assemble(setup, true, blocks, placement, witness)
     }
 
     /// [`Table::build_on_setup`] on upstream's `NativePublicSetup::new` of the profile at `rows × cols`, with `seed`
@@ -499,16 +572,21 @@ impl Table {
                 blocks.len()
             )));
         }
-        Self::assemble(setup, false, blocks, backend, None)
+        Self::assemble(setup, false, blocks, &with_cpu(backend), None)
     }
 
     fn assemble(
         setup: NativePublicSetup,
         growable: bool,
         blocks: Vec<Vec<u16>>,
-        backend: Arc<dyn AnswerBackend>,
+        placement: &[Arc<dyn AnswerBackend>],
         witness: Option<&Witness>,
     ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        if placement.is_empty() {
+            return Err(Error::invalid(
+                "a table is placed on at least one answer backend",
+            ));
+        }
         let p = setup.profile();
         let (rows, d) = (p.rows(), p.packing().d());
         let capacity = p.cols() / d;
@@ -567,16 +645,17 @@ impl Table {
             .collect::<Result<Vec<_>, _>>()?;
         let masks = compiled.iter().map(|block| block.masks.clone()).collect();
         let number = NEXT_TABLE.fetch_add(1, Ordering::Relaxed);
+        let placed = place(number, rows, capacity, placement)?;
+        let backend = placed.backend.clone();
         let table = Self {
             number,
             setup,
             growable,
             capacity,
             context,
-            backend,
+            placed: RwLock::new(placed),
             preparing: Arc::new(AtomicUsize::new(0)),
             lane: Lane::new(),
-            backend_failed: AtomicBool::new(false),
             built_on: pools::current(),
             state: RwLock::new(State {
                 slots: Vec::new(),
@@ -602,7 +681,7 @@ impl Table {
             if table.notify(&changes).is_some() {
                 return Err(Error::failed(format!(
                     "the {} backend panicked when told of the new table",
-                    table.backend.name()
+                    backend.name()
                 )));
             }
         }
@@ -633,8 +712,158 @@ impl Table {
         self.setup.id()
     }
 
-    pub fn backend(&self) -> &str {
-        self.backend.name()
+    /// The name of the backend that answers the table now.
+    pub fn backend(&self) -> String {
+        self.read_placed().backend.name().to_string()
+    }
+
+    /// The backend that answers the table now.
+    fn current_backend(&self) -> Arc<dyn AnswerBackend> {
+        self.read_placed().backend.clone()
+    }
+
+    /// Moves the table to the CPU after `failed` failed, if it is still on it ([`Table::fall_back_held`]), under the
+    /// table's lock, so that no change reaches the failed backend after its release. Gives the change of placement.
+    fn fall_back(
+        &self,
+        failed: &Arc<dyn AnswerBackend>,
+        reason: String,
+        warning: String,
+    ) -> Option<String> {
+        let _state = self.write_state();
+        self.fall_back_held(failed, reason, warning)
+    }
+
+    /// As [`Table::fall_back`], for a caller that holds the table's write lock: the CPU answers the table, `reason`
+    /// says why in [`TableInfo::backend_reason`], every answer carries `warning` meanwhile, and `failed` is told that
+    /// the table is gone from it (it frees the table's device memory). The table is placed on `failed` again at its
+    /// next step, unless that was its [`PLACE_AGAIN`]th try in a row or the backend's device was lost; otherwise the
+    /// CPU answers it for good. Gives the change of placement, said once (`Answers::placement`).
+    fn fall_back_held(
+        &self,
+        failed: &Arc<dyn AnswerBackend>,
+        reason: String,
+        warning: String,
+    ) -> Option<String> {
+        let mut placed = self.write_placed();
+        if !std::ptr::addr_eq(Arc::as_ptr(&placed.backend), Arc::as_ptr(failed)) {
+            return None;
+        }
+        let old = std::mem::replace(&mut placed.backend, Arc::new(CpuBackend));
+        let name = old.name().to_string();
+        let lost = catch_unwind(AssertUnwindSafe(|| old.lost())).unwrap_or(None);
+        let (until, again) = match (&lost, placed.tries < PLACE_AGAIN) {
+            (Some(lost), _) => (
+                format!("until the process restarts: its device was lost ({lost})"),
+                false,
+            ),
+            (None, true) => (
+                format!(
+                    "until the table's next step, when it is placed on the {name} backend again (try {} of {PLACE_AGAIN})",
+                    placed.tries + 1
+                ),
+                true,
+            ),
+            (None, false) => (
+                format!("for good, until it is rebuilt: it failed {PLACE_AGAIN} times in a row after it was placed again"),
+                false,
+            ),
+        };
+        placed.reason = Some(format!("{reason} ({until})"));
+        placed.failed = Some(warning);
+        placed.home = again.then(|| old.clone());
+        placed.again = false;
+        drop(placed);
+        // A backend that panics again when told of the release has nothing more of the table to lose.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            old.changes(self.number, &[TableChange::Released])
+        }));
+        Some(format!(
+            "the {name} backend failed: the CPU answers this table {until}"
+        ))
+    }
+
+    /// Places the table on the backend it failed on again, when a step since asked for it: the backend takes the table
+    /// ([`AnswerBackend::open`]) and is told of every served block, outside the table's lock but for that telling. A
+    /// refusal counts as a failed try. Gives the change of placement, if one was made or failed.
+    fn place_again(&self) -> Option<String> {
+        let home = {
+            let mut placed = self.write_placed();
+            if !std::mem::take(&mut placed.again) {
+                return None;
+            }
+            placed.home.clone()?
+        };
+        let name = home.name().to_string();
+        let tried = |placed: &mut Placed, why: String| -> Option<String> {
+            placed.tries += 1;
+            if placed.tries >= PLACE_AGAIN {
+                placed.home = None;
+                Some(format!(
+                    "the {name} backend did not take the table again ({why}): the CPU answers this table for good, until \
+                     it is rebuilt"
+                ))
+            } else {
+                Some(format!(
+                    "the {name} backend did not take the table again ({why}): the CPU answers this table until its next \
+                     step"
+                ))
+            }
+        };
+        let rows = self.rows();
+        let opened = catch_unwind(AssertUnwindSafe(|| {
+            home.open(self.number, rows, self.capacity)
+        }))
+        .unwrap_or_else(|_| Err(crate::AnswerFailure("it panicked".to_string())));
+        if let Err(failure) = opened {
+            return tried(&mut self.write_placed(), failure.0);
+        }
+        let state = self.write_state();
+        let mut placed = self.write_placed();
+        let still = placed
+            .home
+            .as_ref()
+            .is_some_and(|h| std::ptr::addr_eq(Arc::as_ptr(h), Arc::as_ptr(&home)));
+        if !still || placed.backend.name() != CPU {
+            drop((state, placed));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                home.changes(self.number, &[TableChange::Released])
+            }));
+            return None;
+        }
+        let blocks: Vec<&Arc<ServedBlock>> = state.slots[..state.served]
+            .iter()
+            .filter_map(|slot| slot.served.as_ref())
+            .collect();
+        let mut changes = vec![TableChange::Built {
+            rows,
+            capacity: self.capacity,
+        }];
+        changes.extend(
+            blocks
+                .iter()
+                .map(|&block| TableChange::BlockCompiled { block }),
+        );
+        changes.push(TableChange::Served {
+            blocks: state.served,
+        });
+        if catch_unwind(AssertUnwindSafe(|| home.changes(self.number, &changes))).is_err() {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                home.changes(self.number, &[TableChange::Released])
+            }));
+            return tried(
+                &mut placed,
+                "it panicked when told of the table".to_string(),
+            );
+        }
+        placed.tries += 1;
+        placed.backend = home;
+        placed.reason = None;
+        placed.failed = None;
+        Some(format!(
+            "the {name} backend answers this table again (try {} of {PLACE_AGAIN} since it failed)",
+            placed.tries
+        ))
     }
 
     /// The served blocks now: one state of the table, which a compile or a serve that follows does not change. An
@@ -657,6 +886,37 @@ impl Table {
         }
     }
 
+    /// A call made now: the served blocks it is answered with ([`Table::snapshot`]), and what the table's backend
+    /// says of it when it is made ([`AnswerBackend::ask`]): whether a device should answer it, and what the device keeps
+    /// for it until it is answered. The call is answered with [`Table::respond_at`] on its snapshot, and the
+    /// [`AskedCall`] dropped after. It does not block: it can be made on the JavaScript thread.
+    pub fn ask(&self, requests: usize) -> AskedCall {
+        let snapshot = self.snapshot();
+        let (backend, again) = {
+            let placed = self.read_placed();
+            (
+                placed.backend.clone(),
+                placed.again && placed.home.is_some(),
+            )
+        };
+        if again {
+            // The call places the table on its device again: a thread that waits on the device answers it.
+            return AskedCall {
+                snapshot,
+                ask: Ask {
+                    on_device: true,
+                    hold: None,
+                },
+            };
+        }
+        // A backend that panics when asked has the call answered on the CPU's pool, which it then decides alone.
+        let ask = catch_unwind(AssertUnwindSafe(|| {
+            backend.ask(self.number, &snapshot.blocks, requests)
+        }))
+        .unwrap_or_default();
+        AskedCall { snapshot, ask }
+    }
+
     /// The table's generation now: 1 after the build, raised by every change of what answers see.
     pub fn generation(&self) -> u64 {
         self.read_state().generation
@@ -667,6 +927,7 @@ impl Table {
         let snapshot = self.snapshot();
         TableView {
             table: self,
+            generation: snapshot.generation,
             blocks: snapshot.blocks,
         }
     }
@@ -1127,10 +1388,11 @@ impl Table {
     /// request is checked first, so a request the scheme refuses refuses the whole call and nothing is answered
     /// ([`crate::ErrorKind::Refused`]).
     /// The answers are laid end to end in the requests' order, each the bytes upstream's `NativeServer::respond`
-    /// gives for the served blocks. When a backend other than the CPU fails, the CPU answers the call and a warning
-    /// says so.
+    /// gives for the served blocks, whatever backend answers. When a backend other than the CPU fails, the CPU answers
+    /// the call, a warning says so, and the table is answered by the CPU from then on.
     pub fn respond(&self, call: &[u8]) -> Result<Answers, Error> {
-        self.respond_at(&self.snapshot(), call)
+        let asked = self.ask(call.len() / request::request_len(&self.setup).max(1));
+        self.respond_at(asked.snapshot(), call)
     }
 
     /// As [`Table::respond`], with the served blocks of `snapshot`, taken when the call arrived: blocks compiled or
@@ -1142,75 +1404,78 @@ impl Table {
         let requests = request::check_call(&self.setup, call)?;
         let view = TableView {
             table: self,
+            generation: snapshot.generation,
             blocks: snapshot.blocks.clone(),
         };
-        let mut warnings = Vec::new();
-        let mut by = self.backend.name().to_string();
-        if by != CPU && self.backend_failed.load(Ordering::SeqCst) {
-            warnings.push(format!(
-                "the {by} backend failed when told of a change of the table; the CPU answered the call"
-            ));
-            let bodies = CpuBackend
-                .answer(&view, &requests)
-                .map_err(|failure| Error::failed(format!("the CPU's answer failed: {failure}")))?;
-            return self.encode_answers(
-                snapshot,
-                &view,
-                &requests,
-                bodies,
-                CPU.to_string(),
-                warnings,
-            );
-        }
-        let attempt = catch_unwind(AssertUnwindSafe(|| self.backend.answer(&view, &requests)));
-        let bodies = match attempt {
-            Ok(Ok(bodies)) => bodies,
-            failure => {
-                let why = match failure {
-                    Ok(Err(failure)) => failure.0,
-                    _ => "it panicked".to_string(),
-                };
-                if by == CPU {
-                    return Err(Error::failed(format!("the CPU's answer failed: {why}")));
+        let cols = view.cols();
+        let body_len = packed_len(cols, self.setup.profile().response_bits());
+        // A step since the table's device failed: the table is placed on the device again first.
+        let mut placement: Vec<String> = self.place_again().into_iter().collect();
+        let (backend, failed) = {
+            let placed = self.read_placed();
+            (placed.backend.clone(), placed.failed.clone())
+        };
+        let name = backend.name().to_string();
+        // A table whose backend failed is answered by the CPU, and every answer says so.
+        let mut warnings: Vec<String> = failed.into_iter().collect();
+        let attempt = catch_unwind(AssertUnwindSafe(|| {
+            backend.answer_encoded(&view, &requests)
+        }))
+        .unwrap_or_else(|_| Err(crate::AnswerFailure("it panicked".to_string())))
+        .and_then(|encoded| {
+            if encoded.bodies.len() == requests.len() * body_len {
+                Ok(encoded)
+            } else {
+                Err(crate::AnswerFailure(format!(
+                    "it gave {} bytes of answers for {} answers of {body_len} bytes",
+                    encoded.bodies.len(),
+                    requests.len()
+                )))
+            }
+        });
+        let (encoded, by) = match attempt {
+            Ok(mut encoded) => {
+                let by = encoded.by.take().unwrap_or(name);
+                warnings.append(&mut encoded.warnings);
+                if by != CPU && self.read_placed().tries > 0 {
+                    // The device answered: the count of tries in a row starts again.
+                    self.write_placed().tries = 0;
+                }
+                (encoded, by)
+            }
+            Err(failure) => {
+                if name == CPU {
+                    return Err(Error::failed(format!("the CPU's answer failed: {failure}")));
                 }
                 warnings.push(format!(
-                    "the {by} backend failed to answer a call of {} requests ({why}); the CPU answered it",
+                    "the {name} backend failed to answer a call of {} requests ({failure}); the CPU answered it",
                     requests.len()
                 ));
-                by = CPU.to_string();
-                CpuBackend.answer(&view, &requests).map_err(|failure| {
-                    Error::failed(format!("the CPU's answer failed: {failure}"))
-                })?
+                placement.extend(self.fall_back(
+                    &backend,
+                    format!("the {name} backend failed to answer a call ({failure}); the CPU answers this table since"),
+                    format!("the {name} backend failed to answer a call ({failure}); the CPU answered the call"),
+                ));
+                let encoded = CpuBackend
+                    .answer_encoded(&view, &requests)
+                    .map_err(|failure| {
+                        Error::failed(format!("the CPU's answer failed: {failure}"))
+                    })?;
+                (encoded, CPU.to_string())
             }
         };
-        self.encode_answers(snapshot, &view, &requests, bodies, by, warnings)
-    }
-
-    /// Rounds and encodes a call's answers as upstream's `NativeServer::respond` writes them.
-    fn encode_answers(
-        &self,
-        snapshot: &Snapshot,
-        view: &TableView<'_>,
-        requests: &[CheckedRequest],
-        bodies: Vec<Vec<u64>>,
-        by: String,
-        warnings: Vec<String>,
-    ) -> Result<Answers, Error> {
-        let cols = view.cols();
-        if bodies.len() != requests.len() || bodies.iter().any(|body| body.len() != cols) {
+        if encoded.bodies.len() != requests.len() * body_len {
             return Err(Error::failed(format!(
                 "the {by} backend gave answers of the wrong shape"
             )));
         }
-        let p = self.setup.profile();
-        let (q, bits) = (p.packing().q(), p.response_bits());
-        let each = 36 + 32 + packed_len(cols, bits);
+        let each = 36 + 32 + body_len;
         let mut bytes = Vec::with_capacity(requests.len() * each);
-        for (request, body) in requests.iter().zip(&bodies) {
+        for (request, body) in requests.iter().zip(encoded.bodies.chunks_exact(body_len)) {
             bytes.extend(ANSWER_MAGIC);
             bytes.extend(self.setup.id());
             bytes.extend(request.digest());
-            bytes.extend(encode(&down(body, q, bits), bits));
+            bytes.extend(body);
         }
         Ok(Answers {
             bytes,
@@ -1218,6 +1483,8 @@ impl Table {
             generation: snapshot.generation,
             backend: by,
             warnings,
+            device_ms: encoded.device_ms,
+            placement: (!placement.is_empty()).then(|| placement.join("; ")),
         })
     }
 
@@ -1234,6 +1501,14 @@ impl Table {
 
     pub fn info(&self) -> TableInfo {
         let state = self.read_state();
+        let (backend, backend_reason, device_bytes) = {
+            let placed = self.read_placed();
+            (
+                placed.backend.name().to_string(),
+                placed.reason.clone(),
+                placed.backend.device_bytes(self.number),
+            )
+        };
         let pending = state
             .slots
             .iter()
@@ -1251,7 +1526,9 @@ impl Table {
             served: state.served,
             generation: state.generation,
             setup_id: self.setup.id(),
-            backend: self.backend.name().to_string(),
+            backend,
+            backend_reason,
+            device_bytes,
             growable: self.growable,
             cells_bytes: self.capacity * RING * self.rows() * 2,
             packing_bytes: state.slots[..state.served]
@@ -1269,6 +1546,18 @@ impl Table {
         }
     }
 
+    fn read_placed(&self) -> RwLockReadGuard<'_, Placed> {
+        self.placed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_placed(&self) -> RwLockWriteGuard<'_, Placed> {
+        self.placed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn read_state(&self) -> RwLockReadGuard<'_, State> {
         self.state
             .read()
@@ -1283,27 +1572,85 @@ impl Table {
 }
 
 impl Table {
-    /// Tells the backend of one step's changes, in one call. A panic in it marks the backend failed, so that the CPU
-    /// answers from then on, and gives the warning to pass on.
+    /// Tells the table's backend of one step's changes, in one call; the caller holds the table's write lock. A panic
+    /// in it moves the table to the CPU for good ([`Table::fall_back_held`]), whose answers each carry a warning from
+    /// then on, and gives the warning to pass on with the step's result.
     fn notify(&self, changes: &[TableChange<'_>]) -> Option<String> {
-        let told = catch_unwind(AssertUnwindSafe(|| {
-            self.backend.changes(self.number, changes)
-        }));
+        let backend = {
+            let mut placed = self.write_placed();
+            // A step of a table whose device failed: its next call places it there again.
+            if placed.home.is_some() && placed.backend.name() == CPU {
+                placed.again = true;
+            }
+            placed.backend.clone()
+        };
+        let told = catch_unwind(AssertUnwindSafe(|| backend.changes(self.number, changes)));
         if told.is_ok() {
             return None;
         }
-        self.backend_failed.store(true, Ordering::SeqCst);
+        let name = backend.name().to_string();
+        self.fall_back_held(
+            &backend,
+            format!("the {name} backend panicked when told of a change of the table; the CPU answers this table since"),
+            format!("the {name} backend failed when told of a change of the table; the CPU answered the call"),
+        );
         Some(format!(
-            "the {} backend panicked when told of a change of the table; the CPU answers its calls from now on",
-            self.backend.name()
+            "the {name} backend panicked when told of a change of the table; the CPU answers its calls from now on"
         ))
     }
 }
 
 impl Drop for Table {
     fn drop(&mut self) {
-        self.notify(&[TableChange::Released]);
+        let backend = self.current_backend();
+        // A backend that panics when told of the release has nothing more of the table to lose.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            backend.changes(self.number, &[TableChange::Released])
+        }));
     }
+}
+
+/// `backend`, then the CPU (unless `backend` is the CPU): a placement that always places the table.
+fn with_cpu(backend: Arc<dyn AnswerBackend>) -> Vec<Arc<dyn AnswerBackend>> {
+    if backend.name() == CPU {
+        vec![backend]
+    } else {
+        vec![backend, Arc::new(CpuBackend)]
+    }
+}
+
+/// The first backend of `placement` that takes the table, with the reasons of those before it that did not.
+fn place(
+    number: u64,
+    rows: usize,
+    capacity: usize,
+    placement: &[Arc<dyn AnswerBackend>],
+) -> Result<Placed, Error> {
+    let mut refused: Vec<String> = Vec::new();
+    for backend in placement {
+        let opened = catch_unwind(AssertUnwindSafe(|| backend.open(number, rows, capacity)))
+            .unwrap_or_else(|_| Err(crate::AnswerFailure("it panicked".to_string())));
+        match opened {
+            Ok(()) => {
+                return Ok(Placed {
+                    backend: backend.clone(),
+                    reason: (!refused.is_empty()).then(|| refused.join("; ")),
+                    failed: None,
+                    home: None,
+                    tries: 0,
+                    again: false,
+                })
+            }
+            Err(failure) => refused.push(format!(
+                "the {} backend did not take the table ({failure})",
+                backend.name()
+            )),
+        }
+    }
+    Err(Error::unavailable(format!(
+        "no answer backend of the placement takes a table of {rows} rows for {capacity} column blocks: {}",
+        refused.join("; ")
+    )))
 }
 
 impl HintContext {

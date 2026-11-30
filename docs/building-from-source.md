@@ -70,8 +70,14 @@ and a C linker (Xcode's command-line tools on macOS, `build-essential` on Debian
 
 ```sh
 npm run build:native                          # writes native/ipir-sp/node/ipir-sp-server.node, git-ignored
-npm run build:native -- --no-default-features # the same with upstream's block compile instead of the faster one
+npm run build:native -- --no-default-features # upstream's block compile instead of the faster one, and no GPU backend
+npm run build:native -- --no-default-features --features fast-block-compile   # the faster compile, no GPU backend
 ```
+
+The default build has the GPU answer backend (`wgpu`, the operator guide's "Answer backends"). It needs nothing more
+to build, on macOS or Linux: the GPU's driver is loaded when the add-on starts. To use a GPU, macOS needs nothing more
+(Metal); Linux needs the Vulkan loader (`libvulkan1` on Debian and Ubuntu) and the driver's Vulkan part (NVIDIA's
+driver, or Mesa's `mesa-vulkan-drivers` for AMD and Intel). Without them the add-on answers on the CPU and says why.
 
 The first build compiles the whole crate graph in release (a few minutes); later ones only what changed. Build it
 again after pulling commits that change `native/ipir-sp/`: an add-on of another version is refused when it is loaded.

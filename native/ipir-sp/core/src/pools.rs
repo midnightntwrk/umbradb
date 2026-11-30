@@ -19,7 +19,7 @@ use crate::Error;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once, OnceLock};
 
 pub use crate::priority::{thread_priority, BUILD_NICE};
 
@@ -353,6 +353,60 @@ pub fn status() -> Result<[PoolStatus; 2], Error> {
 pub fn take_warning() -> Option<String> {
     let warning = BUILD.get()?.warning.clone()?;
     (!WARNED.swap(true, Ordering::SeqCst)).then_some(warning)
+}
+
+/// A thread to start: run on the thread that starts threads at the process's priority ([`spawn_at_process_priority`]).
+type Start = Box<dyn FnOnce() + Send + 'static>;
+
+/// The thread that starts threads at the process's priority, made once.
+static STARTER: OnceLock<Option<mpsc::Sender<Start>>> = OnceLock::new();
+
+/// Makes, once, the thread that starts threads at the process's priority, from the calling thread, whose priority it
+/// takes: the add-on calls it when it is loaded, on the JavaScript thread. A later call does nothing.
+pub fn make_thread_starter() {
+    STARTER.get_or_init(|| {
+        let (sender, starts) = mpsc::channel::<Start>();
+        std::thread::Builder::new()
+            .name("ipir-sp-thread-starter".to_string())
+            .spawn(move || {
+                for start in starts {
+                    start();
+                }
+            })
+            .ok()
+            .map(|_| sender)
+    });
+}
+
+/// Starts `work` on a thread of its own named `name`, at the process's priority whatever thread asks: on Linux a thread
+/// starts at the nice value of the thread that starts it, so a thread a build's thread started would run at the build
+/// pool's lower priority. The thread is started by the thread [`make_thread_starter`] made (made here, from the calling
+/// thread, if it was not); this returns once it has started.
+pub fn spawn_at_process_priority(
+    name: String,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    make_thread_starter();
+    let starter = STARTER
+        .get()
+        .and_then(Option::as_ref)
+        .ok_or_else(|| std::io::Error::other("the thread that starts threads could not be made"))?;
+    let (sent, started) = mpsc::channel();
+    let start: Start = Box::new(move || {
+        let _ = sent.send(std::thread::Builder::new().name(name).spawn(work).map(drop));
+    });
+    starter
+        .send(start)
+        .map_err(|_| std::io::Error::other("the thread that starts threads has stopped"))?;
+    started
+        .recv()
+        .map_err(|_| std::io::Error::other("the thread that starts threads has stopped"))?
+}
+
+/// Sets the calling thread's priority to the process's own (on macOS the default QoS class; on Linux the main thread's
+/// nice value, when the system lets it be raised back). `Err` with the system's reason when it refused.
+pub fn run_at_process_priority() -> Result<(), String> {
+    priority::run_at_process_priority()
 }
 
 /// For tests only: makes every later lowering of a build thread's priority fail, as a system that refuses it would, so

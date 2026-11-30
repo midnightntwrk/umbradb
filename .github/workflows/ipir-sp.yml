@@ -11,11 +11,15 @@ name: IPIR+SP crates
 # in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories` reports
 # published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's committed
 # WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript tests of the
-# WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) in both builds, builds the
-# server's N-API add-on and runs the TypeScript tests that need it, which elsewhere are skipped. Nothing here is in the
-# npm package, so the workflow runs when the workspace, the TypeScript over it or its tests, the test vectors its crates
-# read back, or this file changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no
-# longer serves the pinned commit, shows without a change.
+# WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) with each of its features
+# (`fast-block-compile`, `wgpu`) on and off, builds the server's N-API add-on with and without its GPU backend and runs
+# the TypeScript tests that need it, which elsewhere are skipped. The runners have no GPU: in `addon` the probe of the
+# `wgpu` backend fails, the CPU answers, the "no adapter" fall back runs for real and the GPU's own tests are skipped
+# with the probe's reason; `gpu-software` installs a software Vulkan adapter (Mesa's lavapipe) and runs the GPU's tests
+# on it, failing, not skipping, when no adapter passes the probe. Nothing here is in the npm package, so the workflow
+# runs when the workspace, the TypeScript over it or its tests, the test vectors its crates read back, or this file
+# changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no longer serves the
+# pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -280,9 +284,13 @@ jobs:
         working-directory: native/ipir-sp
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-core
 
-      - name: Tests of the server's tables on upstream's compile
+      - name: Tests of the server's tables on upstream's compile, without the GPU backend
         working-directory: native/ipir-sp
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-core --no-default-features
+
+      - name: Tests of the server's tables on upstream's compile, with the GPU backend
+        working-directory: native/ipir-sp
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-core --no-default-features --features wgpu
 
       - name: Install dependencies
         run: npm ci
@@ -291,8 +299,67 @@ jobs:
         run: npm run build:native
 
       - name: The TypeScript tests with the add-on
-        # The layer, the acceptance tests at the default shapes, the server's vectors through the add-on, the order of
-        # a table's compiles and the answers in flight (with the add-on's test-only hold), the WebAssembly client
-        # decoding the add-on's answers, and the pools through the add-on (pools.test.ts: the build pool's threads at
-        # nice 10, a build holding no libuv thread).
+        # The layer, the answer backends' probe and fall backs, the acceptance tests at the default shapes, the server's
+        # vectors through the add-on, the order of a table's compiles and the answers in flight (with the add-on's
+        # test-only hold), the WebAssembly client decoding the add-on's answers, and the pools through the add-on
+        # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread).
         run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts
+
+      - name: Build the add-on without the GPU backend
+        run: npm run build:native -- --no-default-features --features fast-block-compile
+
+      - name: The TypeScript tests with the add-on without the GPU backend
+        # The probe reports `wgpu` as not built, and the CPU answers.
+        run: npx vitest run test/private-sync/ipir-sp test/private-sync/boundary.test.ts
+
+  gpu-software:
+    name: the GPU backend on a software adapter
+    runs-on: ubuntu-24.04
+    # A cold release build of the crate graph with the GPU backend, the add-on's, and the GPU's tests on a CPU that
+    # emulates the device.
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      UMBRADB_IPIR_SP_REQUIRED: "1"
+      # The GPU's tests fail, instead of skipping, where no adapter passes the probe; the probes may pick the software
+      # adapter installed below.
+      UMBRADB_IPIR_SP_GPU_REQUIRED: "1"
+      UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install a software Vulkan adapter
+        # Mesa's lavapipe: a Vulkan driver that runs the device's work on the CPU, with the Vulkan loader.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y mesa-vulkan-drivers libvulkan1
+
+      - name: Install the pinned toolchain
+        working-directory: native/ipir-sp
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+
+      - name: The GPU's tests of the server's tables on the software adapter
+        # The kernels against upstream's values, every backend against the CPU's bytes at every default shape, the
+        # probe, a refused buffer, a lost device, and every failure ending on the CPU.
+        working-directory: native/ipir-sp
+        run: >-
+          cargo test --locked --release --no-fail-fast -p ipir-sp-core
+          --test gpu --test gpu_lost --test backends --test probe --test kernels
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the add-on
+        run: npm run build:native
+
+      - name: The TypeScript tests of the answer backends on the software adapter
+        run: npx vitest run test/private-sync/ipir-sp/backends.test.ts test/private-sync/ipir-sp/shapes.test.ts

@@ -3,7 +3,14 @@ import {
   type IpirRequest,
   responseBytes,
 } from "../../../src/private-sync/ipir-sp/client/index.js";
-import { ADDON_PATH, type IpirSpAddon, IpirSpError, load } from "../../../src/private-sync/ipir-sp/index.js";
+import {
+  ADDON_PATH,
+  type IpirSpAddon,
+  IpirSpError,
+  type IpirSpTestingSwitches,
+  load,
+  type LoadOptions,
+} from "../../../src/private-sync/ipir-sp/index.js";
 import { cell, type ScriptedRandom, scriptedRandom, wasmBytes } from "./client/vectors.js";
 
 /**
@@ -14,11 +21,31 @@ import { cell, type ScriptedRandom, scriptedRandom, wasmBytes } from "./client/v
  * - `UMBRADB_IPIR_SP_ADDON`: the add-on's file, when not where `npm run build:native` puts it.
  * - `UMBRADB_IPIR_SP_REQUIRED=1`: the add-on must be there (the `ipir-sp` workflow builds it first): its absence fails
  *   the tests instead of skipping them.
- * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; every backend the add-on has by default.
+ * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; by default every backend that passed the probe of the
+ *   tests' process (each one absent is printed with its probe's reason).
+ * - `UMBRADB_IPIR_SP_GPU_REQUIRED=1`: the GPU's tests fail, instead of being skipped, where the `wgpu` backend did not
+ *   pass the probe.
+ * - `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1`: the tests' probes may pick a software adapter (Mesa's lavapipe in the
+ *   workflow), so the GPU's code runs where no GPU is.
  */
 
 export const ADDON_FILE = process.env.UMBRADB_IPIR_SP_ADDON ?? ADDON_PATH;
-const REQUIRED = !["", "0", undefined].includes(process.env.UMBRADB_IPIR_SP_REQUIRED);
+const flag = (name: string): boolean => !["", "0", undefined].includes(process.env[name]);
+const REQUIRED = flag("UMBRADB_IPIR_SP_REQUIRED");
+
+/** Whether the GPU's tests must find a GPU (`UMBRADB_IPIR_SP_GPU_REQUIRED=1`). */
+export const GPU_REQUIRED = flag("UMBRADB_IPIR_SP_GPU_REQUIRED");
+
+/** The probe's test switches the environment asks for: a software adapter allowed. */
+export const TEST_SWITCHES: IpirSpTestingSwitches = flag("UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU") ? { allowSoftware: true } : {};
+
+/** A probe's settings with the environment's test switches added (`testing.probeAgain`'s options). */
+export function withSwitches(
+  options: Pick<LoadOptions, "backends" | "memoryBudget" | "timing" | "testing"> = {},
+): Pick<LoadOptions, "backends" | "memoryBudget" | "timing" | "testing"> {
+  const testing = { ...TEST_SWITCHES, ...options.testing };
+  return Object.keys(testing).length === 0 ? options : { ...options, testing };
+}
 
 /** Warnings the add-on reported to the tests' load, in order. */
 export const warnings: string[] = [];
@@ -26,7 +53,7 @@ export const warnings: string[] = [];
 /** The add-on, or why the tests that need it are skipped. */
 export function addonOrSkip(): { readonly addon: IpirSpAddon | undefined; readonly skip: string } {
   try {
-    return { addon: load({ path: ADDON_FILE, onWarning: (w) => warnings.push(w) }), skip: "" };
+    return { addon: load({ path: ADDON_FILE, onWarning: (w) => warnings.push(w), ...withSwitches() }), skip: "" };
   } catch (error) {
     if (!REQUIRED && error instanceof IpirSpError && error.kind === "not-built") {
       return { addon: undefined, skip: ` (skipped: ${error.message})` };
@@ -35,11 +62,25 @@ export function addonOrSkip(): { readonly addon: IpirSpAddon | undefined; readon
   }
 }
 
-/** The backends the tests take, one after another: the add-on's, or those `UMBRADB_IPIR_SP_BACKENDS` names. */
-export function backendsOf(addon: IpirSpAddon | undefined): readonly string[] {
+/**
+ * The backends the tests take, one after another: every one that passed the probe of the tests' process (the default
+ * setting), or those `UMBRADB_IPIR_SP_BACKENDS` names. Each backend absent is printed with its probe's reason.
+ */
+export async function backendsOf(addon: IpirSpAddon | undefined): Promise<readonly string[]> {
   if (addon === undefined) return ["cpu"];
   const named = process.env.UMBRADB_IPIR_SP_BACKENDS?.split(",").filter((b) => b !== "");
-  return named === undefined || named.length === 0 ? addon.about.backends : named;
+  if (named !== undefined && named.length > 0) return named;
+  const report = await addon.backends();
+  const wgpu = report.backends.find((b) => b.name === "wgpu");
+  if (GPU_REQUIRED && addon.about.features.includes("wgpu") && wgpu?.state !== "picked" && wgpu?.state !== "usable") {
+    throw new Error(`UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the wgpu backend did not pass its probe: ${wgpu?.reason ?? ""}`);
+  }
+  for (const b of report.backends) {
+    if (b.state !== "picked" && b.state !== "usable") {
+      console.info(`the ${b.name} backend is not tested here: ${b.state} (${b.reason ?? "no reason given"})`);
+    }
+  }
+  return report.backends.filter((b) => b.state === "picked" || b.state === "usable").map((b) => b.name);
 }
 
 /**
