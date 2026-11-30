@@ -152,6 +152,17 @@ adheres to [Semantic Versioning](https://semver.org/).
   `LedgerParameterReader`) give them to other modules, with the types `DustParameterValues` and `FeePriceValues`. The
   route is in `docs/private-sync/common/parameters.md`, with a vector under `test/private-sync/vectors/parameters/`.
   The exported surface is 115 names, 50 values and 65 types.
+- The private sync Merkle library (`src/private-sync/merkle/`, internal): a ledger tree (the Zswap commitment tree, the
+  Dust commitment and generation trees) kept as groups of 256 positions. The server's half, `GroupedTree`, takes a
+  block's appends and, for the generation tree, values rewritten in place, hashing only what changed, and gives each
+  group's 8,192-byte record, the full groups' roots, the open group's root and the tree's root; it is restored from the
+  full groups' roots and the open group's values. The wallet's half, `merklePath`, assembles a position's 32 siblings
+  from its group's record and those roots and checks them against the published root; an `UpperMemo` keeps the
+  subtrees of full groups between calls for one named append-only tree, is refused for another tree and for the
+  generation tree, and keeps a node only from a call that led to the expected root. The hash is passed in;
+  `ledgerTreeHash` (`src/ledger/merkle-hash.ts`) gives the vendored ledger's, with `generationValue` for a Dust
+  generation record. The format is in `docs/private-sync/common/merkle-path.md`, with vectors under
+  `test/private-sync/vectors/merkle-path/`.
 
 - API documentation: the core setting `apiDocs` serves an OpenAPI 3.1 document of every route at `/openapi.json` and an
   AsyncAPI 3.0 document of the WebSocket topics at `/asyncapi.json` (`"spec"`), or those and vendored Swagger UI and
