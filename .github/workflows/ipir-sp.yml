@@ -6,11 +6,12 @@ name: IPIR+SP crates
 # `test` runs the vendored crates' own tests in release with the locked dependency graph, on the toolchain
 # native/ipir-sp/rust-toolchain.toml pins, with their default features and then with every feature as upstream's own
 # workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
-# upstream's degree-2,048 round trip, and the checks of the patches (native/ipir-sp/checks/); `advisories` reports
-# published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm package, so the
-# workflow runs when the workspace, the test vectors its checks read back, or this file changes, and weekly, so that a
-# new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit, shows without a
-# change.
+# upstream's degree-2,048 round trip, and the checks of the patches (native/ipir-sp/checks/), the tests and the checks
+# each in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories`
+# reports published advisories against the workspace's lock files and fails nothing. Nothing here is in the npm
+# package, so the workflow runs when the workspace, the test vectors its checks read back, or this file changes, and
+# weekly, so that a new advisory against the unchanged lock, or an upstream that no longer serves the pinned commit,
+# shows without a change.
 
 permissions:
   contents: read
@@ -62,8 +63,9 @@ jobs:
   test:
     name: cargo test (release)
     runs-on: ubuntu-24.04
-    # Cold release builds of the crate graph (thin LTO, one codegen unit), with default features and with all of them,
-    # and the tests take a while; there is no cache, so nothing restored from an earlier run enters the build.
+    # Cold release builds of the crate graph (thin LTO, one codegen unit), with default features, with all of them and
+    # in each build of the feature `fast-block-compile`, and the tests take a while; there is no cache, so nothing
+    # restored from an earlier run enters the build.
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
@@ -87,7 +89,8 @@ jobs:
           python3 --version
 
       - name: Tests of the five vendored crates, default features
-        # Keeps the one test that exists only without `cuda` (ipir-sp's tests/backend_errors.rs).
+        # Keeps the one test that exists only without `cuda` (ipir-sp's tests/backend_errors.rs). The feature
+        # `fast-block-compile` is off in the vendored crates: upstream's code.
         run: >-
           cargo test --locked --release --no-fail-fast
           -p inspiring -p reinspiring -p ipir-native-client -p ipir-sp -p simplepir-kernel
@@ -107,11 +110,22 @@ jobs:
         # `#[ignore]`d as a long cryptographic check; upstream's workflow runs it by name, in release.
         run: cargo test --locked --release -p reinspiring --test native_flow native_paper_degree_roundtrip -- --ignored
 
+      - name: Tests of the vendored crates with the faster block compile
+        # The crates patch 0002 changes, and those built on them, with the feature on; the benchmark's tests of the new
+        # routines run only here.
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p reinspiring -p ipir-native-client -p ipir-sp --features reinspiring/fast-block-compile
+
       - name: Checks of the local patches
         # A command of its own: the checks turn on ipir-sp's feature `native-reinspiring`, which would change which of
-        # upstream's tests run above. The full-size tables are `#[ignore]`d (checks/run-all.sh runs them); `python3`
-        # runs upstream's certificate script.
+        # upstream's tests run above, and `fast-block-compile` by default. The full-size tables are `#[ignore]`d
+        # (checks/run-all.sh runs them); `python3` runs upstream's certificate script.
         run: cargo test --locked --release --no-fail-fast -p ipir-sp-checks
+
+      - name: Checks of the local patches on upstream's compile
+        # The same checks without `fast-block-compile`: both builds must give the committed digests and results.
+        run: cargo test --locked --release --no-fail-fast -p ipir-sp-checks --no-default-features
 
   advisories:
     name: published advisories against the lock (reported, not blocking)

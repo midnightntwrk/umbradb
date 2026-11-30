@@ -32,6 +32,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   can gain column blocks without changing the masks of the blocks it has. Its checks (`native/ipir-sp/checks/`, run
   by `ipir-sp.yml`) compare with the values recorded when it was written, among them upstream's correctness
   certificate below 2^-128 at every recorded shape.
+- `native/ipir-sp/patches/`: two more patches. 0002 carries a faster CPU compile of a column block from the NVIDIA
+  benchmark, behind the Cargo feature `fast-block-compile` (off in the vendored crates, on in the checks crate), with
+  upstream's code kept for the build without it; both builds give the same output words, checked by digests at 2,048
+  to 32,768 rows. 0003 adds `NativeServer::compile_block` and the calls that put separately compiled column blocks into
+  a table (`from_blocks`, `replace_block`, `push_block`), so a block is compiled alone and a table gains a block without
+  compiling the others; tables put together this way equal whole builds byte for byte. `ipir-sp.yml` runs the tests
+  and checks in both builds.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

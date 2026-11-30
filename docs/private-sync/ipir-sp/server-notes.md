@@ -1,0 +1,41 @@
+# IPIR+SP: how the server compiles a table
+
+What a client can rely on about the server's side of a table. Nothing here changes a request, an answer or the
+published masks; there are no test vectors for it.
+
+## A column block is compiled alone
+
+A table is a run of column blocks of 2,048 columns. The server compiles each block on its own: the block's hints, its
+two published masks (two 29-bit values a column, 14,848 bytes a block) and the packing matrix it answers with depend
+only on the table's public setup and that block's cells. The public setup depends on the rows and not on the column
+count (`setup-identifier.md`), so a block compiles to the same bytes whatever the table's width and wherever the block
+sits.
+
+- At a new chain block the server compiles again only the column blocks whose cells changed.
+- When a table needs room it gains a column block at the end, and the blocks it has are not compiled again.
+
+For a client this means:
+
+- **The masks of a block whose cells did not change never change.** A wallet keeps the masks it downloaded for such a
+  block and downloads only the masks of the blocks that changed.
+- **A table that gained a block** publishes the old blocks' masks unchanged. The published masks are a 36-byte header,
+  then every block's first masks, then every block's second masks, each block's part 7,424 bytes; the new block's
+  parts are added at the end of each half.
+- The answer to a request is the blocks' answers in block order; the old blocks' parts of an answer are the ones a
+  table without the new block gives to the same request.
+
+The repository's checks show it at the production profile: tables put together from blocks compiled alone, after a
+block is replaced and after a block is added, equal tables compiled whole byte for byte, and answer a request with the
+same bytes (`native/ipir-sp/checks/README.md`, the checks of 0003).
+
+## The faster compile gives the same masks and answers
+
+The server may build the IPIR+SP crates with a faster compile of a column block (patch 0002, the Cargo feature
+`fast-block-compile`). It computes the same words: every hint, mask and packing-matrix word is the one upstream's code
+computes, so the published masks and every answer are byte-identical whichever build the server runs. A client cannot
+tell the two apart and needs no setting for it. The repository checks it by digests of every word of a block's compile
+at 2,048 to 32,768 rows, equal in both builds.
+
+The client's own code (building a request and its keys, decoding an answer) is upstream's: a client builds the crates
+without that feature, because two of the functions it changes also handle the wallet's secret
+(`native/ipir-sp/patches/README.md`).
