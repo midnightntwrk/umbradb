@@ -7,3 +7,6 @@ export * from "./profile.js";
 export * from "./shape.js";
 export * from "./placement.js";
 export * from "./capacity.js";
+export * from "./manifest.js";
+export * from "./derive.js";
+export * from "./changes.js";

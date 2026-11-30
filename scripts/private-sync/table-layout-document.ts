@@ -31,6 +31,9 @@ import {
   mostRecordsPerTable,
   NAMED_TABLES,
   namedTable,
+  NULLIFIER_BYTES,
+  NULLIFIER_ENTRY_BYTES,
+  NULLIFIER_RECORD,
   placeRecord,
   planBuild,
   recordGeometry,
@@ -50,8 +53,6 @@ const VECTORS = "test/private-sync/vectors/table-layout/";
 
 const read = (path: string): string => readFileSync(REPOSITORY + path, "utf8");
 const p = IPIR_SP_1;
-/** Bytes of a nullifier. */
-const NULLIFIER_BYTES = 32;
 
 /** 38053 → "38,053". */
 const n = (x: number): string => String(x).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -163,10 +164,10 @@ ${rows.join("\n")}`;
 function placementSection(): string {
   const half = (p.ring * p.cellBytes) / LEAF_BYTES;
   const nullifiers = namedTable("mod-shielded", "nullifiers");
-  const kept = nullifiers.recordBytes - 8;
-  const fileBytes = NULLIFIER_BYTES - kept;
+  if (nullifiers.recordBytes !== NULLIFIER_RECORD.bytes) throw new Error(`the nullifier table's records are ${nullifiers.recordBytes} bytes, its record ${NULLIFIER_RECORD.bytes}`);
+  const fileBytes = NULLIFIER_ENTRY_BYTES;
   const cells = recordGeometry(p, nullifiers.recordBytes).cellsPerRecord;
-  const cellBytes = cells * p.cellBytes;
+  const cellBytes = NULLIFIER_RECORD.cellsBytes;
   return `## Where a record lies
 
 For a name with N = \`tables\` tables of \`rows\` rows, the record of key \`key\`:

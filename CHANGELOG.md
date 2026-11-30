@@ -122,6 +122,20 @@ adheres to [Semantic Versioning](https://semver.org/).
   client document `docs/private-sync/common/table-layout.md`, written from the code by
   `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
+- The private sync manifest in the table layer: each sync module's names and fields described once, as data; a strict
+  parser (it refuses, among others, a group table wider than 8 column blocks, more tables than a call has requests,
+  and a file longer than 2^53 − 1 bytes) and a canonical writer (one writing for given values); every rule a wallet
+  derives from a manifest (a record's place, the masks it downloads, the call, the setup inputs, file entries and byte
+  ranges, the Dust spend file's chunks, where a wallet of a known date starts, a step back in days it draws included);
+  and what a returning wallet reads again since its copy, a group table only in the half of each group that gained
+  leaves (a group's record is two column blocks, leaves 0 to 127 in the first and 128 to 255 in the second), and every
+  block of a unit new to it, so that it ends with the masks a fresh wallet downloads. The public nullifier file,
+  `nullifiers`, holds 7 bytes a nullifier in chain order (a match being a spend), and the 33-byte nullifier record
+  (bytes 7 to 31 of the nullifier, the height and the transaction's index) is read by its entry's position; the
+  nullifier table is read only for a wallet's history, so a sync downloads none of its masks, and a wallet keeps none
+  of them between two reads of its history. The client document `docs/private-sync/common/manifest.md` is written
+  from the code and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
+  `test/private-sync/vectors/manifest/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
