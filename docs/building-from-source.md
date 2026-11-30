@@ -52,9 +52,29 @@ dependencies have none: `npm audit --omit=dev` reports 0, and CI blocks on it at
 ```sh
 npm ci
 npm run build             # dist/ and the umbradb command
+npm run build:native      # the IPIR+SP add-on, for the private sync (below)
 npm run build:browser     # dist-browser/: the browser page
 npm run web               # builds the page and serves it on 127.0.0.1:8090
 npm run typecheck         # the sources, the tests and examples/stats-module
 ```
+
+## The IPIR+SP add-on
+
+The private sync's server answers IPIR+SP requests in native code: an N-API add-on built from
+`native/ipir-sp/node/`. It is optional and built on the machine that runs it; the npm package does not ship it, and
+UmbraDB installs, builds and runs without it. A module that needs it refuses to start, with an error that names the
+command below.
+
+Building it needs Rust's `rustup` (it installs the toolchain `native/ipir-sp/rust-toolchain.toml` pins on first use)
+and a C linker (Xcode's command-line tools on macOS, `build-essential` on Debian and Ubuntu). From the clone:
+
+```sh
+npm run build:native                          # writes native/ipir-sp/node/ipir-sp-server.node, git-ignored
+npm run build:native -- --no-default-features # the same with upstream's block compile instead of the faster one
+```
+
+The first build compiles the whole crate graph in release (a few minutes); later ones only what changed. Build it
+again after pulling commits that change `native/ipir-sp/`: an add-on of another version is refused when it is loaded.
+`native/ipir-sp/README.md` has the Rust tests.
 
 The tests, and what they need (Docker, Chrome), are in the README's "Project status, development and links".

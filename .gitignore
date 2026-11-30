@@ -21,6 +21,9 @@ dist/
 dist-browser/
 # The IPIR+SP Cargo workspace's build output (native/ipir-sp/README.md)
 native/ipir-sp/target/
+# The server's N-API add-on, built for this machine by `npm run build:native` (native/ipir-sp/build.sh native)
+native/ipir-sp/node/ipir-sp-server.node
+native/ipir-sp/node/ipir-sp-server.node.tmp
 
 # v1.0.0-infosec-signoff (G19): locally generated Preview test wallet -- never commit a key
 nix/midnight-env/test-wallets/preview-test-wallet.json

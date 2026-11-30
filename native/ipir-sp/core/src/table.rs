@@ -1,0 +1,1315 @@
+//! A table allocated for a capacity of column blocks, compiled and answered block by block.
+
+use crate::backend::{AnswerBackend, CpuBackend, TableChange, CPU};
+use crate::lane::Lane;
+use crate::request::{self, CheckedRequest};
+use crate::{Error, ANSWER_MAGIC, MASKS_MAGIC};
+use ipir_native_client::wire::{down, encode, packed_len};
+use ipir_sp::native::NativePublicSetup;
+use ipir_sp_client::{native_profile, profile::RING, TableSetup};
+use rayon::prelude::*;
+use reinspiring::{
+    lift_ntt::{LiftContext, PreparedPublicDot},
+    native::NativePreprocessed,
+};
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
+
+static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
+/// Prepared blocks are numbered in the process, not per table: a number names one prepared block of one table.
+static NEXT_PREPARED: AtomicU64 = AtomicU64::new(1);
+
+/// A table of `rows` rows allocated for `capacity` column blocks of [`RING`] columns, of which the first `served`
+/// are compiled, answered and published.
+///
+/// One lock orders everything that reads or changes the table. An answer takes it only to see which compiled blocks
+/// it answers with ([`Table::snapshot`]), so it answers with one state of the table even while a block is compiled
+/// again; a write takes it to change cells; a block's compile takes it to read the cells it compiles when it is asked
+/// for ([`Table::begin_compile`]), then, once compiled, to put the block in place ([`Table::put_compiled`]). So
+/// setting a block is atomic for answers: an answer sees a block's old cells with its old compiled state, or its new
+/// cells with its new compiled state, never one with the other. Written cells reach answers only when their block is
+/// compiled again.
+///
+/// Every change of what answers see (a block put in place, a set of prepared blocks served) raises the table's
+/// generation by one; a snapshot, an answer and the masks carry the generation they were read at, so a caller pairs
+/// an answer with the masks that decode it.
+pub struct Table {
+    number: u64,
+    setup: NativePublicSetup,
+    growable: bool,
+    capacity: usize,
+    context: HintContext,
+    backend: Arc<dyn AnswerBackend>,
+    /// Preparations begun and not finished ([`Table::begin_prepare`]); they count against the cap with the prepared
+    /// blocks kept.
+    preparing: Arc<AtomicUsize>,
+    /// The table's block work, one piece after another ([`Table::queue_block_work`]).
+    lane: Arc<Lane>,
+    /// Set when the backend panicked when told of a change: its state may lag the table's, so the CPU answers.
+    backend_failed: AtomicBool,
+    state: RwLock<State>,
+}
+
+/// The query polynomials prepared for the hints, as upstream's build prepares them once per table.
+struct HintContext {
+    lift: LiftContext,
+    polys: PreparedPublicDot,
+}
+
+struct State {
+    slots: Vec<Slot>,
+    served: usize,
+    /// Raised by every change of what answers see; 1 after the build.
+    generation: u64,
+    /// Blocks compiled aside by [`Table::prepare_block`], by number, until [`Table::serve`] or [`Table::discard`], or
+    /// until a block of theirs is served from other cells. With the preparations begun, at most the table's capacity.
+    prepared: BTreeMap<u64, Prepared>,
+}
+
+/// A block compiled aside: the block's index, the count of writes to it its cells started from, and the block.
+struct Prepared {
+    base: u64,
+    block: Arc<ServedBlock>,
+}
+
+/// One column block: its cells as written, and the compiled block answers use.
+struct Slot {
+    /// Column-major, `rows × RING`. Shared with the compiled block until a write copies it.
+    cells: Arc<Vec<u16>>,
+    /// Counts the changes of this block's cells (writes, prepared blocks served).
+    version: u64,
+    /// The count of changes the served block's cells were taken at: a compile of older cells never replaces it.
+    served_version: u64,
+    served: Option<Arc<ServedBlock>>,
+}
+
+/// A compiled column block, as answers use it: its cells and its compiled state. Read only, shared by the answers in
+/// flight; a block compiled again replaces it in the table, and it is freed when the last answer using it ends.
+pub struct ServedBlock {
+    index: usize,
+    rows: usize,
+    cells: Arc<Vec<u16>>,
+    pre: NativePreprocessed,
+    masks: Vec<u8>,
+    timing: BlockTiming,
+}
+
+/// How long a block's compile took: its hints, its packing (mask trace and matrix compilation), and the whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlockTiming {
+    pub hints: Duration,
+    pub packing: Duration,
+    pub total: Duration,
+}
+
+/// A block's compiled matrix as signed words: `rows × cols`, row-major, each entry centred modulo q, with the signed
+/// width of its widest entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatrixWords {
+    pub rows: usize,
+    pub cols: usize,
+    pub width: u32,
+    pub words: Vec<i32>,
+}
+
+impl ServedBlock {
+    /// The block's index in its table.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Columns of the block ([`RING`]).
+    pub fn width(&self) -> usize {
+        self.cells.len() / self.rows
+    }
+
+    /// The block's cells as compiled, column-major: cell (row, col) of the block is `cells()[col * rows + row]`.
+    pub fn cells(&self) -> &[u16] {
+        &self.cells
+    }
+
+    /// The block's published masks, with no header: its first mask, then its second ([`crate::BLOCK_MASKS_BYTES`]).
+    pub fn masks(&self) -> &[u8] {
+        &self.masks
+    }
+
+    pub fn timing(&self) -> BlockTiming {
+        self.timing
+    }
+
+    /// Upstream's compiled state of the block.
+    pub fn preprocessed(&self) -> &NativePreprocessed {
+        &self.pre
+    }
+
+    /// The block's compiled matrix as signed 32-bit words (`NativePreprocessed::matrix()`, then `to_compiled()`,
+    /// centred), whatever width the host stores it in. Fails if an entry does not fit 32 bits.
+    pub fn matrix_words(&self) -> Result<MatrixWords, Error> {
+        let width = self.pre.matrix_magnitude_bits();
+        let matrix = self.pre.matrix().to_compiled();
+        let q = matrix.q as i128;
+        let words = matrix
+            .data
+            .iter()
+            .map(|&x| {
+                let x = x as i128;
+                let centred = if x >= q / 2 { x - q } else { x };
+                i32::try_from(centred).map_err(|_| {
+                    Error::failed(format!(
+                        "a compiled matrix entry of block {} does not fit 32 bits",
+                        self.index
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(MatrixWords {
+            rows: matrix.rows,
+            cols: matrix.cols,
+            width,
+            words,
+        })
+    }
+}
+
+/// The served blocks of a table at one moment ([`Table::snapshot`]): the state an answer that starts now answers
+/// with, however long it waits to run, and the masks that decode its answers.
+#[derive(Clone)]
+pub struct Snapshot {
+    table: u64,
+    generation: u64,
+    setup_id: [u8; 32],
+    blocks: Vec<Arc<ServedBlock>>,
+}
+
+impl Snapshot {
+    /// The served blocks, in order.
+    pub fn blocks(&self) -> &[Arc<ServedBlock>] {
+        &self.blocks
+    }
+
+    /// The table's generation at that moment.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// A served block's published masks at that moment ([`crate::BLOCK_MASKS_BYTES`], no header).
+    pub fn block_masks(&self, index: usize) -> Result<Vec<u8>, Error> {
+        self.blocks
+            .get(index)
+            .map(|block| block.masks.clone())
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "block {index} is not served: the table serves blocks 0 to {}",
+                    self.blocks.len() - 1
+                ))
+            })
+    }
+
+    /// The table's published masks file at that moment, as upstream's `NativePublished::to_bytes` writes it: the
+    /// magic, the setup identifier, every served block's first mask, then every one's second mask.
+    pub fn published_masks(&self) -> Vec<u8> {
+        let half = self.blocks[0].masks.len() / 2;
+        let mut out = Vec::with_capacity(36 + self.blocks.len() * 2 * half);
+        out.extend(MASKS_MAGIC);
+        out.extend(self.setup_id);
+        for block in &self.blocks {
+            out.extend(&block.masks[..half]);
+        }
+        for block in &self.blocks {
+            out.extend(&block.masks[half..]);
+        }
+        out
+    }
+}
+
+/// A run of cells along one row, from column `col` of the table (cell i at column `col + i`).
+#[derive(Clone, Copy, Debug)]
+pub struct Run<'a> {
+    pub row: usize,
+    pub col: usize,
+    pub cells: &'a [u16],
+}
+
+/// A block compiled aside by [`Table::prepare_block`], not served yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedBlock {
+    /// The number [`Table::serve`] and [`Table::discard`] take, unique in the process: another table has no prepared
+    /// block of this number.
+    pub id: u64,
+    /// The number of the table it was prepared for ([`Table::number`]).
+    pub table: u64,
+    pub index: usize,
+    /// The block's published masks once it is served ([`crate::BLOCK_MASKS_BYTES`]).
+    pub masks: Vec<u8>,
+    pub timing: BlockTiming,
+}
+
+/// What [`Table::serve`] did.
+pub struct ServedSet {
+    /// The count of served blocks after it.
+    pub served: usize,
+    /// The table's generation after it.
+    pub generation: u64,
+    /// The indexes served, in increasing order.
+    pub indexes: Vec<usize>,
+    /// The compiled blocks they replaced (none for a block served for the first time), handed back to the caller.
+    pub previous: Vec<Arc<ServedBlock>>,
+    /// The other prepared blocks of the blocks served, which could no longer be served (their cells changed): dropped,
+    /// by number.
+    pub dropped: Vec<u64>,
+    /// What the caller should know: the backend panicked when told of the set, and the CPU answers from now on.
+    pub warnings: Vec<String>,
+}
+
+/// One state of a table, as an answer sees it: the compiled blocks served when it was taken.
+pub struct TableView<'a> {
+    table: &'a Table,
+    blocks: Vec<Arc<ServedBlock>>,
+}
+
+impl TableView<'_> {
+    /// The table's number, unique in the process ([`TableChange`] names tables by it).
+    pub fn number(&self) -> u64 {
+        self.table.number
+    }
+
+    pub fn rows(&self) -> usize {
+        self.table.rows()
+    }
+
+    /// Columns answered: the served blocks' columns.
+    pub fn cols(&self) -> usize {
+        self.blocks.len() * RING
+    }
+
+    /// The served blocks, in order.
+    pub fn blocks(&self) -> &[Arc<ServedBlock>] {
+        &self.blocks
+    }
+
+    /// The table's public setup (at the capacity's width; its identifier does not depend on the width).
+    pub fn setup(&self) -> &NativePublicSetup {
+        &self.table.setup
+    }
+}
+
+/// What [`Table::compile_block`] (or [`Table::put_compiled`]) did.
+pub struct CompiledBlock {
+    pub index: usize,
+    /// The block's published masks now served ([`crate::BLOCK_MASKS_BYTES`]).
+    pub masks: Vec<u8>,
+    /// The count of served blocks after the compile.
+    pub served: usize,
+    /// The table's generation after the compile.
+    pub generation: u64,
+    /// True when later cells of the block were served while it compiled: it was dropped, and `masks` are those of the
+    /// block served now.
+    pub dropped: bool,
+    pub timing: BlockTiming,
+    /// The compiled block this one replaced, handed back to the caller, who keeps it or drops it.
+    pub previous: Option<Arc<ServedBlock>>,
+    /// What the caller should know: the backend panicked when told of the block, and the CPU answers from now on.
+    pub warnings: Vec<String>,
+}
+
+/// A block's compile, with the block's cells as written when it was asked for ([`Table::begin_compile`]). Compiled by
+/// [`Table::compile_aside`] on any thread, then put in place by [`Table::put_compiled`].
+#[must_use = "a compile does nothing until it is compiled and put in place"]
+pub struct CompileJob {
+    table: u64,
+    index: usize,
+    cells: Arc<Vec<u16>>,
+    version: u64,
+}
+
+impl CompileJob {
+    /// The block it compiles.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+/// A block compiled by [`Table::compile_aside`], not in place yet: [`Table::put_compiled`] puts it there.
+#[must_use = "a compiled block is served only once it is put in place"]
+pub struct CompiledAside {
+    table: u64,
+    version: u64,
+    block: Arc<ServedBlock>,
+}
+
+/// A block's preparation, with its cells taken when it was asked for ([`Table::begin_prepare`]): the block's cells as
+/// written then, or the cells given, with the runs given written over them, all copied. Compiled and kept by
+/// [`Table::finish_prepare`] on any thread.
+#[must_use = "a preparation does nothing until it is finished"]
+pub struct PrepareJob {
+    table: u64,
+    index: usize,
+    /// The block's cells as written at the call, when no cells were given.
+    base: Option<Arc<Vec<u16>>>,
+    /// The cells given, copied.
+    cells: Option<Vec<u16>>,
+    /// The runs given, copied: (row, column in the block, cells).
+    runs: Vec<(usize, usize, Vec<u16>)>,
+    version: u64,
+    /// Its place under the table's cap of prepared blocks, given back when it is finished or dropped.
+    _reservation: Reservation,
+}
+
+/// A preparation counted against its table's cap until it is dropped.
+struct Reservation(Arc<AtomicUsize>);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A call's answers, laid end to end in the order of its requests.
+pub struct Answers {
+    pub bytes: Vec<u8>,
+    pub count: usize,
+    /// The table's generation the answers were made at: the masks of that generation decode them.
+    pub generation: u64,
+    /// The backend that answered.
+    pub backend: String,
+    /// What the caller should know, such as a backend that failed and the CPU that answered instead.
+    pub warnings: Vec<String>,
+}
+
+/// What a table is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableInfo {
+    pub number: u64,
+    pub rows: usize,
+    pub capacity: usize,
+    pub served: usize,
+    /// The table's generation: raised by every change of what answers see.
+    pub generation: u64,
+    pub setup_id: [u8; 32],
+    pub backend: String,
+    /// Whether the table can gain blocks (its setup does not hash the column count).
+    pub growable: bool,
+    /// Bytes of the cells allocated for the whole capacity (pages the operating system commits as they are written).
+    pub cells_bytes: usize,
+    /// Bytes of the served blocks' compiled state.
+    pub packing_bytes: usize,
+    /// Blocks whose cells were written since they were last compiled (or, past the served ones, ever written).
+    pub pending: Vec<usize>,
+    /// Blocks compiled aside and not served yet: (number, index), by number.
+    pub prepared: Vec<(u64, usize)>,
+}
+
+impl Table {
+    /// Allocates a table of `rows` rows for `capacity` column blocks, and compiles and serves `blocks`: the cells of
+    /// its first blocks, each `rows × RING` column-major (cell (row, col) of a block at `col * rows + row`), at least
+    /// one and at most `capacity`. The other blocks' cells are zeros. Returns the table and each served block's masks.
+    ///
+    /// Runs on the current rayon pool: called inside `ThreadPool::install`, all of its work stays in that pool.
+    pub fn build(
+        rows: usize,
+        capacity: usize,
+        blocks: Vec<Vec<u16>>,
+        backend: Arc<dyn AnswerBackend>,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        if capacity == 0 {
+            return Err(Error::invalid(
+                "a table is allocated for at least one column block",
+            ));
+        }
+        let cols = capacity
+            .checked_mul(RING)
+            .ok_or_else(|| Error::invalid("a table's capacity is too large"))?;
+        let setup = TableSetup::new(rows, cols)
+            .map_err(|e| {
+                Error::invalid(format!(
+                    "a table of {rows} rows cannot be allocated for {capacity} column blocks: {e}"
+                ))
+            })?
+            .into_native();
+        Self::assemble(setup, true, blocks, backend)
+    }
+
+    /// [`Table::build_on_setup`] on upstream's `NativePublicSetup::new` of the profile at `rows × cols`, with `seed`
+    /// and `snapshot`, as earlier servers of this scheme made their setups. For comparisons only.
+    #[doc(hidden)]
+    pub fn build_on_upstream_setup(
+        rows: usize,
+        cols: usize,
+        seed: [u8; 32],
+        snapshot: [u8; 32],
+        blocks: Vec<Vec<u16>>,
+        backend: Arc<dyn AnswerBackend>,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let profile = native_profile(rows, cols).map_err(Error::invalid)?;
+        Self::build_on_setup(
+            NativePublicSetup::new(profile, seed, snapshot),
+            blocks,
+            backend,
+        )
+    }
+
+    /// A table on an upstream setup chosen by the caller (`NativePublicSetup::new` with a seed and a snapshot, as
+    /// earlier servers of this scheme made them), whose identifier hashes the column count: its capacity is the setup's
+    /// width, all served, and it cannot grow. For comparing this table's bytes with another server's on the same setup only.
+    #[doc(hidden)]
+    pub fn build_on_setup(
+        setup: NativePublicSetup,
+        blocks: Vec<Vec<u16>>,
+        backend: Arc<dyn AnswerBackend>,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let capacity = setup.profile().cols() / setup.profile().packing().d();
+        if blocks.len() != capacity {
+            return Err(Error::invalid(format!(
+                "a table on a fixed setup serves all of its {capacity} blocks, got {}",
+                blocks.len()
+            )));
+        }
+        Self::assemble(setup, false, blocks, backend)
+    }
+
+    fn assemble(
+        setup: NativePublicSetup,
+        growable: bool,
+        blocks: Vec<Vec<u16>>,
+        backend: Arc<dyn AnswerBackend>,
+    ) -> Result<(Self, Vec<Vec<u8>>), Error> {
+        let p = setup.profile();
+        let (rows, d) = (p.rows(), p.packing().d());
+        let capacity = p.cols() / d;
+        if !p.is_two_mask() || p.published_mask_bits() == 64 || d != RING {
+            return Err(Error::invalid(
+                "a table needs the two-mask profile with rounded masks of ipir-sp-1",
+            ));
+        }
+        if rows * p.cols() > 1 << 30 {
+            return Err(Error::invalid(
+                "a table holds at most 2^30 cells of 16 bits",
+            ));
+        }
+        if blocks.is_empty() || blocks.len() > capacity {
+            return Err(Error::invalid(format!(
+                "a table allocated for {capacity} column blocks is built with 1 to {capacity} blocks of cells, got {}",
+                blocks.len()
+            )));
+        }
+        let block_len = rows * d;
+        if let Some((index, block)) = blocks
+            .iter()
+            .enumerate()
+            .find(|(_, block)| block.len() != block_len)
+        {
+            return Err(Error::invalid(format!(
+                "a column block of a {rows}-row table is {block_len} cells, block {index} has {}",
+                block.len()
+            )));
+        }
+        check_plaintexts(&setup, blocks.iter().flatten().copied())?;
+        let context = HintContext::new(&setup)?;
+        let served = blocks.len();
+        let mut slots: Vec<Slot> = blocks
+            .into_iter()
+            .map(|cells| Slot {
+                cells: Arc::new(cells),
+                version: 0,
+                served_version: 0,
+                served: None,
+            })
+            .collect();
+        slots.extend((served..capacity).map(|_| Slot {
+            cells: Arc::new(vec![0u16; block_len]),
+            version: 0,
+            served_version: 0,
+            served: None,
+        }));
+        let compiled = slots
+            .iter()
+            .take(served)
+            .enumerate()
+            .map(|(index, slot)| {
+                compile_cells(&setup, &context, index, slot.cells.clone()).map(Arc::new)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let masks = compiled.iter().map(|block| block.masks.clone()).collect();
+        let number = NEXT_TABLE.fetch_add(1, Ordering::Relaxed);
+        let table = Self {
+            number,
+            setup,
+            growable,
+            capacity,
+            context,
+            backend,
+            preparing: Arc::new(AtomicUsize::new(0)),
+            lane: Lane::new(),
+            backend_failed: AtomicBool::new(false),
+            state: RwLock::new(State {
+                slots: Vec::new(),
+                served: 0,
+                generation: 1,
+                prepared: BTreeMap::new(),
+            }),
+        };
+        {
+            let mut state = table.write_state();
+            state.slots = slots;
+            for block in &compiled {
+                state.slots[block.index].served = Some(block.clone());
+            }
+            state.served = served;
+            let mut changes = vec![TableChange::Built { rows, capacity }];
+            changes.extend(
+                compiled
+                    .iter()
+                    .map(|block| TableChange::BlockCompiled { block }),
+            );
+            changes.push(TableChange::Served { blocks: served });
+            if table.notify(&changes).is_some() {
+                return Err(Error::failed(format!(
+                    "the {} backend panicked when told of the new table",
+                    table.backend.name()
+                )));
+            }
+        }
+        Ok((table, masks))
+    }
+
+    /// The table's number, unique in the process.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub fn rows(&self) -> usize {
+        self.setup.profile().rows()
+    }
+
+    /// Column blocks allocated.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Column blocks served: the first ones.
+    pub fn served(&self) -> usize {
+        self.read_state().served
+    }
+
+    /// The setup identifier every request, answer and masks file of the table carries.
+    pub fn setup_id(&self) -> [u8; 32] {
+        self.setup.id()
+    }
+
+    pub fn backend(&self) -> &str {
+        self.backend.name()
+    }
+
+    /// The served blocks now: one state of the table, which a compile or a serve that follows does not change. An
+    /// answer started with it ([`Table::respond_at`]) answers with these blocks, however late it runs.
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.read_state();
+        let blocks = state.slots[..state.served]
+            .iter()
+            .map(|slot| {
+                slot.served
+                    .clone()
+                    .expect("every block below the served count is compiled")
+            })
+            .collect();
+        Snapshot {
+            table: self.number,
+            generation: state.generation,
+            setup_id: self.setup.id(),
+            blocks,
+        }
+    }
+
+    /// The table's generation now: 1 after the build, raised by every change of what answers see.
+    pub fn generation(&self) -> u64 {
+        self.read_state().generation
+    }
+
+    /// The served blocks now, as a backend sees them ([`Table::snapshot`]).
+    pub fn view(&self) -> TableView<'_> {
+        let snapshot = self.snapshot();
+        TableView {
+            table: self,
+            blocks: snapshot.blocks,
+        }
+    }
+
+    /// Writes `cells` along row `row` from column `col` (cell i at column `col + i`), in place, into whichever blocks
+    /// they reach. Answers do not see them until each block is compiled again ([`Table::compile_block`]). Returns the
+    /// blocks written. A block whose compiled state answers still use is copied before its first write after a compile.
+    pub fn write(&self, row: usize, col: usize, cells: &[u16]) -> Result<Vec<usize>, Error> {
+        let (rows, cols) = (self.rows(), self.capacity * RING);
+        if cells.is_empty() {
+            return Err(Error::invalid("a write holds at least one cell"));
+        }
+        if row >= rows {
+            return Err(Error::invalid(format!(
+                "row {row} is outside a table of {rows} rows"
+            )));
+        }
+        if col >= cols || cells.len() > cols - col {
+            return Err(Error::invalid(format!(
+                "{} cells from column {col} do not fit a table allocated for {cols} columns",
+                cells.len()
+            )));
+        }
+        check_plaintexts(&self.setup, cells.iter().copied())?;
+        let (first, last) = (col / RING, (col + cells.len() - 1) / RING);
+        let mut state = self.write_state();
+        for block in first..=last {
+            let slot = &mut state.slots[block];
+            slot.version += 1;
+            let target = Arc::make_mut(&mut slot.cells);
+            let (start, end) = (
+                col.max(block * RING),
+                (col + cells.len()).min((block + 1) * RING),
+            );
+            for c in start..end {
+                target[(c - block * RING) * rows + row] = cells[c - col];
+            }
+        }
+        Ok((first..=last).collect())
+    }
+
+    /// Compiles block `index` from its cells as written: again, when it is served, or for the first time when it is
+    /// the first block past the served ones (records reached it), which serves it. The block is compiled outside the
+    /// lock, so answers go on meanwhile with the block's old state, and put in place under it. The compiled block it
+    /// replaces is handed back. When two compiles of one block overlap, or a prepared block of it is served while it
+    /// runs, the later cells stay.
+    ///
+    /// It is [`Table::begin_compile`], [`Table::compile_aside`] and [`Table::put_compiled`] one after another, which a
+    /// caller that compiles on another thread calls apart.
+    pub fn compile_block(&self, index: usize) -> Result<CompiledBlock, Error> {
+        let job = self.begin_compile(index)?;
+        let aside = self.compile_aside(job)?;
+        self.put_compiled(aside)
+    }
+
+    /// Queues work of this table's blocks (the compile of a [`CompileJob`], the finish of a [`PrepareJob`]) to run on
+    /// rayon's pool after the block work queued before it: a table's block work runs one piece after another, so a
+    /// worker of the pool waiting inside an answer finds at most one of the table's compiles to take up. Another
+    /// table's block work runs beside it.
+    pub fn queue_block_work(&self, work: impl FnOnce() + Send + 'static) {
+        self.lane.queue(work);
+    }
+
+    /// Block work of this table queued behind the piece running ([`Table::queue_block_work`]).
+    pub fn block_work_queued(&self) -> usize {
+        self.lane.queued()
+    }
+
+    /// Takes block `index`'s cells as written now, for a compile: again, when it is served, or for the first time
+    /// when it is the first block past the served ones. Cells written after this call do not reach the compile.
+    pub fn begin_compile(&self, index: usize) -> Result<CompileJob, Error> {
+        let state = self.read_state();
+        if index >= self.capacity {
+            return Err(Error::invalid(format!(
+                "block {index} is outside a table allocated for {} column blocks",
+                self.capacity
+            )));
+        }
+        if index > state.served {
+            return Err(Error::invalid(format!(
+                "block {index} cannot be compiled before block {}: a table serves its first blocks",
+                state.served
+            )));
+        }
+        if index == state.served && !self.growable {
+            return Err(Error::invalid(
+                "a table on a setup that hashes its column count cannot gain a block",
+            ));
+        }
+        let slot = &state.slots[index];
+        Ok(CompileJob {
+            table: self.number,
+            index,
+            cells: slot.cells.clone(),
+            version: slot.version,
+        })
+    }
+
+    /// Compiles the cells a [`CompileJob`] took, on the calling thread and the current rayon pool, without the table's
+    /// lock: answers and writes go on meanwhile. Nothing of the table changes.
+    pub fn compile_aside(&self, job: CompileJob) -> Result<CompiledAside, Error> {
+        if job.table != self.number {
+            return Err(Error::invalid("this compile is another table's"));
+        }
+        let block = compile_cells(&self.setup, &self.context, job.index, job.cells)?;
+        Ok(CompiledAside {
+            table: self.number,
+            version: job.version,
+            block: Arc::new(block),
+        })
+    }
+
+    /// Puts a block compiled by [`Table::compile_aside`] in place, under the table's lock, unless later cells of its
+    /// block were served meanwhile (another compile, or a prepared block): those stay, and this one is dropped
+    /// ([`CompiledBlock::dropped`]). A block put in place raises the table's generation; the first block past the
+    /// served ones is served by it.
+    pub fn put_compiled(&self, aside: CompiledAside) -> Result<CompiledBlock, Error> {
+        if aside.table != self.number {
+            return Err(Error::invalid("this compiled block is another table's"));
+        }
+        let CompiledAside { version, block, .. } = aside;
+        let index = block.index;
+        let mut state = self.write_state();
+        let served = state.served;
+        let generation = state.generation;
+        let slot = &mut state.slots[index];
+        if let Some(current) = slot
+            .served
+            .as_ref()
+            .filter(|_| slot.served_version > version)
+        {
+            return Ok(CompiledBlock {
+                index,
+                masks: current.masks.clone(),
+                served,
+                generation,
+                dropped: true,
+                timing: block.timing,
+                previous: None,
+                warnings: Vec::new(),
+            });
+        }
+        let previous = slot.served.replace(block.clone());
+        slot.served_version = version;
+        state.generation += 1;
+        let mut changes = vec![TableChange::BlockCompiled { block: &block }];
+        if index == served {
+            state.served += 1;
+            changes.push(TableChange::Served {
+                blocks: state.served,
+            });
+        }
+        let warnings = self.notify(&changes).into_iter().collect();
+        Ok(CompiledBlock {
+            index,
+            masks: block.masks.clone(),
+            served: state.served,
+            generation: state.generation,
+            dropped: false,
+            timing: block.timing,
+            previous,
+            warnings,
+        })
+    }
+
+    /// Compiles block `index` aside, without serving it: from `cells` (the block's `rows × RING` cells,
+    /// column-major) when given, else from its cells as written, with `runs` written over them (each inside the
+    /// block). Answers do not see the block until [`Table::serve`]; the table's own cells do not change until then
+    /// either.
+    ///
+    /// It is [`Table::begin_prepare`] then [`Table::finish_prepare`], which a caller that compiles on another thread
+    /// calls apart.
+    pub fn prepare_block(
+        &self,
+        index: usize,
+        cells: Option<&[u16]>,
+        runs: &[Run<'_>],
+    ) -> Result<PreparedBlock, Error> {
+        let job = self.begin_prepare(index, cells, runs)?;
+        self.finish_prepare(job)
+    }
+
+    /// Takes what a prepared block of block `index` is made from, now: `cells` and `runs`, copied (on the calling
+    /// thread), and, without `cells`, the block's cells as written now. Neither a write after this call nor a later
+    /// change of the slices given reaches the prepared block. A table keeps at most its capacity of prepared blocks
+    /// and preparations begun; one more is refused until one is served or discarded.
+    pub fn begin_prepare(
+        &self,
+        index: usize,
+        cells: Option<&[u16]>,
+        runs: &[Run<'_>],
+    ) -> Result<PrepareJob, Error> {
+        let rows = self.rows();
+        if index >= self.capacity {
+            return Err(Error::invalid(format!(
+                "block {index} is outside a table allocated for {} column blocks",
+                self.capacity
+            )));
+        }
+        if let Some(cells) = cells {
+            if cells.len() != rows * RING {
+                return Err(Error::invalid(format!(
+                    "a column block of a {rows}-row table is {} cells, got {}",
+                    rows * RING,
+                    cells.len()
+                )));
+            }
+            check_plaintexts(&self.setup, cells.iter().copied())?;
+        }
+        let (start, end) = (index * RING, (index + 1) * RING);
+        for run in runs {
+            if run.cells.is_empty()
+                || run.row >= rows
+                || run.col < start
+                || run.col + run.cells.len() > end
+            {
+                return Err(Error::invalid(format!(
+                    "a run of {} cells at row {} from column {} is not inside block {index} (columns {start} to {})",
+                    run.cells.len(),
+                    run.row,
+                    run.col,
+                    end - 1
+                )));
+            }
+            check_plaintexts(&self.setup, run.cells.iter().copied())?;
+        }
+        let (base, version, reservation) = {
+            let state = self.write_state();
+            let held = state.prepared.len() + self.preparing.load(Ordering::SeqCst);
+            if held >= self.capacity {
+                return Err(Error::invalid(format!(
+                    "the table holds {held} prepared blocks and preparations, the most it keeps (its capacity, {}): \
+                     serve or discard one first",
+                    self.capacity
+                )));
+            }
+            self.preparing.fetch_add(1, Ordering::SeqCst);
+            let slot = &state.slots[index];
+            (
+                slot.cells.clone(),
+                slot.version,
+                Reservation(self.preparing.clone()),
+            )
+        };
+        Ok(PrepareJob {
+            table: self.number,
+            index,
+            base: cells.is_none().then_some(base),
+            cells: cells.map(<[u16]>::to_vec),
+            runs: runs
+                .iter()
+                .map(|run| (run.row, run.col - start, run.cells.to_vec()))
+                .collect(),
+            version,
+            _reservation: reservation,
+        })
+    }
+
+    /// Makes the prepared block a [`PrepareJob`] took, on the calling thread and the current rayon pool, and keeps it
+    /// aside under the table's lock until [`Table::serve`] or [`Table::discard`].
+    pub fn finish_prepare(&self, job: PrepareJob) -> Result<PreparedBlock, Error> {
+        if job.table != self.number {
+            return Err(Error::invalid("this preparation is another table's"));
+        }
+        let rows = self.rows();
+        let PrepareJob {
+            index,
+            base,
+            cells,
+            runs,
+            version,
+            _reservation,
+            ..
+        } = job;
+        let mut new = match (cells, base) {
+            (Some(cells), _) => cells,
+            (None, Some(base)) => base.as_ref().clone(),
+            (None, None) => unreachable!("a preparation takes cells or the block's cells"),
+        };
+        for (row, col, cells) in &runs {
+            for (i, &value) in cells.iter().enumerate() {
+                new[(col + i) * rows + row] = value;
+            }
+        }
+        let block = Arc::new(compile_cells(
+            &self.setup,
+            &self.context,
+            index,
+            Arc::new(new),
+        )?);
+        let mut state = self.write_state();
+        let id = NEXT_PREPARED.fetch_add(1, Ordering::Relaxed);
+        let prepared = PreparedBlock {
+            id,
+            table: self.number,
+            index,
+            masks: block.masks.clone(),
+            timing: block.timing,
+        };
+        state.prepared.insert(
+            id,
+            Prepared {
+                base: version,
+                block,
+            },
+        );
+        // Kept: it counts against the cap as a prepared block now, not as a preparation.
+        drop(_reservation);
+        Ok(prepared)
+    }
+
+    /// Serves the prepared blocks `ids` together, in one step under the table's lock: an answer sees all of them or
+    /// none. Each block's cells become the table's, and the compiled block it replaces is handed back; the other
+    /// prepared blocks of those blocks, which could no longer be served, are dropped. All are checked before any is
+    /// served, so a refusal serves none and keeps them all prepared: a number this table has not (another table's,
+    /// or one served, discarded or dropped), two of one block, a block whose cells changed since it was prepared (a
+    /// write, or another prepared block served), a block past the served ones that does not continue them.
+    pub fn serve(&self, ids: &[u64]) -> Result<ServedSet, Error> {
+        let mut state = self.write_state();
+        if ids.is_empty() {
+            return Err(Error::invalid("serve takes at least one prepared block"));
+        }
+        let mut chosen: Vec<(usize, u64)> = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let prepared = state.prepared.get(&id).ok_or_else(|| {
+                Error::invalid(format!(
+                    "this table has no prepared block {id}: it is another table's, or it was served, discarded or \
+                     dropped"
+                ))
+            })?;
+            let index = prepared.block.index;
+            if chosen.iter().any(|&(other, _)| other == index) {
+                return Err(Error::invalid(format!(
+                    "two prepared blocks of block {index} in one serve"
+                )));
+            }
+            if state.slots[index].version != prepared.base {
+                return Err(Error::invalid(format!(
+                    "block {index}'s cells changed since prepared block {id} was made from them: prepare it again"
+                )));
+            }
+            chosen.push((index, id));
+        }
+        chosen.sort_unstable();
+        let mut served = state.served;
+        for &(index, _) in &chosen {
+            if index == served {
+                served += 1;
+            } else if index > served {
+                return Err(Error::invalid(format!(
+                    "block {index} cannot be served before block {served}: a table serves its first blocks"
+                )));
+            }
+        }
+        if served > state.served && !self.growable {
+            return Err(Error::invalid(
+                "a table on a setup that hashes its column count cannot gain a block",
+            ));
+        }
+        // The whole set is put in place, then the backend is told of it in one call.
+        let mut previous = Vec::new();
+        let mut blocks = Vec::with_capacity(chosen.len());
+        for &(index, id) in &chosen {
+            let prepared = state.prepared.remove(&id).expect("checked above");
+            let slot = &mut state.slots[index];
+            slot.cells = prepared.block.cells.clone();
+            slot.version += 1;
+            slot.served_version = slot.version;
+            previous.extend(slot.served.replace(prepared.block.clone()));
+            blocks.push(prepared.block);
+        }
+        // The other prepared blocks of the blocks served were made from cells those blocks no longer have.
+        let indexes: Vec<usize> = chosen.iter().map(|&(index, _)| index).collect();
+        let dropped: Vec<u64> = state
+            .prepared
+            .iter()
+            .filter(|(_, prepared)| indexes.contains(&prepared.block.index))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &dropped {
+            state.prepared.remove(id);
+        }
+        let mut changes: Vec<TableChange<'_>> = blocks
+            .iter()
+            .map(|block| TableChange::BlockCompiled { block })
+            .collect();
+        if served > state.served {
+            state.served = served;
+            changes.push(TableChange::Served { blocks: served });
+        }
+        state.generation += 1;
+        let warnings = self.notify(&changes).into_iter().collect();
+        Ok(ServedSet {
+            served,
+            generation: state.generation,
+            indexes,
+            previous,
+            dropped,
+            warnings,
+        })
+    }
+
+    /// Drops a prepared block. False if this table has none of that number (another table's is left alone).
+    pub fn discard(&self, id: u64) -> bool {
+        self.write_state().prepared.remove(&id).is_some()
+    }
+
+    /// A served block's published masks ([`crate::BLOCK_MASKS_BYTES`], no header). [`Table::snapshot`] gives them with
+    /// their generation.
+    pub fn block_masks(&self, index: usize) -> Result<Vec<u8>, Error> {
+        self.snapshot().block_masks(index)
+    }
+
+    /// The table's published masks file for its served blocks ([`Snapshot::published_masks`]). [`Table::snapshot`]
+    /// gives it with its generation.
+    pub fn published_masks(&self) -> Vec<u8> {
+        self.snapshot().published_masks()
+    }
+
+    /// Answers a call: 1 to [`crate::CALL_REQUESTS`] requests laid end to end, each one of this table's length. Every
+    /// request is checked first, so a request the scheme refuses refuses the whole call and nothing is answered
+    /// ([`crate::ErrorKind::Refused`]).
+    /// The answers are laid end to end in the requests' order, each the bytes upstream's `NativeServer::respond`
+    /// gives for the served blocks. When a backend other than the CPU fails, the CPU answers the call and a warning
+    /// says so.
+    pub fn respond(&self, call: &[u8]) -> Result<Answers, Error> {
+        self.respond_at(&self.snapshot(), call)
+    }
+
+    /// As [`Table::respond`], with the served blocks of `snapshot`, taken when the call arrived: blocks compiled or
+    /// served since do not reach it.
+    pub fn respond_at(&self, snapshot: &Snapshot, call: &[u8]) -> Result<Answers, Error> {
+        if snapshot.table != self.number {
+            return Err(Error::invalid("this snapshot is another table's"));
+        }
+        let requests = request::check_call(&self.setup, call)?;
+        let view = TableView {
+            table: self,
+            blocks: snapshot.blocks.clone(),
+        };
+        let mut warnings = Vec::new();
+        let mut by = self.backend.name().to_string();
+        if by != CPU && self.backend_failed.load(Ordering::SeqCst) {
+            warnings.push(format!(
+                "the {by} backend failed when told of a change of the table; the CPU answered the call"
+            ));
+            let bodies = CpuBackend
+                .answer(&view, &requests)
+                .map_err(|failure| Error::failed(format!("the CPU's answer failed: {failure}")))?;
+            return self.encode_answers(
+                snapshot,
+                &view,
+                &requests,
+                bodies,
+                CPU.to_string(),
+                warnings,
+            );
+        }
+        let attempt = catch_unwind(AssertUnwindSafe(|| self.backend.answer(&view, &requests)));
+        let bodies = match attempt {
+            Ok(Ok(bodies)) => bodies,
+            failure => {
+                let why = match failure {
+                    Ok(Err(failure)) => failure.0,
+                    _ => "it panicked".to_string(),
+                };
+                if by == CPU {
+                    return Err(Error::failed(format!("the CPU's answer failed: {why}")));
+                }
+                warnings.push(format!(
+                    "the {by} backend failed to answer a call of {} requests ({why}); the CPU answered it",
+                    requests.len()
+                ));
+                by = CPU.to_string();
+                CpuBackend.answer(&view, &requests).map_err(|failure| {
+                    Error::failed(format!("the CPU's answer failed: {failure}"))
+                })?
+            }
+        };
+        self.encode_answers(snapshot, &view, &requests, bodies, by, warnings)
+    }
+
+    /// Rounds and encodes a call's answers as upstream's `NativeServer::respond` writes them.
+    fn encode_answers(
+        &self,
+        snapshot: &Snapshot,
+        view: &TableView<'_>,
+        requests: &[CheckedRequest],
+        bodies: Vec<Vec<u64>>,
+        by: String,
+        warnings: Vec<String>,
+    ) -> Result<Answers, Error> {
+        let cols = view.cols();
+        if bodies.len() != requests.len() || bodies.iter().any(|body| body.len() != cols) {
+            return Err(Error::failed(format!(
+                "the {by} backend gave answers of the wrong shape"
+            )));
+        }
+        let p = self.setup.profile();
+        let (q, bits) = (p.packing().q(), p.response_bits());
+        let each = 36 + 32 + packed_len(cols, bits);
+        let mut bytes = Vec::with_capacity(requests.len() * each);
+        for (request, body) in requests.iter().zip(&bodies) {
+            bytes.extend(ANSWER_MAGIC);
+            bytes.extend(self.setup.id());
+            bytes.extend(request.digest());
+            bytes.extend(encode(&down(body, q, bits), bits));
+        }
+        Ok(Answers {
+            bytes,
+            count: requests.len(),
+            generation: snapshot.generation,
+            backend: by,
+            warnings,
+        })
+    }
+
+    /// Checks a call as [`Table::respond`] does, without answering it.
+    pub fn check_call(&self, call: &[u8]) -> Result<Vec<CheckedRequest>, Error> {
+        request::check_call(&self.setup, call)
+    }
+
+    /// The count of requests in a call of `len` bytes, without reading it: whole requests of this table's length, at
+    /// least one and at most [`crate::CALL_REQUESTS`]; refused otherwise, as [`Table::respond`] refuses it.
+    pub fn call_requests(&self, len: usize) -> Result<usize, Error> {
+        request::call_count(&self.setup, len)
+    }
+
+    pub fn info(&self) -> TableInfo {
+        let state = self.read_state();
+        let pending = state
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(index, slot)| match &slot.served {
+                Some(block) if *index < state.served => !Arc::ptr_eq(&slot.cells, &block.cells),
+                _ => slot.version > 0,
+            })
+            .map(|(index, _)| index)
+            .collect();
+        TableInfo {
+            number: self.number,
+            rows: self.rows(),
+            capacity: self.capacity,
+            served: state.served,
+            generation: state.generation,
+            setup_id: self.setup.id(),
+            backend: self.backend.name().to_string(),
+            growable: self.growable,
+            cells_bytes: self.capacity * RING * self.rows() * 2,
+            packing_bytes: state.slots[..state.served]
+                .iter()
+                .filter_map(|slot| slot.served.as_ref())
+                .map(|block| block.pre.coefficient_bytes())
+                .sum(),
+            pending,
+            prepared: state
+                .prepared
+                .iter()
+                .map(|(&id, prepared)| (id, prepared.block.index))
+                .collect(),
+        }
+    }
+
+    fn read_state(&self) -> RwLockReadGuard<'_, State> {
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_state(&self) -> RwLockWriteGuard<'_, State> {
+        self.state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Table {
+    /// Tells the backend of one step's changes, in one call. A panic in it marks the backend failed, so that the CPU
+    /// answers from then on, and gives the warning to pass on.
+    fn notify(&self, changes: &[TableChange<'_>]) -> Option<String> {
+        let told = catch_unwind(AssertUnwindSafe(|| {
+            self.backend.changes(self.number, changes)
+        }));
+        if told.is_ok() {
+            return None;
+        }
+        self.backend_failed.store(true, Ordering::SeqCst);
+        Some(format!(
+            "the {} backend panicked when told of a change of the table; the CPU answers its calls from now on",
+            self.backend.name()
+        ))
+    }
+}
+
+impl Drop for Table {
+    fn drop(&mut self) {
+        self.notify(&[TableChange::Released]);
+    }
+}
+
+impl HintContext {
+    fn new(setup: &NativePublicSetup) -> Result<Self, Error> {
+        let p = setup.profile();
+        let (d, q) = (p.packing().d(), p.packing().q());
+        let lift = LiftContext::new(d, q).map_err(failed)?;
+        let polys = lift
+            .prepare_public_dot(setup.query_masks(), (p.packing().p() - 1).min(q / 2))
+            .map_err(failed)?;
+        Ok(Self { lift, polys })
+    }
+}
+
+/// Every cell must be a canonical plaintext of the profile (below p); with 16-bit cells every `u16` is.
+fn check_plaintexts(
+    setup: &NativePublicSetup,
+    mut cells: impl Iterator<Item = u16>,
+) -> Result<(), Error> {
+    let p = setup.profile().packing().p();
+    if p <= u64::from(u16::MAX) && cells.any(|cell| u64::from(cell) >= p) {
+        return Err(Error::invalid(format!("a cell is {p} or more")));
+    }
+    Ok(())
+}
+
+/// Compiles one block alone by the calls upstream's build makes for it: its hints (each column's polynomials dotted
+/// with the prepared query polynomials), then its packing state (`NativePreprocessed::build_two_mask`), then its
+/// published masks.
+fn compile_cells(
+    setup: &NativePublicSetup,
+    context: &HintContext,
+    index: usize,
+    cells: Arc<Vec<u16>>,
+) -> Result<ServedBlock, Error> {
+    let start = Instant::now();
+    let p = setup.profile();
+    let (rows, d) = (p.rows(), p.packing().d());
+    let hints = (0..d)
+        .into_par_iter()
+        .map(|col| {
+            let coeffs: Vec<Vec<u64>> = cells[col * rows..(col + 1) * rows]
+                .chunks_exact(d)
+                .map(|poly| poly.iter().map(|&x| u64::from(x)).collect())
+                .collect();
+            context.lift.public_dot(&context.polys, &coeffs)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failed)?;
+    let hints_time = start.elapsed();
+    let pack_start = Instant::now();
+    let pre = NativePreprocessed::build_two_mask(setup.packing_setup(), &hints).map_err(failed)?;
+    let packing = pack_start.elapsed();
+    let q = p.packing().q();
+    let bits = p.published_mask_bits();
+    let other = pre
+        .other_mask()
+        .ok_or_else(|| Error::failed("a two-mask compile gave no second mask"))?;
+    let mut masks = encode(&down(pre.mask(), q, bits), bits);
+    masks.extend(encode(&down(other, q, bits), bits));
+    Ok(ServedBlock {
+        index,
+        rows,
+        cells,
+        pre,
+        masks,
+        timing: BlockTiming {
+            hints: hints_time,
+            packing,
+            total: start.elapsed(),
+        },
+    })
+}
+
+fn failed(error: impl std::fmt::Display) -> Error {
+    Error::failed(format!("IPIR+SP: {error}"))
+}

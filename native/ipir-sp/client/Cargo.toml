@@ -3,9 +3,11 @@
 # no server code. The wallet's WebAssembly (`../wasm/`) wraps it, and the server's tests build their requests with it.
 #
 # The faster block compile (`fast-block-compile`, a feature the server's build turns on) must stay off in every build of
-# this crate and of the WebAssembly: it changes arithmetic that also runs on the wallet's secret (preparing a request's
-# decoding, making its keys). Nothing here turns it on, and this crate is not built in one Cargo command with a crate
-# that does, since Cargo unifies features within one command.
+# this crate for a wallet, and of the WebAssembly: it changes arithmetic that also runs on the wallet's secret (preparing
+# a request's decoding, making its keys). Nothing here turns it on, and this crate's own tests and the WebAssembly are
+# not built in one Cargo command with a crate that does, since Cargo unifies features within one command. The server's
+# crate (`../core/`) takes the profile and the setup from this one, so its builds compile this crate with the feature
+# on; they hold no wallet's secret.
 [package]
 name = "ipir-sp-client"
 version = "0.0.0"

@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Builds the wallet's WebAssembly (wasm/, crate ipir-sp-wasm) with the toolchain rust-toolchain.toml pins; rustup
-# installs it, with the wasm32-unknown-unknown target, on first use.
+# Builds the server's N-API add-on (node/, crate ipir-sp-node) and the wallet's WebAssembly (wasm/, crate
+# ipir-sp-wasm) with the toolchain rust-toolchain.toml pins; rustup installs it, with the wasm32-unknown-unknown
+# target, on first use.
 #
-#   ./build.sh wasm      build it and write wasm/ipir-sp-client.wasm, wasm/ipir-sp-client.wasm.sha256 and the
-#                        TypeScript layer's copy of the digest (src/private-sync/ipir-sp/client/wasm-digest.ts), all
-#                        committed
-#   ./build.sh --check   build it again from nothing, in a target folder of its own (target/check/, removed first), and
-#                        compare it with the committed file, its digest file and the layer's digest; exit 1 if any
-#                        differs
+#   ./build.sh native [cargo arguments]
+#                        build the add-on for this machine and place it at node/ipir-sp-server.node (git-ignored,
+#                        not in the npm package; `npm run build:native` runs this). The arguments go to `cargo build`
+#                        (`--no-default-features` builds upstream's block compile; `--features …` adds features)
+#   ./build.sh wasm      build the WebAssembly and write wasm/ipir-sp-client.wasm, wasm/ipir-sp-client.wasm.sha256 and
+#                        the TypeScript layer's copy of the digest (src/private-sync/ipir-sp/client/wasm-digest.ts),
+#                        all committed
+#   ./build.sh --check   build the WebAssembly again from nothing, in a target folder of its own (target/check/,
+#                        removed first), and compare it with the committed file, its digest file and the layer's
+#                        digest; exit 1 if any differs
+#
+# The add-on is built in a Cargo command of its own: it turns on the faster block compile, which the WebAssembly must
+# not have, and Cargo unifies features within one command.
 #
 # The build is reproducible: the committed Cargo.lock (`--locked`), the profile `wasm` of Cargo.toml (fat LTO, one
 # codegen unit, `panic = "abort"`, symbols stripped), and this folder, the cargo registry's sources and the rustup
@@ -27,9 +35,10 @@ cd "$HERE"
 WASM="wasm/ipir-sp-client.wasm"
 DIGEST="$WASM.sha256"
 DIGEST_TS="../../src/private-sync/ipir-sp/client/wasm-digest.ts"
+ADDON="node/ipir-sp-server.node"
 
 usage() {
-  echo "usage: $0 wasm | --check" >&2
+  echo "usage: $0 native [cargo arguments] | wasm | --check" >&2
   exit 2
 }
 
@@ -92,9 +101,23 @@ export const IPIR_CLIENT_WASM_SHA256 = "$1";
 EOF
 }
 
-[[ $# -eq 1 ]] || usage
+[[ $# -ge 1 ]] || usage
 case "$1" in
+  native)
+    shift
+    cargo build --locked --release -p ipir-sp-node "$@"
+    case "$(uname -s)" in
+      Darwin) lib="target/release/libipir_sp_node.dylib" ;;
+      Linux) lib="target/release/libipir_sp_node.so" ;;
+      *) echo "build.sh native: no add-on library name is known for $(uname -s)" >&2; exit 2 ;;
+    esac
+    # Copy then rename, so that a Node process holding the previous add-on keeps its file.
+    cp "$lib" "$ADDON.tmp"
+    mv -f "$ADDON.tmp" "$ADDON"
+    echo "$ADDON ($(wc -c < "$ADDON" | tr -d ' ') bytes)"
+    ;;
   wasm)
+    [[ $# -eq 1 ]] || usage
     built="$(build_wasm "$HERE/target")"
     digest="$(sha256 "$built")"
     # Copy then rename, so that a reader never sees half a file; the linker's output is executable, the file is data.
@@ -107,6 +130,7 @@ case "$1" in
     echo "$digest  $WASM ($(wc -c < "$WASM" | tr -d ' ') bytes)"
     ;;
   --check)
+    [[ $# -eq 1 ]] || usage
     rm -rf "$HERE/target/check"
     built="$(build_wasm "$HERE/target/check")"
     digest="$(sha256 "$built")"

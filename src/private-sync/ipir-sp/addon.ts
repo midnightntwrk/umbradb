@@ -1,0 +1,397 @@
+/**
+ * Loading the server's IPIR+SP add-on (`native/ipir-sp/node/`, built for this machine by `npm run build:native` into
+ * `native/ipir-sp/node/ipir-sp-server.node`). The add-on is optional: nothing loads it when this file is imported, and
+ * {@link load} throws one {@link IpirSpError} of kind `not-built`, naming the command that builds it, when it is
+ * absent. A sync module calls `load()` when it starts and refuses to start with that error.
+ */
+
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import {
+  HEADER_BYTES,
+  KEY_BYTES,
+  MASK_BITS,
+  MAX_CELLS,
+  MAX_ROWS,
+  PROFILE_NAME,
+  QUERY_BITS,
+  RESPONSE_BITS,
+  RING,
+} from "./client/sizes.js";
+import { addonError, IpirSpError } from "./errors.js";
+import { IpirSpTable, plain, type TableModule, whole } from "./table.js";
+
+/** Where `npm run build:native` places the add-on. */
+export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ipir-sp-server.node", import.meta.url));
+
+/** The command that builds the add-on, from the repository's folder. */
+export const BUILD_COMMAND = "npm run build:native";
+
+/** The add-on's interface version this layer speaks. */
+export const ADDON_ABI = 3;
+
+/** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
+export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
+
+/**
+ * The most cells one call hands to the add-on, which copies them before it returns: 2^27 (256 MiB, two column blocks
+ * at 32,768 rows). A table of more cells is built from {@link IpirSpBuildInput.blocks}.
+ */
+export const MAX_CELLS_AT_ONCE = 2 ** 27;
+
+/** The profile `ipir-sp-1`'s constants, as the add-on reports them. */
+export interface IpirSpProfile {
+  readonly name: string;
+  readonly ring: number;
+  readonly qBits: number;
+  readonly pBits: number;
+  readonly gadgetBits: number;
+  readonly gadgetDigits: number;
+  readonly maskBits: number;
+  readonly queryBits: number;
+  readonly responseBits: number;
+  readonly maxRows: number;
+  readonly maxCells: number;
+  readonly headerBytes: number;
+  readonly keyBytes: number;
+  /** The most requests one call holds (32). */
+  readonly callRequests: number;
+}
+
+/** What the add-on is. */
+export interface IpirSpAbout {
+  /** Its interface version ({@link ADDON_ABI}). */
+  readonly abi: number;
+  readonly version: string;
+  /** The Cargo features it was built with (`fast-block-compile`). */
+  readonly features: readonly string[];
+  /** Its answer backends, in the order a server would try them (`cpu` today). */
+  readonly backends: readonly string[];
+}
+
+/** The public setup of every table of a row count. */
+export interface IpirSpSetup {
+  readonly profile: IpirSpProfile;
+  readonly rows: number;
+  /** The setup identifier (32 bytes); it does not depend on the column count. */
+  readonly setupId: Uint8Array;
+}
+
+/** The byte lengths of a table's request, answer and masks file, and of one block's masks. */
+export interface IpirSpSizes {
+  readonly requestBytes: number;
+  readonly responseBytes: number;
+  readonly masksBytes: number;
+  readonly blockMasksBytes: number;
+}
+
+/**
+ * What a table is built from: its cells in one array (`cells`, at most {@link MAX_CELLS_AT_ONCE}), or block by block
+ * (`blocks`), for a table of more cells or one whose cells are produced a block at a time.
+ */
+export interface IpirSpBuildInput {
+  readonly rows: number;
+  /** Column blocks of 2,048 columns allocated; at least the blocks the cells hold. */
+  readonly capacity: number;
+  /**
+   * The cells of the blocks holding records, column-major (cell (row, col) at `col × rows + row`): one block or more
+   * of `rows × 2,048` cells, end to end. These blocks are compiled and served; the other blocks' cells are zeros. The
+   * add-on copies them before `build` returns: the array may be changed, reused or detached once it has.
+   */
+  readonly cells?: Uint16Array;
+  /**
+   * The same cells given in parts, in order, each part one or more whole blocks (at most
+   * {@link MAX_CELLS_AT_ONCE} cells). Each part is copied as it is given, before the next is asked for, so the iterable
+   * may hand the same array again with the next part's cells.
+   */
+  readonly blocks?: Iterable<Uint16Array> | AsyncIterable<Uint16Array>;
+  /** The answer backend ({@link IpirSpAbout.backends}); the CPU's by default. */
+  readonly backend?: string;
+}
+
+/** A built table and each served block's masks. */
+export interface IpirSpBuilt {
+  readonly table: IpirSpTable;
+  /** Each served block's masks, in order ({@link IpirSpSizes.blockMasksBytes} each, no header). */
+  readonly blockMasks: readonly Uint8Array[];
+  /** The table's generation, which those masks belong to: 1. */
+  readonly generation: number;
+  /** The build's time on the pool, in milliseconds. */
+  readonly buildMs: number;
+}
+
+/** How the add-on is loaded. */
+export interface LoadOptions {
+  /** The add-on's file; {@link ADDON_PATH} by default. */
+  readonly path?: string;
+  /**
+   * Called with what a caller should know but that is not an error, such as a backend that failed and the CPU that
+   * answered instead. Without it the layer reports warnings nowhere but in `IpirSpTable.answer`'s result: a library
+   * leaves its host's process, and so its warnings, alone.
+   */
+  readonly onWarning?: (warning: string) => void;
+  /**
+   * The most answers in flight in the process (called, not yet answered): a whole number of 1 or more,
+   * {@link DEFAULT_ANSWERS_IN_FLIGHT} by default. A call above it is refused at once with an {@link IpirSpError} of
+   * kind `busy`, nothing answered. The bound is the process's: a `load` that gives it sets it for every table, for the
+   * calls made after.
+   */
+  readonly maxAnswersInFlight?: number;
+}
+
+/** What the add-on's `build` and `endBuild` resolve to. */
+interface AddonBuilt {
+  handle: number;
+  blockMasks: Uint8Array[];
+  generation: number;
+  buildMs: number;
+}
+
+/** The add-on's exports (`native/ipir-sp/node/src/lib.rs`). Internal: the layer exposes none of them. */
+export interface AddonModule extends TableModule {
+  about(): IpirSpAbout;
+  setup(rows: number): IpirSpSetup;
+  sizes(rows: number, cols: number): IpirSpSizes;
+  build(rows: number, capacity: number, cells: Uint16Array, options?: { backend?: string }): Promise<AddonBuilt>;
+  beginBuild(rows: number, capacity: number, options?: { backend?: string }): number;
+  addBuildCells(builder: number, cells: Uint16Array): number;
+  endBuild(builder: number): Promise<AddonBuilt>;
+  discardBuild(builder: number): boolean;
+  configureAnswers(options: { maxInFlight?: number }): void;
+  tableCount(): number;
+}
+
+const modules = new Map<string, AddonModule>();
+
+/** Calls the add-on, turning what it throws into an {@link IpirSpError}. */
+function call<T>(body: () => T): T {
+  try {
+    return body();
+  } catch (error) {
+    throw addonError(error);
+  }
+}
+
+const notBuilt = (path: string, why: string, cause?: unknown): IpirSpError =>
+  new IpirSpError(
+    "not-built",
+    `the IPIR+SP add-on is not built: ${why}. Build it with \`${BUILD_COMMAND}\` from the repository's folder ` +
+      `(it needs Rust's rustup; native/ipir-sp/README.md). Looked for ${path}`,
+    cause === undefined ? undefined : { cause },
+  );
+
+/** Every export of the add-on this layer calls. */
+const EXPORTS: readonly (keyof AddonModule)[] = [
+  "about",
+  "setup",
+  "sizes",
+  "build",
+  "beginBuild",
+  "addBuildCells",
+  "endBuild",
+  "discardBuild",
+  "configureAnswers",
+  "tableCount",
+  "write",
+  "compileBlock",
+  "respond",
+  "masks",
+  "publishedMasks",
+  "prepareBlock",
+  "serveBlocks",
+  "discardPrepared",
+  "release",
+  "info",
+];
+
+/** Checks that a loaded module is an add-on of this layer's interface and profile, with every export it calls. */
+function checked(module: AddonModule, path: string): AddonModule {
+  if (typeof module.about !== "function" || typeof module.setup !== "function") {
+    throw notBuilt(path, `${path} is not this layer's add-on (it exports no about() and setup())`);
+  }
+  const about = call(() => module.about());
+  if (about.abi !== ADDON_ABI) {
+    throw notBuilt(path, `the add-on found speaks interface ${about.abi}, this layer ${ADDON_ABI}: it is from another version`);
+  }
+  const profile = call(() => module.setup(RING)).profile;
+  const expected: Partial<Record<keyof IpirSpProfile, string | number>> = {
+    name: PROFILE_NAME,
+    ring: RING,
+    maskBits: MASK_BITS,
+    queryBits: QUERY_BITS,
+    responseBits: RESPONSE_BITS,
+    maxRows: MAX_ROWS,
+    maxCells: MAX_CELLS,
+    headerBytes: HEADER_BYTES,
+    keyBytes: KEY_BYTES,
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    const got = profile[key as keyof IpirSpProfile];
+    if (got !== value) {
+      throw notBuilt(path, `the add-on found has the profile's ${key} ${String(got)}, this layer ${String(value)}`);
+    }
+  }
+  const missing = EXPORTS.filter((name) => typeof module[name] !== "function");
+  if (missing.length > 0) {
+    throw notBuilt(path, `the add-on found lacks ${missing.join(", ")}: it is from another version`);
+  }
+  return module;
+}
+
+/**
+ * Loads the add-on (its file once per path) and returns it. Throws an {@link IpirSpError} of kind `not-built` when the
+ * file is absent, does not load, or is not an add-on of this layer's interface and profile, and one of kind `invalid`
+ * when {@link LoadOptions.maxAnswersInFlight} is not a whole number of 1 or more.
+ */
+export function load(options: LoadOptions = {}): IpirSpAddon {
+  const maxInFlight = options.maxAnswersInFlight;
+  if (
+    maxInFlight !== undefined &&
+    (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1 || maxInFlight > 0xffff_ffff)
+  ) {
+    throw new IpirSpError(
+      "invalid",
+      `maxAnswersInFlight must be a whole number of 1 or more, got ${String(maxInFlight)}`,
+    );
+  }
+  const path = options.path ?? ADDON_PATH;
+  let module = modules.get(path);
+  if (module === undefined) {
+    if (!existsSync(path)) throw notBuilt(path, `${path} does not exist`);
+    let loaded: AddonModule;
+    try {
+      loaded = createRequire(import.meta.url)(path) as AddonModule;
+    } catch (error) {
+      throw notBuilt(path, `${path} does not load (${error instanceof Error ? error.message : String(error)})`, error);
+    }
+    module = checked(loaded, path);
+    modules.set(path, module);
+  }
+  if (maxInFlight !== undefined) {
+    const configured = module;
+    call(() => configured.configureAnswers({ maxInFlight }));
+  }
+  return new IpirSpAddon(path, module, options.onWarning ?? ignoreWarning);
+}
+
+function ignoreWarning(): void {
+  // Warnings stay in `IpirSpTable.answer`'s result.
+}
+
+/** The host's warning handler, kept from failing a call that succeeded: one that throws loses that warning only. */
+function guarded(onWarning: (warning: string) => void): (warning: string) => void {
+  return (warning) => {
+    try {
+      onWarning(warning);
+    } catch {
+      // The call's result still carries the warning.
+    }
+  };
+}
+
+/** The add-on, loaded. */
+export class IpirSpAddon {
+  /** The file it was loaded from. */
+  readonly path: string;
+  readonly about: IpirSpAbout;
+  readonly #module: AddonModule;
+  readonly #onWarning: (warning: string) => void;
+
+  /** Use {@link load}. */
+  constructor(path: string, module: AddonModule, onWarning: (warning: string) => void) {
+    this.path = path;
+    this.#module = module;
+    this.#onWarning = guarded(onWarning);
+    this.about = call(() => module.about());
+  }
+
+  /** The profile and the setup identifier of the tables of `rows` rows. */
+  setup(rows: number): IpirSpSetup {
+    const setup = call(() => this.#module.setup(whole(rows, "rows")));
+    return { ...setup, setupId: plain(setup.setupId) };
+  }
+
+  /** The byte lengths for a `rows × cols` table. */
+  sizes(rows: number, cols: number): IpirSpSizes {
+    return call(() => this.#module.sizes(whole(rows, "rows"), whole(cols, "cols")));
+  }
+
+  /**
+   * Allocates a table of `rows` rows for `capacity` column blocks and compiles the blocks its cells hold, off the
+   * JavaScript thread. The cells, in one array or block by block ({@link IpirSpBuildInput}), are copied when they are
+   * given; nothing reads them afterwards. Resolves to the table and each served block's masks.
+   */
+  async build(input: IpirSpBuildInput): Promise<IpirSpBuilt> {
+    const rows = whole(input.rows, "rows");
+    const capacity = whole(input.capacity, "capacity");
+    if (input.backend !== undefined && typeof input.backend !== "string") {
+      throw new IpirSpError("invalid", `a table's backend is named by a string, got ${String(input.backend)}`);
+    }
+    const options = input.backend === undefined ? undefined : { backend: input.backend };
+    let built: AddonBuilt;
+    if (input.blocks === undefined) {
+      if (!(input.cells instanceof Uint16Array)) throw new IpirSpError("invalid", "a table's cells are a Uint16Array");
+      if (input.cells.length > MAX_CELLS_AT_ONCE) {
+        throw new IpirSpError(
+          "invalid",
+          `a table's cells in one array are at most ${MAX_CELLS_AT_ONCE}, got ${input.cells.length}: ` +
+            "give them as blocks",
+        );
+      }
+      try {
+        built = await this.#module.build(rows, capacity, input.cells, options);
+      } catch (error) {
+        throw addonError(error);
+      }
+    } else {
+      if (input.cells !== undefined) {
+        throw new IpirSpError("invalid", "a table is built from cells or blocks, not both");
+      }
+      built = await this.#buildByBlocks(rows, capacity, input.blocks, options);
+    }
+    return {
+      table: new IpirSpTable(this.#module, built.handle, rows, capacity, this.#onWarning),
+      blockMasks: built.blockMasks.map(plain),
+      generation: built.generation,
+      buildMs: built.buildMs,
+    };
+  }
+
+  async #buildByBlocks(
+    rows: number,
+    capacity: number,
+    blocks: Iterable<Uint16Array> | AsyncIterable<Uint16Array>,
+    options: { backend?: string } | undefined,
+  ): Promise<AddonBuilt> {
+    const builder = call(() => this.#module.beginBuild(rows, capacity, options));
+    try {
+      for await (const part of blocks) {
+        if (!(part instanceof Uint16Array)) {
+          throw new IpirSpError("invalid", "a part of a table's cells is a Uint16Array");
+        }
+        if (part.length > MAX_CELLS_AT_ONCE) {
+          throw new IpirSpError(
+            "invalid",
+            `a part of a table's cells is at most ${MAX_CELLS_AT_ONCE}, got ${part.length}`,
+          );
+        }
+        call(() => this.#module.addBuildCells(builder, part));
+      }
+    } catch (error) {
+      // The iterable's own errors reach the caller as they are; the add-on's are already the layer's.
+      this.#module.discardBuild(builder);
+      throw error;
+    }
+    try {
+      return await this.#module.endBuild(builder);
+    } catch (error) {
+      throw addonError(error);
+    }
+  }
+
+  /** Tables the add-on holds, in this process. */
+  tableCount(): number {
+    return call(() => this.#module.tableCount());
+  }
+}

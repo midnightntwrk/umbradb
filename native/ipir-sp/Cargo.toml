@@ -4,9 +4,10 @@
 #   checks/          the checks of those patches (`ipir-sp-checks`, UmbraDB's own)
 #   client/          the wallet's half: requests and the decoding of answers (`ipir-sp-client`)
 #   wasm/            the wallet's WebAssembly over `client` (`ipir-sp-wasm`), built by `build.sh wasm`
+#   core/            the server's half: tables by capacity, compiled block by block, answering calls (`ipir-sp-core`)
+#   node/            the server's N-API add-on over `core` (`ipir-sp-node`), built by `build.sh native`
 #
-# The server's half and its add-on are added here as members of their own (`core`, `node`); the vendored crates keep
-# their folders and their tests, run with `-p <crate>`.
+# The vendored crates keep their folders and their tests, run with `-p <crate>`.
 [workspace]
 resolver = "2"
 members = [
@@ -18,6 +19,8 @@ members = [
   "checks",
   "client",
   "wasm",
+  "core",
+  "node",
 ]
 
 # The vendored crates take spiral-rs from their workspace, as upstream's root manifest declares it: Valar's fork, at

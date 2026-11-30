@@ -354,6 +354,33 @@ Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-
 Vary: Origin
 ```
 
+## The IPIR+SP add-on (private sync)
+
+The private sync's server answers IPIR+SP requests in a native add-on, which the npm package does not ship. An
+indexer that runs no private sync module needs nothing of it. One that does needs the add-on built on its machine,
+from a clone of the repository ([building-from-source.md](building-from-source.md#the-ipirsp-add-on)):
+
+```sh
+npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
+```
+
+- **Without it**, such a module refuses to start with an error that says so ("the IPIR+SP add-on is not built: …
+  does not exist. Build it with `npm run build:native` …"). An add-on built from another version of the code is
+  refused the same way ("… it is from another version"); build it again.
+- **What it runs on.** Its work runs on one pool of threads sized to the machine's cores, shared by every table of the
+  process: answers, a table's build and a block's compile, each settled off Node's main thread. No answer holds a
+  thread of Node's own, so the server's file reads go on beside any number of answers. A table's block compiles run
+  one after another. The JavaScript thread only copies the bytes it is given, when it is given them: a table's cells
+  at a build (at most 256 MiB a call; a larger table is built block by block), a block's cells, a call's requests.
+- **Answers in flight** are bounded per process: 64 by default (the layer's `load({ maxAnswersInFlight })`). Above the
+  bound a call is refused at once, nothing answered, and the route answers 503 with `Retry-After`; the wallet calls
+  again. A call of more than 32 requests is refused as malformed.
+- **Memory.** A table holds the cells of its whole capacity (2 bytes a cell, committed by the operating system as
+  they are written) and 33.6 MB of compiled state per column block it serves; a block prepared for the next height
+  holds its own cells and compiled state until it is served, and a table keeps at most its capacity of them. The
+  add-on tells Node's garbage collector of each table's memory, so a table dropped without being released is freed
+  soon.
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first

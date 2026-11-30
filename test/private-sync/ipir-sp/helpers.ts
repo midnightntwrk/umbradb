@@ -1,0 +1,105 @@
+import {
+  instantiateIpirClient,
+  type IpirRequest,
+  responseBytes,
+} from "../../../src/private-sync/ipir-sp/client/index.js";
+import { ADDON_PATH, type IpirSpAddon, IpirSpError, load } from "../../../src/private-sync/ipir-sp/index.js";
+import { cell, type ScriptedRandom, scriptedRandom, wasmBytes } from "./client/vectors.js";
+
+/**
+ * What the tests of the server's add-on share, and what a later change's tests reuse: the add-on (or why it is not
+ * there), the backends to test, a table's cells, and the wallet's requests to a table with the decoding of their
+ * answers, built by the client's WebAssembly (the Rust client crate's code).
+ *
+ * - `UMBRADB_IPIR_SP_ADDON`: the add-on's file, when not where `npm run build:native` puts it.
+ * - `UMBRADB_IPIR_SP_REQUIRED=1`: the add-on must be there (the `ipir-sp` workflow builds it first): its absence fails
+ *   the tests instead of skipping them.
+ * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; every backend the add-on has by default.
+ */
+
+export const ADDON_FILE = process.env.UMBRADB_IPIR_SP_ADDON ?? ADDON_PATH;
+const REQUIRED = !["", "0", undefined].includes(process.env.UMBRADB_IPIR_SP_REQUIRED);
+
+/** Warnings the add-on reported to the tests' load, in order. */
+export const warnings: string[] = [];
+
+/** The add-on, or why the tests that need it are skipped. */
+export function addonOrSkip(): { readonly addon: IpirSpAddon | undefined; readonly skip: string } {
+  try {
+    return { addon: load({ path: ADDON_FILE, onWarning: (w) => warnings.push(w) }), skip: "" };
+  } catch (error) {
+    if (!REQUIRED && error instanceof IpirSpError && error.kind === "not-built") {
+      return { addon: undefined, skip: ` (skipped: ${error.message})` };
+    }
+    throw error;
+  }
+}
+
+/** The backends the tests take, one after another: the add-on's, or those `UMBRADB_IPIR_SP_BACKENDS` names. */
+export function backendsOf(addon: IpirSpAddon | undefined): readonly string[] {
+  if (addon === undefined) return ["cpu"];
+  const named = process.env.UMBRADB_IPIR_SP_BACKENDS?.split(",").filter((b) => b !== "");
+  return named === undefined || named.length === 0 ? addon.about.backends : named;
+}
+
+/**
+ * The column-major cells of a `rows × cols` table: cell (row, col) at `col × rows + row` is `cell(col × rows + row)`,
+ * the client's vectors' cell (the low 16 bits of `lowbias32`), from index `offset`.
+ */
+export function tableCells(rows: number, cols: number, offset = 0): Uint16Array {
+  const cells = new Uint16Array(rows * cols);
+  for (let i = 0; i < cells.length; i++) cells[i] = cell(i + offset);
+  return cells;
+}
+
+/** One row of column-major cells. */
+export function rowOf(cells: Uint16Array, rows: number, row: number): Uint16Array {
+  const cols = cells.length / rows;
+  return Uint16Array.from({ length: cols }, (_, col) => cells[col * rows + row]!);
+}
+
+/** The first, the second, one past the middle and the last row of a table. */
+export function rowsRead(rows: number): number[] {
+  return [0, 1, rows / 2 + 1, rows - 1];
+}
+
+/** A call of requests to one table, laid end to end, and the decoding of its answers. */
+export interface WalletCall {
+  readonly bytes: Uint8Array;
+  /** The cells of each request's row, from the call's answers. */
+  decode(answers: Uint8Array): Uint16Array[];
+}
+
+/** The wallet's side of one table: calls of requests built by the client's WebAssembly. */
+export interface Wallet {
+  readonly random: ScriptedRandom;
+  call(rows: readonly number[]): WalletCall;
+  free(): void;
+}
+
+/** A wallet for a `rows × cols` table whose published masks are `masks`. */
+export async function wallet(
+  table: { readonly rows: number; readonly cols: number; readonly masks: Uint8Array },
+  random: ScriptedRandom = scriptedRandom("ipir-sp server test"),
+): Promise<Wallet> {
+  const ipir = await instantiateIpirClient(wasmBytes(), { random: random.source });
+  const client = ipir.client(table);
+  const each = responseBytes(table.cols);
+  return {
+    random,
+    call(rows) {
+      const requests: IpirRequest[] = rows.map((row) => client.request(row));
+      const bytes = new Uint8Array(requests.reduce((n, r) => n + r.bytes.length, 0));
+      let at = 0;
+      for (const r of requests) {
+        bytes.set(r.bytes, at);
+        at += r.bytes.length;
+      }
+      return {
+        bytes,
+        decode: (answers) => requests.map((r, i) => client.decode(r.state, answers.subarray(i * each, (i + 1) * each))),
+      };
+    },
+    free: () => client.free(),
+  };
+}

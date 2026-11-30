@@ -1,0 +1,31 @@
+# The server's N-API add-on (../README.md): `ipir-sp-core`'s tables for Node, built for the host by `../build.sh native`
+# (`npm run build:native`) into `ipir-sp-server.node` beside this manifest, which git ignores and the npm package does
+# not ship. The TypeScript layer `src/private-sync/ipir-sp/` loads it.
+#
+# The faster block compile (`fast-block-compile`) is on by default; `../build.sh native --no-default-features` builds
+# upstream's compile.
+[package]
+name = "ipir-sp-node"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+description = "The server's N-API add-on over ipir-sp-core: build, write, compile a block, answer a call, off the JavaScript thread"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["fast-block-compile"]
+fast-block-compile = ["ipir-sp-core/fast-block-compile"]
+
+[dependencies]
+ipir-sp-client = { path = "../client" }
+ipir-sp-core = { path = "../core", default-features = false }
+napi = "=3.16.1"
+napi-derive = "=3.7.0"
+rayon = "1"
+
+[build-dependencies]
+napi-build = "=2.6.0"
