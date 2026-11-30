@@ -110,7 +110,7 @@ describe.each(BACKENDS)("mod-shielded-outputs' source and builder over stored ro
     try {
       const builder = new OutputsBuilder();
       const started = await database.db.read((read) =>
-        builder.start({ module: "mod-shielded", height: 3, genesis: "0".repeat(64), read: read as unknown as RowRead, reads: countedReads(database.db), folder: folder.path, windowHeights: 20 }),
+        builder.start({ module: "mod-shielded", height: 3, first: 0, genesis: "0".repeat(64), read: read as unknown as RowRead, reads: countedReads(database.db), folder: folder.path, windowHeights: 20 }),
       );
       expect(Object.keys(started.files)).toEqual([]);
       expect(Object.keys(started.sources ?? {})).toEqual(["commitments"]);
@@ -149,7 +149,7 @@ describe.each(BACKENDS)("mod-shielded-outputs' source and builder over stored ro
       await expect(readAll(source, head, first + 5, first + 11)).rejects.toThrow(`give 5 of positions [${first + 5}, ${first + 11}), not 6`);
       const builder = new OutputsBuilder();
       await gapped.db.read((read) =>
-        builder.start({ module: "mod-shielded", height: 5, genesis: "0".repeat(64), read: read as unknown as RowRead, reads: countedReads(gapped.db), folder: "/nonexistent", windowHeights: 20 }),
+        builder.start({ module: "mod-shielded", height: 5, first: 0, genesis: "0".repeat(64), read: read as unknown as RowRead, reads: countedReads(gapped.db), folder: "/nonexistent", windowHeights: 20 }),
       );
       await expect(gapped.db.read((read) => builder.block({ height: 6, read: read as unknown as RowRead }))).rejects.toThrow(
         `has tree position ${first + 11}, where ${first + 10} comes next`,

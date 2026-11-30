@@ -54,7 +54,7 @@ describe.each(BACKENDS)("mod-shielded-nullifiers' statements on $name", (backend
   it("give the builder the stand-in's file: a start, then blocks", async () => {
     const builder = new NullifierBuilder({ pieceBytes: 50 });
     const started = await db.read((read) =>
-      builder.start({ module: "mod-shielded", height: 60, genesis: "00".repeat(32), read, reads: { read: (body) => db.read(body) }, folder: folder.path + `/${backend.name}`, windowHeights: 20 }),
+      builder.start({ module: "mod-shielded", height: 60, first: 0, genesis: "00".repeat(32), read, reads: { read: (body) => db.read(body) }, folder: folder.path + `/${backend.name}`, windowHeights: 20 }),
     );
     for (let h = 61; h <= LAST; h++) await db.read((read) => builder.block({ height: h, read }));
     const file = started.files[NULLIFIERS]!;

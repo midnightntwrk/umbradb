@@ -707,6 +707,60 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   until a restart.
 - **Not yet**: an admin route to rebuild a dropped submodule (a restart does it).
 
+## Private Dust sync: `mod-dust`
+
+`mod-dust` serves private Dust sync as `mod-shielded` serves shielded sync (above: its start, its blocks behind the
+indexer, its failures, what it logs, with the add-on's answer backends and warnings, and the read each route holds are
+the same; its lines are prefixed `mod-dust: `): a generation at every height, its manifest, its public files
+(`spends-chunks` with `spends`) and its IPIR+SP tables under `/mod-dust`, and the topic `mod-dust.generations`. It
+needs the IPIR+SP add-on, `core-ledger-state` and `core-ledger-parameters`, and its submodules, which give its names
+and read the Dust core modules (`core-dust-spends`, `core-dust-generations`: enable them for the submodules); with no
+submodule it publishes a manifest with no name. It does not need `mod-shielded`.
+
+The `umbradb` command's build carries only the core modules (the Dust core modules among them), so the configuration
+file imports `MOD_DUST`, and each submodule it enables, from `umbradb`, lists them in its `modules` export, as for
+`mod-shielded` (above), and adds their entries; an entry of a module the file does not list is refused ("this build
+has no module mod-dust"):
+
+```ts
+export const modules = [MOD_DUST /* , and each of its submodules enabled */];
+// in `entries`:
+MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
+```
+
+- **It serves the current ledger era only** ([private-sync/dust/era.md](private-sync/dust/era.md)): from the first
+  block of ledger 9 (Mainnet 3,346,139, Preprod 3,348,434, Preview 1,572; an undeployed 2.x chain from its genesis).
+  Its files, tree positions and date map count from that block, whatever height it starts at.
+- **On a chain still in ledger 8** it serves nothing: every route answers `503 not-ready`, no file is written and no
+  submodule is called; it starts once the chain's head is in ledger 9 and the indexer is within `startWithin` of it.
+  It logs the reason once.
+- **On a database whose stored blocks begin after genesis** it serves nothing either (the era's first block is not
+  stored, or may not be): it logs the stored blocks' first height and why. Sync the database from height 0 to serve it.
+- **Added to a database that already runs**, its entries start above the database's cursor, as `mod-shielded`'s do
+  (above): each with a start above it, or with `start: 0` and the database's own history file, from which `start: 0`
+  resolves to the height after the file's ([Recorded history](../README.md#recorded-history)). Whatever height its
+  entry starts at, the module serves from the era's first block: its files, tree positions and date map count from
+  there, read from what the core stored.
+- **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20), and `chunks` and
+  `margins` per table (`paths`, `first-coins`, `generation-paths`), as `mod-shielded`'s.
+  - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map, its
+    record and its window's files (`window/`). Opening an era's folder removes the folders of other eras. The folder is
+    the module's own, as `mod-shielded`'s is: a start refuses (logged, its routes answering `503 not-ready`, tried again
+    at each block) a folder that holds anything but era folders, removing nothing, and checks the era's folder as
+    `mod-shielded` checks its own. The public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8
+    a change of one, and 32 a full group of each tree; about 9 MB for Mainnet's era as read on 2026-11-23 (923,157
+    spends, 10,392 first coins).
+  - No answer-backend setting: the module loads the add-on with its default list, `cuda,wgpu,cpu` ("Answer
+    backends", above), and with no memory budget or build-thread count, as `mod-shielded` does. This version has no
+    configuration setting for any of them.
+  - **A new ledger era** (a later fork that empties the Dust state) stops what it serves and starts again at its first
+    block, in a new era folder: every submodule is started again (one dropped in the earlier era too), every table is
+    built again and the window holds one height. Earlier heights answer `410 era-changed`.
+- **A block's budget is 1 s for all its tables.** Beyond the measured cases above (every served block of
+  `first-coins` and `generation-paths` changed in one chain block: 1.7 s on the CPU), two cases pass it and are left
+  for the performance work: hashing alone takes 1.24 s when Nights are spent in about 100 different groups of the
+  generation tree in one block, plus about 1.1 s once when those groups' records are loaded for the first time.
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first

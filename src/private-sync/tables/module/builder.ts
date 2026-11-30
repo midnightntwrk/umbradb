@@ -55,13 +55,22 @@ export interface BuilderStart {
   readonly module: SyncModule;
   /** The height the sync module starts at: every file is brought to it. */
   readonly height: number;
+  /**
+   * The first block of the files: the genesis (0) for `mod-shielded`, the first block of the ledger era served for
+   * `mod-dust`. A file holds what the blocks from it gave (positions and indexes counted from it); no row of an
+   * earlier height belongs to it, and an entry count before block `first` is 0.
+   */
+  readonly first: number;
   /** The chain's genesis hash, 64 lower-case hex digits. */
   readonly genesis: string;
   /** A read at a committed height at or above `height`, live until `start` settles: select rows by height. */
   readonly read: RowRead;
   /** Reads opened later, outside the sync module's steps: what the record sources read through. */
   readonly reads: ReadSource;
-  /** The submodule's own folder for its public files, inside the sync module's. */
+  /**
+   * The submodule's own folder for its public files, inside the sync module's (for `mod-dust`, inside the ledger era's:
+   * a new era gives a new folder, and no file is emptied under the builder).
+   */
   readonly folder: string;
   /** How many published heights a public file keeps the state of. */
   readonly windowHeights: number;

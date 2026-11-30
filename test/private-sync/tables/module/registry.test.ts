@@ -8,6 +8,7 @@ import {
   RegistrationError,
   type SubmoduleBuilder,
   SubmoduleRegistry,
+  TOGETHER,
 } from "../../../../src/private-sync/tables/module/index.js";
 
 /**
@@ -114,5 +115,30 @@ describe("which names a sync module publishes", () => {
     const dust = { "spends/file": "s", "paths/file": "p", "paths/table": "p", "first-coins/file": "f", "first-coins/table": "f", "first-coins-changes/file": "f", "generation-paths/file": "g", "generation-paths/table": "g" };
     expect(summary("mod-dust", state(dust))).toEqual({ spends: "file", paths: "served", "first-coins": "served", "first-coins-changes": "file", "generation-paths": "served", "date-map": "file" });
     expect(summary("mod-dust", state(dust, { f: "dropped" }))).toEqual({ spends: "file", paths: "served", "first-coins": "absent", "first-coins-changes": "absent", "generation-paths": "absent", "date-map": "absent" });
+  });
+
+  it("for mod-dust: first-coins and first-coins-changes come together, with the names that depend on first-coins", () => {
+    expect(TOGETHER["mod-dust"]).toEqual([["first-coins", "first-coins-changes"]]);
+    expect(TOGETHER["mod-shielded"]).toEqual([]);
+    const dust = { "spends/file": "s", "first-coins/file": "f", "first-coins/table": "f", "first-coins-changes/file": "c", "generation-paths/file": "g", "generation-paths/table": "g" };
+    expect(summary("mod-dust", state(dust))).toMatchObject({ "first-coins": "served", "first-coins-changes": "file", "generation-paths": "served", "date-map": "file" });
+    // The change log's submodule not running: the map leaves with it, and what depends on the map.
+    const presence = namePresence("mod-dust", state(dust, { c: "its start failed: no disk" }));
+    expect(summary("mod-dust", state(dust, { c: "its start failed: no disk" }))).toEqual({
+      spends: "file",
+      paths: "absent",
+      "first-coins": "absent",
+      "first-coins-changes": "absent",
+      "generation-paths": "absent",
+      "date-map": "absent",
+    });
+    expect(presence.find((p) => p.name === "first-coins")!.reason).toBe(
+      "it comes with first-coins-changes, which is absent: c, which gives its file, is not running: its start failed: no disk",
+    );
+    // No change log registered at all: the same.
+    const { "first-coins-changes/file": _, ...noLog } = dust;
+    expect(summary("mod-dust", state(noLog))["first-coins"]).toBe("absent");
+    // The map's table stopped: the map stays with its file, and so does its change log.
+    expect(summary("mod-dust", state(dust, {}, { "first-coins": "no layout holds it" }))).toMatchObject({ "first-coins": "file", "first-coins-changes": "file", "generation-paths": "served" });
   });
 });

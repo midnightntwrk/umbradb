@@ -1261,7 +1261,7 @@ command ignores it. `/config` shows the addresses as bound and, in `network`, ea
   to 64 MiB, the reads confined, one channel per instance id. `messagePortChannel(port)` adapts a browser or
   `worker_threads` `MessagePort`.
 
-## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api` and `mod-shielded`
+## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded` and `mod-dust`
 
 UmbraDB's package carries two public modules that are not core modules, for the token metadata of
 [MIP-0018](https://github.com/midnightntwrk/midnight-improvement-proposals/blob/eb94bc182221cd937a84ed66a5f903b060f165ab/mips/mip-0018-on-chain-token-metadata.md):
@@ -1393,6 +1393,20 @@ calls at its start and at each height. Its tree is in memory, hashed with the le
 the root `core-ledger-state` stored at every height. The builder is the module library's `PathsBuilder`
 (`src/private-sync/tables/module/paths/`), which any tree that only grows can use: the submodule gives it the tree's
 stored rows (`TreeRows`), its hash, its own id and the name, which stay in the submodule's own folder.
+
+### `mod-dust`: private Dust sync
+
+`mod-dust` (`src/features/mod-dust/`) serves Dust sync the same way, on the same library, and imports nothing of
+`mod-shielded`: its submodules require its `process` item `mod-dust-registry` and register with it. What differs:
+
+- **It serves the current ledger era only.** It requires the `block` item `ledger-version` and keeps the ledger eras
+  at `on-compute` (`src/backbone/core-block-commit/ledger-eras.ts`, imported by its path, as `token-metadata` imports
+  `cursorHeight`): read again when `continues` is false, then told the block's version. Its files begin at the era's
+  first block, which its manifests name (`eraFirstHeight`), with the Dust parameters in force; before ledger 9 it
+  serves nothing, and a new era starts it again in a folder of its own
+  ([docs/private-sync/dust/era.md](private-sync/dust/era.md), [operator-guide.md](operator-guide.md#private-dust-sync-mod-dust)).
+- **Its submodules read the Dust core modules** (`dust-spends`, `dust-generations`), which they require; `mod-dust`
+  itself reads only `blocks`, `chain-identity`, `ledger-version`, `ledger-parameters` and `db`.
 
 ## Appendix A. Reference
 

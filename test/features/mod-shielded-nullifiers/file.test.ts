@@ -30,7 +30,7 @@ const folder = (): string => {
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 
 function startOf(rows: StoredRows, dir: string, height: number, windowHeights = 20): BuilderStart {
-  return { module: "mod-shielded", height, genesis: "00".repeat(32), read: rows.read(height), reads: rows.reads(), folder: dir, windowHeights };
+  return { module: "mod-shielded", height, first: 0, genesis: "00".repeat(32), read: rows.read(height), reads: rows.reads(), folder: dir, windowHeights };
 }
 
 async function bytes(file: PublicFile): Promise<Uint8Array> {

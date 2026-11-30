@@ -73,7 +73,7 @@ describe("the nullifier table followed from the builder's source and records", (
   it("equals one built whole at every height, across a capacity step and a split, record i being entry i's", async () => {
     const builder = new NullifierBuilder();
     const reads = rows.reads();
-    const started = await builder.start({ module: "mod-shielded", height: START, genesis: "00".repeat(32), read: rows.read(START), reads, folder: folder.path, windowHeights: 20 });
+    const started = await builder.start({ module: "mod-shielded", height: START, first: 0, genesis: "00".repeat(32), read: rows.read(START), reads, folder: folder.path, windowHeights: 20 });
     const engine = new StandInEngine({ profile: PROFILE });
     const follower = await ModuleFollower.start(
       { engine, profile: PROFILE, names: [{ name: NULLIFIERS, layout: "records", recordBytes: NULLIFIER_RECORD.bytes, chunk: 1500, margin: 600, source: started.sources![NULLIFIERS]! }] },

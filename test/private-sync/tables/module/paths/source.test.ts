@@ -21,7 +21,7 @@ async function sourceOf(rows: StandInRows, height: number, sourcePiece?: number)
   folders.push(f);
   const builder = new PathsBuilder({ id: "test-paths", name: "paths", hash: () => rows.hash, rows, ...(sourcePiece === undefined ? {} : { sourcePiece }) });
   const reads = countedReads();
-  const started = await builder.start({ module: "mod-shielded", height, genesis: "00".repeat(32), read: NO_READ, reads, folder: f.path, windowHeights: 20 });
+  const started = await builder.start({ module: "mod-shielded", height, first: 0, genesis: "00".repeat(32), read: NO_READ, reads, folder: f.path, windowHeights: 20 });
   return { source: started.sources!.paths!, reads, close: () => builder.close() };
 }
 

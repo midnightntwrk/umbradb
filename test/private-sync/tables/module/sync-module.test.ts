@@ -586,7 +586,7 @@ describe("the module's record and a restart", () => {
     mkdirSync(join(path, "window"), { recursive: true });
     writeFileSync(join(path, "window", "old.past"), "x");
     writeFileSync(join(path, "notes.txt"), "the operator's");
-    writeFileSync(join(path, MODULE_RECORD), JSON.stringify({ format: 1, module: "mod-shielded", genesis: "ab".repeat(32), height: 5, hash: "cd".repeat(32) }));
+    writeFileSync(join(path, MODULE_RECORD), JSON.stringify({ format: 1, module: "mod-shielded", genesis: "ab".repeat(32), first: 0, height: 5, hash: "cd".repeat(32) }));
     const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
     a.core.head(20, 10);
     await a.core.idle();
@@ -640,7 +640,7 @@ describe("the module's record and a restart", () => {
     const model = new ChainModel("two modules");
     const path = folder();
     // mod-dust's folder: its record and a submodule's file.
-    await writeModuleRecord(path, { module: "mod-dust", genesis: model.genesis, height: 9, hash: "cd".repeat(32) });
+    await writeModuleRecord(path, { module: "mod-dust", genesis: model.genesis, first: 0, height: 9, hash: "cd".repeat(32) });
     mkdirSync(join(path, "spends"), { recursive: true });
     writeFileSync(join(path, "spends", "spends"), "mod-dust's");
     const { core } = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });

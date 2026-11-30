@@ -97,7 +97,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded-nullifiers in the process on $name
     const read = { height: null, query: (sql: string, params?: unknown[]) => db.query(sql.replaceAll(/\$(\d)::/g, (_, i) => `${sqlLiteral(params![Number(i) - 1])}::`)) };
     for (let h = 0; h <= Number(head); h++) {
       const builder = new NullifierBuilder();
-      const started = await builder.start({ module: "mod-shielded", height: h, genesis: "00".repeat(32), read, reads: { read: (body) => body(read) }, folder: folder(), windowHeights: 3 });
+      const started = await builder.start({ module: "mod-shielded", height: h, first: 0, genesis: "00".repeat(32), read, reads: { read: (body) => body(read) }, folder: folder(), windowHeights: 3 });
       const at = await started.files[NULLIFIERS]!.snapshot();
       const bytes = await at.read(0, at.size);
       await builder.close();

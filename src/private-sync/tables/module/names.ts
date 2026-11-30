@@ -4,10 +4,12 @@
  *   (its start succeeded and no block dropped it);
  * - every name it depends on is present: a group table the name its tree's size is in (`paths` needs `commitments`,
  *   `generation-paths` needs `first-coins`), and the date map both of its columns (`commitments` and `nullifiers`;
- *   `spends` and `first-coins`).
+ *   `spends` and `first-coins`);
+ * - the names it comes with are present ({@link TOGETHER}): `first-coins` and `first-coins-changes`.
  *
  * A present name whose table the follower stopped following keeps its file: it is present with its table not served.
- * An absent name is not in the manifest; its file, query and masks routes answer 404.
+ * An absent name is not in the manifest; its file, query and masks routes answer 404, and so do those of the files that
+ * come with it ({@link SECOND_FILES}).
  */
 
 import { manifestNames, type SyncModule, tableOfName } from "../manifest.js";
@@ -21,6 +23,45 @@ export const DATE_MAP_COLUMNS: Readonly<Record<SyncModule, readonly [string, str
 
 /** The date map's name. */
 export const DATE_MAP_NAME = "date-map";
+
+/**
+ * Names published together or not at all: a wallet that holds one needs the others. `first-coins` is changed in place
+ * (a first coin's spent time), and `first-coins-changes` is the log of those changes, which a returning wallet applies
+ * to its copy: one without the other is absent.
+ */
+export const TOGETHER: Readonly<Record<SyncModule, readonly (readonly string[])[]>> = Object.freeze({
+  "mod-shielded": Object.freeze([]),
+  "mod-dust": Object.freeze([Object.freeze(["first-coins", "first-coins-changes"])]),
+});
+
+/** The names `name` is published with ({@link TOGETHER}), itself left out. */
+export function togetherWith(module: SyncModule, name: string): readonly string[] {
+  return TOGETHER[module].filter((group) => group.includes(name)).flatMap((group) => group.filter((other) => other !== name));
+}
+
+/**
+ * Files served beside a name's own, with no entry in the manifest: per module, each such file and the name it comes
+ * with. The submodule that gives the name's file gives them from the same start and writes them at the same heights;
+ * they are served while the name is present (`GET /<module>/file/<file>`), their snapshots taken at the same
+ * publication as the name's file, and a wallet checks their length against the name's entry. `spends-chunks` is the
+ * Dust spend file's index: 8 bytes a chunk of `spends`.
+ */
+export const SECOND_FILES: Readonly<Record<SyncModule, Readonly<Record<string, string>>>> = Object.freeze({
+  "mod-shielded": Object.freeze({}),
+  "mod-dust": Object.freeze({ "spends-chunks": "spends" }),
+});
+
+/** The files served beside `name`'s own file ({@link SECOND_FILES}). */
+export function secondFilesOf(module: SyncModule, name: string): readonly string[] {
+  return Object.entries(SECOND_FILES[module])
+    .filter(([, of]) => of === name)
+    .map(([file]) => file);
+}
+
+/** The name a file of `module` belongs to: itself, or the name a second file comes with. */
+export function nameOfFile(module: SyncModule, file: string): string {
+  return SECOND_FILES[module][file] ?? file;
+}
 
 /** Whether a name is published, and whether its table is served. */
 export interface NamePresence {
@@ -61,17 +102,28 @@ export function namePresence(module: SyncModule, state: PresenceState): NamePres
     }
     const description = manifestNames(module).find((d) => d.name === name)!;
     const hasTable = tableOfName(description) !== undefined;
-    for (const part of hasTable ? (["file", "table"] as const) : (["file"] as const)) {
-      const holder = state.holder(name, part);
-      if (holder === undefined) return absent(name, `no submodule gives its ${part}`);
-      const why = state.notRunning(holder);
-      if (why !== undefined) return absent(name, `${holder}, which gives its ${part}, is not running: ${why}`);
+    const own = partsMissing(name);
+    if (own !== undefined) return absent(name, own);
+    for (const other of togetherWith(module, name)) {
+      const why = partsMissing(other);
+      if (why !== undefined) return absent(name, `it comes with ${other}, which is absent: ${why}`);
     }
     const tree = description.tree?.name;
     if (tree !== undefined && tree !== name && !of(tree).present) return absent(name, `its tree's size is ${tree}'s, which is absent`);
     if (!hasTable) return Object.freeze({ name, present: true, table: false });
     const stopped = state.stopped(name);
     return stopped === undefined ? Object.freeze({ name, present: true, table: true }) : Object.freeze({ name, present: true, table: false, reason: `its table is not served: ${stopped}` });
+  };
+  /** Why a part of `name` is not given by a running submodule, or undefined when every part is. */
+  const partsMissing = (name: string): string | undefined => {
+    const description = manifestNames(module).find((d) => d.name === name)!;
+    for (const part of tableOfName(description) !== undefined ? (["file", "table"] as const) : (["file"] as const)) {
+      const holder = state.holder(name, part);
+      if (holder === undefined) return `no submodule gives its ${part}`;
+      const why = state.notRunning(holder);
+      if (why !== undefined) return `${holder}, which gives its ${part}, is not running: ${why}`;
+    }
+    return undefined;
   };
   return manifestNames(module).map((d) => of(d.name));
 }

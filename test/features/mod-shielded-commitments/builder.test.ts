@@ -53,6 +53,7 @@ describe.each(BACKENDS)("mod-shielded-commitments' builder on $name", (backend) 
       builder.start({
         module: "mod-shielded",
         height,
+        first: 0,
         genesis: GENESIS,
         read: read as unknown as RowRead,
         reads: readsOf(database.db),
@@ -263,7 +264,7 @@ describe.each(BACKENDS)("mod-shielded-commitments' builder on $name", (backend) 
       const dir = folder();
       await database.db.read(async (read) => {
         open = "start";
-        await builder.start({ module: "mod-shielded", height: 10, genesis: GENESIS, read: watched("start", read as unknown as RowRead), reads: readsOf(database.db), folder: dir, windowHeights: 20 });
+        await builder.start({ module: "mod-shielded", height: 10, first: 0, genesis: GENESIS, read: watched("start", read as unknown as RowRead), reads: readsOf(database.db), folder: dir, windowHeights: 20 });
         open = "";
       });
       for (const h of [11, 12]) {

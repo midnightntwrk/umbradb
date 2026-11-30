@@ -16,7 +16,8 @@
  * - `GET /<module>/file/<name>`: a present name's file at the latest height, whole or by `Range`, at most
  *   {@link FILE_READ_BYTES} an answer (a wider range is refused 429: a wallet reads in ranges), with its `etag` as
  *   `ETag`, so an `If-Match` of an earlier state is `412`; 404 in the core's envelope for a name not in the manifest,
- *   `503 not-ready` before the first publication.
+ *   `503 not-ready` before the first publication. A file that comes with a name (`spends-chunks` with `spends`,
+ *   `./names.ts`) is served while its name is present, from the same publication.
  *
  * Every route takes no key and no position: what it answers depends on the path, the range and the tag alone.
  */
@@ -24,6 +25,7 @@
 import { z } from "zod";
 
 import { manifestNames } from "../manifest.js";
+import { SECOND_FILES } from "./names.js";
 import { notReady, type RouteRefusal, RouteRefused, resolveHeight } from "../refusals.js";
 import type { ServedBytes, ToError } from "../routes.js";
 import type { PublishedState } from "./sync-module.js";
@@ -65,7 +67,7 @@ export const FILE_INPUT = z.object({
   name: z
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "a name of the manifest")
-    .describe("A name of the manifest: commitments, nullifiers, paths, date-map; spends, first-coins, …"),
+    .describe("A name of the manifest (commitments, nullifiers, paths, date-map; spends, first-coins, …), or spends-chunks"),
 });
 
 /** A binary route of the core, by shape. */
@@ -131,7 +133,8 @@ export function fileRoute(source: PublishedSource, toError: ToError): ModuleBina
     handle: async (input: z.output<typeof FILE_INPUT>): Promise<TaggedBytes> => {
       const state = source.published();
       if (state.latest === undefined) throw toError(notReady(state.served));
-      const known = manifestNames(state.served.module).some((d) => d.name === input.name);
+      const module = state.served.module;
+      const known = manifestNames(module).some((d) => d.name === input.name) || Object.hasOwn(SECOND_FILES[module], input.name);
       const file = known ? state.file(input.name) : undefined;
       if (file === undefined) throw toError(fileNotFound());
       return Object.freeze({ contentType: file.contentType, size: file.size, etag: file.etag, read: file.read });

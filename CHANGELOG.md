@@ -277,6 +277,23 @@ adheres to [Semantic Versioning](https://semver.org/).
   table's source over a tree's stored rows, is the module library's (`src/private-sync/tables/module/paths/`), for
   the other trees that only grow; the module gives it the Zswap tree's rows and the ledger's hash. The client document
   is `docs/private-sync/shielded/path.md`, with its vectors in `test/private-sync/vectors/shielded-path/`.
+- The library of a sync module, for Dust: the files served may begin at a ledger era's first block (`filesFrom` of the
+  chain's facts), where the builders, the date map and the module's record begin; at a height where nothing is served
+  the module waits and writes nothing; a new era starts the module again in a folder of its own (`folderOf`), every
+  submodule with it (one dropped in the earlier era too), and a height below it is `410 era-changed`. A file served
+  beside a name's own with no manifest entry (`spends-chunks` with `spends`), and names published together
+  (`first-coins` with `first-coins-changes`). The module's record now holds the files' first block: a folder written
+  before is emptied once at its next start.
+- `mod-dust` (`MOD_DUST`), private Dust sync, a public module off by default, as `mod-shielded` on the same library
+  (served under `/mod-dust`, the topic `mod-dust.generations`, its submodules registering with its `process` item
+  `mod-dust-registry`), for the current ledger era only: nothing is served before ledger 9, the files, tree positions
+  and date map count from the era's first block, which the manifest names with the Dust parameters in force, and the
+  era's files live in a folder of their own (`era-<first block>`); a start is refused on a folder that holds anything
+  but those, and each is checked as `mod-shielded`'s folder is. It needs the IPIR+SP add-on and
+  `core-ledger-parameters`, not `mod-shielded`. It logs the add-on's report of its answer backends once at start and
+  each of the add-on's warnings, as `mod-shielded` does. The client documents `docs/private-sync/dust/era.md`,
+  `manifest-fields.md` and `generations-topic.md`, with the vector `test/private-sync/vectors/dust-generations/era.json`.
+  Module guide §19, operator guide "Private Dust sync".
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
