@@ -202,8 +202,9 @@ table 0's, \`cols\` / \`ring\` of them, a block its own records have not reached
 A nullifier's record is found by its entry's position in the public nullifier file: record i belongs to entry i, so
 its key is i and it lies as any record of key i. A record is ${nullifiers.recordBytes} bytes: bytes ${fileBytes} to ${NULLIFIER_BYTES - 1} of the nullifier (its first ${fileBytes}
 are its entry of the file), the height it was spent at (u32) and the transaction's index in that block (u32),
-little-endian.${cellBytes === nullifiers.recordBytes ? "" : ` Its ${cells} cells hold ${cellBytes} bytes: ${cellBytes - nullifiers.recordBytes === 1 ? `the last, byte ${cellBytes - 1}, is zero, and a wallet drops it` : `bytes ${nullifiers.recordBytes} to ${cellBytes - 1} are zero, and a wallet drops them`}
-after decoding the cells.`}`;
+little-endian.${cellBytes === nullifiers.recordBytes ? "" : ` Its ${cells} cells hold ${cellBytes} bytes: ${cellBytes - nullifiers.recordBytes === 1 ? `the last, byte ${cellBytes - 1}, is zero` : `bytes ${nullifiers.recordBytes} to ${cellBytes - 1} are zero`}.
+A wallet cuts the record as its ${cellBytes} bytes and keeps ${cellBytes - nullifiers.recordBytes === 1 ? "that byte" : "those bytes"} for \`settleNullifier\`, which takes cells whose
+${cellBytes - nullifiers.recordBytes === 1 ? "last byte is" : "last bytes are"} not zero for cells that are no record (a wrong answer), not for another nullifier's record.`}`;
 }
 
 function cellsSection(): string {

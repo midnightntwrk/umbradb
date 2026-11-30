@@ -693,6 +693,9 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   start at 3607283 took 54.1 s: mod-shielded-commitments 3.0 s, …; the date map 41.2 s; the tables 2.0 s`).
 - **Every route holds a read of the database** for its whole time, though none reads it: each call, masks read,
   manifest or file read takes one of the core's 10 read sessions. Calls in progress are bounded by that pool.
+- **Its submodules**, each enabled by an entry beside it. `MOD_SHIELDED_NULLIFIERS.entry({ start: 0, config: {} })`
+  gives `nullifiers`: the file of 7 bytes a nullifier and its table, written from the rows `core-ledger-state` stores.
+  It has no setting (its table's chunk is `chunks.nullifiers`); without it `nullifiers` and `date-map` are absent.
 - **Not yet**: an admin route to rebuild a dropped submodule (a restart does it).
 
 ## Backups

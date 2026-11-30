@@ -1347,6 +1347,10 @@ its own, built around the module API rather than in it:
   core.
 - **It needs the IPIR+SP add-on** built on the machine (`npm run build:native`); without it, startup is refused with
   the add-on's message ([operator-guide.md](operator-guide.md#private-shielded-sync-mod-shielded)).
+- **Its submodules ship as modules of their own**, each enabled by its entry. `mod-shielded-nullifiers`
+  (`src/features/mod-shielded-nullifiers/`) gives `nullifiers`, its file and its table, from the `zswap-input` rows
+  `core-ledger-state` stores (it requires `mod-shielded-registry` and `ledger-events`); it has no table, setting or
+  route of its own.
 
 ### `mod-shielded-commitments`: the commitments file
 

@@ -13,7 +13,8 @@
  *   `retainedStatesOf`.
  * - **Public modules**: {@link TOKEN_METADATA}, MIP-0018 token metadata in its tables, and the errors its refused
  *   starts carry ({@link TokenMetadataStartAfterDatabase}, {@link TokenMetadataRevisionGap}); {@link TOKEN_METADATA_API},
- *   the route over them; {@link MOD_SHIELDED}, private shielded sync (its submodules give its names).
+ *   the route over them; {@link MOD_SHIELDED}, private shielded sync (its submodules give its names), and
+ *   {@link MOD_SHIELDED_NULLIFIERS}, its nullifier file and table.
  * - **Contract logs**: {@link contractLogsItemOf} and {@link unresolvedLogSitesOf}, a module's reads of the
  *   `contract-logs` item (its logs and its unresolved log sites), with their types.
  * - **A host program**: {@link startUmbraDB}, UmbraDB run in the host's own process, with its options, its handle and
@@ -64,6 +65,7 @@ export { TOKEN_METADATA_API } from "./features/token-metadata-api/token-metadata
 export { MOD_SHIELDED } from "./features/mod-shielded/mod-shielded.js";
 export { MOD_SHIELDED_COMMITMENTS } from "./features/mod-shielded-commitments/mod-shielded-commitments.js";
 export { MOD_SHIELDED_OUTPUTS } from "./features/mod-shielded-outputs/mod-shielded-outputs.js";
+export { MOD_SHIELDED_NULLIFIERS } from "./features/mod-shielded-nullifiers/mod-shielded-nullifiers.js";
 export { hexBytes } from "./config/core-settings.js";
 export { coreEntry, defineConfig, type Entry, type UmbraConfig, versionEntry } from "./config/entries.js";
 export type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "./db/api.js";
