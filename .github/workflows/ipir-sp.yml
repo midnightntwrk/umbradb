@@ -14,13 +14,14 @@ name: IPIR+SP crates
 # tests of the WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) with each of
 # its features (`fast-block-compile`, `wgpu`) on and off, builds the server's N-API add-on with and without its GPU
 # backend and runs the TypeScript tests that need it, which elsewhere are skipped (the tables following the chain
-# through it among them). The runners have no GPU: in `addon` the probe of the `wgpu` backend fails, the CPU answers,
-# the "no adapter" fall back runs for real and the GPU's own tests are skipped with the probe's reason; `gpu-software`
-# installs a software Vulkan adapter (Mesa's lavapipe) and runs the GPU's tests on it, failing, not skipping, when no
-# adapter passes the probe. Nothing here is in the npm package, so the workflow runs when the workspace, the
-# TypeScript over it or its tests (the table layer's files among them, whose layout the tables following the chain
-# take), the test vectors its crates read back, or this file changes, and weekly, so that a new advisory against the
-# unchanged lock, or an upstream that no longer serves the pinned commit, shows without a change.
+# through it among them, and the shielded sync module over it). The runners have no GPU: in `addon` the probe of the
+# `wgpu` backend fails, the CPU answers, the "no adapter" fall back runs for real and the GPU's own tests are skipped
+# with the probe's reason; `gpu-software` installs a software Vulkan adapter (Mesa's lavapipe) and runs the GPU's tests
+# on it, failing, not skipping, when no adapter passes the probe. Nothing here is in the npm package, so the workflow
+# runs when the workspace, the TypeScript over it or its tests (the table layer's files among them, whose layout the
+# tables following the chain take, and the shielded sync module's), the test vectors its crates read back, or this file
+# changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no longer serves the
+# pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -34,6 +35,8 @@ on:
       - "test/private-sync/ipir-sp/**"
       - "test/private-sync/tables/follow/**"
       - "test/private-sync/follow-routes.test.ts"
+      - "src/features/mod-shielded/**"
+      - "test/features/mod-shielded/**"
       - "test/private-sync/vectors/setup-identifier/**"
       - "test/private-sync/vectors/ipir-sp-client/**"
       - "test/private-sync/vectors/ipir-sp/**"
@@ -50,6 +53,8 @@ on:
       - "test/private-sync/ipir-sp/**"
       - "test/private-sync/tables/follow/**"
       - "test/private-sync/follow-routes.test.ts"
+      - "src/features/mod-shielded/**"
+      - "test/features/mod-shielded/**"
       - "test/private-sync/vectors/setup-identifier/**"
       - "test/private-sync/vectors/ipir-sp-client/**"
       - "test/private-sync/vectors/ipir-sp/**"
@@ -314,10 +319,12 @@ jobs:
         # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread), and its answers at
         # earlier heights (past.test.ts). The tables following a test chain through the add-on, each height equal to
         # tables built whole, every height of the window too, and behind the query and masks routes
-        # (test/private-sync/tables/follow/, follow-routes.test.ts).
+        # (test/private-sync/tables/follow/, follow-routes.test.ts). The shielded sync module in the process over the
+        # add-on: a wallet's padded call decoded at every height of its window
+        # (test/features/mod-shielded/addon.test.ts).
         run: >-
           npx vitest run test/private-sync/ipir-sp test/private-sync/tables/follow test/private-sync/follow-routes.test.ts
-          test/private-sync/boundary.test.ts
+          test/private-sync/boundary.test.ts test/features/mod-shielded/addon.test.ts
 
       - name: Build the add-on without the GPU backend
         run: npm run build:native -- --no-default-features --features fast-block-compile

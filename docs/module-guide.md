@@ -1261,7 +1261,7 @@ command ignores it. `/config` shows the addresses as bound and, in `network`, ea
   to 64 MiB, the reads confined, one channel per instance id. `messagePortChannel(port)` adapts a browser or
   `worker_threads` `MessagePort`.
 
-## 19. Modules UmbraDB ships: `token-metadata` and `token-metadata-api`
+## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api` and `mod-shielded`
 
 UmbraDB's package carries two public modules that are not core modules, for the token metadata of
 [MIP-0018](https://github.com/midnightntwrk/midnight-improvement-proposals/blob/eb94bc182221cd937a84ed66a5f903b060f165ab/mips/mip-0018-on-chain-token-metadata.md):
@@ -1323,6 +1323,30 @@ export default defineConfig({
   index its reads use is the indexer's: a module creates nothing in another module's schema.
 - **Its values are untrusted.** Everything it serves is what a contract published: show text as text, never follow a
   URI without your own checks. The module itself never fetches anything.
+
+### `mod-shielded`: private shielded sync
+
+`mod-shielded` (`src/features/mod-shielded/`) serves shielded sync to wallets without learning what they read: a
+generation at every height, each described by its manifest, with public files a wallet reads by range and IPIR+SP
+tables it queries ([docs/private-sync/common/generations.md](private-sync/common/generations.md)). It is a pattern of
+its own, built around the module API rather than in it:
+
+- **It writes no table and has no migration.** Its state is its folder of files (the `folder` setting) and its tables
+  in memory, built again at each start; every setting is `operational`. It reads what the core stored: `blocks`,
+  `chain-identity`, `ledger-parameters` (so it runs beside `core-ledger-state` and `core-ledger-parameters`), and it
+  starts mid-chain on a database synced from 0.
+- **Its work runs behind its callbacks.** `on-after-db-write` only tells it the committed height; it publishes every
+  height in order afterwards, opening its own reads through the `db` item (§5), never inside a callback. `on-db-write`
+  emits to its topic `mod-shielded.generations` the messages of the generations published since (§7): a generation's
+  message goes out in a later height's frame. `on-finalized` gives it the chain's head: it starts once the committed
+  height is within `startWithin` of it, and every route answers `503 not-ready` until then.
+- **Its names come from submodules.** It provides the `process` item `mod-shielded-registry`; a submodule requires it
+  and registers, from its `on-start-api`, the names it gives (a file, a table or both) and a builder the module calls
+  at its start and at each height (`src/private-sync/tables/module/builder.ts`). With none it publishes a manifest with
+  no name. What both private sync modules share is in `src/private-sync/tables/module/`, which imports nothing of the
+  core.
+- **It needs the IPIR+SP add-on** built on the machine (`npm run build:native`); without it, startup is refused with
+  the add-on's message ([operator-guide.md](operator-guide.md#private-shielded-sync-mod-shielded)).
 
 ## Appendix A. Reference
 

@@ -31,7 +31,7 @@
  *   gives the start, positions 0 and 0.
  */
 
-import { describeName, type Manifest, type NameDescription, type NameEntry, tableOfName } from "./manifest.js";
+import { describeName, type Manifest, type NameDescription, type NameEntry, servesTable, tableOfName } from "./manifest.js";
 import {
   blocksHoldingRecords,
   fullGroups,
@@ -88,11 +88,12 @@ export interface NameTables extends Shape {
   readonly records: number;
 }
 
-/** The tables of `name`; throws for a name with no table. */
+/** The tables of `name`; throws for a name with no table, or whose table the manifest does not serve. */
 export function tablesOf(manifest: Manifest, name: string): NameTables {
   const { description, entry } = entryOf(manifest, name);
   const table = tableOfName(description);
   if (table === undefined) throw new RangeError(`${name} has no table`);
+  if (!servesTable(manifest, name)) throw new RangeError(`${name}'s table is not served at height ${manifest.height}`);
   const geometry = recordGeometry(manifest.profile, table.recordBytes);
   const records = table.layout === "groups" ? groupCount(treeSize(manifest, name)) : entry.entries!;
   return {
@@ -168,9 +169,9 @@ export function masksOf(manifest: Manifest, name: string): MaskPart[] {
   return parts;
 }
 
-/** The names of the manifest that have a table, in the module's order: the names a wallet may query. */
+/** The names of the manifest whose table it serves, in the module's order: the names a wallet may query. */
 export function queryNames(manifest: Manifest): string[] {
-  return Object.keys(manifest.names).filter((name) => tableOfName(describeName(manifest.module, name)) !== undefined);
+  return Object.keys(manifest.names).filter((name) => servesTable(manifest, name));
 }
 
 /** The names a wallet queries at a sync, in the module's order: every name with a table but `nullifiers`. */

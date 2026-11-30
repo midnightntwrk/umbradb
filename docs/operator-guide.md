@@ -608,6 +608,80 @@ tables of the add-on, built at a start and changed at each chain block.
   `commitments` 1.41, `nullifiers` 0.91, `paths` 0.56) and `mod-dust`'s in 8.4 s (2.33 GiB: `paths` 0.75, `first-coins`
   1.02, `generation-paths` 0.56), on the main pool. Run the script on the server itself to see what its cores do.
 
+## Private shielded sync: `mod-shielded`
+
+`mod-shielded` serves private shielded sync: a generation at every height, its manifest, its public files and its
+IPIR+SP tables ([private-sync/common/generations.md](private-sync/common/generations.md)). It needs the IPIR+SP add-on
+(above), a database synced from height 0 with `core-ledger-state` and `core-ledger-parameters`, and its submodules,
+which give its names; with none it publishes a manifest with no name.
+
+The `umbradb` command's build carries only the core modules, so the configuration file imports `MOD_SHIELDED`, and
+each submodule it enables, from `umbradb`, lists them in its `modules` export, as for token metadata (above), and adds
+their entries; an entry of a module the file does not list is refused ("this build has no module mod-shielded"):
+
+```ts
+export const modules = [MOD_SHIELDED /* , and each of its submodules enabled */];
+// in `entries`:
+MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
+```
+
+- **Its settings**, all operational (none changes what the database holds):
+  - `folder` (required): its public files, the date map, its record, and its window's files (`window/`, the window of
+    past heights above). The public files grow with the chain: 36 bytes a shielded output and 7 a nullifier, so about
+    430 MB at 10 million outputs and nullifiers, plus a few bytes a day for the date map. The window's files come and
+    go with the window: up to about 2 GB for the three tables when every block changes a block of each. The folder is
+    the module's own: give each module, and each process, a folder of its own that holds nothing else. A start removes
+    only what the module owns there (`module.json`, `date-map/`, `window/` and a folder per submodule), and refuses to
+    start (logged, its routes answering `503 not-ready`, tried again at each block) when the folder holds another
+    module's record, or no record and anything it does not own; move that away, or name another folder.
+  - `startWithin` (100): how many heights behind the chain's head it starts. During a long sync it does nothing, and
+    its routes answer `503 not-ready`; once within the distance it builds its tables and follows every block. The
+    default is a first value.
+  - `windowHeights` (20): how many published heights it serves: its tables answer each of them as they were, their
+    manifests are kept, and each public file keeps their states. The window's files and memory grow with it.
+  - `chunks` and `margins`: per table (`commitments`, `nullifiers`, `paths`), the room a build adds and the room left
+    under which the next layout is built (the tables, above). The defaults are about 6 months of Mainnet's growth.
+  - No answer-backend setting: the module loads the add-on with its default list, `cuda,wgpu,cpu` ("Answer
+    backends", above), and with no memory budget or build-thread count. This version has no configuration setting
+    for any of them.
+- **A start** (at the first committed height within the distance, or after a restart once the node announced the
+  head): its folder is checked against the chain (its record `module.json`: another genesis, a height above the
+  database's, or another block's hash at that height empty what the module owns there), each submodule brings its files from their records to
+  the height, the date map is brought to it, and every table is built from the database, on the main pool. The
+  window then holds one height and grows to `windowHeights`; a restart starts it again, and a height from before it
+  answers `410 height-gone`. A restart continues the files from their records and builds every table again; the
+  window's files of the earlier process are removed.
+  - **The date map at a first start** reads the time of every block since genesis: about 41 s on Preprod at 3.6
+    million blocks, most of a first start there. A restart reads only the blocks after its file's height.
+- **Added to a database that already runs**, its entries start above the database's cursor, as any added entry:
+  each with a start above it, or with `start: 0` and the database's own history file (`umbradb history export`, with
+  the process stopped), from which `start: 0` resolves to the height after the file's ([Recorded
+  history](../README.md#recorded-history)). A history file older than the database resolves it to a height the
+  database has passed, and the entry is refused (`changes-past recorded`). Whatever height its entry starts at, the
+  module serves from genesis: its files and date map count from block 0, read from what the core stored.
+- **A block's work runs behind the indexer.** The after-commit callback only tells the module the committed height;
+  the module publishes every height in order, each in a read of its own, then prepares its tables and serves them. So
+  the indexer does not wait for it, and a slow module falls behind the chain rather than holding it; its manifest says
+  which height it serves. Serve it from PostgreSQL: on PGlite a read holds the database's one queue, so the indexer
+  and every route wait while the module reads a block.
+- **A failure.** A submodule that fails at its start, or at a block, is left out with the names that depend on it
+  until the process restarts; the other names go on. The tables of those names answer the heights of the window
+  that published them, and are released once the last of them leaves (19 heights later). Any other failure publishes nothing for the height, and the
+  height is tried again at the next block. A failure of the tables while serving builds them again (routes answer
+  `503 not-ready` meanwhile).
+- **What it logs** (to the console, as the module API gives a module no logger): a line when its state changes
+  (waiting, starting, serving), when a name leaves or a table is not served (with why), when a submodule is dropped,
+  when a height is not published (with the failure, a folder refused at the start among them), when it empties what
+  it owns in its folder, and the tables' build failures. At the process's start, the add-on's report of its answer
+  backends ("What the probe logs" above: the backend picked, each listed backend that failed its probe), once; while
+  it runs, each warning of the add-on (a table whose GPU failed, answered by the CPU), each line prefixed
+  `mod-shielded: `. At the end of each start, one line with what its parts took:
+  each running submodule's start, the date map brought to the height, and the tables' build (`mod-shielded: its
+  start at 3607283 took 54.1 s: mod-shielded-commitments 3.0 s, …; the date map 41.2 s; the tables 2.0 s`).
+- **Every route holds a read of the database** for its whole time, though none reads it: each call, masks read,
+  manifest or file read takes one of the core's 10 read sessions. Calls in progress are bounded by that pool.
+- **Not yet**: an admin route to rebuild a dropped submodule (a restart does it).
+
 ## Backups
 
 A backup is a `pg_dump` file of the indexer's database at one committed height, with UmbraDB's manifest as its first

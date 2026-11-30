@@ -133,7 +133,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `nullifiers`, holds 7 bytes a nullifier in chain order (a match being a spend), and the 33-byte nullifier record
   (bytes 7 to 31 of the nullifier, the height and the transaction's index) is read by its entry's position; the
   nullifier table is read only for a wallet's history, so a sync downloads none of its masks, and a wallet keeps none
-  of them between two reads of its history. The client document `docs/private-sync/common/manifest.md` is written
+  of them between two reads of its history. A name whose table the server stopped serving keeps its file: its entry
+  holds its file's fields only, the table's absent together, and no query, mask or table derivation names it
+  (`servesTable`, `queryNames`). The client document `docs/private-sync/common/manifest.md` is written
   from the code and the vectors by `scripts/private-sync/manifest-document.ts`, with its vectors in
   `test/private-sync/vectors/manifest/`.
 - The private sync public files (`src/private-sync/tables/files/`, not exported from the package yet): the files a
@@ -213,6 +215,32 @@ adheres to [Semantic Versioning](https://semver.org/).
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
+- What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
+  does not export): a registry their submodules register with, each giving a name's file, its table or both and a
+  builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);
+  a start within a distance of the chain's head, after which a generation is published at every height behind the
+  after-commit callback, in order, each in one read: the submodules' blocks, the date map's step, the tables
+  prepared, then the tables served and the module's state replaced in one synchronous turn, so a request is answered
+  from one generation whole. Every height of the follower's window (the last 20 since the start) is served: its
+  manifest with the bytes it was published with, and its calls and masks answered as the tables were then, the
+  follower's past blocks in the folder's `window/`. A submodule that fails is dropped with the names that depend on it,
+  their tables released once the last height that published them leaves the window; any other failure publishes nothing and the height is tried again. A line at the end of each start gives each running submodule's time, the date map's and the tables'. The module's record in its folder (`module.json`)
+  empties what the module owns there (its record, `date-map/`, `window/`, its submodules' folders) when the folder is
+  of another chain at a start, and nothing else; a folder that holds another module's record, or no record and
+  anything the module does not own, refuses the start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
+  (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published, sent in a
+  later block's frame and kept until a frame that carried it commits. The
+  client documents `docs/private-sync/common/generations.md` and `generations-topic.md`, with their vectors in
+  `test/private-sync/vectors/generations/`.
+- `mod-shielded` (`MOD_SHIELDED`), private shielded sync, a public module off by default: a generation at every
+  height once the committed height is within `startWithin` (100) of the chain's head, its manifest, public files and
+  IPIR+SP tables served under `/mod-shielded` at every height of its window (`windowHeights`, 20), and the topic
+  `mod-shielded.generations`. It writes no table: its state is its `folder` of files (the window's among them) and its
+  tables in memory. Its names come from submodules, which require its `process` item
+  `mod-shielded-registry` and register with it; with none it publishes a manifest with no name. It needs the IPIR+SP
+  add-on (startup is refused without it), `core-ledger-parameters`, and a database synced from height 0. It logs the
+  add-on's report of its answer backends once at start and each of the add-on's warnings. Module guide §19, operator
+  guide "Private shielded sync".
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

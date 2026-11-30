@@ -44,8 +44,8 @@ If-Match: "3f0c…"
 ```
 
 and gets `206 Partial Content` with those bytes and `Content-Range: bytes 1080000-1369907/1369908`. A range may be
-cut into parts of any size; the server answers at most its route's limit at once (1 MiB unless the route says more), so
-a large download is several ranges (asking for more is refused with `429`).
+cut into parts of any size; the server answers at most its route's limit at once, 8 MiB on the sync modules' file
+routes (`FILE_READ_BYTES`), so a large download is several ranges (asking for more is refused with `429`).
 
 `spends` has entries of different sizes, and no manifest gives its length in bytes. A wallet finds chunk k's start s
 in entry k of `spends-chunks`, then reads `spends` from s in ranges of at most the route's limit, each with the same
