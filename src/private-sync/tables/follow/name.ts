@@ -10,13 +10,18 @@
  *   work and keeps its masks.
  * - **Serving** puts the prepared blocks of every table in place, synchronously, and updates the counts, each served
  *   block's masks (kept in memory) and each block's `changed` height (the last height it was compiled again).
+ * - **The window** (`./window.ts`): each height served records, per layout, the cells it wrote with their values
+ *   before, the blocks it replaced (handed back by the serve) and the shape before it, so the name answers every height
+ *   of the follower's window. After a switch the old layout is kept whole, frozen at its last height, until that height
+ *   leaves the window; what leaves is released at the publication that makes it leave.
  * - **A capacity step or a split, in the background.** When the room left falls under the margin, the next layout
  *   (a new chunk; more tables when no shape holds it) is built on the build pool from the source at the height just
  *   published, while the current tables go on following and answering. The chain blocks published meanwhile are
  *   kept; at the first height prepared after the build is ready, they are written to the new tables with that height's
  *   changes, each block they touch compiled once, and the new layout is served at that height for every table of the
- *   name, every block's `changed` that height; the old tables are released (an answer in flight keeps one until it
- *   ends). If a block does not fit before the build is ready, its height waits for the build; with none under way, a
+ *   name, every block's `changed` that height; the old tables answer the heights they served until the last of them
+ *   leaves the window, then are released (at once without a window; an answer in flight keeps one until it ends). If
+ *   a block does not fit before the build is ready, its height waits for the build; with none under way, a
  *   build sized for the block runs on the main pool from the height published, and the height waits for it. That
  *   layout belongs to the preparation until it is served: a preparation discarded, or one that fails, releases it and
  *   leaves the name as it was.
@@ -39,12 +44,14 @@ import { MAX_CALL_TABLES } from "../call.js";
 import { planBuild } from "../capacity.js";
 import { recordsInTable } from "../placement.js";
 import type { Profile } from "../profile.js";
+import { HeightLeft } from "../routes.js";
 import { colsFor, recordGeometry } from "../shape.js";
-import type { EnginePool, EnginePrepared, EngineTable, TableEngine } from "./engine.js";
+import type { EngineAnswers, EnginePool, EnginePrepared, EngineTable, TableEngine } from "./engine.js";
 import { FollowError } from "./errors.js";
 import { keyedParts, now } from "./fill.js";
 import { type BlockPlan, groupsOfLeaves, type NameLayout, type NameState, planBlock, roomLeft } from "./plan.js";
 import { type BlockChanges, joinedChanges, type RecordSource } from "./source.js";
+import { LayoutHistory, type PastFiles, type ReplacedBlock } from "./window.js";
 
 /** How one name is followed. */
 export interface NameOptions {
@@ -67,7 +74,7 @@ export function defaultMargin(layout: NameLayout, chunk: number): number {
   return Math.max(1, Math.min(Math.max(Math.ceil(chunk / 20), least), Math.floor(chunk / 2)));
 }
 
-/** What a name serves at its height: what the manifest of that height says of it. */
+/** What a name serves at a height: what the manifest of that height says of it. */
 export interface NameView {
   readonly name: string;
   readonly height: number;
@@ -130,6 +137,10 @@ export interface NameTiming {
 
 /** The tables of a name at one layout, and what they serve. */
 interface TableSet {
+  /** The layout's number in its name: 0 at the start, one more at each switch. */
+  id: number;
+  /** The heights the layout served and what each changed: the window's record of it. */
+  history: LayoutHistory;
   readonly tables: number;
   readonly rows: number;
   /** Column blocks allocated in each table. */
@@ -256,6 +267,12 @@ export class FollowedName {
   #stopped: { readonly height: number; readonly error: FollowError } | undefined;
   /** Failures told at the next publication's end, not inside it. */
   readonly #toReport: unknown[] = [];
+  /** Layouts replaced by a switch, frozen at their last height, kept while that height is in the window. */
+  #old: TableSet[] = [];
+  /** The layouts served so far: the next one's number. */
+  #layouts = 1;
+  /** The window's files and loaded budget; none for a follower without a window. */
+  readonly #files: PastFiles | undefined;
   /** Hears of a background build that failed and of the name stopping; with none, `console.warn` is written to. */
   readonly #onBuildError: ((error: unknown) => void) | undefined;
   /** The background builds that failed in a row, until one is built. */
@@ -268,6 +285,7 @@ export class FollowedName {
     current: TableSet,
     onBuildError: ((error: unknown) => void) | undefined,
     maxTables: number,
+    files: PastFiles | undefined,
   ) {
     this.name = options.name;
     this.layout = options.layout;
@@ -280,6 +298,7 @@ export class FollowedName {
     this.#current = current;
     this.#onBuildError = onBuildError;
     this.#maxTables = maxTables;
+    this.#files = files;
   }
 
   /** Checks a name's options. */
@@ -294,7 +313,7 @@ export class FollowedName {
    * Builds the name's tables from its source at `height`, on `pool`: `main` for a start before any route opens.
    * `onBuildError` hears of a background build that failed, and of the name stopping; without it, those are written
    * with `console.warn`. When no layout of `maxTables` tables or fewer holds the records, the name starts stopped (and
-   * that is reported).
+   * that is reported). `files` keeps the window's replaced blocks; without it the name keeps none past a publication.
    */
   static async start(
     profile: Profile,
@@ -304,6 +323,7 @@ export class FollowedName {
     pool: EnginePool,
     onBuildError?: (error: unknown) => void,
     maxTables: number = MAX_CALL_TABLES,
+    files?: PastFiles,
   ): Promise<FollowedName> {
     FollowedName.check(options);
     const count = await options.source.count(height);
@@ -314,13 +334,13 @@ export class FollowedName {
       allocation = allocate(probe, count, 1);
     } catch (error) {
       if (!(error instanceof FollowError && error.kind === "no-layout")) throw error;
-      const stopped = new FollowedName(profile, engine, options, emptySet(height, count), onBuildError, maxTables);
+      const stopped = new FollowedName(profile, engine, options, emptySet(profile, height, count), onBuildError, maxTables, files);
       stopped.#stopped = { height, error: stoppedError(options.name, height, error) };
       stopped.#tell(stopped.#stopped.error);
       return stopped;
     }
     const set = await buildSet(probe, allocation, height, count, pool);
-    return new FollowedName(profile, engine, options, set, onBuildError, maxTables);
+    return new FollowedName(profile, engine, options, set, onBuildError, maxTables, files);
   }
 
   /** Set once the name stopped following (no allowed layout holds its records): the height, and why. */
@@ -349,6 +369,133 @@ export class FollowedName {
     };
   }
 
+  /**
+   * What the name served at height `g`, a height the window holds: its layout's tables, rows and capacity, the blocks
+   * served and the items held then, and each served block's `changed` height then. `undefined` when no layout of the
+   * name served `g` (it left the window, or is not published), or the name stopped.
+   */
+  viewAt(g: number): NameView | undefined {
+    if (this.#stopped !== undefined) return g === this.#current.height ? this.view() : undefined;
+    const set = this.#setAt(g);
+    if (set === undefined) return undefined;
+    if (g >= set.height) return { ...this.#viewOf(set), height: g };
+    const served = set.history.servedAt(g, set.served);
+    return {
+      ...this.#viewOf(set),
+      height: g,
+      cols: served * this.#profile.ring,
+      count: set.history.countAt(g, set.count),
+      changed: set.changed.map((heights, k) => heights.slice(0, served).map((h, b) => set.history.replacedAt(k, b, g)?.from ?? h)),
+    };
+  }
+
+  #viewOf(set: TableSet): NameView {
+    return {
+      name: this.name,
+      height: set.height,
+      tables: set.tables,
+      rows: set.rows,
+      cols: set.served * this.#profile.ring,
+      count: set.count,
+      capacity: set.capacity,
+      changed: set.changed.map((heights) => [...heights]),
+    };
+  }
+
+  /** The layout that served height `g`: the current one from its first height, or an old one kept for the window. */
+  #setAt(g: number): TableSet | undefined {
+    const c = this.#current;
+    if (g >= c.history.first && g <= c.height) return c;
+    return this.#old.find((s) => g >= s.history.first && g <= s.height);
+  }
+
+  /**
+   * Answers R requests to table `k` as it was at height `g`, a height of the window: the current height's path, or
+   * the add-on's answer at an earlier height from the cells written since and the blocks replaced since. `HeightLeft`
+   * when no layout of the name served `g`, or when the table changed while the call was processed.
+   */
+  async answerAt(k: number, g: number, requests: Uint8Array): Promise<Uint8Array> {
+    const set = this.#setAt(g);
+    if (set === undefined) throw new HeightLeft(`${this.name} serves no layout at height ${g}`);
+    const table = set.engineTables[k];
+    if (table === undefined) throw new Error(`${this.name} has no table ${k} followed`);
+    const generation = set.generations[k]!;
+    let answered: EngineAnswers;
+    if (g >= set.height) {
+      answered = await table.answer(requests);
+    } else {
+      const plan = set.history.planAt(k, g, set.served);
+      try {
+        answered = await table.answerPast(requests, {
+          blocks: plan.blocks,
+          states: [...plan.states.values()].map((r) => r.state),
+          rows: plan.rows,
+          cols: plan.cols,
+          before: plan.before,
+        });
+      } finally {
+        // The states it read from their files stay loaded: counted in the budget, the least recently used unloaded.
+        this.#files?.used(plan.states.values());
+      }
+    }
+    if (answered.generation !== generation) throw new HeightLeft(`the tables of ${this.name} changed while the call was processed`);
+    return answered.answers;
+  }
+
+  /**
+   * Table `k`'s block `block`'s masks at height `g`, from memory: the replaced block's valid then, or the block's now.
+   * `HeightLeft` when no layout of the name served `g`; `undefined` past the tables or the blocks served then.
+   */
+  masksAt(k: number, block: number, g: number): Uint8Array | undefined {
+    const set = this.#setAt(g);
+    if (set === undefined) throw new HeightLeft(`${this.name} serves no layout at height ${g}`);
+    if (g >= set.height) return set.masks[k]?.[block];
+    if (block >= set.history.servedAt(g, set.served)) return undefined;
+    return set.history.replacedAt(k, block, g)?.masks ?? set.masks[k]?.[block];
+  }
+
+  /**
+   * The window's bookkeeping after a height is published: every record of a height up to `oldest` is dropped, the
+   * blocks it replaced released (their files removed), an old layout whose last height is below `oldest` released; the
+   * blocks the height `height` replaced, still needed, are stored. Never throws.
+   */
+  afterWindow(oldest: number, height: number): void {
+    const leave = (b: ReplacedBlock): void => {
+      if (this.#files !== undefined) this.#files.leave(b);
+      else if (!b.left) {
+        b.left = true;
+        b.state.release();
+      }
+    };
+    for (const b of this.#current.history.leave(oldest)) leave(b);
+    this.#old = this.#old.filter((set) => {
+      if (set.height < oldest) {
+        for (const b of set.history.replaced()) leave(b);
+        releaseSet(set);
+        return false;
+      }
+      for (const b of set.history.leave(oldest)) leave(b);
+      return true;
+    });
+    if (this.#files !== undefined && height > oldest) for (const b of this.#current.history.replacedAtHeight(height)) this.#files.keep(b);
+  }
+
+  /** What the window keeps of the name: per table of the current layout, and the old layouts' bytes. */
+  windowReport(): {
+    readonly heights: number;
+    readonly tables: readonly { readonly replaced: number; readonly loadedBytes: number; readonly cells: number }[];
+    readonly layouts: readonly { readonly last: number; readonly bytes: number }[];
+  } {
+    const set = this.#current;
+    const cells = set.history.cellsKept(set.tables);
+    const tables = Array.from({ length: set.tables }, (_, k) => {
+      const replaced = set.history.replaced().filter((b) => b.table === k && !b.left);
+      return { replaced: replaced.length, loadedBytes: replaced.reduce((n, b) => n + bytesOf(b), 0), cells: cells[k]! };
+    });
+    const layouts = this.#old.map((old) => ({ last: old.height, bytes: setBytes(old) + old.history.replaced().reduce((n, b) => n + bytesOf(b), 0) }));
+    return { heights: set.history.heights, tables, layouts };
+  }
+
   /** The table that answers table k now, and its generation; `undefined` past the tables. */
   table(k: number): { readonly table: EngineTable; readonly generation: number } | undefined {
     const set = this.#current;
@@ -361,14 +508,17 @@ export class FollowedName {
     return this.#current.masks[k]?.[block];
   }
 
-  /** Bytes the name's tables hold, per table, now; and those of a layout being built, once built. */
-  memory(): { readonly tables: readonly number[]; readonly building: readonly number[] } {
+  /**
+   * Bytes the name's tables hold, per table, now; those of a layout being built, once built; and those of the old
+   * layouts the window keeps, per layout.
+   */
+  memory(): { readonly tables: readonly number[]; readonly building: readonly number[]; readonly kept: readonly number[] } {
     const bytes = (set: TableSet | undefined): number[] =>
       (set?.engineTables ?? []).map((t) => {
         const info = t.info();
         return info.cellsBytes + info.packingBytes;
       });
-    return { tables: bytes(this.#current), building: bytes(this.#pending?.result) };
+    return { tables: bytes(this.#current), building: bytes(this.#pending?.result), kept: this.#old.map(setBytes) };
   }
 
   /** Whether a layout is being built, or built and waiting for its switch. */
@@ -527,15 +677,20 @@ export class FollowedName {
     );
     const blocks: EnginePrepared[][] = [];
     let failure: unknown;
-    for (const outcome of settled) {
+    settled.forEach((outcome, i) => {
       const mine: EnginePrepared[] = [];
       for (const one of outcome.status === "fulfilled" ? outcome.value : []) {
         if (one.status === "fulfilled") mine.push(one.value);
         else failure ??= one.reason;
       }
       if (outcome.status === "rejected") failure ??= outcome.reason;
+      // The window takes each run's cells back to the values it replaced: a block prepared without them is a failure.
+      mine.forEach((p) => {
+        const runs = fits.tables[i]!.blocks.find((b) => b.block === p.block)?.runs.length ?? 0;
+        if (p.replaced?.length !== runs) failure ??= new Error(`${this.name}: block ${p.block} of table ${fits.tables[i]!.table} was prepared without the cells its ${runs} runs replaced`);
+      });
       blocks.push(mine);
-    }
+    });
     if (failure === undefined && this.#closed) failure = new FollowError("closed", `${this.name} was closed while chain block ${height} compiled`);
     if (failure !== undefined) {
       fits.tables.forEach((work, i) => blocks[i]!.forEach((p) => discardQuietly(set.engineTables[work.table]!, p)));
@@ -608,13 +763,42 @@ export class FollowedName {
       return;
     }
     const set = p.set;
+    // A switch starts the new layout's record at this height; otherwise this height's record of the layout begins.
+    const record = p.replaces === undefined ? set.history.begin(p.height, set.served, set.count) : undefined;
     p.plan.tables.forEach((work, i) => {
       const list = p.blocks[i]!;
       if (list.length === 0) return;
       const table = set.engineTables[work.table]!;
       const served = table.serve(list);
       set.generations[work.table] = served.generation;
+      for (const old of served.previous) {
+        // A new layout's blocks built before its switch were served at no height of the window.
+        if (record === undefined) {
+          old.release();
+          continue;
+        }
+        record.replaced.push({
+          name: this.name,
+          layout: set.id,
+          table: work.table,
+          block: old.block,
+          from: set.changed[work.table]![old.block]!,
+          to: p.height - 1,
+          masks: set.masks[work.table]![old.block]!,
+          state: old,
+          fileBytes: 0,
+          counted: false,
+          storing: false,
+          left: false,
+        });
+      }
       for (const b of list) {
+        // The cells written into a block served before, with the values they replaced; a new block held zeros at no
+        // height before.
+        if (record !== undefined && b.block < record.servedBefore) {
+          const runs = work.blocks.find((w) => w.block === b.block)!.runs;
+          runs.forEach((run, r) => LayoutHistory.written(record, work.table, run.row, run.col, b.replaced[r]!));
+        }
         set.masks[work.table]![b.block] = b.masks;
         set.changed[work.table]![b.block] = p.height;
       }
@@ -624,12 +808,16 @@ export class FollowedName {
     set.height = p.height;
     if (p.replaces !== undefined) {
       for (const heights of set.changed) heights.fill(p.height);
+      set.id = this.#layouts++;
+      set.history = new LayoutHistory(p.height, this.#profile.ring);
       this.#current = set;
       // A layout built for the block replaces a layout built in the background, which is released (or, still running,
       // released when it ends).
       this.#replacePending(undefined, set);
       this.#buildFailure = undefined;
-      releaseSet(p.replaces);
+      // The old layout answers the window's heights it served until its last one leaves (`afterWindow`).
+      p.replaces.history.last = p.replaces.height;
+      this.#old.push(p.replaces);
     } else if (this.#pending !== undefined) {
       this.#pending.kept.push(p.changes);
     }
@@ -643,9 +831,25 @@ export class FollowedName {
   #stopAt(height: number, count: number, error: FollowError): void {
     this.#stopped = { height, error };
     this.#replacePending(undefined);
+    this.#releaseWindow();
     releaseSet(this.#current);
-    this.#current = emptySet(height, count);
+    this.#current = emptySet(this.#profile, height, count);
     this.#toReport.push(error);
+  }
+
+  /** Releases what the window keeps: the replaced blocks of every layout, and the old layouts. */
+  #releaseWindow(): void {
+    for (const set of [this.#current, ...this.#old]) {
+      for (const b of set.history.replaced()) {
+        if (this.#files !== undefined) this.#files.leave(b);
+        else if (!b.left) {
+          b.left = true;
+          b.state.release();
+        }
+      }
+    }
+    for (const set of this.#old) releaseSet(set);
+    this.#old = [];
   }
 
   /**
@@ -750,10 +954,19 @@ export class FollowedName {
     await this.#pending?.promise;
   }
 
-  /** Releases every table, a layout being built included. */
+  /**
+   * Releases a layout being built, if any, for a name its follower takes no more heights for (dropped): it starts no
+   * other, since `afterPublish` is no longer called for it.
+   */
+  dropBuild(): void {
+    this.#replacePending(undefined);
+  }
+
+  /** Releases every table, a layout being built and those the window keeps included. */
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#releaseWindow();
     releaseSet(this.#current);
     this.#replacePending(undefined);
   }
@@ -773,8 +986,10 @@ interface BuildProbe {
 }
 
 /** The tables of a name that serves nothing: stopped at `height`, holding `count` items. */
-function emptySet(height: number, count: number): TableSet {
+function emptySet(profile: Profile, height: number, count: number): TableSet {
   return {
+    id: 0,
+    history: new LayoutHistory(height, profile.ring),
     tables: 0,
     rows: 0,
     capacity: 0,
@@ -841,6 +1056,8 @@ async function buildSet(probe: BuildProbe, allocation: Allocation, height: numbe
     throw error;
   }
   return {
+    id: 0,
+    history: new LayoutHistory(height, profile.ring),
     tables,
     rows,
     capacity,
@@ -858,6 +1075,29 @@ async function buildSet(probe: BuildProbe, allocation: Allocation, height: numbe
 /** Releases every table of a set. */
 function releaseSet(set: TableSet): void {
   for (const table of set.engineTables) table.release();
+}
+
+/** Bytes a set's tables hold. */
+function setBytes(set: TableSet): number {
+  let total = 0;
+  for (const t of set.engineTables) {
+    try {
+      const info = t.info();
+      total += info.cellsBytes + info.packingBytes;
+    } catch {
+      // A released table holds nothing.
+    }
+  }
+  return total;
+}
+
+/** Bytes a replaced block holds in memory now. */
+function bytesOf(block: ReplacedBlock): number {
+  try {
+    return block.left ? 0 : block.state.info().bytes;
+  } catch {
+    return 0;
+  }
 }
 
 /** Discards a prepared block, ignoring a table already released. */

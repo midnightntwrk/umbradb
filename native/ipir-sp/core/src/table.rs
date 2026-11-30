@@ -2,18 +2,19 @@
 
 use crate::backend::{AnswerBackend, Ask, CpuBackend, TableChange, CPU};
 use crate::lane::Lane;
+use crate::past::{CellBefore, HeldState, PastBlock, PastCall};
 use crate::pools::{self, Pool, Witness};
 use crate::request::{self, CheckedRequest};
 use crate::{Error, ANSWER_MAGIC, MASKS_MAGIC};
 use ipir_native_client::wire::{down, encode, packed_len};
-use ipir_sp::native::NativePublicSetup;
+use ipir_sp::native::{pack_blocks, NativePublicSetup, NativeServerRequest};
 use ipir_sp_client::{native_profile, profile::RING, TableSetup};
 use rayon::prelude::*;
 use reinspiring::{
     lift_ntt::{LiftContext, PreparedPublicDot},
     native::NativePreprocessed,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -44,7 +45,8 @@ static NEXT_PREPARED: AtomicU64 = AtomicU64::new(1);
 /// the CPU can answer at any moment.
 pub struct Table {
     number: u64,
-    setup: NativePublicSetup,
+    /// Shared with the blocks a serve replaced ([`PastBlock`]), which store and read their state under it.
+    setup: Arc<NativePublicSetup>,
     growable: bool,
     capacity: usize,
     context: HintContext,
@@ -293,6 +295,10 @@ pub struct PreparedBlock {
     /// The block's published masks once it is served ([`crate::BLOCK_MASKS_BYTES`]).
     pub masks: Vec<u8>,
     pub timing: BlockTiming,
+    /// For each run given, in order, the cells it replaced: those under it in the cells it was written over (the
+    /// block's as written when it was prepared, or the cells given), before any run of the preparation was written. A
+    /// caller that answers at earlier heights keeps them, the values to take back to.
+    pub replaced: Vec<Vec<u16>>,
 }
 
 /// What [`Table::serve`] did.
@@ -649,7 +655,7 @@ impl Table {
         let backend = placed.backend.clone();
         let table = Self {
             number,
-            setup,
+            setup: Arc::new(setup),
             growable,
             capacity,
             context,
@@ -1243,6 +1249,15 @@ impl Table {
             (None, Some(base)) => base.as_ref().clone(),
             (None, None) => unreachable!("a preparation takes cells or the block's cells"),
         };
+        // What each run replaces, read before any run is written: overlapping runs both name the cells as they were.
+        let replaced: Vec<Vec<u16>> = runs
+            .iter()
+            .map(|(row, col, cells)| {
+                (0..cells.len())
+                    .map(|i| new[(col + i) * rows + row])
+                    .collect()
+            })
+            .collect();
         for (row, col, cells) in &runs {
             for (i, &value) in cells.iter().enumerate() {
                 new[(col + i) * rows + row] = value;
@@ -1263,6 +1278,7 @@ impl Table {
             index,
             masks: block.masks.clone(),
             timing: block.timing,
+            replaced,
         };
         state.prepared.insert(
             id,
@@ -1488,6 +1504,163 @@ impl Table {
         })
     }
 
+    /// Keeps a compiled block this table served and a serve or a compile replaced ([`ServedSet::previous`],
+    /// [`CompiledBlock::previous`]), for the answers at the heights it served ([`Table::respond_past`]).
+    pub fn keep_past(&self, block: Arc<ServedBlock>) -> Result<PastBlock, Error> {
+        if block.rows != self.rows() || block.index >= self.capacity {
+            return Err(Error::invalid(
+                "this compiled block is not one of this table's: another row count, or past its capacity",
+            ));
+        }
+        Ok(PastBlock::new(self.number, self.setup.clone(), block))
+    }
+
+    /// Answers a call as the table was at an earlier height, from the served blocks of `snapshot` (taken when the call
+    /// arrived) and what [`PastCall`] says changed since: the first pass over the current cells of the `past.blocks`
+    /// first blocks (those served then), the cells written since taken back to their values then (one multiply-add a
+    /// cell, as patch 0004's `take_back`), and each answered block packed with the state `past.states` gives for it
+    /// (the block's state then) or, for a block not given, its state now, by patch 0005's `pack_blocks`. The answers
+    /// are those a table built whole at that height gives the same requests, laid end to end; their generation is the
+    /// snapshot's.
+    ///
+    /// The call is checked as [`Table::respond`] checks it (the same refusals). Refused as `Invalid`, before any file
+    /// is read: no block or more than the snapshot serves; a state of another table or of a block not answered, or two
+    /// of one block; a cell outside the table or named twice; and a cell of an answered block given no state whose
+    /// value then is not its value now, since that block's state now would pack it into an answer that decodes to
+    /// other cells, with nothing to show it. A state's file that cannot be read, or holds another state, fails the
+    /// call (`Failed`). Runs on the CPU, on the current rayon pool, whatever backend answers the table's calls: it
+    /// reads the cells and compiled states the table keeps on the host, and leaves the table's placement as it is. The
+    /// answers name the CPU, with no device time and no change of placement.
+    pub fn respond_past(
+        &self,
+        snapshot: &Snapshot,
+        call: &[u8],
+        past: PastCall,
+    ) -> Result<Answers, Error> {
+        if snapshot.table != self.number {
+            return Err(Error::invalid("this snapshot is another table's"));
+        }
+        let requests = request::check_call(&self.setup, call)?;
+        let served = snapshot.blocks.len();
+        if past.blocks == 0 || past.blocks > served {
+            return Err(Error::invalid(format!(
+                "an answer at an earlier height answers 1 to {served} column blocks (those served then), got {}",
+                past.blocks
+            )));
+        }
+        let rows = self.rows();
+        let mut given = HashSet::with_capacity(past.states.len());
+        for state in &past.states {
+            if state.table != self.number || state.rows != rows {
+                return Err(Error::invalid(format!(
+                    "the replaced block {} given is another table's",
+                    state.index
+                )));
+            }
+            if state.index >= past.blocks {
+                return Err(Error::invalid(format!(
+                    "a state is given for block {}, which is not answered (blocks 0 to {})",
+                    state.index,
+                    past.blocks - 1
+                )));
+            }
+            if !given.insert(state.index) {
+                return Err(Error::invalid(format!(
+                    "two states are given for block {}",
+                    state.index
+                )));
+            }
+        }
+        let cols = self.capacity * RING;
+        let answered = past.blocks * RING;
+        let mut named = HashSet::with_capacity(past.changes.len());
+        for change in &past.changes {
+            if change.row as usize >= rows || change.col as usize >= cols {
+                return Err(Error::invalid(format!(
+                    "a cell to take back at row {}, column {} is outside a table of {rows} rows allocated for {cols} \
+                     columns",
+                    change.row, change.col
+                )));
+            }
+            if !named.insert((change.row, change.col)) {
+                return Err(Error::invalid(format!(
+                    "the cell at row {}, column {} is named twice: each cell once, with its value at the height \
+                     answered for",
+                    change.row, change.col
+                )));
+            }
+        }
+        check_plaintexts(&self.setup, past.changes.iter().map(|change| change.before))?;
+        for change in past.changes.iter().filter(|c| (c.col as usize) < answered) {
+            let block = change.col as usize / RING;
+            if !given.contains(&block) && cell_of(&snapshot.blocks[block], change) != change.before
+            {
+                return Err(Error::invalid(format!(
+                    "column block {block} changed since the height answered for (the cell at row {}, column {}): \
+                     pack it with the state it was served with then",
+                    change.row, change.col
+                )));
+            }
+        }
+        let mut chosen: Vec<Option<HeldState>> = (0..past.blocks).map(|_| None).collect();
+        for state in past.states {
+            let index = state.index;
+            chosen[index] = Some(state.hold()?);
+        }
+        let states: Vec<&NativePreprocessed> = chosen
+            .iter()
+            .zip(&snapshot.blocks)
+            .map(|(given, now)| {
+                given
+                    .as_ref()
+                    .map_or_else(|| now.preprocessed(), HeldState::preprocessed)
+            })
+            .collect();
+        let changes: Vec<&CellBefore> = past
+            .changes
+            .iter()
+            .filter(|change| (change.col as usize) < answered)
+            .collect();
+        let mask = self.setup.profile().packing().q() - 1;
+        let each = request::request_len(&self.setup);
+        let mut bytes = Vec::new();
+        for (i, raw) in call.chunks_exact(each).enumerate() {
+            let read = NativeServerRequest::read(&self.setup, raw).map_err(|e| {
+                Error::failed(format!("request {i}, checked, could not be read: {e}"))
+            })?;
+            let query = read.prepared_query();
+            let mut first = vec![0u64; answered];
+            first
+                .par_chunks_mut(RING)
+                .zip(snapshot.blocks[..past.blocks].par_iter())
+                .for_each(|(out, block)| {
+                    out.par_iter_mut()
+                        .zip(block.cells().par_chunks_exact(rows))
+                        .for_each(|(out, column)| *out = query.dot(column))
+                });
+            // Patch 0004's arithmetic: w ← (w − query[row] · (now − before)) mod q, q a power of two.
+            let lifted = read.query();
+            for change in &changes {
+                let col = change.col as usize;
+                let now = u64::from(cell_of(&snapshot.blocks[col / RING], change));
+                let x = lifted[change.row as usize]
+                    .wrapping_mul(now.wrapping_sub(u64::from(change.before)));
+                first[col] = first[col].wrapping_sub(x) & mask;
+            }
+            let (answer, _) = pack_blocks(&self.setup, &read, &first, &states).map_err(failed)?;
+            bytes.extend(answer);
+        }
+        Ok(Answers {
+            bytes,
+            count: requests.len(),
+            generation: snapshot.generation,
+            backend: CPU.to_string(),
+            warnings: Vec::new(),
+            device_ms: None,
+            placement: None,
+        })
+    }
+
     /// Checks a call as [`Table::respond`] does, without answering it.
     pub fn check_call(&self, call: &[u8]) -> Result<Vec<CheckedRequest>, Error> {
         request::check_call(&self.setup, call)
@@ -1663,6 +1836,11 @@ impl HintContext {
             .map_err(failed)?;
         Ok(Self { lift, polys })
     }
+}
+
+/// The value now, in a served block, of the cell a change names (the change's column is the table's).
+fn cell_of(block: &ServedBlock, change: &CellBefore) -> u16 {
+    block.cells[(change.col as usize % RING) * block.rows + change.row as usize]
 }
 
 /// Every cell must be a canonical plaintext of the profile (below p); with 16-bit cells every `u16` is.

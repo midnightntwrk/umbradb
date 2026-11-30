@@ -527,15 +527,47 @@ tables of the add-on, built at a start and changed at each chain block.
   one more table when no shape within 2^30 cells holds the records. The chain goes on meanwhile on the current tables;
   at the first height after the build ends, the chain blocks since are written to the new tables and the name switches
   to them at once, every table together. Every wallet then downloads that name's masks again. Until the switch the
-  process holds both layouts (that name's memory twice); the old tables are released at the switch, once their last
-  answer ends. A chain block that does not fit before the build ends waits for it; with none under way, a build sized
+  process holds both layouts (that name's memory twice); with the window (below) the old tables are kept after the
+  switch for the heights they served, and released once the last of them leaves the window (19 heights, about 114
+  seconds, later); without it they are released at the switch. An answer in flight keeps a table until it ends. A chain block that does not fit before the build ends waits for it; with none under way, a build sized
   for the block runs on the main pool and the height waits for it. A background build that fails is reported to the
   module (with no handler, the first failure of a run is written to the console) and tried again 2, 4, 8, … heights
   later, at most 128 apart.
 - **A name no allowed layout holds.** A name has at most 8 tables, the most a call takes. When its next layout would
   need more, that is reported and the name goes on while its tables hold its records. At the chain block they no longer
-  hold, the name stops following: that is reported once, its tables are released, its calls are refused, and the
-  module's other names go on. A start in that state starts the other names.
+  hold, the name stops following: that is reported once, its tables are released, its calls and masks reads are
+  answered `404 not-found` at every height (those of the window before the stop included), and the module's other
+  names go on. A start in that state starts the other names.
+- **The window of past heights.** A module's follower answers every height published since the process started, up to
+  the last 20 (about 2 minutes at 6-second blocks): the latest and the 19 before it, the manifests' `oldestHeight` to
+  `height` (`docs/private-sync/common/window.md`). A module turns it on with the follower's option `window: { folder:
+  windowFolder(path) }` (`src/private-sync/tables/window-folder.ts`); `window.heights` sets another length. Without
+  the option the follower answers the latest height alone. A restart starts the window again at one height.
+  - **What an answer at an earlier height costs.** The add-on answers it from the current tables: the first pass over
+    the current cells of the blocks served then, one multiply-add a cell written since, and each block that changed
+    since packed with its compiled state of then, on the CPU (whatever answers the latest height, a GPU included) on
+    the main pool. A state not loaded is read from its file first, and stays loaded within the budget below. No such
+    answer has been timed yet.
+  - **The folder** holds the compiled state of every column block a publication replaced, one file a block (`*.past`,
+    33,587,488 bytes each under `ipir-sp-1`), written after the publication off the JavaScript thread and removed when
+    the last height it served leaves the window. When every chain block changes one block of each table, a table has
+    at most 19 files, about 640 MB; `mod-shielded`'s three tables about 2 GB. Give each module a folder of its own on a
+    disk with that room: the follower removes the `*.past` files it finds there when it starts (so nothing of a killed
+    process is read) and when it closes, and touches nothing else. Two followers given one folder remove each other's
+    files.
+  - **The loaded budget** (`window.loadedBytes`, 512 MiB a follower by default, about 15 blocks' states): the states
+    stored or answered with most recently stay in memory, the least recently used unloaded first. An answer that needs
+    a state not loaded reads its file and keeps the state read within the budget, so the first call at one of the
+    oldest heights waits for a read of 34 MB a block that changed, and the calls after it at that height read no file
+    while the budget holds the state. A first value, to be set again from measured calls.
+  - **Memory.** Beside the current tables: the cells each height of the window wrote, with their values before (a few
+    kilobytes a height); a replaced block whole (its cells and compiled state, about 100 MB at 16,384 rows) from its
+    publication until its file is written; the loaded states within the budget; and after a rebuild or a split, the old
+    layout whole, frozen at its last height, until that height leaves: that name's memory twice for 19 heights.
+  - **What it reports**: the follower's `window()` gives the window's heights, the loaded states' bytes, the files'
+    count and bytes, and per name and table the replaced blocks kept, their bytes in memory and the cells kept;
+    `memory()` gives an old layout's bytes while it is kept (`kept`). A store that fails is reported to the module (with
+    no handler, written to the console); the block then stays whole in memory and answers from there.
 - **The options of a followed name**: `chunk`, the room a build adds, in records (groups of 256 leaves for a group
   table); the defaults are about 6 months of Mainnet's growth (`NAMED_TABLES`): 28,000 outputs, 28,000 nullifiers, 110
   groups of shielded leaves, 38,000 groups of Dust commitments, 110,000 first coins, 420 groups of generation leaves.

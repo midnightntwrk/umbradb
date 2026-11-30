@@ -178,12 +178,41 @@ adheres to [Semantic Versioning](https://semver.org/).
   height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its next layout (a
   new chunk, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one height; a
   build that fails is reported and tried again after a backoff by height.
-  A name no layout of 8 tables or fewer holds stops following, reported, and the others go on. The follower fills the
+  A name no layout of 8 tables or fewer holds stops following, reported, and the others go on; its query and masks
+  routes answer 404 at every height, the window's heights before its stop included (`NoTable`). The follower fills the
   query and masks routes' seams for the height it serves: a call enters when it is made, and one processed after its
   height left is refused as gone; its errors have a kind (`FollowError`), the add-on's `busy` among them. A record's
   bytes as a table's cells, and the runs of cells a change writes, are pure functions of the table layer (`cells.ts`),
   described in `docs/private-sync/common/table-layout.md`. `bench/private-sync/table-follow.ts` times a chain block's
   work at the 10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
+- The IPIR+SP add-on answers a table as it was at an earlier height. A preparation gives the cells its runs replaced
+  (`replaced`); a serve hands back the blocks it replaced as past blocks (`previous`: `IpirSpPastBlock`), whose compiled
+  state is written to a file in patch 0005's stored form under a label (`store`), let go from memory (`unload`), read
+  back (`load`, refused for another row count, setup or label, or a file cut short) and released (`release`).
+  `IpirSpTable.answerPast(call, { blocks, states, rows, cols, before })` answers with the first pass over the current
+  cells of the blocks served then, the cells written since taken back, and each block that changed packed with its
+  state of then: the answers a table built whole at that height gives, on the CPU. An answered block that changed but
+  is given no state is refused; an answer takes its states and opens their files when it is called, so it finishes
+  whatever is released or removed after. The add-on's interface version is now 6: build it again (`npm run
+  build:native`). `docs/private-sync/ipir-sp/server-addon.md` says what a caller may rely on.
+- Answers at an earlier height of a table on the GPU are made on the CPU, from the cells and compiled states the table
+  keeps on the host, on the main pool (never on a thread for device calls); they carry no device time and no change of
+  placement (`deviceMs` and `placement` null), and leave the table's placement as it is. The add-on has the answer
+  backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
+  built with either alone is refused: build it again (`npm run build:native`).
+- The private sync tables answer every height of a window: the heights published since the follower started, up to
+  the last 20 (`window: { folder, heights?, loadedBytes? }` of the follower; without it, the latest height alone).
+  Each height of the window is answered as the tables built whole at that height would answer, with that height's
+  shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
+  each height wrote with their values before, the blocks each height replaced (their states written to the window's
+  folder, `windowFolder(path)`, kept loaded within a byte budget, 512 MiB by default, the least recently used
+  unloaded first; a state an answer reads from its file stays loaded for the next calls) and the shape before each
+  height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
+  released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
+  window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
+  of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
+  its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
+  vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

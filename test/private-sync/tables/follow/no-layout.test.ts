@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
-import type { Profile } from "../../../../src/private-sync/tables/index.js";
+import { NoTable, type Profile } from "../../../../src/private-sync/tables/index.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
 import { expectFollowedEqualsWhole, follow, namesOf, requestsFor, startFollower } from "./harness.js";
 import { StandInEngine } from "./stand-in-engine.js";
@@ -48,10 +48,10 @@ describe("a name no allowed layout holds", () => {
     expect(told.list.filter((r) => /stopped following/.test(r.message))).toEqual([{ name: "commitments", kind: "no-layout", message: view.stopped!.reason }]);
     expect(follower.view("first-coins")).toMatchObject({ height: 5, count: 108 });
     expect(follower.height).toBe(5);
-    // Its calls are refused and it holds no table; the other name's table stays.
-    await expect(follower.answer({ name: "commitments", table: 0, height: 5 }, requestsFor(SPLIT, 256))).rejects.toMatchObject({ kind: "not-following" });
-    await expect(follower.masks({ name: "commitments", table: 0, block: 0, height: 5 })).rejects.toMatchObject({ kind: "not-following" });
-    expect(follower.memory().names.commitments).toEqual({ tables: [], building: [] });
+    // Its calls are refused as a name with no table and it holds no table; the other name's table stays.
+    await expect(follower.answer({ name: "commitments", table: 0, height: 5 }, requestsFor(SPLIT, 256))).rejects.toBeInstanceOf(NoTable);
+    await expect(follower.masks({ name: "commitments", table: 0, block: 0, height: 5 })).rejects.toBeInstanceOf(NoTable);
+    expect(follower.memory().names.commitments).toEqual({ tables: [], building: [], kept: [] });
     expect(engine.tableCount()).toBe(1);
     // A start at that height starts the other names and reports the stopped one.
     const again = reports();

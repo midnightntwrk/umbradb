@@ -23,12 +23,24 @@
 //!   on the main pool and settles its promise from there, so no libuv thread waits on an answer. Answers in flight are
 //!   bounded per process (`configureAnswers`, 64 by default): above the bound a call is refused at once with `[busy]`;
 //! - `serveBlocks` serves prepared blocks together, at once, on the calling thread (it only swaps them in under the
-//!   table's lock);
+//!   table's lock), and hands back the blocks it replaced as past blocks (below);
 //! - `probe` probes the answer backends of the setting on a thread of its own, once a process; a table built later is
 //!   placed on the backend it picked (`ipir_sp_core::Backends`). A call to a table on a GPU is answered on one of the
 //!   add-on's threads for device calls ([`DEVICE_THREADS`] of them, none a worker of rayon's pool), which waits while
 //!   the device works; a call to a table on the CPU is answered on rayon's pool. So no worker of the pool waits for a
 //!   device.
+//!
+//! **Answers at earlier heights.** `prepareBlock` gives the cells each run replaced; `serveBlocks` registers each block
+//! it replaced as a past block, by handle: its masks, and its cells and compiled state as they were served.
+//! `storePast` writes its state to a file under a label (patch 0005's stored form) and keeps only that state in
+//! memory, `unloadPast` lets it go (the next answer reads the file and keeps the state read in memory, which
+//! `pastInfo` reports as loaded), `loadPast` reads one back, `releasePast` frees it.
+//! `respondPast` answers a call as a table was at an earlier height: the blocks it served then, the cells written
+//! since with their values then, and for each block that changed since, the past block valid then. It takes the
+//! table's served blocks, the past blocks' states and an open handle on each file it reads when it is called, so an
+//! answer that started is finished whatever is released or removed meanwhile. It answers on the CPU, on rayon's pool,
+//! whatever backend answers the table's calls: a table keeps every served block's cells and compiled state on the host.
+//! The add-on knows nothing of heights, windows or files' names: the caller says all of them.
 //!
 //! Every change of what a table's answers see raises its generation: `respond`, `masks` and `publishedMasks` say the
 //! generation they were made or read at, and `compileBlock` and `serveBlocks` the one they made, so that a caller
@@ -42,7 +54,10 @@
 use ipir_sp_client::profile;
 use ipir_sp_core::pools::{self, Pool, PoolStatus, Witness};
 use ipir_sp_core::probe::Testing;
-use ipir_sp_core::{Backends, Error as CoreError, Run, Settings, Table, BLOCK_MASKS_BYTES};
+use ipir_sp_core::{
+    Backends, CellBefore, Error as CoreError, PastBlock, PastCall, Run, Settings, Table,
+    BLOCK_MASKS_BYTES,
+};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::collections::BTreeMap;
@@ -55,7 +70,7 @@ mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
-const ABI: u32 = 5;
+const ABI: u32 = 7;
 
 /// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
 /// the pool is idle, so that `pools()` never waits for the pool's threads, and makes, on the JavaScript thread, the
@@ -1361,6 +1376,9 @@ pub struct Prepared {
     pub hints_ms: f64,
     pub packing_ms: f64,
     pub compile_ms: f64,
+    /// For each run given, in order, the cells it replaced, as the cells it was written over held them before any run
+    /// of the preparation: what an answer at an earlier height takes those cells back to.
+    pub replaced: Vec<Uint16Array>,
 }
 
 /// Compiles block `block` aside, without serving it, from its new cells or the runs written into it (`edits`), over
@@ -1412,6 +1430,7 @@ pub fn prepare_block<'env>(
                     hints_ms: ms(p.timing.hints),
                     packing_ms: ms(p.timing.packing),
                     compile_ms: ms(p.timing.total),
+                    replaced: p.replaced.into_iter().map(Uint16Array::new).collect(),
                 })
             })),
             Err(error) => deferred.reject(error),
@@ -1432,24 +1451,276 @@ pub struct ServedBlocks {
     pub dropped: Vec<u32>,
     /// What the caller should know: the backend panicked when told of the set, and the CPU answers from now on.
     pub warnings: Vec<String>,
+    /// The blocks the serve replaced (none for a block served for the first time), each registered as a past block
+    /// the caller releases (`releasePast`).
+    pub previous: Vec<Past>,
 }
 
 /// Serves the prepared blocks `prepared` of the table together, at once: an answer called before sees none of them,
 /// one called after sees all. All are checked first; a refusal serves none and keeps them prepared (a number of
-/// another table's prepared block is refused: numbers are unique in the process). The blocks they replace are dropped
-/// (freed once no answer uses them), and so are the table's other prepared blocks of the blocks served.
+/// another table's prepared block is refused: numbers are unique in the process). The blocks they replace are handed
+/// back as past blocks (`previous`), each held until `releasePast`; the table's other prepared blocks of the blocks
+/// served are dropped.
 #[napi]
 pub fn serve_blocks(handle: u32, prepared: Vec<u32>) -> Result<ServedBlocks> {
     let table = table(handle)?;
     let ids: Vec<u64> = prepared.into_iter().map(u64::from).collect();
     let served = guarded("serve", || table.serve(&ids))?;
+    // Registered after the serve: it is in place, and nothing below can fail it.
+    let previous = served
+        .previous
+        .into_iter()
+        .filter_map(|block| table.keep_past(block).ok())
+        .map(register_past)
+        .collect();
     Ok(ServedBlocks {
         blocks: served.served as u32,
         generation: served.generation as f64,
         served: served.indexes.into_iter().map(|i| i as u32).collect(),
         dropped: served.dropped.into_iter().map(|id| id as u32).collect(),
         warnings: served.warnings,
+        previous,
     })
+}
+
+/// Past blocks by handle, until `releasePast`.
+static PAST: Mutex<BTreeMap<u32, Arc<PastBlock>>> = Mutex::new(BTreeMap::new());
+static NEXT_PAST: AtomicU32 = AtomicU32::new(1);
+
+fn past_blocks() -> MutexGuard<'static, BTreeMap<u32, Arc<PastBlock>>> {
+    PAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn past(handle: u32) -> Result<Arc<PastBlock>> {
+    past_blocks().get(&handle).cloned().ok_or_else(|| {
+        invalid(format!(
+            "no past block has handle {handle}: it was released, or never handed back"
+        ))
+    })
+}
+
+/// A block a serve replaced, registered as a past block.
+#[napi(object)]
+pub struct Past {
+    /// The handle `storePast`, `loadPast`, `unloadPast`, `releasePast` and `respondPast` take.
+    pub handle: u32,
+    /// The block's index in its table.
+    pub block: u32,
+    /// Its masks as they were served (`blockMasksBytes`, no header).
+    pub masks: Buffer,
+}
+
+fn register_past(block: PastBlock) -> Past {
+    let handle = NEXT_PAST.fetch_add(1, Ordering::Relaxed);
+    let past = Past {
+        handle,
+        block: block.index() as u32,
+        masks: block.masks().to_vec().into(),
+    };
+    past_blocks().insert(handle, Arc::new(block));
+    past
+}
+
+/// What a past block holds now.
+#[napi(object)]
+pub struct PastInfo {
+    pub block: u32,
+    pub rows: u32,
+    /// Its cells and compiled state are in memory (not stored yet).
+    pub whole: bool,
+    /// Its compiled state is in memory.
+    pub loaded: bool,
+    /// It has a file: stored, or loaded from one.
+    pub stored: bool,
+    /// Bytes it holds in memory.
+    pub bytes: f64,
+}
+
+/// The past block under `handle`, or null when there is none.
+#[napi]
+pub fn past_info(handle: u32) -> Option<PastInfo> {
+    let past = past_blocks().get(&handle).cloned()?;
+    let info = past.info();
+    Some(PastInfo {
+        block: info.index as u32,
+        rows: info.rows as u32,
+        whole: info.whole,
+        loaded: info.loaded,
+        stored: info.stored,
+        bytes: info.bytes as f64,
+    })
+}
+
+/// Past blocks registered.
+#[napi]
+pub fn past_count() -> u32 {
+    past_blocks().len() as u32
+}
+
+/// Frees a past block; an answer that took its state keeps it until it ends. False if there was none. Its file, if
+/// any, is the caller's to remove.
+#[napi]
+pub fn release_past(handle: u32) -> bool {
+    past_blocks().remove(&handle).is_some()
+}
+
+/// Lets a stored past block's state go from memory; the next answer reads its file and keeps the state read in memory.
+/// Refused (`[invalid]`) for a block never stored. Returns whether anything was let go.
+#[napi]
+pub fn unload_past(handle: u32) -> Result<bool> {
+    let past = past(handle)?;
+    guarded("unload", || past.unload())
+}
+
+/// What a store or a load moved.
+#[napi(object)]
+pub struct PastFile {
+    /// Bytes written or read.
+    pub bytes: f64,
+    pub ms: f64,
+}
+
+/// Runs a past block's file work on the main pool and settles its promise from there.
+fn past_file_work<'env>(
+    env: &'env Env,
+    what: &'static str,
+    work: impl FnOnce() -> std::result::Result<usize, CoreError> + Send + 'static,
+) -> Result<Object<'env>> {
+    let (deferred, promise) = env.create_deferred::<PastFile, Resolver<PastFile>>()?;
+    rayon::spawn(move || {
+        let started = Instant::now();
+        match guarded(what, work) {
+            Ok(bytes) => {
+                let ms = ms(started.elapsed());
+                deferred.resolve(Box::new(move |_env| {
+                    Ok(PastFile {
+                        bytes: bytes as f64,
+                        ms,
+                    })
+                }))
+            }
+            Err(error) => deferred.reject(error),
+        }
+    });
+    Ok(promise)
+}
+
+/// Writes a past block's compiled state to `path` (created or replaced) under `label` (not empty), off the JavaScript
+/// thread, and keeps only that state in memory, its cells let go. An answer meanwhile uses the block as it is.
+#[napi(ts_return_type = "Promise<PastFile>")]
+pub fn store_past<'env>(
+    env: &'env Env,
+    handle: u32,
+    path: String,
+    label: String,
+) -> Result<Object<'env>> {
+    let past = past(handle)?;
+    past_file_work(env, "store", move || {
+        past.store(std::path::Path::new(&path), label.as_bytes())
+    })
+}
+
+/// Reads a state stored under `label` from `path` into a past block, off the JavaScript thread: refused (`[invalid]`)
+/// when it is not this block's (another row count or setup, another label, cut short or damaged), failed when the file
+/// cannot be read.
+#[napi(ts_return_type = "Promise<PastFile>")]
+pub fn load_past<'env>(
+    env: &'env Env,
+    handle: u32,
+    path: String,
+    label: String,
+) -> Result<Object<'env>> {
+    let past = past(handle)?;
+    past_file_work(env, "load", move || {
+        past.load(std::path::Path::new(&path), label.as_bytes())
+    })
+}
+
+/// What an answer at an earlier height answers with, beside the call.
+#[napi(object)]
+pub struct PastAnswer {
+    /// The column blocks answered: those the table served at that height.
+    pub blocks: u32,
+    /// For each answered block that changed since, the past block it was served as then (by handle).
+    pub states: Vec<u32>,
+    /// The cells written since, each once: their rows, their columns (the table's) and their values then, three
+    /// arrays of one length.
+    pub rows: Uint32Array,
+    pub cols: Uint32Array,
+    pub before: Uint16Array,
+}
+
+/// Answers a call as the table was at an earlier height (`ipir_sp_core::Table::respond_past`): 1 to 32 requests laid
+/// end to end, refused as `respond` refuses them; counted in the answers in flight as `respond` is. The table's served
+/// blocks, the past blocks' states (a file opened, for one unloaded) and the cells are taken on the calling thread; the
+/// answer runs on rayon's pool, on the CPU, whatever backend answers the table's calls (never on a thread for device
+/// calls), and settles the promise from there. Its answers name the CPU, with no placement and no device time.
+#[napi(ts_return_type = "Promise<Answers>")]
+pub fn respond_past<'env>(
+    env: &'env Env,
+    handle: u32,
+    call: Uint8Array,
+    past_answer: PastAnswer,
+) -> Result<Object<'env>> {
+    let table = table(handle)?;
+    guarded("answer", || table.call_requests(call.len()))?;
+    let (rows, cols, before) = (&past_answer.rows, &past_answer.cols, &past_answer.before);
+    if rows.len() != cols.len() || rows.len() != before.len() {
+        return Err(invalid(format!(
+            "the cells to take back are three arrays of one length, got {}, {} and {}",
+            rows.len(),
+            cols.len(),
+            before.len()
+        )));
+    }
+    let changes: Vec<CellBefore> = (0..rows.len())
+        .map(|i| CellBefore {
+            row: rows[i],
+            col: cols[i],
+            before: before[i],
+        })
+        .collect();
+    let states = past_answer
+        .states
+        .iter()
+        .map(|&h| past(h).and_then(|p| guarded("answer", || p.take())))
+        .collect::<Result<Vec<_>>>()?;
+    let ticket = InFlight::take()?;
+    let call = call.to_vec();
+    let snapshot = table.snapshot();
+    let blocks = past_answer.blocks as usize;
+    let (deferred, promise) = env.create_deferred::<Answers, Resolver<Answers>>()?;
+    rayon::spawn(move || {
+        let result = guarded("answer", || {
+            hold::point(hold::Work::Answers);
+            table.respond_past(
+                &snapshot,
+                &call,
+                PastCall {
+                    blocks,
+                    states,
+                    changes,
+                },
+            )
+        });
+        drop(ticket);
+        drop((table, snapshot, call));
+        match result {
+            Ok(output) => deferred.resolve(Box::new(move |_env| {
+                Ok(Answers {
+                    answers: output.bytes.into(),
+                    count: output.count as u32,
+                    generation: output.generation as f64,
+                    backend: output.backend,
+                    warnings: output.warnings,
+                    device_ms: output.device_ms,
+                    placement: output.placement,
+                })
+            })),
+            Err(error) => deferred.reject(error),
+        }
+    });
+    Ok(promise)
 }
 
 /// Drops a prepared block. False if the table has none of that number (another table's is left alone).

@@ -62,6 +62,41 @@ the published masks (`request-and-answer.md`).
 - **A table keeps at most its capacity of prepared blocks**, counting the preparations still compiling; one more is
   refused (`invalid`) until one is served or discarded.
 
+## Answers at earlier heights
+
+The add-on knows nothing of heights, windows or files' names: its caller (the table layer's follower) says which
+blocks were served at the height asked, which cells were written since and their values then, and where a state is
+written. `answer-at-a-height.md` says what a wallet may assume of such an answer.
+
+- **A preparation gives the cells its runs replaced.** `prepareBlock(block, { runs })` resolves with `replaced`: for
+  each run, in order, the cells under it in the cells it was written over (the block's as served when it was called),
+  read before any run of the preparation is written, so two runs over one cell both give its value as served.
+- **A serve hands back the blocks it replaced** (`serve(…).previous`, none for a block served for the first time), as
+  past blocks: their masks, and their cells and compiled state as they were served. Each is held until `release()`;
+  the add-on counts them (`pastCount()`).
+- **A past block's state is stored and read back under a label.** `store(path, label)` writes its compiled state to
+  `path` in patch 0005's stored form (33,587,488 bytes a block under `ipir-sp-1`), off the JavaScript thread, reads it
+  back from the bytes written, and keeps only that state in memory, the cells let go. `unload()` lets the state go
+  too (refused for a block never stored); the next answer reads the file and keeps the state it read in memory
+  (`info().loaded`), so the answers after it read no file until `unload()` again. `load(path, label)` reads a stored
+  state back, refused (`invalid`) when it is of another row count or setup, of another label (the label names the
+  table, the block and the heights), cut short or damaged. The file is the caller's to remove.
+- **`answerPast(call, { blocks, states, rows, cols, before })`** answers a call as the table was at an earlier height:
+  the first pass over the current cells of the first `blocks` blocks, the cells named taken back to their values then,
+  each block given a state packed with it and the others with their state now. The answers are those of a table
+  built whole at that height, laid end to end, on the CPU whatever backend answers the table now; their generation is
+  the table's at the call. The call is checked and counted in the answers in flight as `answer`'s is. A table on a GPU
+  keeps every block's cells and compiled state on the host, so its past answers read them there: they run on the main
+  pool, never on a thread for device calls, carry no device time and no change of placement (`deviceMs` and
+  `placement` null), and leave the table's placement as it is.
+- **What it refuses** (`invalid`, before any file is read): a past block of another table or released, a state for a
+  block not answered or two for one block, a cell outside the table or named twice, and an answered block whose cells
+  changed since but that is given no state: its state now would pack the answer into one that decodes to other cells,
+  with nothing to show it. A state's file that cannot be read, or holds another state, fails the call (`failed`).
+- **What an answer takes when it is called**: the table's served blocks, the past blocks' states, and an open handle on
+  the file of each past block unloaded. An answer that started finishes whatever is released, unloaded or removed
+  after.
+
 ## The answer backend
 
 - **A step is put in place whole.** A build, a block put in place by `compileBlock` and a set served by `serve` change

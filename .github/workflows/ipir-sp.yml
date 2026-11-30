@@ -7,20 +7,20 @@ name: IPIR+SP crates
 # native/ipir-sp/rust-toolchain.toml pins, with their default features and then with every feature as upstream's own
 # workflow runs them (the native server's and client's tests and upstream's recorded wire vectors compile only then),
 # upstream's degree-2,048 round trip, the tests of ipir-sp's native server (with the patches' own), the checks of the
-# patches (native/ipir-sp/checks/) and the wallet's client crate (native/ipir-sp/client/), the tests and the checks each
-# in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories` reports
-# published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's committed
-# WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript tests of the
-# WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) with each of its features
-# (`fast-block-compile`, `wgpu`) on and off, builds the server's N-API add-on with and without its GPU backend and runs
-# the TypeScript tests that need it, which elsewhere are skipped (the tables following the chain through it among them).
-# The runners have no GPU: in `addon` the probe of the `wgpu` backend fails, the CPU answers, the "no adapter" fall back
-# runs for real and the GPU's own tests are skipped with the probe's reason; `gpu-software` installs a software Vulkan
-# adapter (Mesa's lavapipe) and runs the GPU's tests on it, failing, not skipping, when no adapter passes the probe.
-# Nothing here is in the npm package, so the workflow runs when the workspace, the TypeScript over it or its tests (the
-# table layer's files among them, whose layout the tables following the chain take), the test vectors its crates read
-# back, or this file changes, and weekly, so that a new advisory against the unchanged lock, or an upstream that no
-# longer serves the pinned commit, shows without a change.
+# patches (native/ipir-sp/checks/) and the wallet's client crate (native/ipir-sp/client/), the tests and the checks
+# each in both builds of patch 0002's feature `fast-block-compile` (native/ipir-sp/patches/README.md); `advisories`
+# reports published advisories against the workspace's lock files and fails nothing; `wasm` rebuilds the wallet's
+# committed WebAssembly from nothing and compares it with the committed file and digest; `client` runs the TypeScript
+# tests of the WebAssembly client; `addon` runs the tests of the server's tables (native/ipir-sp/core/) with each of
+# its features (`fast-block-compile`, `wgpu`) on and off, builds the server's N-API add-on with and without its GPU
+# backend and runs the TypeScript tests that need it, which elsewhere are skipped (the tables following the chain
+# through it among them). The runners have no GPU: in `addon` the probe of the `wgpu` backend fails, the CPU answers,
+# the "no adapter" fall back runs for real and the GPU's own tests are skipped with the probe's reason; `gpu-software`
+# installs a software Vulkan adapter (Mesa's lavapipe) and runs the GPU's tests on it, failing, not skipping, when no
+# adapter passes the probe. Nothing here is in the npm package, so the workflow runs when the workspace, the
+# TypeScript over it or its tests (the table layer's files among them, whose layout the tables following the chain
+# take), the test vectors its crates read back, or this file changes, and weekly, so that a new advisory against the
+# unchanged lock, or an upstream that no longer serves the pinned commit, shows without a change.
 
 permissions:
   contents: read
@@ -311,8 +311,9 @@ jobs:
         # The layer, the answer backends' probe and fall backs, the acceptance tests at the default shapes, the server's
         # vectors through the add-on, the order of a table's compiles and the answers in flight (with the add-on's
         # test-only hold), the WebAssembly client decoding the add-on's answers, and the pools through the add-on
-        # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread). The tables following a
-        # test chain through the add-on, each height equal to tables built whole, and behind the query and masks routes
+        # (pools.test.ts: the build pool's threads at nice 10, a build holding no libuv thread), and its answers at
+        # earlier heights (past.test.ts). The tables following a test chain through the add-on, each height equal to
+        # tables built whole, every height of the window too, and behind the query and masks routes
         # (test/private-sync/tables/follow/, follow-routes.test.ts).
         run: >-
           npx vitest run test/private-sync/ipir-sp test/private-sync/tables/follow test/private-sync/follow-routes.test.ts
@@ -362,11 +363,12 @@ jobs:
 
       - name: The GPU's tests of the server's tables on the software adapter
         # The kernels against upstream's values, every backend against the CPU's bytes at every default shape, the
-        # probe, a refused buffer, a lost device, and every failure ending on the CPU.
+        # probe, a refused buffer, a lost device, every failure ending on the CPU, and a table on each backend answering
+        # its earlier heights on the CPU (past.rs).
         working-directory: native/ipir-sp
         run: >-
           cargo test --locked --release --no-fail-fast -p ipir-sp-core
-          --test gpu --test gpu_lost --test backends --test probe --test kernels
+          --test gpu --test gpu_lost --test backends --test probe --test kernels --test past
 
       - name: Install dependencies
         run: npm ci
@@ -375,7 +377,8 @@ jobs:
         run: npm run build:native
 
       - name: The TypeScript tests of the answer backends on the software adapter
-        # The answer backends, every default shape, and the tables following a test chain on each backend.
+        # The answer backends, every default shape, the tables following a test chain on each backend, and a table on
+        # each backend answering its earlier heights on the CPU (past.test.ts).
         run: >-
           npx vitest run test/private-sync/ipir-sp/backends.test.ts test/private-sync/ipir-sp/shapes.test.ts
-          test/private-sync/tables/follow/backends.test.ts
+          test/private-sync/tables/follow/backends.test.ts test/private-sync/ipir-sp/past.test.ts

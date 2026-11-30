@@ -8,6 +8,7 @@ import {
   countsParameter,
   HeightLeft,
   IPIR_SP_1,
+  NoTable,
   type Manifest,
   MASKS_INPUT,
   masksRoute,
@@ -204,6 +205,21 @@ describe("the query route", () => {
     module.state = stateOf([m]);
     then = stateOf([]);
     expect(((await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("not-ready");
+  });
+
+  it("answers NoTable from a seam as a name with no table, 404, on both routes", async () => {
+    const m = shieldedMainnet();
+    const module = new Module(stateOf([m]));
+    const stopped = () => Promise.reject(new NoTable("commitments stopped following"));
+    const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
+    const query = queryRoute(module, { answer: stopped }, toError);
+    const masks = masksRoute(module, { masks: stopped }, toError);
+    for (const refusal of [
+      await outcome(() => query.handle({ genesis: G, height: m.height, name: "commitments" }, body)),
+      await outcome(() => masks.handle({ genesis: G, height: m.height, name: "commitments", table: 0, block: 0 })),
+    ]) {
+      expect(refusal).toMatchObject({ status: 404, code: "not-found", message: "this module serves no table of that name at this height" });
+    }
   });
 
   it("lets any other failure of a seam through as the server's, and refuses an answer buffer of another length", async () => {

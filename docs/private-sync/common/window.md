@@ -1,0 +1,69 @@
+# The window of heights
+
+A sync module answers a query, and serves a block's masks, at any height of its window, not only at the latest. This
+document says which heights a wallet may name, what it gets at each, and what it does when its height has left. The
+vectors are `test/private-sync/vectors/window/timeline.json`.
+
+## Which heights a call or a masks read may name
+
+- **The heights published since the server started, up to the last 20**: the latest and the 19 before it. In a
+  manifest they are `oldestHeight` to `height`. At 6-second blocks the window is about 2 minutes: a wallet 19 blocks
+  (114 seconds) late is answered, one 20 blocks (120 seconds) late is not.
+- **The window grows from one height after a start.** A server that has just started holds the height it started at;
+  after each height it publishes it holds one more, up to 20; then the oldest leaves at each publication. The window is
+  never computed backwards: a height before the start is not served, whatever the window's length.
+- **A restart empties it.** After a restart the server holds one height again, the one it started at; a height of the
+  window before the restart is `410 height-gone` (and before the first height is published, every request is `503
+  not-ready`, refusals.md).
+
+For example, a server started at height 1,000 holds 1,000 alone; at 1,019 it holds 1,000 to 1,019; at 1,020 it holds
+1,001 to 1,020, and 1,000 is gone. At 1,045 a call at 1,026 is answered, one at 1,025 is `410 height-gone`, one at 1,046
+is `409 height-ahead`.
+
+## What an answer at a height of the window is
+
+**The answer of the tables as they were at that height**, byte for byte: with that height's `tables`, `rows` and
+`cols`, decoding with that height's masks to the records as they were then. A wallet reads that height's manifest
+(`GET /<module>/<height>/manifest`), builds its call from it (calls.md), downloads its masks at that height (masks.md),
+and decodes as at the latest height. A block's masks at a height of the window are those it was served with at that
+height, whatever was written to it since. How the server makes such an answer from its current tables, and what the
+wallet may assume of it, is in `../ipir-sp/answer-at-a-height.md`.
+
+- **Answers and masks of one height go together.** A decoded answer is not authenticated: an answer decoded with the
+  masks of another height gives other cells, with nothing to show it. A wallet labels its masks with the height they
+  were read at and decodes an answer of a height with that height's masks only.
+- **A call that is processed while its height is in the window is answered**, even if the height leaves while the
+  answer is made: the server finishes it.
+
+## When a rebuild or a split falls inside the window
+
+A table rebuilt with room for more records, or a name split into more tables, changes the call between two heights:
+
+- **Each height's call is that height's.** Before the switch a name may be one table of 32 requests, after it two of
+  16 each, or a table of other rows. The heights before the switch keep their layout for as long as they are in the
+  window (19 heights after the switch at most): the server answers them with the tables as they were.
+- **A call built for one height and sent at another is refused** `400 bad-call` when its length or its `counts` do not
+  fit that height's layout. A full call is 32 requests of the rows' length whatever the tables, so across a split that
+  keeps the rows the two heights' full calls have one length, and the server cannot tell them apart: a wallet builds
+  its call from the manifest of the height it names, never from another's.
+
+## When a name stops being served inside the window
+
+A name whose table the server stops serving (its records no longer fit the tables a call can reach) is left out of
+the manifests from that height on. Its query and masks routes answer `404 not-found` at every height from then, the
+heights of the window before it included, whose manifests still list its table: a wallet treats the name as absent
+and reads the latest manifest.
+
+## What a wallet does when its height has left
+
+`410 height-gone`, with the latest height and its manifest's route in the body (refusals.md): the wallet reads the
+manifest at `manifest`, downloads the masks of the blocks that changed since the manifest it holds (manifest.md, "What
+changed since the wallet's copy"), and sends its call again at `latest`. A wallet that keeps up with the chain asks at
+the latest height, or a few heights back, and rarely meets it.
+
+## Test vectors
+
+`test/private-sync/vectors/window/timeline.json`: for a start at height 1,000 and the 45 heights published after it,
+the window at each latest height (`windows`: `oldest` and `latest`), and for sample heights asked at sample latest
+heights whether a call is answered, `height-gone` or `height-ahead` (`asked`). The bytes of an answer at an earlier
+height are the vectors of `../ipir-sp/answer-at-a-height.md`.

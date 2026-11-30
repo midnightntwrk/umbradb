@@ -7,6 +7,14 @@
  * before the call returns; `prepareBlock` puts nothing in place; `serve` puts one table's prepared blocks in place
  * together, synchronously, all or none; an answer takes the table's served blocks when it is called and says the
  * generation it was made at; a table's generation is raised by each serve.
+ *
+ * For the window of past heights it relies on these too: a preparation gives the cells each run replaced, as the
+ * block was served; a serve hands back the blocks it replaced (`previous`), kept until released; `answerPast` answers
+ * as the table was at an earlier height from the cells written since (each once, with its value then) and, for each
+ * block that changed since, the replaced block valid then; a replaced block's compiled state is stored to a file and
+ * read back under a label, and an answer that took a state or opened its file finishes whatever is released or removed
+ * after; an answer that read an unloaded state from its file keeps the state read loaded (`info().loaded`), until it is
+ * unloaded again.
  */
 
 /** The pools a full build runs on: `main`, where answers and a block's compile run, or `build`, at a lower priority. */
@@ -50,6 +58,8 @@ export interface EnginePrepared {
   readonly hintsMs: number;
   readonly packingMs: number;
   readonly compileMs: number;
+  /** For each run given, in order, the cells it replaced, as the block was served when it was prepared. */
+  readonly replaced: readonly Uint16Array[];
 }
 
 /** What a serve did. */
@@ -58,6 +68,34 @@ export interface EngineServed {
   readonly blocks: number;
   /** The table's generation after it. */
   readonly generation: number;
+  /** The blocks it replaced, as they were served, each held until released. */
+  readonly previous: readonly EnginePastBlock[];
+}
+
+/** A block a serve replaced: its masks, and its cells and compiled state as they were served. */
+export interface EnginePastBlock {
+  /** The block's index in its table. */
+  readonly block: number;
+  readonly masks: Uint8Array;
+  /** Writes its compiled state to `path` under `label`, off the JavaScript thread, and keeps only that state in memory. */
+  store(path: string, label: string): Promise<unknown>;
+  /** Lets its state go from memory (it was stored); the next answer reads its file and keeps the state read loaded. */
+  unload(): boolean;
+  info(): { readonly loaded: boolean; readonly stored: boolean; readonly bytes: number };
+  /** Frees it; an answer that took its state keeps it until it ends. Its file is the caller's. */
+  release(): void;
+}
+
+/** What an answer at an earlier height answers with, beside the call. */
+export interface EnginePastCall {
+  /** The column blocks the table served then. */
+  readonly blocks: number;
+  /** For each of them that changed since, the replaced block valid then. */
+  readonly states: readonly EnginePastBlock[];
+  /** The cells written since, each once: rows, columns (the table's) and values then. */
+  readonly rows: Uint32Array;
+  readonly cols: Uint32Array;
+  readonly before: Uint16Array;
 }
 
 /** A call's answers, laid end to end, with the generation of the table they were made at. */
@@ -101,6 +139,11 @@ export interface EngineTable {
    * `kind` is `refused`.
    */
   answer(call: Uint8Array): Promise<EngineAnswers>;
+  /**
+   * Answers a call as the table was at an earlier height ({@link EnginePastCall}), with the blocks served when it is
+   * called; the generation is the table's then. Refused as `answer` refuses a call.
+   */
+  answerPast(call: Uint8Array, past: EnginePastCall): Promise<EngineAnswers>;
   /** A served block's masks. */
   masks(block: number): EngineMasks;
   info(): EngineTableInfo;

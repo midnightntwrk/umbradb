@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 
 import type {
   EngineAnswers,
   EngineBuildInput,
   EngineBuilt,
   EngineMasks,
+  EnginePastBlock,
+  EnginePastCall,
   EnginePool,
   EnginePrepared,
   EngineRun,
@@ -28,6 +32,14 @@ import { filler, isStandInRequest, requestRow } from "../stand-in.js";
  * a block whose cells changed since, a block past the served ones that does not continue them), stale prepared blocks
  * dropped, an answer made with the blocks served when it is called and reporting its generation. Hooks let a test
  * slow a compile, a build or an answer down, or fail them.
+ *
+ * For the window it keeps the add-on's rules too: a preparation gives the cells each run replaced, a serve hands back
+ * the blocks it replaced (their cells, standing for their compiled state, written to a file of the label's SHA-256 and
+ * the cells by `store`), and `answerPast` answers as a table built whole at the earlier height would: the current
+ * cells of the blocks served then, the cells named taken back, each block given a state "packed" with it. A block
+ * whose state's cells are not its cells then gives other bytes, as the scheme's packing would; a block that changed but
+ * is given no state is refused, as the add-on refuses it. Its states are taken, and its files read, when it is called;
+ * a state read from its file stays loaded, as the add-on keeps it, until it is unloaded again.
  */
 
 /** An error of a kind, as the add-on's layer gives them. */
@@ -51,6 +63,8 @@ export interface StandInOptions {
   readonly buildHook?: (at: { readonly table: number; readonly pool: EnginePool }) => Promise<void> | void;
   /** Awaited inside every answer, after the served blocks are taken. */
   readonly answerHook?: () => Promise<void> | void;
+  /** Awaited inside every store of a replaced block's state, before its file is written. */
+  readonly storeHook?: (block: StandInPastBlock) => Promise<void> | void;
 }
 
 const sha = (bytes: Uint8Array | string): string => createHash("sha256").update(bytes).digest("hex");
@@ -65,6 +79,12 @@ export class StandInEngine implements TableEngine {
   /** Every build, in order. */
   readonly builds: { readonly table: number; readonly pool: EnginePool; blocks: number }[] = [];
   readonly live = new Set<StandInTable>();
+  /** Replaced blocks handed back and not released. */
+  readonly past = new Set<StandInPastBlock>();
+  /** Answers at earlier heights, in order: the blocks answered and the states and cells given. */
+  readonly pastAnswers: { readonly table: number; readonly blocks: number; readonly states: number; readonly cells: number }[] = [];
+  /** Replaced blocks' files read by answers. */
+  pastReads = 0;
   #tables = 0;
   #prepared = 0;
 
@@ -174,6 +194,8 @@ export class StandInTable implements EngineTable {
     });
     const base = this.#versions[block]!;
     const from = this.#cells[block];
+    // What each run replaces, read at the call before any run is written.
+    const replaced = runs.map((r) => Uint16Array.from(r.cells, (_, i) => (from === undefined ? 0 : from[(r.col + i) * this.rows + r.row]!)));
     this.#preparing++;
     try {
       await this.#engine.options.compileHook?.({ table: this.number, block });
@@ -183,7 +205,7 @@ export class StandInTable implements EngineTable {
       const id = this.#engine.nextPrepared();
       const masks = this.#engine.masksOf(cells);
       this.#prepared.set(id, { block, cells, base, masks });
-      return { id, table: this.number, block, masks, hintsMs: 0, packingMs: 0, compileMs: 0 };
+      return { id, table: this.number, block, masks, hintsMs: 0, packingMs: 0, compileMs: 0, replaced };
     } finally {
       this.#preparing--;
     }
@@ -205,8 +227,10 @@ export class StandInTable implements EngineTable {
       if (c.block === served) served++;
       else if (c.block > served) throw new StandInError("invalid", `block ${c.block} cannot be served before block ${served}`);
     }
+    const previous: StandInPastBlock[] = [];
     for (const [id, c] of chosen) {
       this.#prepared.delete(id);
+      if (c.block < this.#served) previous.push(new StandInPastBlock(this.#engine, this, c.block, this.cellsOf(c.block), this.#masks[c.block]!));
       this.#cells[c.block] = c.cells;
       this.#masks[c.block] = c.masks;
       this.#versions[c.block]!++;
@@ -214,7 +238,7 @@ export class StandInTable implements EngineTable {
     for (const [id, c] of [...this.#prepared]) if (chosen.some(([, k]) => k.block === c.block)) this.#prepared.delete(id);
     this.#served = served;
     this.#generation++;
-    return { blocks: served, generation: this.#generation };
+    return { blocks: served, generation: this.#generation, previous };
   }
 
   discard(prepared: EnginePrepared): boolean {
@@ -248,6 +272,60 @@ export class StandInTable implements EngineTable {
     return { answers: out, generation };
   }
 
+  async answerPast(call: Uint8Array, past: EnginePastCall): Promise<EngineAnswers> {
+    this.#live();
+    const profile = this.#engine.profile;
+    const ring = profile.ring;
+    const each = requestBytes(profile, this.rows);
+    if (call.length === 0 || call.length % each !== 0 || call.length / each > profile.callRequests) {
+      throw new StandInError("refused", `a call of ${call.length} bytes is not whole requests of ${each}`);
+    }
+    const requests = Array.from({ length: call.length / each }, (_, i) => call.slice(i * each, (i + 1) * each));
+    if (!requests.every(isStandInRequest)) throw new StandInError("refused", "a request of another setup");
+    const blocks = past.blocks;
+    if (!Number.isSafeInteger(blocks) || blocks < 1 || blocks > this.#served) throw new StandInError("invalid", `${blocks} blocks answered of ${this.#served} served`);
+    // Everything is taken now, files read now: an answer finishes whatever is released or removed after.
+    const states = new Map<number, Uint16Array>();
+    for (const state of past.states) {
+      if (!(state instanceof StandInPastBlock) || state.table !== this) throw new StandInError("invalid", "a state of another table");
+      if (state.block >= blocks) throw new StandInError("invalid", `a state for block ${state.block}, not answered`);
+      if (states.has(state.block)) throw new StandInError("invalid", `two states for block ${state.block}`);
+      states.set(state.block, state.take());
+    }
+    const then = Array.from({ length: blocks }, (_, b) => this.cellsOf(b).slice());
+    const seen = new Set<number>();
+    for (let i = 0; i < past.cols.length; i++) {
+      const [row, col, before] = [past.rows[i]!, past.cols[i]!, past.before[i]!];
+      if (row >= this.rows || col >= this.capacity * ring) throw new StandInError("invalid", `a cell at row ${row}, column ${col} is outside the table`);
+      if (seen.has(col * 65_536 + row)) throw new StandInError("invalid", `the cell at row ${row}, column ${col} is named twice`);
+      seen.add(col * 65_536 + row);
+      const block = Math.floor(col / ring);
+      if (block >= blocks) continue;
+      const at = (col - block * ring) * this.rows + row;
+      if (!states.has(block) && then[block]![at] !== before) throw new StandInError("invalid", `column block ${block} changed since the height answered for`);
+      then[block]![at] = before;
+    }
+    // A block "packed" with a state of other cells gives other bytes.
+    const packed = then.every((cells, b) => {
+      const state = states.get(b) ?? this.cellsOf(b);
+      return Buffer.from(state.buffer, state.byteOffset, state.byteLength).equals(Buffer.from(cells.buffer));
+    });
+    const generation = this.#generation;
+    this.#engine.pastAnswers.push({ table: this.number, blocks, states: states.size, cells: past.cols.length });
+    await this.#engine.options.answerHook?.();
+    const size = answerBytes(profile, blocks * ring);
+    const out = new Uint8Array(requests.length * size);
+    requests.forEach((request, i) => {
+      const row = requestRow(profile, request);
+      const cells = new Uint16Array(blocks * ring);
+      then.forEach((block, b) => {
+        for (let c = 0; c < ring; c++) cells[b * ring + c] = block[c * this.rows + row]!;
+      });
+      out.set(filler(`${packed ? "answer" : "mispacked"}/${sha(bytesOf(cells))}/${sha(request)}`, size), i * size);
+    });
+    return { answers: out, generation };
+  }
+
   masks(block: number): EngineMasks {
     this.#live();
     if (block >= this.#served) throw new StandInError("invalid", `block ${block} is not served`);
@@ -270,5 +348,114 @@ export class StandInTable implements EngineTable {
     if (this.#released) return;
     this.#released = true;
     this.#engine.live.delete(this);
+  }
+}
+
+/**
+ * A block a stand-in serve replaced: its cells stand for its compiled state. `store` writes the label's SHA-256 and the
+ * cells to a file; `unload` lets the cells go (the next answer reads the file and keeps the cells read); `load` reads
+ * them back, refused under another label or cut short.
+ */
+export class StandInPastBlock implements EnginePastBlock {
+  readonly block: number;
+  readonly masks: Uint8Array;
+  readonly table: StandInTable;
+  readonly #engine: StandInEngine;
+  #cells: Uint16Array | undefined;
+  #whole = true;
+  #file: { readonly path: string; readonly label: string } | undefined;
+  #released = false;
+  /** Times an answer read its file. */
+  reads = 0;
+
+  constructor(engine: StandInEngine, table: StandInTable, block: number, cells: Uint16Array, masks: Uint8Array) {
+    this.#engine = engine;
+    this.table = table;
+    this.block = block;
+    this.#cells = cells;
+    this.masks = masks;
+    engine.past.add(this);
+  }
+
+  get released(): boolean {
+    return this.#released;
+  }
+
+  /** The file it was stored to, if any. */
+  get file(): string | undefined {
+    return this.#file?.path;
+  }
+
+  #live(): void {
+    if (this.#released) throw new StandInError("released", `the past block of block ${this.block} was released`);
+  }
+
+  async store(path: string, label: string): Promise<{ bytes: number }> {
+    this.#live();
+    const cells = this.#cells;
+    if (cells === undefined) throw new StandInError("invalid", "its state is not in memory");
+    await this.#engine.options.storeHook?.(this);
+    const bytes = Buffer.concat([createHash("sha256").update(label).digest(), Buffer.from(bytesOf(cells))]);
+    await writeFile(path, bytes);
+    this.#whole = false;
+    this.#file = { path, label };
+    return { bytes: bytes.length };
+  }
+
+  async load(path: string, label: string): Promise<{ bytes: number }> {
+    this.#live();
+    const bytes = await readFile(path);
+    this.#cells = this.#parse(bytes, label, "invalid");
+    this.#whole = false;
+    this.#file = { path, label };
+    return { bytes: bytes.length };
+  }
+
+  #parse(bytes: Buffer, label: string, kind: string): Uint16Array {
+    const length = this.table.rows * this.#engine.profile.ring * 2;
+    if (bytes.length !== 32 + length) throw new StandInError(kind, `a stored state of ${bytes.length} bytes, not ${32 + length}`);
+    if (!bytes.subarray(0, 32).equals(createHash("sha256").update(label).digest())) throw new StandInError(kind, "a stored state of another label");
+    const cells = new Uint16Array(length / 2);
+    Buffer.from(cells.buffer).set(bytes.subarray(32));
+    return cells;
+  }
+
+  unload(): boolean {
+    this.#live();
+    if (this.#file === undefined) throw new StandInError("invalid", "never stored: unloading it would lose its state");
+    const held = this.#cells !== undefined;
+    this.#cells = undefined;
+    return held;
+  }
+
+  /** Its cells for an answer, now: in memory, or read from its file and kept in memory, as the add-on keeps them. */
+  take(): Uint16Array {
+    this.#live();
+    if (this.#cells !== undefined) return this.#cells;
+    const file = this.#file!;
+    let bytes: Buffer;
+    this.reads++;
+    this.#engine.pastReads++;
+    try {
+      bytes = readFileSync(file.path);
+    } catch (error) {
+      throw new StandInError("failed", `its file cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    this.#cells = this.#parse(bytes, file.label, "failed");
+    return this.#cells;
+  }
+
+  info(): { readonly loaded: boolean; readonly stored: boolean; readonly whole: boolean; readonly bytes: number } {
+    this.#live();
+    const loaded = this.#cells !== undefined;
+    const state = this.#engine.profile.packingBytes;
+    return { loaded, stored: this.#file !== undefined, whole: this.#whole, bytes: !loaded ? 0 : this.#whole ? state + this.#cells!.byteLength : state };
+  }
+
+  release(): void {
+    if (this.#released) return;
+    this.#released = true;
+    this.#cells = undefined;
+    this.#engine.past.delete(this);
   }
 }

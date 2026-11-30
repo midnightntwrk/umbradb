@@ -42,7 +42,9 @@ For the reader's understanding only; a wallet relies on none of it.
 3. It packs each column block that differs at h with its packing state of h, which it kept when that block was
    compiled again, and the other blocks with their current states; it answers only the blocks the table had at h.
 
-Those are the steps of the answer at the latest height with two changes, so the bytes are those of the table at h. The
+Those are the steps of the answer at the latest height with two changes, so the bytes are those of the table at h.
+The server makes an answer at an earlier height on its CPU, whatever answers the latest height (a GPU included): the
+bytes are the same, and it may come later than an answer at the latest height. The
 repository checks it at 2,048 and 8,192 rows: from a table followed block by block through three heights, the answers
 at the two earlier heights equal, byte for byte, the answers of tables built whole at those heights
 (`native/ipir-sp/checks/README.md`, the checks of 0005).

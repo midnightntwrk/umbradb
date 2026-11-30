@@ -297,7 +297,7 @@ describe("the seams of the query and masks routes", () => {
     expect(memory.names.commitments!.building).toEqual([]);
     expect(memory.total).toBe(Object.values(memory.names).reduce((n, m) => n + m.tables.reduce((a, b) => a + b, 0), 0));
     follower.close();
-    const none = { tables: [], building: [] };
+    const none = { tables: [], building: [], kept: [] };
     expect(follower.memory()).toEqual({ names: { commitments: none, nullifiers: none, paths: none }, total: 0 });
   });
 

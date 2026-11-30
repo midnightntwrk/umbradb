@@ -11,8 +11,8 @@
  *   again later (a route answers it with 503 and `Retry-After`).
  * - `no-layout`: no allowed layout holds a name's records: it would need more tables than a call takes. The name stops
  *   following (it is reported, and its view says so).
- * - `not-following`: a call to a name that stopped following; its sync module answers its routes as an absent
- *   submodule's.
+ * - `not-following`: a preparation or a publication of a name that stopped following. A call or a masks read to it is
+ *   refused with the table layer's `NoTable` (`../routes.ts`), which its routes answer as for an absent name.
  */
 export type FollowErrorKind = "closed" | "stopped" | "pending" | "stale" | "busy" | "no-layout" | "not-following";
 

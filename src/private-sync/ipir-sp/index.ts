@@ -11,7 +11,10 @@
  * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
  *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
  *   `answer(call)`, with the generation, the backend and the warnings), `masks(block)` and `publishedMasks()` (with
- *   their generation), `info()` (with the backend that answers it, why, and its bytes on the device), `release()`.
+ *   their generation), `info()` (with the backend that answers it, why, and its bytes on the device), `release()`;
+ *   `answerPast(call, { blocks, states, rows, cols, before })`, the answer as the table was at an earlier height, from
+ *   the cells written since and the past blocks a serve handed back (`IpirSpPastBlock`: `store(path, label)`,
+ *   `load(path, label)`, `unload()`, `info()`, `release()`), made on the CPU whatever backend answers the table.
  *   Every backend gives the same bytes.
  *
  * Every array a call is given is read during the call only: the add-on copies what it needs before the call returns
@@ -48,6 +51,7 @@ export {
   MAX_CELLS_AT_ONCE,
 } from "./addon.js";
 export { IpirSpError, type IpirSpErrorKind } from "./errors.js";
+export { IpirSpPastBlock, type IpirSpPastCall, type IpirSpPastFile, type IpirSpPastInfo } from "./past.js";
 export {
   type IpirSpAnswers,
   type IpirSpBlockEdits,

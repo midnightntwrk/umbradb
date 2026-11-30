@@ -20,6 +20,13 @@
 //! ([`Answers::generation`]) and a snapshot's masks ([`Snapshot::block_masks`], [`Snapshot::published_masks`]) carry
 //! the generation they were read at, so a caller pairs an answer with the masks that decode it.
 //!
+//! A table answers at earlier heights too ([`past`]): a serve hands back the compiled blocks it replaced, which a
+//! [`PastBlock`] keeps (in memory, or written to a file in patch 0005's stored form and read back), a preparation
+//! gives the cells its runs replaced ([`PreparedBlock::replaced`]), and [`Table::respond_past`] answers a call as the
+//! table was before the cells written since, from the current cells, those cells taken back and each changed block
+//! packed with its state of then, on the CPU whatever backend answers the table's calls. The caller keeps the heights;
+//! the crate knows none.
+//!
 //! Every table's setup is the one without the column count, with 32 zero bytes as seed and snapshot (the wallet's
 //! crate, `ipir-sp-client`): it depends on the rows alone, so a block's compiled state and masks are the same whatever
 //! the table's width, and a table grows by a block without touching the others. A table's answers, masks and compiled
@@ -58,6 +65,7 @@ mod error;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 mod lane;
+mod past;
 pub mod pools;
 mod priority;
 pub mod probe;
@@ -69,6 +77,7 @@ pub use backend::{
     TableChange, CPU,
 };
 pub use error::{Error, ErrorKind};
+pub use past::{CellBefore, PastBlock, PastCall, PastInfo, PastState};
 pub use pools::{Pool, PoolStatus};
 pub use priority::Priority;
 pub use probe::{Backends, ProbeReport, Settings};
