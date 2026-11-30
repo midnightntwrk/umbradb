@@ -124,6 +124,11 @@ describe("the manifest, described once as data", () => {
     expect(MANIFEST_NAMES.filter((d) => d.readAt === "history").map((d) => `${d.module} ${d.name}`)).toEqual(["mod-shielded nullifiers"]);
   });
 
+  it("describes the shielded paths as needed only to spend, not queried at a sync; the Dust paths are read at every sync", () => {
+    expect(MANIFEST_NAMES.filter((d) => d.readAt === "spend").map((d) => `${d.module} ${d.name}`)).toEqual(["mod-shielded paths"]);
+    expect(describeName("mod-dust", "paths").readAt).toBe("sync");
+  });
+
   it("names the tables whose records change in place as the ones carrying changed", () => {
     expect(MANIFEST_NAMES.filter((d) => d.fields.includes("changed")).map((d) => `${d.module} ${d.name}`)).toEqual([
       "mod-dust first-coins",

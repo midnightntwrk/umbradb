@@ -80,10 +80,11 @@ export interface NameDescription {
   readonly tree?: { readonly name: string; readonly field: "entries" | "leaves" };
   /**
    * For a name with a table, when a wallet queries it: `sync`, at a sync, so it keeps the masks of every block served
-   * current; `history`, only to show where a coin was spent, downloading then the masks of every block served at the
-   * height it reads, never at a sync.
+   * current; `spend`, needed only to spend and read at a time of the wallet's own, not as part of a sync, while it
+   * keeps the masks of every block served current at each sync as for `sync`; `history`, only to show where a coin was
+   * spent, downloading then the masks of every block served at the height it reads, and none at a sync.
    */
-  readonly readAt?: "sync" | "history";
+  readonly readAt?: "sync" | "spend" | "history";
   /** What `file/<name>` holds, for the client document. */
   readonly file: string;
   /** What a record's key is, when the name has a table. */
@@ -131,7 +132,7 @@ export const MANIFEST_NAMES: readonly NameDescription[] = Object.freeze([
     fields: [...GROUP_TABLE, "etag"],
     fileBytes: 32,
     tableBytes: 8192,
-    readAt: "sync",
+    readAt: "spend",
     tree: { name: "commitments", field: "entries" },
     file: "The root of each full group of 256 commitments of the shielded tree",
     key: "The group, ⌊position / 256⌋",

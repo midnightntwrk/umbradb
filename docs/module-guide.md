@@ -1382,6 +1382,18 @@ of its scan ([docs/private-sync/shielded/read-record.md](private-sync/shielded/r
 - **A block without outputs gives no change**, so the table does no work at it; a gap in the positions throws, and the
   module drops the submodule with the names that depend on it.
 
+### `mod-shielded-paths`: a submodule of `mod-shielded`
+
+`mod-shielded-paths` (`src/features/mod-shielded-paths/`) gives `mod-shielded` the name `paths`, a shielded coin's
+Merkle path ([docs/private-sync/shielded/path.md](private-sync/shielded/path.md)): the file of the full groups' roots and
+the PIR table of groups of 256 commitments. It shows the submodule pattern: no route, topic, table, migration or
+setting of its own; it requires `mod-shielded-registry` and the items of the tables it reads (`ledger-state`,
+`ledger-events`), and from its `on-start-api` registers both parts of `paths` and its builder, which `mod-shielded`
+calls at its start and at each height. Its tree is in memory, hashed with the ledger's own hash, and checked against
+the root `core-ledger-state` stored at every height. The builder is the module library's `PathsBuilder`
+(`src/private-sync/tables/module/paths/`), which any tree that only grows can use: the submodule gives it the tree's
+stored rows (`TreeRows`), its hash, its own id and the name, which stay in the submodule's own folder.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,

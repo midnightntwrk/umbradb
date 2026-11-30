@@ -176,17 +176,28 @@ export function queryNames(manifest: Manifest): string[] {
   return Object.keys(manifest.names).filter((name) => servesTable(manifest, name));
 }
 
-/** The names a wallet queries at a sync, in the module's order: every name with a table but `nullifiers`. */
+/**
+ * The names a wallet queries at a sync, in the module's order: every name with a table but `nullifiers`, read only to
+ * show where a coin was spent, and the shielded `paths`, needed only to spend and read at a time of the wallet's own.
+ */
 export function syncNames(manifest: Manifest): string[] {
   return queryNames(manifest).filter((name) => describeName(manifest.module, name).readAt === "sync");
 }
 
 /**
- * The masks a wallet downloads at the manifest's height: every block the route serves, in every table of every name
- * it queries that holds records (by default the names it queries at a sync). It takes no key: the list is the same
- * for every wallet.
+ * The names whose masks a wallet keeps current at each sync, in the module's order: those it queries at a sync and the
+ * shielded `paths`, so a read of it at a time of the wallet's own needs no masks of its own.
  */
-export function masksToDownload(manifest: Manifest, names: readonly string[] = syncNames(manifest)): MaskPart[] {
+function maskedNames(manifest: Manifest): string[] {
+  return queryNames(manifest).filter((name) => describeName(manifest.module, name).readAt !== "history");
+}
+
+/**
+ * The masks a wallet downloads at the manifest's height: every block the route serves, in every table of every name
+ * it queries that holds records (by default the names whose masks it keeps current at each sync: every name with a
+ * table but `nullifiers`). It takes no key: the list is the same for every wallet.
+ */
+export function masksToDownload(manifest: Manifest, names: readonly string[] = maskedNames(manifest)): MaskPart[] {
   return names.flatMap((name) => masksOf(manifest, name));
 }
 

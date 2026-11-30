@@ -114,11 +114,11 @@ function fileFrom(now: Manifest, description: NameDescription, from: number, ext
 }
 
 /**
- * Whether a wallet keeps the masks of a name's table at a sync: a name with a table read at a sync, whose table
- * `manifest` serves.
+ * Whether a wallet keeps the masks of a name's table at a sync: a name with a table read at a sync, or needed only to
+ * spend (the shielded `paths`), whose table `manifest` serves.
  */
 function syncedMasks(manifest: Manifest, description: NameDescription): boolean {
-  return tableOfName(description) !== undefined && description.readAt === "sync" && servesTable(manifest, description.name);
+  return tableOfName(description) !== undefined && description.readAt !== "history" && servesTable(manifest, description.name);
 }
 
 /** Everything of a name: its file from the start and every mask it keeps at a sync. */

@@ -318,6 +318,68 @@ describe("restoring a tree", () => {
   });
 });
 
+describe("an append-only tree that drops its full groups' records", () => {
+  /** The groups whose record the tree holds. */
+  const held = (tree: GroupedTree): number[] => Array.from({ length: tree.groups }, (_, g) => g).filter((g) => tree.hasRecord(g));
+
+  it("holds only the open group's record after 40 groups, and after a restore and 10 more; its roots are those of a tree that keeps them", () => {
+    const tree = new GroupedTree(fakeHash(), { dropFullRecords: true });
+    const kept = new GroupedTree(fakeHash());
+    for (let i = 0; i < 40 * GROUP_SIZE + 7; i++) {
+      tree.append(valueAt(i));
+      kept.append(valueAt(i));
+    }
+    expect(tree.commit()).toEqual(kept.commit());
+    expect([tree.fullGroups, held(tree)]).toEqual([40, [40]]);
+    expect(held(kept)).toHaveLength(41);
+    expect(hex(tree.root())).toBe(hex(kept.root()));
+    expect(hex(tree.closedRoots())).toBe(hex(kept.closedRoots()));
+    expect(hex(tree.openRoot())).toBe(hex(kept.openRoot()));
+    expect(hex(tree.record(40))).toBe(hex(kept.record(40)));
+    expect(tree.state()).toEqual(kept.state());
+
+    const restored = GroupedTree.restore(fakeHash(), tree.state(), { dropFullRecords: true });
+    for (let i = 40 * GROUP_SIZE + 7; i < 50 * GROUP_SIZE; i++) {
+      restored.append(valueAt(i));
+      kept.append(valueAt(i));
+    }
+    restored.commit();
+    // A size that is a multiple of 256: no open group, and no record held at all.
+    expect([restored.fullGroups, held(restored)]).toEqual([50, []]);
+    expect(hex(restored.root())).toBe(hex(kept.root()));
+    expect(hex(restored.closedRoots())).toBe(hex(kept.closedRoots()));
+    restored.append(valueAt(50 * GROUP_SIZE));
+    expect(held(restored)).toEqual([50]);
+  });
+
+  it("keeps a group's values until the group is hashed, so a group filled and read in one block has its root", () => {
+    const tree = new GroupedTree(fakeHash(), { dropFullRecords: true });
+    const kept = new GroupedTree(fakeHash());
+    for (let i = 0; i < 300; i++) {
+      tree.append(valueAt(i));
+      kept.append(valueAt(i));
+    }
+    // Group 0 filled and not hashed yet: its record is still held.
+    expect(tree.hasRecord(0)).toBe(true);
+    expect(hex(tree.groupRoot(0))).toBe(hex(kept.groupRoot(0)));
+    expect(tree.hasRecord(0)).toBe(false);
+  });
+
+  it("refuses to read a full group's record or value, to load one, to be restored with records, and to change leaves in place", () => {
+    const { tree: source } = built(700);
+    const tree = GroupedTree.restore(fakeHash(), source.state(), { dropFullRecords: true });
+    expect(() => tree.record(0)).toThrow("group 0's record is not kept by this tree");
+    expect(() => tree.value(5)).toThrow("group 0's record is not kept by this tree");
+    expect(() => tree.state(true)).toThrow(/is not kept by this tree/);
+    expect(() => tree.loadRecord(1, source.record(1))).toThrow("this tree keeps no full group's record");
+    expect(hex(tree.record(2))).toBe(hex(source.record(2)));
+    expect(() => GroupedTree.restore(fakeHash(), source.state(true), { dropFullRecords: true })).toThrow(
+      "a tree that keeps no full group's record is restored without records",
+    );
+    expect(() => new GroupedTree(fakeHash(), { inPlace: true, dropFullRecords: true })).toThrow(RangeError);
+  });
+});
+
 describe("refusals", () => {
   it("a value that is not 32 bytes, and groups and positions outside the tree", () => {
     const { tree } = built(300);

@@ -1,0 +1,95 @@
+import { PGlite } from "@electric-sql/pglite";
+
+import type { ReadSource, RowRead } from "../../../src/private-sync/tables/module/index.js";
+import { type PostgresTestServer, startPostgresServer } from "../../db/postgres-server.js";
+import type { LedgerChain } from "./ledger-chain.js";
+
+/**
+ * The two backends for the paths tests, holding a ledger chain's rows in `core-ledger-state`'s own tables (its
+ * migrations): PGlite in memory, and PostgreSQL 18 on a Testcontainers server (a free port, removed at the end). The
+ * submodule reads them through its own SQL, by reads as the core's `db` item gives them.
+ */
+
+export interface RowsDatabase {
+  readonly reads: ReadSource;
+  /** Adds the chain's rows from height `from` on (all by default). */
+  write(chain: LedgerChain, from?: number): Promise<void>;
+  /** Runs one statement with its parameters. */
+  run(sql: string, params?: unknown[]): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface RowsBackend {
+  readonly name: string;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  /** An empty database with `core-ledger-state`'s tables. */
+  database(chain: LedgerChain): Promise<RowsDatabase>;
+}
+
+/** The inserts of heights `from` on. */
+function insertsFrom(chain: LedgerChain, from: number): readonly (readonly [string, unknown[]])[] {
+  const { inserts } = chain.storedRows();
+  return inserts.filter(([, params]) => (params[0] as number) >= from);
+}
+
+const pglite: RowsBackend = {
+  name: "PGlite",
+  start: async () => undefined,
+  stop: async () => undefined,
+  async database(chain) {
+    const pg = new PGlite();
+    await pg.exec(chain.storedRows().schema);
+    const read: RowRead = Object.freeze({ height: null, query: async (sql: string, params?: unknown[]) => (await pg.query<Record<string, unknown>>(sql, params ?? [])).rows });
+    return {
+      reads: { read: (body) => body(read) },
+      async write(c, from = 0) {
+        await pg.transaction(async (tx) => {
+          for (const [sql, params] of insertsFrom(c, from)) await tx.query(sql, params);
+        });
+      },
+      async run(sql, params = []) {
+        await pg.query(sql, params);
+      },
+      close: () => pg.close(),
+    };
+  },
+};
+
+function postgresBackend(): RowsBackend {
+  let server: PostgresTestServer | undefined;
+  return {
+    name: "PostgreSQL 18",
+    async start() {
+      server = await startPostgresServer();
+    },
+    async stop() {
+      await server?.stop();
+      server = undefined;
+    },
+    async database(chain) {
+      if (server === undefined) throw new Error("the PostgreSQL backend is not started");
+      const db = await server.createDatabase();
+      await db.exec(chain.storedRows().schema);
+      const param = (value: unknown): unknown => (value instanceof Uint8Array ? Buffer.from(value) : value);
+      const read: RowRead = Object.freeze({
+        height: null,
+        query: async (sql: string, params?: unknown[]) => [...(await db.admin.unsafe(sql, (params ?? []).map(param) as never[]))] as Record<string, unknown>[],
+      });
+      return {
+        reads: { read: (body) => body(read) },
+        async write(c, from = 0) {
+          await db.admin.begin(async (tx) => {
+            for (const [sql, params] of insertsFrom(c, from)) await tx.unsafe(sql, params.map(param) as never[]);
+          });
+        },
+        async run(sql, params = []) {
+          await db.admin.unsafe(sql, params.map(param) as never[]);
+        },
+        close: async () => undefined,
+      };
+    },
+  };
+}
+
+export const ROWS_BACKENDS: readonly RowsBackend[] = [pglite, postgresBackend()];

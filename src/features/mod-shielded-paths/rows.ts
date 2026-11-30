@@ -1,0 +1,50 @@
+/**
+ * What `mod-shielded-paths` reads of the stored chain: the Zswap tree after each block (`core_ledger_state.states`:
+ * `zswap_first_free`, its size, and `zswap_root`, its root) and the shielded outputs in chain order
+ * (`core_ledger_state.events`, kind `zswap-output`: `commitment`, the 32 bytes a tree position stores, and
+ * `tree_index`, the position). Both are `core-ledger-state`'s tables, its items `ledger-state` and `ledger-events`.
+ *
+ * They are given to the module library's path builder as its {@link TreeRows}, which finds a position's block by the
+ * stored sizes; the states are read by primary key and the outputs of a height range by the events' primary key.
+ */
+
+import { rootFromStored } from "../../private-sync/merkle/index.js";
+import type { RowRead, StoredOutput, StoredTree, TreeRows } from "../../private-sync/tables/module/index.js";
+
+const TREE_SQL = "SELECT zswap_first_free, zswap_root FROM core_ledger_state.states WHERE height = $1::bigint";
+
+const OUTPUTS_SQL =
+  "SELECT height, tree_index, commitment FROM core_ledger_state.events " +
+  "WHERE height >= $1::bigint AND height <= $2::bigint AND kind = 'zswap-output' ORDER BY height, tx_index, event_index";
+
+/** A `bigint` column as a number: the drivers give a string, a `bigint` or a number. */
+function whole(value: unknown, what: string): number {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`mod-shielded-paths: ${what} is ${String(value)}, not a whole number`);
+  return n;
+}
+
+/** A `bytea` column as its own bytes. */
+function bytes(value: unknown, what: string): Uint8Array {
+  if (!(value instanceof Uint8Array)) throw new TypeError(`mod-shielded-paths: ${what} is not bytes`);
+  return Uint8Array.from(value);
+}
+
+/** The Zswap tree's rows as `core-ledger-state` stores them. */
+export const STORED_ZSWAP_ROWS: TreeRows = Object.freeze({
+  async tree(read: RowRead, height: number): Promise<StoredTree> {
+    const [row] = await read.query(TREE_SQL, [height]);
+    if (row === undefined) throw new Error(`mod-shielded-paths: no ledger state is stored for height ${height}`);
+    return { size: whole(row.zswap_first_free, `zswap_first_free at ${height}`), root: rootFromStored(bytes(row.zswap_root, `zswap_root at ${height}`)) };
+  },
+  async outputs(read: RowRead, from: number, to: number): Promise<StoredOutput[]> {
+    if (to < from) return [];
+    const rows = await read.query(OUTPUTS_SQL, [from, to]);
+    return rows.map((row) => {
+      const height = whole(row.height, "a zswap output's height");
+      const commitment = bytes(row.commitment, `a zswap output's commitment at ${height}`);
+      if (commitment.length !== 32) throw new RangeError(`mod-shielded-paths: a zswap output's commitment at ${height} has ${commitment.length} bytes, not 32`);
+      return { height, position: whole(row.tree_index, `a zswap output's tree index at ${height}`), commitment };
+    });
+  },
+});

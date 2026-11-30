@@ -208,10 +208,8 @@ describe("a full call through the listener", () => {
       const answer = await query("mod-shielded", LATEST, name, body);
       expect([answer.status, answer.body.byteLength]).toEqual([200, callLayout(m, name).answerBodyBytes]);
     }
-    expect(seams["mod-shielded"].calls.map((c) => [c.name, c.requests])).toEqual([
-      ["commitments", 32],
-      ["paths", 32],
-    ]);
+    // The shielded paths are not queried at a sync: they are needed only to spend.
+    expect(seams["mod-shielded"].calls.map((c) => [c.name, c.requests])).toEqual([["commitments", 32]]);
     for (const name of syncNames(m)) expect(planCalls(m, name, [], "short")).toEqual([]);
   });
 
