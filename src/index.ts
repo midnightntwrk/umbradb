@@ -36,6 +36,19 @@ export { CORE_CHAIN_EVENTS } from "./backbone/core-chain-events/core-chain-event
 export { CORE_CONTRACT_LOGS_FAST } from "./backbone/core-contract-logs-fast/core-contract-logs-fast.js";
 export { CORE_CONTRACT_LOGS_FULL } from "./backbone/core-contract-logs-full/core-contract-logs-full.js";
 export { CORE_CONTRACT_STATES } from "./backbone/core-contract-states/core-contract-states.js";
+export {
+  CORE_DUST_GENERATIONS,
+  type DustFirstCoinRow,
+  type DustGenerations,
+  type DustGenerationUpdateRow,
+  dustGenerationsItemOf,
+} from "./backbone/core-dust-generations/core-dust-generations.js";
+export {
+  CORE_DUST_SPENDS,
+  type DustSpendRow,
+  dustSpendsItemOf,
+} from "./backbone/core-dust-spends/core-dust-spends.js";
+export type { DustRow } from "./backbone/dust-events.js";
 export { CORE_LEDGER_STATE, retainedStatesOf } from "./backbone/core-ledger-state/core-ledger-state.js";
 export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
 export type { CoreVersion } from "./config/build.js";
@@ -51,7 +64,18 @@ export { bigintText, uintText } from "./helpers/bigint-text.js";
 export { cursorTable } from "./helpers/cursor-table.js";
 export { heightVersionedTable } from "./helpers/height-versioned.js";
 export { type PageCursor, pageCursor } from "./helpers/page-cursor.js";
-export type { LedgerEvent, LedgerPackage, LedgerTask, ParsedTransaction, ZswapEvidence } from "./ledger/types.js";
+export type {
+  DustEventFields,
+  DustFirstCoin,
+  DustGenerationUpdate,
+  DustSpend,
+  LedgerEvent,
+  LedgerPackage,
+  LedgerTask,
+  ParsedTransaction,
+  UnreadDustFields,
+  ZswapEvidence,
+} from "./ledger/types.js";
 export { type MessagePortLike, messagePortChannel, type PrivateLinkChannel } from "./library/channels.js";
 export { finalizedHeight } from "./library/finalized-height.js";
 export {

@@ -23,23 +23,26 @@ export interface Surface {
 export const EXPORTED_SURFACE: Surface = Object.freeze({
   values: Object.freeze([
     "CORE_BLOCK_PARSED", "CORE_CHAIN_EVENTS", "CORE_CONTRACT_LOGS_FAST", "CORE_CONTRACT_LOGS_FULL",
-    "CORE_CONTRACT_STATES", "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "InMemoryBlockSource", "POINTS", "RouteError",
-    "TOKEN_METADATA", "TOKEN_METADATA_API", "TokenMetadataRevisionGap", "TokenMetadataStartAfterDatabase", "UmbraError",
-    "answerChainData", "bigintText", "binaryData", "chainDataHeaders", "contentsHash", "contractLogsItemOf",
-    "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute", "defineConfig", "defineModule",
-    "defineRoute", "defineTopic", "encodeCanonical", "encodeRow", "finalizedHeight", "heightVersionedTable", "hexBytes",
-    "invalidRequest", "messagePortChannel", "pageCursor", "readChainDataView", "retainedStatesOf", "startUmbraDB",
-    "uintText", "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
+    "CORE_CONTRACT_STATES", "CORE_DUST_GENERATIONS", "CORE_DUST_SPENDS", "CORE_LEDGER_STATE", "CORE_TX_RESULTS",
+    "InMemoryBlockSource", "POINTS", "RouteError", "TOKEN_METADATA", "TOKEN_METADATA_API", "TokenMetadataRevisionGap",
+    "TokenMetadataStartAfterDatabase", "UmbraError", "answerChainData", "bigintText", "binaryData", "chainDataHeaders",
+    "contentsHash", "contractLogsItemOf", "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute",
+    "defineConfig", "defineModule", "defineRoute", "defineTopic", "dustGenerationsItemOf", "dustSpendsItemOf",
+    "encodeCanonical", "encodeRow", "finalizedHeight", "heightVersionedTable", "hexBytes", "invalidRequest",
+    "messagePortChannel", "pageCursor", "readChainDataView", "retainedStatesOf", "startUmbraDB", "uintText",
+    "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
   ]),
   types: Object.freeze([
     "Address", "ApiRegistry", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef", "BlockRun",
-    "BlockWriteHandle", "ContractLog", "CoreVersion", "Entry", "ErrorCode", "FieldKind", "FieldSchema",
-    "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage", "LedgerTask", "Lifetime", "MessagePortLike",
-    "Migration", "ModuleDeclaration", "NodeHttpHandler", "NodeUpgradeHandler", "PageCursor", "ParsedTransaction",
-    "PointCallbacks", "PointName", "PrivateLinkChannel", "ProcessContext", "ReadHandle", "Revision", "Route",
-    "RouteContext", "RouteErrorHttp", "RouteErrorKind", "SchemaWriteHandle", "Topic", "TopicSink", "UmbraConfig",
-    "UmbraDBBackup", "UmbraDBCondition", "UmbraDBEnd", "UmbraDBHandle", "UmbraDBNetwork", "UmbraDBOptions",
-    "UmbraDBReason", "UmbraDBStarted", "UmbraDBStatus", "UnresolvedLogSite", "ZswapEvidence",
+    "BlockWriteHandle", "ContractLog", "CoreVersion", "DustEventFields", "DustFirstCoin", "DustFirstCoinRow",
+    "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustRow", "DustSpend", "DustSpendRow",
+    "Entry", "ErrorCode", "FieldKind", "FieldSchema", "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage",
+    "LedgerTask", "Lifetime", "MessagePortLike", "Migration", "ModuleDeclaration", "NodeHttpHandler",
+    "NodeUpgradeHandler", "PageCursor", "ParsedTransaction", "PointCallbacks", "PointName", "PrivateLinkChannel",
+    "ProcessContext", "ReadHandle", "Revision", "Route", "RouteContext", "RouteErrorHttp", "RouteErrorKind",
+    "SchemaWriteHandle", "Topic", "TopicSink", "UmbraConfig", "UmbraDBBackup", "UmbraDBCondition", "UmbraDBEnd",
+    "UmbraDBHandle", "UmbraDBNetwork", "UmbraDBOptions", "UmbraDBReason", "UmbraDBStarted", "UmbraDBStatus",
+    "UnreadDustFields", "UnresolvedLogSite", "ZswapEvidence",
   ]),
 });
 
@@ -128,6 +131,8 @@ export const CORE_MODULE_EXPORTS: Readonly<Record<string, string>> = Object.free
   CORE_CONTRACT_STATES: "core-contract-states",
   CORE_CONTRACT_LOGS_FULL: "core-contract-logs-full",
   CORE_CONTRACT_LOGS_FAST: "core-contract-logs-fast",
+  CORE_DUST_GENERATIONS: "core-dust-generations",
+  CORE_DUST_SPENDS: "core-dust-spends",
 });
 
 /**
