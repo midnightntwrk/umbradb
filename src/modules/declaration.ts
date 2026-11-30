@@ -18,7 +18,7 @@ import type { z } from "zod";
 import { type EntryBuilder, moduleEntryBuilder } from "../config/entries.js";
 import type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "../db/api.js";
 import type { ContentFunction } from "../determinism/contents-hash.js";
-import type { BinaryRoute, Route } from "./route.js";
+import type { BinaryQueryRoute, BinaryRoute, Route } from "./route.js";
 import type { Topic, TopicSink } from "./topic.js";
 
 /** The points: the runner's steps where module callbacks attach, in the order the runner reaches them. */
@@ -235,6 +235,11 @@ export interface ApiRegistry {
   route<I extends z.ZodType, O extends z.ZodType>(route: Route<I, O>): void;
   /** Registers a binary route (`./route.ts`): a route that answers a file's bytes, whole or a byte range. */
   binaryRoute<I extends z.ZodType>(route: BinaryRoute<I>): void;
+  /**
+   * Registers a binary query route (`./route.ts`): a `POST` whose body is bytes, up to the route's own limit, answered
+   * with bytes.
+   */
+  binaryQueryRoute<I extends z.ZodType>(route: BinaryQueryRoute<I>): void;
   /**
    * Registers a raw HTTP handler at `path` as given: for what is HTTP by nature (a GraphQL endpoint, a file). The
    * module owns its path, status and headers, and no other transport serves it.

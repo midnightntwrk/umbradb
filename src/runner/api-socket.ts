@@ -8,7 +8,11 @@
  * `parseAddress`. The browser build carries this module only as its stub: a page has no Node.js server, and its
  * process answers through `./api-session.ts`'s fetch-style handler and channels.
  *
- * **HTTP.** A request's body is read from the request's stream with `./api-session.ts`'s rules. A mounted handler reads
+ * **HTTP.** A request's body is read from the request's stream with `./api-session.ts`'s rules: the route that answers
+ * it is found first, for its body's kind and limit. The body is counted as it arrives and answered 413 the moment it
+ * passes the limit, with or without a `Content-Length`. The 413 carries `Connection: close` and Node.js closes the
+ * connection once it is written. A `Content-Length` smaller than what is sent passes only the bytes it declares;
+ * Node.js's parser reads what follows as the next request. A mounted handler reads
  * the body itself: a host passes the request unread (one whose body was read already is answered 400
  * `invalid-request`).
  *
@@ -50,7 +54,6 @@ import {
 } from "./api-answers.js";
 import {
   answerRequest,
-  BODY_NOT_UTF8,
   BODY_READ_ALREADY,
   BODY_UNREADABLE,
   bodyTooLarge,
@@ -59,12 +62,13 @@ import {
   connectionRules,
   DEFAULT_MAX_BODY_BYTES,
   DEFAULT_MAX_MESSAGE_BYTES,
+  joinBody,
   type ModuleApiLimits,
   parseAddress,
   rangeHeaders,
+  type ReadBody,
   type ServedConnection,
   SubscriptionConnection,
-  utf8Text,
 } from "./api-session.js";
 import type { ApiResponse, ModuleApi } from "./module-api.js";
 
@@ -197,15 +201,18 @@ function socketConnection(socket: WebSocket, api: ModuleApi, rules: ConnectionRu
   };
 }
 
-/** The body of `request`: its text, or the answer refusing it (see the module comment). */
-function readBody(request: IncomingMessage, max: number): Promise<{ readonly text: string } | { readonly refused: ApiResponse }> {
+/**
+ * The body of `request`, read up to `max` bytes: its bytes when `bytes`, else its text; or the answer refusing it (see
+ * the module comment).
+ */
+function readBody(request: IncomingMessage, max: number, bytes: boolean): Promise<ReadBody> {
   // A host's server passed a request whose body was read before the handler got it: its text is no more.
   if (request.readableEnded) return Promise.resolve({ refused: BODY_READ_ALREADY });
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let done = false;
-    const finish = (outcome: { readonly text: string } | { readonly refused: ApiResponse }) => {
+    const finish = (outcome: ReadBody) => {
       if (done) return;
       done = true;
       resolve(outcome);
@@ -216,9 +223,9 @@ function readBody(request: IncomingMessage, max: number): Promise<{ readonly tex
       if (size > max) finish({ refused: bodyTooLarge(max) });
       else chunks.push(chunk);
     });
+    // A body refused for its size may still end after its refusal: it is not joined.
     request.on("end", () => {
-      const text = utf8Text(Buffer.concat(chunks));
-      finish(text === null ? { refused: BODY_NOT_UTF8 } : { text });
+      if (!done) finish(joinBody(chunks, size, bytes));
     });
     request.on("error", () => finish({ refused: BODY_UNREADABLE }));
   });
@@ -236,20 +243,23 @@ async function serve(
   maxBody: number,
   headersOf: (headers: Readonly<Record<string, string>>) => HeadersArgument,
 ): Promise<void> {
-  const body = await readBody(request, maxBody);
+  // A server's request always has its URL and method; an absolute-form URL may not parse.
+  let url: URL | undefined;
+  try {
+    url = new URL(request.url as string, "http://module-api");
+  } catch {
+    url = undefined;
+  }
+  const method = request.method as string;
+  // The route's body kind and limit, before its body is read; an unreadable URL's body is read as a JSON route's.
+  const rule = url === undefined ? undefined : api.bodyRule(method, url.pathname);
+  const body = await readBody(request, rule?.maxRequestBytes ?? maxBody, rule?.bytes ?? false);
   let answer: ApiResponse;
   if ("refused" in body) {
     answer = body.refused;
   } else {
-    // A server's request always has its URL and method; an absolute-form URL may not parse.
-    let url: URL | undefined;
-    try {
-      url = new URL(request.url as string, "http://module-api");
-    } catch {
-      url = undefined;
-    }
     // Node.js gives `Range` as text; it joins repeated `If-Match` lines with commas, as the header's list allows.
-    answer = await answerRequest(api, request.method as string, url, body.text, rangeHeaders((name) => request.headers[name] as string | undefined));
+    answer = await answerRequest(api, method, url, body.body, rangeHeaders((name) => request.headers[name] as string | undefined));
   }
   try {
     // A refused body was not read whole: the connection ends after the answer.

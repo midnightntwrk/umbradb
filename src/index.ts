@@ -89,14 +89,17 @@ export {
 } from "./modules/declaration.js";
 export {
   type BinaryFile,
+  type BinaryQueryRoute,
   type BinaryRoute,
   binaryData,
+  defineBinaryQueryRoute,
   defineBinaryRoute,
   defineRoute,
   invalidRequest,
   type Route,
   type RouteContext,
   RouteError,
+  type RouteErrorHttp,
   type RouteErrorKind,
 } from "./modules/route.js";
 export { defineTopic, type Topic, type TopicSink } from "./modules/topic.js";

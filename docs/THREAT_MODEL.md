@@ -119,6 +119,23 @@ Default limits are 1 MiB for HTTP bodies, 64 KiB for WebSocket messages and 1 Mi
 subscriber is disconnected (`src/runner/api-session.ts:39`, `src/runner/api-session.ts:43`,
 `src/runner/api-session.ts:45`, `src/runner/api-session.ts:220`).
 
+A binary query route declares its own body limit, `maxRequestBytes`, which may be far above 1 MiB (a padded private
+query of several megabytes) but not above 16 MiB, and its answer limit not above 64 MiB: a declaration above either is
+refused at registration (`src/runner/route-binary.ts:50`, `src/runner/route-binary.ts:196`). Its body reaches the
+module as bytes, never parsed by the core (`src/runner/route-binary.ts:191`). Only a binary query route takes
+`maxRequestBytes`; given on another route, it is refused at registration. The route is found before the body is read,
+so the body is read up to that route's limit: it is counted as it arrives and refused 413, its rest unread, the
+moment it passes the limit; the connection is then closed, and a refused body is never joined
+(`src/runner/api-socket.ts:223`, `src/runner/api-socket.ts:228`, `src/runner/api-session.ts:189`,
+`src/runner/module-api.ts:425`). Every other route keeps the 1 MiB limit.
+A body within the limit is held in memory, once, while its request runs: its pieces are released once joined
+(`src/runner/api-session.ts:130`), so each request in flight to such a route holds up to its limit. A join whose
+memory cannot be had is answered 500, not thrown (`src/runner/api-session.ts:128`). Nothing bounds the number of such
+requests, the bytes they hold together, or a slow sender beyond Node.js's request timeout; the 1 MiB
+`MAX_BUFFERED_BYTES` counts only what a WebSocket subscriber holds unsent, not request bodies
+(`src/runner/api-session.ts:61`). So the bodies' memory is part of gap 6: a module should set the limit at its largest
+query, and an operator who exposes such routes should bound connections in front of the listener.
+
 The listener supplies no authentication, authorization, TLS or WebSocket Origin policy
 (`src/runner/api-socket.ts:333`, `src/runner/api-socket.ts:299`).
 A handler serving private data can therefore disclose it to anyone reaching the listener.
@@ -488,9 +505,10 @@ What may go into this repository's git history:
    (`src/config/core-settings.ts:59`,
    `src/admin/serve.ts:65`, `src/runner/api-socket.ts:333`, `src/runner/api-socket.ts:299`).
 
-6. **Service resource bounds — open.** Connections and subscriptions have no aggregate admission limit,
-   transport results are materialized before the size check, PGlite read timeouts are not applied and ledger work has
-   no deadline (`src/private/core-transport.ts:455`,
+6. **Service resource bounds — open.** Connections, subscriptions and request bodies (up to 16 MiB each on a binary
+   query route) have no aggregate admission limit, transport results are materialized before the size
+   check, PGlite read timeouts are not applied and ledger work has
+   no deadline (`src/runner/api-socket.ts:239`, `src/private/core-transport.ts:455`,
    `src/private/core-transport.ts:391`, `src/private/core-transport.ts:404`,
    `src/runner/api-session.ts:207`, `src/db/pglite.ts:307`, `src/ledger/worker/host.ts:16`).
 

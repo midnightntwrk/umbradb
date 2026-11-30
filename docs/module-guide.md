@@ -598,6 +598,16 @@ counts and queue (after a restart, for one).
     | `unimplemented` | an input the route does not handle | 501 |
     | `unavailable` | a request the route cannot answer now and may later | 503 |
 
+    When HTTP needs another answer than the kind's (a 410, a 409 with `Retry-After`, a body of your own), give the
+    error an HTTP hint, as a route has `http`:
+    `new RouteError("out-of-range", "height-gone", message, { http: { status: 410, headers?, body? } })`. HTTP answers
+    with `status` (400 to 599) in place of the kind's, adds `headers` (`{ "Retry-After": "2" }`; not one UmbraDB or
+    Node.js writes itself, such as `Content-Type`, `ETag`, `Date`, `Keep-Alive` or `X-Umbra-…`, nor one that changes
+    how the answer is carried, `Content-Encoding`, `TE`, `Trailer` or `Upgrade`, nor `__proto__`: each is refused when
+    the error is made) and sends `body`, a JSON value, in place of `{ "error": … }`; without `body`, the envelope with
+    the hint's status. Every other transport still writes the kind. Keep the input out of the body, as out of a
+    message.
+
   - **`http`** (optional) says how HTTP serves the route: `GET` or `POST`, and a path under `/<your-module-id>`.
     Without it the route is `POST /<your-module-id>/<name>`.
     - A `GET`'s input is its parameters, the query's and the path's (`:name`; the path's win). They arrive as text,
@@ -650,6 +660,41 @@ counts and queue (after a restart, for one).
   For keyset pages, `pageCursor(schema)` gives `encode(value)` and `decode(text)`: the opaque `nextCursor` of a page
   and its check (400 `invalid-request` for text that is not a value of `schema`). A cursor is a position, not a
   permission: it is not signed, so check what a request may read wherever its cursor points.
+- **Binary query routes**, for a query sent as bytes: a body too large or too binary for parameters (an encrypted
+  query of a few megabytes), answered with bytes. `defineBinaryQueryRoute({ name, input, http?, maxRequestBytes?,
+  maxAnswerBytes?, handle })`, registered with `api.binaryQueryRoute(route)`, is always a `POST`
+  (`POST /<your-module-id>/<name>` without `http`).
+
+  ```ts
+  import { binaryData, defineBinaryQueryRoute, RouteError } from "umbradb";
+
+  const query = defineBinaryQueryRoute({
+    name: "query",
+    input: z.object({ height: z.int().min(0) }),
+    http: { method: "POST", path: "/:height/query" }, // served as POST /my-module/:height/query
+    maxRequestBytes: 4_500_000,
+    maxAnswerBytes: 4_500_000,
+    async handle({ height }, body, { read }) {
+      if (body.byteLength % 4 !== 0) throw new RouteError("invalid-argument", "bad-call", "a call is whole words");
+      return binaryData(answerTo(body, height), "application/octet-stream");
+    },
+  });
+  // in points: async "on-start-api"(_processContext, api) { api.binaryQueryRoute(query); }
+  ```
+
+  - **Input** is the path's and the query's parameters, read as a `GET`'s are, so a `POST` path may take parameters
+    here (`:height`). The body is not in it.
+  - **`body`** is a `Uint8Array` of its own, the bytes exactly as sent: never decoded or parsed, empty when there
+    are none. UmbraDB does not read the request's `Content-Type`; clients send `application/octet-stream`.
+  - **`maxRequestBytes`** (a positive integer up to 16 MiB; the module API's 1 MiB without it) is this route's body
+    limit. A body above it is refused 413 `request-too-large`, and your handler is not called: the body is counted as
+    it arrives and refused the moment it passes the limit. The connection is closed after the 413. A body up to the
+    limit is held in memory, once, while the request runs, so set the limit at the largest query you answer, not above
+    it. Only a binary query route takes `maxRequestBytes`: on a route or a binary route it is refused at startup.
+  - **The answer** is your `BinaryFile`, sent whole (200) with its `Content-Type`, `Content-Length` and `ETag` if it
+    has one. `Range` and `If-Match` are not read on a `POST`. `maxAnswerBytes` (up to 64 MiB; 1 MiB by default) caps
+    it as a binary route's (429 `answer-too-large`). A limit above 16 MiB of body or 64 MiB of answer is refused at
+    startup, naming the route. Errors, the height and the context are a route's; a `GET` to the route is 405.
 - **Raw HTTP handlers**, for what is HTTP by nature (a GraphQL endpoint, a file). No other transport serves them, and
   the path, the status and the headers are yours. `api.http(method, path, handler)` takes `GET` or `POST` and a path of `/` and segments, each a literal
   (letters, digits and ``-._~!$&'()*+,;=@``) or a parameter `:name`; a literal wins over a parameter. The handler gets
@@ -1258,7 +1303,8 @@ export default defineConfig({
   listed twice, an id of UmbraDB's own or an element that is no declaration is refused, and an entry needs its module
   in `modules`.
 - **A.5 Module API wire format.** UmbraDB's own errors are `{ "error": { "code", "message" } }`: 400
-  `invalid-request`, 404 `not-found`, 405 `method-not-allowed`, 413 `request-too-large` (a body over 1 MiB), 500
+  `invalid-request`, 404 `not-found`, 405 `method-not-allowed`, 413 `request-too-large` (a body over 1 MiB, or over a
+  binary query route's `maxRequestBytes`), 500
   `internal-error`, 503 `no-committed-height`, 504 `query-timeout`. WebSocket, on the API address, any path:
   `subscribe` (`topics`, all known or none taken; `[]` for the heights alone) is answered `subscribed` (`topics` held,
   `height` the committed one); then `height` (`height`, `hash`, `messages`: `{ topic, value }`) for every committed

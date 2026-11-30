@@ -22,11 +22,15 @@
  *   compared and looked up, not computed with. The context's `hash` is written so.
  * - **Errors.** A handler refuses a request by throwing a {@link RouteError}: a kind of {@link ROUTE_ERROR_KINDS},
  *   which each transport writes its own way (an HTTP status, an RPC code), the module's own code and a message. Any
- *   other error is a bug: the client is told nothing of it.
+ *   other error is a bug: the client is told nothing of it. A refusal whose HTTP answer the kind does not give (a 410,
+ *   a 409 with `Retry-After`, a body of the module's own) carries an HTTP hint ({@link RouteErrorHttp}), as a route
+ *   carries `http`: the HTTP adapter answers with it, and every other transport still writes the kind.
  * - **`http`** is a hint for the HTTP adapter only, and optional: the method and the path under `/<module-id>`.
  *   Without it the route is `POST /<module-id>/<name>`.
  * - **Binary routes** ({@link BinaryRoute}, `api.binaryRoute`) answer bytes instead of JSON, whole or a byte range
  *   (`../runner/route-binary.ts`).
+ * - **Binary query routes** ({@link BinaryQueryRoute}, `api.binaryQueryRoute`) take a body of bytes by `POST`, up to a
+ *   limit of their own, and answer bytes (`../runner/route-binary.ts`).
  */
 
 import type { z } from "zod";
@@ -56,21 +60,104 @@ export const ROUTE_ERROR_KINDS = Object.freeze([
 /** A kind of {@link ROUTE_ERROR_KINDS}. */
 export type RouteErrorKind = (typeof ROUTE_ERROR_KINDS)[number];
 
+/**
+ * How the HTTP adapter answers a {@link RouteError} whose kind's status and envelope are not the answer: the status,
+ * headers added to the core's, and a JSON body sent in place of the envelope `{ "error": { "code", "message" } }`.
+ */
+export interface RouteErrorHttp {
+  /** An integer from 400 to 599, sent in place of the kind's status. */
+  readonly status: number;
+  /**
+   * Headers added to the answer (`Retry-After`): names in lowercase once given, values text HTTP carries; none of those
+   * the core writes on an answer itself ({@link CORE_HEADER_NAMES}, `x-umbra-…`) or that change how it is carried
+   * ({@link CARRIAGE_HEADER_NAMES}), and not `__proto__`.
+   */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** A JSON value sent in place of the envelope; the envelope with the hint's status without it. Never the input's. */
+  readonly body?: unknown;
+}
+
+/**
+ * The headers the core writes on an answer itself, Node.js's `Date` and `Keep-Alive` included, which a
+ * {@link RouteErrorHttp} may not set; `x-umbra-…` too.
+ */
+export const CORE_HEADER_NAMES: ReadonlySet<string> = new Set([
+  "accept-ranges",
+  "cache-control",
+  "connection",
+  "content-length",
+  "content-range",
+  "content-security-policy",
+  "content-type",
+  "date",
+  "etag",
+  "keep-alive",
+  "referrer-policy",
+  "transfer-encoding",
+  "x-content-type-options",
+]);
+
+/**
+ * The headers that change how an answer is carried or its body read, which a {@link RouteErrorHttp} may not set either:
+ * a refusal's body is plain JSON, sent as the core frames it.
+ */
+export const CARRIAGE_HEADER_NAMES: ReadonlySet<string> = new Set(["content-encoding", "te", "trailer", "upgrade"]);
+
+/** A header's name (RFC 9110 §5.1, a token) and value (tabs, visible ASCII and obs-text), as Node.js checks them. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** `http` checked and frozen, its header names in lowercase; throws a `TypeError` for a hint that is none. */
+function checkHttp(http: unknown): RouteErrorHttp {
+  if (!isPlainObject(http)) throw new TypeError("a RouteError's http is { status, headers?, body? }");
+  const { status, headers, body } = http;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599) {
+    throw new TypeError("a RouteError's http status is an integer from 400 to 599");
+  }
+  const named: Record<string, string> = {};
+  if (headers !== undefined) {
+    if (!isPlainObject(headers)) throw new TypeError("a RouteError's http headers are names and text values HTTP carries");
+    for (const [name, value] of Object.entries(headers)) {
+      if (!HEADER_NAME.test(name) || typeof value !== "string" || !HEADER_VALUE.test(value)) {
+        throw new TypeError("a RouteError's http headers are names and text values HTTP carries");
+      }
+      const lower = name.toLowerCase();
+      // An own `__proto__` (headers parsed from JSON) would be dropped by the assignment below, not set.
+      if (lower === "__proto__") throw new TypeError("a RouteError's http headers may not name __proto__");
+      if (CORE_HEADER_NAMES.has(lower) || lower.startsWith("x-umbra-")) {
+        throw new TypeError(`a RouteError's http headers may not set ${lower}, which the core writes`);
+      }
+      if (CARRIAGE_HEADER_NAMES.has(lower)) {
+        throw new TypeError(`a RouteError's http headers may not set ${lower}, which changes how the answer is carried`);
+      }
+      if (Object.hasOwn(named, lower)) throw new TypeError(`a RouteError's http headers names ${lower} twice`);
+      named[lower] = value;
+    }
+  }
+  return Object.freeze({ status, headers: Object.freeze(named), ...(body === undefined ? {} : { body }) });
+}
+
 /** A request a handler refuses: its kind, the module's code for it and a message that never echoes the input. */
 export class RouteError extends Error {
   override readonly name = "RouteError";
   readonly kind: RouteErrorKind;
   /** The module's own code, as a client matches it: `no-block`. */
   readonly code: string;
+  /** The HTTP adapter's hint, when the kind's status and envelope are not the answer (see the module comment). */
+  readonly http?: RouteErrorHttp;
 
-  constructor(kind: RouteErrorKind, code: string, message: string) {
+  constructor(kind: RouteErrorKind, code: string, message: string, options?: { readonly http?: RouteErrorHttp }) {
     super(message);
     if (!ROUTE_ERROR_KINDS.includes(kind)) {
       throw new TypeError(`a RouteError's kind is one of ${ROUTE_ERROR_KINDS.join(", ")}, not ${JSON.stringify(kind)}`);
     }
     if (typeof code !== "string" || code === "") throw new TypeError("a RouteError's code is a non-empty string");
+    if (options !== undefined && !isPlainObject(options)) throw new TypeError("a RouteError's options are { http? }");
     this.kind = kind;
     this.code = code;
+    if (options?.http !== undefined) this.http = checkHttp(options.http);
   }
 }
 
@@ -152,6 +239,43 @@ export type AnyBinaryRoute = BinaryRoute<any>;
 
 /** {@link BinaryRoute}, typed by its input: `defineBinaryRoute({ name, input, handle })`. */
 export const defineBinaryRoute = <I extends z.ZodType>(route: BinaryRoute<I>): BinaryRoute<I> => route;
+
+/**
+ * A binary query route: a route whose request is a body of bytes sent by `POST` (a query too large or too binary for
+ * parameters), answered with a {@link BinaryFile}, sent whole. `POST /<module-id>/<name>` without `http`.
+ *
+ * - **Input** is the path's and the query's parameters, read as a `GET`'s are (`/:height/query/paths` works), so it is
+ *   an object of text, numbers and booleans. The body is not in it.
+ * - **The body** reaches the handler as a `Uint8Array` of its own, exactly the bytes sent: never decoded, never parsed,
+ *   empty when there are none. Its `Content-Type` is not read.
+ * - **Its limit**, `maxRequestBytes`, replaces the listener's (1 MiB) for this route. A route declares at most 16 MiB
+ *   of body and 64 MiB of answer (`maxAnswerBytes`); more is refused at registration. A body above the limit is
+ *   refused 413 `request-too-large` without calling the handler, the moment the bytes that arrive pass it. A body of
+ *   that size is held in memory, once, while its request runs.
+ * - **The answer** is sent whole, with its `Content-Type` and `Content-Length`; a `Range` or `If-Match` is not read on a
+ *   `POST`. One over `maxAnswerBytes` is refused as a binary route's (429 `answer-too-large`).
+ */
+export interface BinaryQueryRoute<I extends z.ZodType = z.ZodType> {
+  readonly name: string;
+  readonly description?: string;
+  readonly input: I;
+  readonly http?: RouteHttp & { readonly method: "POST" };
+  /**
+   * The largest body the route takes, in bytes: a positive integer, at most 16 MiB (refused above it at registration).
+   * The listener's limit, 1 MiB, without it.
+   */
+  readonly maxRequestBytes?: number;
+  /** The most bytes one answer carries: at most 64 MiB (refused above it at registration). 1 MiB by default. */
+  readonly maxAnswerBytes?: number;
+  readonly handle: (input: z.output<I>, body: Uint8Array, context: RouteContext) => Promise<BinaryFile>;
+}
+
+/** A binary query route of any input, as the core holds one. */
+// biome-ignore lint/suspicious/noExplicitAny: the schema of a registered route is not known where it is held
+export type AnyBinaryQueryRoute = BinaryQueryRoute<any>;
+
+/** {@link BinaryQueryRoute}, typed by its input: `defineBinaryQueryRoute({ name, input, maxRequestBytes, handle })`. */
+export const defineBinaryQueryRoute = <I extends z.ZodType>(route: BinaryQueryRoute<I>): BinaryQueryRoute<I> => route;
 
 /** `bytes` held in memory as a {@link BinaryFile}. */
 export const binaryData = (bytes: Uint8Array, contentType: string, etag?: string): BinaryFile => ({

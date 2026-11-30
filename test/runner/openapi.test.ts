@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ReadHandle } from "../../src/db/api.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
-import { binaryData, defineBinaryRoute, defineRoute } from "../../src/modules/route.js";
+import { binaryData, defineBinaryQueryRoute, defineBinaryRoute, defineRoute } from "../../src/modules/route.js";
 import type { ApiDocs } from "../../src/runner/api-docs.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
 
@@ -116,6 +116,29 @@ describe("GET /openapi.json", () => {
     );
     const png = (await documentOf(api)).paths["/m/png"].get;
     expect([Object.keys(png.responses["200"].content), Object.keys(png.responses["206"].content)]).toEqual([["image/png"], ["image/png"]]);
+  });
+
+  it("gives a binary query route its parameters, a body of bytes with its limit, and an answer of any type", async () => {
+    const api = apiOf((registry) =>
+      registry.binaryQueryRoute(
+        defineBinaryQueryRoute({
+          name: "ask",
+          input: z.object({ height: z.coerce.number().int(), table: z.string() }),
+          http: { method: "POST", path: "/:height/ask" },
+          maxRequestBytes: 4096,
+          handle: async () => binaryData(new Uint8Array(2), "application/octet-stream"),
+        }),
+      ),
+    );
+    const ask = (await documentOf(api)).paths["/m/{height}/ask"].post;
+    expect(ask.parameters.map((p: { name: string; in: string }) => [p.name, p.in])).toEqual([
+      ["height", "path"],
+      ["table", "query"],
+    ]);
+    expect(Object.keys(ask.requestBody.content)).toEqual(["application/octet-stream"]);
+    expect(ask.requestBody.description).toContain("at most 4096");
+    expect(Object.keys(ask.responses)).toEqual(["200", "default"]);
+    expect(Object.keys(ask.responses["200"].content)).toEqual(["*/*"]);
   });
 
   it("answers without reading the database", async () => {
