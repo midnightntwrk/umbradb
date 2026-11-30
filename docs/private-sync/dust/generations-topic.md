@@ -18,8 +18,9 @@ manifest; its bytes are what the height added, in the form its line gives.
   when the message arrives, shows the server that one of the few first coins that height added is the wallet's (when
   the height added one, its generation index and so its Night)
   ([../common/generations-topic.md](../common/generations-topic.md#what-a-wallet-does)).
-- The group roots of `paths` ([commitment-path.md](commitment-path.md)) and `generation-paths` are not in the message:
-  a wallet reads them from the manifest and the files when it needs them.
+- The group roots of `paths` ([commitment-path.md](commitment-path.md)) and `generation-paths`
+  ([generation-path.md](generation-path.md)) are not in the message: a wallet reads them from the manifest and the files
+  when it needs them.
 - A message of a height below a new `eraFirstHeight` never comes after the manifest that names it: at a new era the
   server starts again, drops the earlier era's messages it has not sent, and the first message is a later height's
   ([era.md](era.md)).

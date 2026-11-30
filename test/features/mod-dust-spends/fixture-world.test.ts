@@ -74,4 +74,41 @@ describe("the Dust fixture world", () => {
       expect(hex(fieldBytes(ledger.dustCommitment(last)))).toBe(hex(fieldBytes(ledger.dustCommitment(want))));
     });
   });
+
+  it("a false coin with the declared time and fee of the chain's own spend fails at its own position, and the chain ends at its true last coin", () => {
+    // Entry 3 is another owner's spend sharing A's first coin's 4 bytes, with the declared time and fee of A's own
+    // spend at entry 2: the coin derived from it is A1 in every field but its position.
+    const twin = dustWorld({ twin: true });
+    const file = new SpendFile(filesAfter(twin, WORLD_HEAD).spends);
+    const [a] = twin.chains;
+    const own = file.entry(2);
+    const other = file.entry(3);
+    expect([other.declaredTime, other.fee]).toEqual([own.declaredTime, own.fee]);
+    const derive = (coin: ledger.QualifiedDustOutput, e: number) => {
+      const entry = file.entry(e);
+      return ledger.successorDustUtxo(coin, new Date(entry.declaredTime * 1000), entry.fee, BigInt(entry.position), a!.generation, twin.secretKey, twin.parameters);
+    };
+    const false1 = derive(a!.coin, 3);
+    const check = worldCheck(twin);
+    expect(hex(fieldBytes(ledger.dustNullifier(false1, twin.secretKey)))).toBe(hex(fieldBytes(ledger.dustNullifier(a!.spends[0]!.coin, twin.secretKey))));
+    expect(check(false1)).toBe(false);
+    // The coin derived from it with A's second spend (entry 7) is A2 itself, and passes: only the check of the coin
+    // in between tells the false branch from the true one.
+    expect(hex(fieldBytes(ledger.dustCommitment(derive(false1, 7))))).toBe(hex(fieldBytes(ledger.dustCommitment(a!.spends[1]!.coin))));
+    expect(check(derive(false1, 7))).toBe(true);
+    const walked = walkChain(twin, file, a!, check);
+    expect(walked.steps.map((s) => s.entry)).toEqual([2, 7]);
+    // In the walk's order: entry 0, then entry 10 (A2's false match) reached through A1, then the false coin of entry
+    // 3, then entry 10 again, reached through the coin derived from the false one.
+    expect(walked.dropped).toEqual([0, 10, 3, 10]);
+    expect(hex(fieldBytes(ledger.dustCommitment(walked.steps.at(-1)!.coin)))).toBe(hex(fieldBytes(ledger.dustCommitment(a!.spends[1]!.coin))));
+  });
+
+  it("two coins derived from one coin, at different positions, both passing keep the chain where it was", () => {
+    const twin = dustWorld({ twin: true });
+    const file = new SpendFile(filesAfter(twin, WORLD_HEAD).spends);
+    // A check that passes every coin: A1 (entry 2) and the false coin (entry 3) both pass after A's first coin.
+    const walked = walkChain(twin, file, twin.chains[0]!, () => true);
+    expect(walked.steps).toEqual([]);
+  });
 });

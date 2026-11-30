@@ -31,6 +31,15 @@ import { blockTime, type DustCounts, type SpendRow, type StoredDust } from "./st
  * So the file holds 12 entries (4 the wallet's), the chains end at A2 (two spends), B2 (two spends) and C (none), and
  * the wallet meets three false matches: two entries share A's first 4 bytes (one its own), one shares C's (none its
  * own), one shares A2's. Below the era the states hold an earlier era's counts.
+ *
+ * No Night is spent by default: every spend derives its new coin with the chain's generation record as created
+ * (`dtime` unset). `nightsSpent` spends a chain's Night at a block, with its time: a spend of that chain at a later
+ * block derives its new coin with the record's `dtime` set to that time, as the ledger does once the record is
+ * rewritten; the coins it makes (and an entry sharing their 4 bytes) change with it.
+ *
+ * `twin` adds, right after A's own spend at block 7, another owner's spend sharing A's first coin's 4 bytes with the
+ * same declared time and fee: the coin derived from it is A1 in every field but its position, so it fails at its own
+ * position while the coins derived from it are the chain's own and pass. Every later position moves up by one.
  */
 
 /** The era's first block. */
@@ -45,9 +54,26 @@ type Generation = ledger.DustGenerationInfo;
 export interface WorldChain {
   readonly name: "A" | "B" | "C";
   readonly coin: Coin;
+  /** The generation record as created, its Night unspent (`dtime` unset). */
   readonly generation: Generation;
   /** The coins each spend made, in order, with the block of the spend. */
   readonly spends: readonly { readonly height: number; readonly coin: Coin }[];
+  /** When its Night was spent: the block and its time (seconds since 1970); absent while unspent. */
+  readonly nightSpent?: NightSpent;
+}
+
+/** A Night spent: the block, and its time in seconds since 1970 (the record's new `dtime`). */
+export interface NightSpent {
+  readonly height: number;
+  readonly time: number;
+}
+
+/** How the world is made (see the module comment). */
+export interface DustWorldOptions {
+  /** The chains whose Night is spent, and when; none by default. */
+  readonly nightsSpent?: ReadonlyMap<WorldChain["name"], NightSpent>;
+  /** Another owner's spend with A's first coin's 4 bytes and the declared time and fee of A's own spend of it; none by default. */
+  readonly twin?: boolean;
 }
 
 /** The world (see the module comment). */
@@ -72,7 +98,7 @@ export function fieldBytes(value: bigint): Uint8Array {
 const drawn = (label: string): Uint8Array => Uint8Array.from(createHash("sha256").update(`dust world/${label}`).digest());
 
 /** The world, made from the ledger package's functions (see the module comment). */
-export function dustWorld(): DustWorld {
+export function dustWorld(options: DustWorldOptions = {}): DustWorld {
   const secretKey = ledger.DustSecretKey.fromSeed(new Uint8Array(32).fill(9));
   const owner = secretKey.publicKey;
   const parameters = new ledger.DustParameters(5_000_000_000n, 8_267n, 10_800n);
@@ -84,6 +110,15 @@ export function dustWorld(): DustWorld {
     };
   };
   const prefixOf = (coin: Coin): Uint8Array => spendPrefixOfElement(ledger.dustNullifier(coin, secretKey));
+  const nightOf = (name: WorldChain["name"]): { nightSpent?: NightSpent } => {
+    const spent = options.nightsSpent?.get(name);
+    return spent === undefined ? {} : { nightSpent: spent };
+  };
+  /** Chain `name`'s generation record as a spend at `height` reads it: its `dtime` set once its Night was spent. */
+  const recordAt = (name: WorldChain["name"], generation: Generation, height: number): Generation => {
+    const spent = options.nightsSpent?.get(name);
+    return spent !== undefined && spent.height < height ? { ...generation, dtime: new Date(spent.time * 1000) } : generation;
+  };
 
   const rows = new Map<number, SpendRow[]>();
   const commitments = new Map<number, Uint8Array>();
@@ -97,7 +132,7 @@ export function dustWorld(): DustWorld {
     return position++;
   };
   /** A spend stored at `height`: the wallet's (its coin given) or another owner's (a prefix to share, or none). */
-  const spendAt = (height: number, spend: { coin: Coin; generation: Generation } | { prefix?: Uint8Array; label: string }): Coin | undefined => {
+  const spendAt = (height: number, spend: { coin: Coin; generation: Generation } | { prefix?: Uint8Array; label: string; fee?: bigint }): Coin | undefined => {
     const list = rows.get(height) ?? [];
     rows.set(height, list);
     const declaredTime = blockTime(height) - 30;
@@ -111,7 +146,7 @@ export function dustWorld(): DustWorld {
       const nullifier = drawn(`nullifier/${spend.label}`);
       nullifier[31] = 0;
       if (spend.prefix !== undefined) nullifier.set(spend.prefix);
-      row = { height, txIndex: list.length, eventIndex: 0, nullifier, declaredTime, fee: 641_409_709_129_482n, commitment: drawn(`commitment/${spend.label}`), position };
+      row = { height, txIndex: list.length, eventIndex: 0, nullifier, declaredTime, fee: spend.fee ?? 641_409_709_129_482n, commitment: drawn(`commitment/${spend.label}`), position };
     }
     list.push(row);
     commitments.set(position, row.commitment);
@@ -127,9 +162,9 @@ export function dustWorld(): DustWorld {
 
   const falseMatches: { entry: number; of: string }[] = [];
   let entry = 0;
-  const other = (height: number, label: string, prefix?: Uint8Array, of?: string): void => {
+  const other = (height: number, label: string, prefix?: Uint8Array, of?: string, fee?: bigint): void => {
     if (prefix !== undefined) falseMatches.push({ entry, of: of! });
-    spendAt(height, prefix === undefined ? { label } : { label, prefix });
+    spendAt(height, prefix === undefined ? { label } : { label, prefix, ...(fee === undefined ? {} : { fee }) });
     entry++;
   };
   const own = (height: number, coin: Coin, generation: Generation): Coin => {
@@ -139,14 +174,15 @@ export function dustWorld(): DustWorld {
 
   other(6, "6/0", prefixOf(A.coin), "A");
   other(6, "6/1");
-  const A1 = own(7, A.coin, A.generation);
+  const A1 = own(7, A.coin, recordAt("A", A.generation, 7));
+  if (options.twin === true) other(7, "7/twin", prefixOf(A.coin), "A", rows.get(7)!.at(-1)!.fee);
   other(7, "7/1");
   other(8, "8/0", prefixOf(C.coin), "C");
-  const B1 = own(8, B.coin, B.generation);
-  const A2 = own(10, A1, A.generation);
+  const B1 = own(8, B.coin, recordAt("B", B.generation, 8));
+  const A2 = own(10, A1, recordAt("A", A.generation, 10));
   firstCoinAt(10, drawn("coin/other-10"));
   other(10, "10/1");
-  const B2 = own(11, B1, B.generation);
+  const B2 = own(11, B1, recordAt("B", B.generation, 11));
   other(11, "11/1", prefixOf(A2), "A2");
   firstCoinAt(12, drawn("coin/other-12"));
   other(12, "12/0");
@@ -171,9 +207,9 @@ export function dustWorld(): DustWorld {
     secretKey,
     parameters,
     chains: [
-      { name: "A", ...A, spends: [{ height: 7, coin: A1 }, { height: 10, coin: A2 }] },
-      { name: "B", ...B, spends: [{ height: 8, coin: B1 }, { height: 11, coin: B2 }] },
-      { name: "C", ...C, spends: [] },
+      { name: "A", ...A, spends: [{ height: 7, coin: A1 }, { height: 10, coin: A2 }], ...nightOf("A") },
+      { name: "B", ...B, spends: [{ height: 8, coin: B1 }, { height: 11, coin: B2 }], ...nightOf("B") },
+      { name: "C", ...C, spends: [], ...nightOf("C") },
     ],
     falseMatches,
     commitmentAt: (p) => commitments.get(p),
@@ -237,34 +273,47 @@ export class SpendFile {
 }
 
 /**
- * Follows a chain from its first coin through `file`: from the first entry whose position is above the coin's, every
- * entry matching the coin's nullifier's 4 bytes is a candidate; the next coin is derived from each, and the walk goes
- * on from the entry after it. A wallet checks every coin the walk reaches, in the sync's one call, and its chain ends
- * at the coin, reached through coins that passed, from which no coin passed. Here `check` (is the coin's commitment the
- * one at its position?) stands for that call's outcome: it is asked of a coin with no match after it and of a coin
- * whose derived coins all fail (so a last coin matched by another owner's later entry is kept); the branch kept is the
- * one confirmed (with a false match nearly never more than one), and none means the chain ends at its first coin.
+ * Follows a chain from its first coin through `file` as the client document describes it
+ * (`docs/private-sync/dust/commitment-path.md`, "The check of a chain's last coin"). The walk needs no call: from the
+ * first entry whose position is above a coin's, every entry matching the coin's nullifier's 4 bytes is a match; the
+ * coin that spend would have made is derived from each, and walked on the same way from the entry after it, to the end
+ * of the file. Every coin the walk reaches is checked in the sync's one call: `check` (is the coin's commitment the
+ * one at its position?) stands for that call's outcome, asked of every coin reached. The chain goes from its first
+ * coin to the coin derived from it that passed, and on from that one the same way; it ends at a coin from which no
+ * coin passed. Nothing derived from a failed coin is followed, though the walk reached it and the call checked it;
+ * two coins derived from one coin at different positions that both pass (two spends of one coin, which the ledger
+ * refuses) keep the chain where it was.
  */
 export function walkChain(world: Pick<DustWorld, "secretKey" | "parameters">, file: SpendFile, chain: Pick<WorldChain, "coin" | "generation">, check: (coin: Coin) => boolean): WalkedChain {
-  const dropped: number[] = [];
+  interface Reached {
+    readonly step: WalkStep;
+    readonly passed: boolean;
+    readonly next: readonly Reached[];
+  }
   const searches: { prefix: string; from: number }[] = [];
-  const follow = (coin: Coin, from: number): WalkStep[][] => {
+  const dropped: number[] = [];
+  // The walk, in the order of the entries tried: every match opens a branch, each coin reached checked.
+  const reach = (coin: Coin, from: number): Reached[] => {
     const prefix = spendPrefixOfElement(ledger.dustNullifier(coin, world.secretKey));
     searches.push({ prefix: Buffer.from(prefix).toString("hex"), from });
-    const kept: WalkStep[][] = [];
-    for (const m of file.matches(prefix, from)) {
+    return file.matches(prefix, from).map((m) => {
       const e = file.entry(m);
       const next = ledger.successorDustUtxo(coin, new Date(e.declaredTime * 1000), e.fee, BigInt(e.position), chain.generation, world.secretKey, world.parameters);
-      const further = follow(next, m + 1);
-      if (further.length > 0) kept.push(...further.map((steps) => [{ entry: m, coin: next }, ...steps]));
-      else if (check(next)) kept.push([{ entry: m, coin: next }]);
-      else dropped.push(m);
-    }
-    return kept;
+      const passed = check(next);
+      if (!passed) dropped.push(m);
+      return { step: { entry: m, coin: next }, passed, next: reach(next, m + 1) };
+    });
   };
-  const branches = follow(chain.coin, file.firstAbove(Number(chain.coin.mtIndex)));
-  if (branches.length > 1) throw new Error(`${branches.length} branches of one chain are confirmed`);
-  return { steps: branches[0] ?? [], dropped, searches };
+  const derived = reach(chain.coin, file.firstAbove(Number(chain.coin.mtIndex)));
+  // Where the chain ends: from its first coin, through the coins that passed.
+  const steps: WalkStep[] = [];
+  for (let next: readonly Reached[] = derived; ; ) {
+    const passing = next.filter((r) => r.passed);
+    if (passing.length === 0 || new Set(passing.map((r) => Number(r.step.coin.mtIndex))).size > 1) break;
+    steps.push(passing[0]!.step);
+    next = passing[0]!.next;
+  }
+  return { steps, dropped, searches };
 }
 
 /** The world's check: the commitment at the coin's position is the coin's. */

@@ -113,7 +113,8 @@ wallet's key), its nonce (bytes 0 to 31) and its `dtime` (bytes 60 to 63; unspen
 Its leaf in the generation tree is the ledger's hash of that record (`merkle_hash`, `transient_hash` over the value,
 the owner, the nonce's byte 31 then its bytes 0 to 30, and `dtime`, byte 31 cleared). A Dust spend needs the record as
 it is now: after the Night is spent its Dust stops growing and decays, and the leaf changes. The wallet checks the leaf
-at index i in `generation-paths` (given by `mod-dust-generation-paths`), on a path that leads to that name's root.
+at index i in `generation-paths` (given by `mod-dust-generation-paths`, [generation-path.md](generation-path.md)), on a
+path that leads to that name's root.
 
 ## The change log
 

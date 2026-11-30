@@ -157,11 +157,16 @@ each spend of a coin makes the next one. To find where its chains are now:
    wallet derives the next coin with the ledger's `successorDustUtxo`, from the entry's declared time, fee and position
    and the chain's generation record (its `dtime` from the first-coins change log), and goes on from the entry after it
    with the new coin's prefix. Each candidate is a branch.
-4. **A branch ends** where no entry matches its coin. Its last coin is checked: its commitment (the ledger's
-   `dustCommitment`) must be the one at its position in the Dust commitment tree, which the wallet reads by PIR from
-   `mod-dust-paths` with the path it needs to spend the coin. A branch whose last coin the check refuses came from
-   another owner's spend: it is dropped. The branch the check confirms is the chain's; when none does, the chain's
-   first coin is unspent.
+4. **Every coin reached is checked, in the sync's one call.** The walk needs no call: it keeps every coin it reaches on
+   every branch, the coin it started from with them. The groups of all those coins, of every chain, are read by PIR in
+   the sync's one padded call to `paths` (given by `mod-dust-paths`), and a coin passes when its commitment (the
+   ledger's `dustCommitment`) is the one at its position in the Dust commitment tree. A chain ends at the coin reached
+   from its start through coins that passed, from which no further coin passed; that coin's group, read in the same
+   call, gives the path the wallet needs to spend it. A coin that fails came from another owner's spend, or from wrong
+   cells: it is dropped, nothing derived from it is followed, and it is never read in a call of its own (the next
+   sync's walk derives it again and checks it in that sync's call). The detail, with the coins that do not fit a call
+   and how a false branch is told from the true one, is in
+   [commitment-path.md](commitment-path.md#the-check-of-a-chains-last-coin).
 5. **One pass for every chain.** The prefixes come first in each chunk at a fixed width, so a wallet scans them once,
    with every chain's current prefix in a map: a match moves that chain (or forks it, for a candidate), and the next
    spend of a chain is always later in the file, so one pass finds every spend of every chain.
@@ -173,10 +178,11 @@ whose first coin's 4 bytes also match another owner's earlier spend, which is dr
 ## What authenticates it
 
 - **Nothing in the file proves an entry.** An entry whose 4 bytes equal a coin's prefix is a candidate: the wallet
-  derives the next coin from it and, at the branch's end, checks that coin's commitment in `paths`, whose path leads to
-  the manifest's root. A false match, or an entry a server changed, gives a coin whose commitment is not at its
-  position: the branch is dropped. A decoded PIR answer is not authenticated either; the path to the manifest's root is
-  what is.
+  derives the next coin from it, and every coin the walk reaches is checked in `paths`, all of them in the sync's one
+  padded call, whose paths lead to the manifest's root. A false match, or an entry a server changed, gives a coin whose
+  commitment is not at its position: that coin is dropped and nothing derived from it is followed, so a chain goes on
+  only through coins that passed ([commitment-path.md](commitment-path.md#the-check-of-a-chains-last-coin)). A decoded
+  PIR answer is not authenticated either; the path to the manifest's root is what is.
 - **The `etag` ties the bytes read to one height**: a wallet holding the whole file can hash it and compare it with
   `spends.etag`. It does not show that the entries are the chain's.
 - **A wallet cannot detect an entry left out**: it then takes a spent coin for its chain's end. The check passes (the

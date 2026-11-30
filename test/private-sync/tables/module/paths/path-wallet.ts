@@ -2,7 +2,7 @@ import type { ReadHandle } from "../../../../../src/db/api.js";
 import { type AnyBinaryRoute, RouteError } from "../../../../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../../../../src/runner/api-socket.js";
 import { ApiRoutes, ModuleApi } from "../../../../../src/runner/module-api.js";
-import { GROUP_SIZE, type MerklePath, merklePath, NODE_BYTES, type TreeHash, type UpperMemo } from "../../../../../src/private-sync/merkle/index.js";
+import { GROUP_SIZE, type MerklePath, merklePath, NODE_BYTES, type TreeHash, type TreeId, type UpperMemo } from "../../../../../src/private-sync/merkle/index.js";
 import {
   assembleCall,
   type BuiltRequest,
@@ -27,11 +27,11 @@ import { fileRoute, heightManifestRoute, manifestRoute, type SyncModuleCore } fr
 import { standInScheme } from "../../stand-in.js";
 
 /**
- * The test wallet's half of a path read, for any sync module's name `paths` (`mod-shielded`'s, `mod-dust`'s), over HTTP
- * through UmbraDB's own listener: the manifest of a height, the group roots of `file/paths` (from the count held), the
- * masks of every block of `paths` holding records, its coins' groups in one padded call, each record cut from the
- * decoded row, its slot checked against the wallet's own commitment, and the path assembled against the manifest's
- * `root`.
+ * The test wallet's half of a path read, for any sync module's group name (`paths` of `mod-shielded` and `mod-dust`,
+ * `mod-dust`'s `generation-paths`), over HTTP through UmbraDB's own listener: the manifest of a height, the group roots
+ * of `file/<name>` (from the count held), the masks of every block of the name holding records, its positions' groups in
+ * one padded call, each record cut from the decoded row, its slot checked against the wallet's own value (a commitment,
+ * a generation leaf), and the path assembled against the manifest's `root`.
  */
 
 const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
@@ -73,16 +73,19 @@ export class PathWallet {
   readonly hash: TreeHash;
   /** The sync module whose manifests it reads. */
   readonly module: SyncModule;
+  /** The group name it reads: `paths` by default. */
+  readonly name: string;
   /** Every request made, in order. */
   readonly asked: Asked[] = [];
-  /** The group roots held: a prefix of `file/paths`. */
+  /** The group roots held: a prefix of `file/<name>`. */
   roots: Uint8Array = new Uint8Array(0);
 
-  constructor(base: string, profile: Profile, hash: TreeHash, module: SyncModule = "mod-shielded") {
+  constructor(base: string, profile: Profile, hash: TreeHash, module: SyncModule = "mod-shielded", name = "paths") {
     this.base = base;
     this.profile = profile;
     this.hash = hash;
     this.module = module;
+    this.name = name;
   }
 
   async #get(path: string, init: RequestInit = {}): Promise<Response> {
@@ -106,11 +109,11 @@ export class PathWallet {
 
   /** Brings the group roots held to `manifest`'s full groups: only the entries past those held are read. */
   async refreshRoots(manifest: Manifest): Promise<number> {
-    const full = Math.floor(treeSize(manifest, "paths") / GROUP_SIZE);
+    const full = Math.floor(treeSize(manifest, this.name) / GROUP_SIZE);
     const held = this.roots.length / NODE_BYTES;
     if (full <= held) return 0;
     const range = `bytes=${held * NODE_BYTES}-${full * NODE_BYTES - 1}`;
-    const added = await this.#bytes("file/paths", { headers: { range } });
+    const added = await this.#bytes(`file/${this.name}`, { headers: { range } });
     const roots = new Uint8Array(full * NODE_BYTES);
     roots.set(this.roots);
     roots.set(added, held * NODE_BYTES);
@@ -118,10 +121,10 @@ export class PathWallet {
     return full - held;
   }
 
-  /** Downloads the masks of every block of `paths` holding records, as a wallet does at each sync, in their order. */
+  /** Downloads the masks of every block of the name holding records, as a wallet does at each sync, in their order. */
   async downloadMasks(manifest: Manifest): Promise<Uint8Array[]> {
     const masks: Uint8Array[] = [];
-    for (const part of masksToDownload(manifest, ["paths"])) masks.push(await this.#bytes(`${part.route}?genesis=${manifest.genesis}`));
+    for (const part of masksToDownload(manifest, [this.name])) masks.push(await this.#bytes(`${part.route}?genesis=${manifest.genesis}`));
     return masks;
   }
 
@@ -132,10 +135,10 @@ export class PathWallet {
     scheme: RequestScheme<R>,
     decode: (read: { place: PathPlace; plan: PlannedCall; request: R; answer: Uint8Array }) => Promise<Uint16Array> | Uint16Array,
   ): Promise<{ readonly record: Uint8Array; readonly place: PathPlace; readonly callBytes: number }> {
-    const place = pathOf(manifest, "paths", position);
-    const [plan] = planCalls(manifest, "paths", [{ table: place.place.table, row: place.place.row }], "full");
+    const place = pathOf(manifest, this.name, position);
+    const [plan] = planCalls(manifest, this.name, [{ table: place.place.table, row: place.place.row }], "full");
     const call = await assembleCall(plan!, scheme);
-    const answer = await this.#bytes(`${manifest.height}/query/paths?genesis=${manifest.genesis}`, {
+    const answer = await this.#bytes(`${manifest.height}/query/${this.name}?genesis=${manifest.genesis}`, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: call.body as Uint8Array<ArrayBuffer>,
@@ -143,7 +146,7 @@ export class PathWallet {
     const answers = splitAnswers(plan!, answer);
     const real = answers.findIndex((a) => a.real);
     const cells = await decode({ place, plan: plan!, request: call.requests[real]!, answer: answers[real]!.answer });
-    const entry = manifest.names.paths!;
+    const entry = manifest.names[this.name]!;
     const record = recordOfRow(this.profile, 8192, { rows: entry.rows!, tables: entry.tables! }, place.group, cells);
     return { record, place, callBytes: call.body.byteLength };
   }
@@ -159,15 +162,15 @@ export class PathWallet {
     scheme: RequestScheme<R>,
     decode: (read: { place: PathPlace; plan: PlannedCall; request: R; answer: Uint8Array }) => Promise<Uint16Array> | Uint16Array,
   ): Promise<{ readonly groups: readonly GroupRead[]; readonly calls: number; readonly callBytes: number[] }> {
-    const places = positions.map((position) => pathOf(manifest, "paths", position));
-    const plans = planCalls(manifest, "paths", places.map((p) => ({ table: p.place.table, row: p.place.row })), "full");
-    const entry = manifest.names.paths!;
+    const places = positions.map((position) => pathOf(manifest, this.name, position));
+    const plans = planCalls(manifest, this.name, places.map((p) => ({ table: p.place.table, row: p.place.row })), "full");
+    const entry = manifest.names[this.name]!;
     const cells = new Map<string, Uint16Array>();
     const callBytes: number[] = [];
     for (const plan of plans) {
       const call = await assembleCall(plan, scheme);
       callBytes.push(call.body.byteLength);
-      const answer = await this.#bytes(`${manifest.height}/query/paths?genesis=${manifest.genesis}`, {
+      const answer = await this.#bytes(`${manifest.height}/query/${this.name}?genesis=${manifest.genesis}`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: call.body as Uint8Array<ArrayBuffer>,
@@ -189,10 +192,10 @@ export class PathWallet {
 
   /**
    * Refreshes the path of `position`, last read at `held.manifest`'s height, at `height`: the newer manifest, the new
-   * entries of `file/paths`, the masks of every block of `paths` holding records, and the coin's group read again in a
-   * padded call whether it was full or still filling at the older height. A read made only for a group still filling
-   * would tell the server that group, group ⌊size / 256⌋ of the older height, and so place the coin in it. A group that
-   * was full then must come back with the record held: a full group's record never changes.
+   * entries of `file/<name>`, the masks of every block of the name holding records, and the position's group read again
+   * in a padded call whether it was full or still filling at the older height. A read made only for a group still
+   * filling would tell the server that group, group ⌊size / 256⌋ of the older height, and so place the coin in it. A
+   * group that was full then must come back with the record held: a full group's record never changes.
    */
   async refresh<R extends BuiltRequest>(
     height: number,
@@ -206,7 +209,7 @@ export class PathWallet {
     await this.refreshRoots(manifest);
     await this.downloadMasks(manifest);
     const { record } = await this.readGroup(manifest, position, scheme, decoder(manifest));
-    const wasFull = Math.floor(position / GROUP_SIZE) < Math.floor(treeSize(held.manifest, "paths") / GROUP_SIZE);
+    const wasFull = Math.floor(position / GROUP_SIZE) < Math.floor(treeSize(held.manifest, this.name) / GROUP_SIZE);
     if (wasFull && !Buffer.from(record).equals(Buffer.from(held.record))) throw new Error(`the record of full group ${Math.floor(position / GROUP_SIZE)} changed`);
     return { manifest, path: this.assemble(manifest, position, record, own) };
   }
@@ -215,12 +218,12 @@ export class PathWallet {
    * The path of `position` at `manifest`'s height from `record` and the roots held: the slot must hold `own` (all 32
    * bytes), and the path must lead to the manifest's root.
    */
-  assemble(manifest: Manifest, position: number, record: Uint8Array, own: Uint8Array, options: { memo?: UpperMemo; tree?: { name: string } } = {}): MerklePath {
+  assemble(manifest: Manifest, position: number, record: Uint8Array, own: Uint8Array, options: { memo?: UpperMemo; tree?: TreeId } = {}): MerklePath {
     const slot = position % GROUP_SIZE;
     const held = record.subarray(slot * NODE_BYTES, (slot + 1) * NODE_BYTES);
     if (!Buffer.from(held).equals(Buffer.from(own))) throw new Error(`the record's slot ${slot} does not hold the wallet's commitment`);
-    const entry = manifest.names.paths!;
-    const roots = { size: treeSize(manifest, "paths"), closedRoots: this.roots, openRoot: Uint8Array.from(Buffer.from(entry.openRoot!, "hex")) };
+    const entry = manifest.names[this.name]!;
+    const roots = { size: treeSize(manifest, this.name), closedRoots: this.roots, openRoot: Uint8Array.from(Buffer.from(entry.openRoot!, "hex")) };
     return merklePath(this.hash, roots, position, record, { expectedRoot: Uint8Array.from(Buffer.from(entry.root!, "hex")), ...options });
   }
 }

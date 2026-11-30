@@ -1441,6 +1441,19 @@ loaded once (`src/ledger/tree-hash.ts`). A builder of a tree whose leaves change
 (`src/private-sync/tables/module/paths/parts.ts`: the values of a range, the restore with its root check, the source,
 the fields) and writes its own block step and file.
 
+### `mod-dust-generation-paths`: a submodule of `mod-dust`
+
+`mod-dust-generation-paths` (`src/features/mod-dust-generation-paths/`) gives `mod-dust` the name `generation-paths`:
+the Dust generation tree's file of full groups' roots and its PIR table of groups of 256 leaves, which a wallet reads to
+pay a fee ([docs/private-sync/dust/generation-path.md](private-sync/dust/generation-path.md)). A leaf is rewritten in
+place when its Night is spent, so it registers the library's other path builder, `InPlacePathsBuilder`
+(`src/private-sync/tables/module/paths/in-place.ts`), over the generation tree's rows (`InPlaceTreeRows`: the tree after
+a block, the leaves a range of blocks appended and rewrote, the leaves of a range of positions as at a height). That
+builder's file is an `InPlaceFile` edited for each group a block closed or whose root changed; its blocks give the
+follower appended leaves and rewrites; its start restores the tree at the file's height and gives it the blocks since.
+It requires `mod-dust-registry`, `ledger-state` and `dust-generations`; its tree's size is `first-coins.entries`, so its
+name is published only beside `mod-dust-first-coins`.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,

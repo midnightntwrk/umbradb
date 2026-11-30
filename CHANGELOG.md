@@ -323,6 +323,18 @@ adheres to [Semantic Versioning](https://semver.org/).
   and exports its parts for a second builder (`src/private-sync/tables/module/paths/parts.ts`); the ledger's tree hash
   is loaded once for both path modules (`src/ledger/tree-hash.ts`). The client document is
   `docs/private-sync/dust/commitment-path.md`, with its vectors in `test/private-sync/vectors/dust-commitment-path/`.
+- `mod-dust-generation-paths` (`MOD_DUST_GENERATION_PATHS`), generation path PIR, a submodule of `mod-dust`, off by
+  default: both parts of the name `generation-paths`, the file of the Dust generation tree's full groups' roots, changed
+  in place when a Night of a full group is spent, and the PIR table of its groups of 256 leaves, with `root`, `openRoot`
+  and `changed` in each manifest. A leaf is the hash of a Night's generation record, rewritten when the Night is spent;
+  the tree's size is `first-coins.entries`, so the name is published only with the first coins. A wallet reads its first
+  coin's group to pay a fee, checks its slot against the leaf it hashes from its own first-coin record and key, and
+  assembles the path without a memo. It reads the leaves and roots the core stored (it requires `core-dust-generations`
+  and `core-ledger-state`), refuses a block or a start whose root is not the stored one, and keeps no table. The module
+  library gains the builder of a tree whose leaves change in place (`InPlacePathsBuilder`,
+  `src/private-sync/tables/module/paths/in-place.ts`): its file an `InPlaceFile`, a full group's leaves loaded from the
+  rows the first time one is rewritten. The client document is `docs/private-sync/dust/generation-path.md`, with its
+  vectors in `test/private-sync/vectors/dust-generation-path/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

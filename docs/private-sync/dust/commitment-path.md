@@ -138,8 +138,8 @@ match. A call of 32 holds the chains of most wallets at once.
 ## Paying a fee with the path
 
 A Dust spend needs the coin's path in the commitment tree and its Night's generation record's path in the generation
-tree (`generation-paths`, its own document). Both come from one height of `mod-dust`, and the spend declares a time at
-which that height's roots are in force:
+tree (`generation-paths`, [generation-path.md](generation-path.md)). Both come from one height of `mod-dust`, and the
+spend declares a time at which that height's roots are in force:
 
 1. **The lower siblings** are hashed from the coin's group, read as above: the sync's call read it, as it reads every
    chain's last coin, so no read is made for the fee.

@@ -779,6 +779,16 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   written. Its tree in memory holds 32 bytes a full group and the open group's 8 KB, so it does not grow with the time
   the process runs. It loads the vendored `v9` ledger package on the main thread once for both path submodules (about
   70 MB of memory). A file or a block whose root is not the stored one leaves `paths` out until a restart.
+- **The submodule `mod-dust-generation-paths`** (`MOD_DUST_GENERATION_PATHS.entry({ start: 0, config: {} })`, no
+  setting; it needs `core-dust-generations` and `core-ledger-state`, and its name is published only beside
+  `mod-dust-first-coins`) gives `generation-paths`, the Dust generation tree's group roots and groups, which wallets
+  read to pay a fee. Its file is 32 bytes a full group of 256 Nights (about 1.3 KB on Mainnet today), rewritten whole at a
+  block that changes it. A restart restores its tree from that file and gives it the blocks after the file's height; a
+  first start in an era gives it every block of the era from the stored rows, in ranges of 10,000 heights. Each group a
+  Night of which is spent, or that fills, keeps its leaves and inner nodes in memory (24 KB) until the next restart:
+  under 1 MB on Mainnet today. A file or a block whose root is not the stored one, or a group whose stored leaves do not
+  hash to its root, leaves `generation-paths` out until a restart; `first-coins` stays. Its share of a block's budget
+  is in the paragraph above (Nights spent in many groups of the generation tree in one block).
 
 ### `mod-dust-first-coins`: the first coins
 
