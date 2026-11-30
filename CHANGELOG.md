@@ -241,6 +241,15 @@ adheres to [Semantic Versioning](https://semver.org/).
   add-on (startup is refused without it), `core-ledger-parameters`, and a database synced from height 0. It logs the
   add-on's report of its answer backends once at start and each of the add-on's warnings. Module guide §19, operator
   guide "Private shielded sync".
+- `mod-shielded-commitments` (`MOD_SHIELDED_COMMITMENTS`), a submodule of `mod-shielded`: the commitments file,
+  `GET /mod-shielded/file/commitments`, one 36-byte entry per shielded output in tree order (the point of its
+  ciphertext and the first 4 bytes of element 0, zeros for an output without a ciphertext), read from the stored
+  outputs, and the date map's first column. A start checks the file against the chain and brings it to the start's
+  height in pieces; each block appends its outputs' entries and gives them to the `generations` topic's message. The
+  name is published once its table's submodule runs too. The entry's codec (`commitmentEntry`, `commitmentEntryParts`)
+  is in the table layer's pure index. Client documents `docs/private-sync/shielded/commitments-file.md` and `scan.md`,
+  with their vectors in `test/private-sync/vectors/commitments-file/`; `scan.md` gives Poseidon's every constant, with
+  its parameters and hashes in `test/private-sync/vectors/poseidon/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

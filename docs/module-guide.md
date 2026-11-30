@@ -1348,6 +1348,22 @@ its own, built around the module API rather than in it:
 - **It needs the IPIR+SP add-on** built on the machine (`npm run build:native`); without it, startup is refused with
   the add-on's message ([operator-guide.md](operator-guide.md#private-shielded-sync-mod-shielded)).
 
+### `mod-shielded-commitments`: the commitments file
+
+`mod-shielded-commitments` (`src/features/mod-shielded-commitments/`) is a submodule of `mod-shielded`: it gives the
+file part of the name `commitments`, the public file a wallet scans for its outputs, 36 bytes per shielded output in
+tree order ([docs/private-sync/shielded/commitments-file.md](private-sync/shielded/commitments-file.md)), and the date
+map's first column. It shows what a submodule is:
+
+- **It has no table, no migration, no route and no topic.** It requires `mod-shielded-registry` and the items of the
+  tables it reads (`ledger-events` for the stored outputs, `ledger-state` for the tree's size after each block), and
+  registers a builder from its `on-start-api`. `mod-shielded` calls the builder at its start and at each height inside
+  a read of its own, and serves what it writes.
+- **Its file is checked against the chain at each start** (whole entries, its count the tree's size at its height),
+  brought to the start's height in pieces, then appended at every block; a block that adds nothing writes nothing.
+- **A name needs all its parts**: `commitments` is published once its table's submodule runs too, and `paths` and the
+  date map need it.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,

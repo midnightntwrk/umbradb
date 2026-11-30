@@ -625,6 +625,15 @@ export const modules = [MOD_SHIELDED /* , and each of its submodules enabled */]
 MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 ```
 
+- **Its submodules** are modules of their own, each enabled with an entry beside it. `mod-shielded-commitments` writes
+  the commitments file, 36 bytes a shielded output (about 360 MB at 10 million outputs), in the folder's
+  `mod-shielded-commitments/`; it has no settings. A name is published only when every submodule that gives a part of
+  it runs: `commitments` needs its table's submodule too, and `paths` and `date-map` need `commitments`.
+
+  ```ts
+  MOD_SHIELDED_COMMITMENTS.entry({ start: 0, config: {} }),
+  ```
+
 - **Its settings**, all operational (none changes what the database holds):
   - `folder` (required): its public files, the date map, its record, and its window's files (`window/`, the window of
     past heights above). The public files grow with the chain: 36 bytes a shielded output and 7 a nullifier, so about

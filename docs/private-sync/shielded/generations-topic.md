@@ -6,7 +6,7 @@ manifest; its bytes are what the height added to its file.
 
 | Name | Bytes a height adds | Given by |
 |---|---|---|
-| `commitments` | The file's entries of the height's shielded outputs, 36 bytes each, in tree order | `mod-shielded-commitments` (the file) |
+| `commitments` | The file's entries of the height's shielded outputs, 36 bytes each, in tree order ([commitments-file.md](commitments-file.md)) | `mod-shielded-commitments` (the file) |
 | `nullifiers` | The first 7 bytes of each nullifier the height spent, in chain order | `mod-shielded-nullifiers` |
 
 - A connected wallet appends them to its copies of `file/commitments` and `file/nullifiers`, scans the new commitment
