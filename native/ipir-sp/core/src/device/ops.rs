@@ -2,9 +2,11 @@
 //! block's compiled matrix and of a request's key, the most requests answered in one submission, what a call computes
 //! ([`Mode`]), and a block's matrix as a device takes it ([`words`]).
 
+use super::compile::{BlockBuild, BuildFootprint, Built};
 use crate::probe::{DeviceLimits, Settings};
 use crate::{CheckedRequest, MatrixWords, ServedBlock};
 use ipir_sp_client::profile::{GADGET_DIGITS, RING};
+use std::any::Any;
 use std::sync::Arc;
 
 /// Key words of a request, and columns of a block's compiled matrix (two limbs of [`RING`]).
@@ -155,6 +157,50 @@ pub trait Device: Send + Sync + Sized + 'static {
     #[doc(hidden)]
     fn lose(&self) -> bool {
         false
+    }
+
+    /// Whether the device compiles column blocks: the shared layer then asks it to compile each block of a table placed
+    /// here that is compiled alone or prepared aside ([`Device::compile`]), and installs the result on the device
+    /// ([`Device::install`]). False by default: the CPU compiles every block, and each is copied from the host.
+    fn compiles(&self) -> bool {
+        false
+    }
+
+    /// What one block's compile of a table of `rows` rows takes on the device: its working bytes while it runs, and
+    /// the bytes of the block's copy it leaves there until the block is installed or dropped. The memory budget counts
+    /// both; a compile with no room is the CPU's. An error: the device cannot compile such a block (the CPU does, the
+    /// error said in the warning). Asked only of a device that [`Device::compiles`].
+    fn build_footprint(&self, rows: usize) -> Result<BuildFootprint, String> {
+        Err(format!(
+            "the {} backend compiles no block of {rows} rows",
+            Self::NAME
+        ))
+    }
+
+    /// Compiles one column block (its cells and the constant tables of its table's shape, [`BlockBuild`]) as the CPU's
+    /// compile does, word for word, and reads its two public masks and its compiled matrix back to the host
+    /// ([`Built`]); the block's cells and matrix stay on the device for [`Device::install`]. It touches no table's
+    /// buffers, and runs without any table's lock, beside the table's calls and copies: a submission of its own (a
+    /// queue or stream apart from the answers' is the backend's choice). Called on a thread that may wait for the
+    /// device, never a rayon worker. On `Err` the CPU compiles the block, the error said in the warning; a lost device
+    /// says so through [`Device::lost`] too. Asked only of a device that [`Device::compiles`].
+    fn compile(&self, _build: &BlockBuild<'_>) -> Result<Built, String> {
+        Err(format!("the {} backend compiles no block", Self::NAME))
+    }
+
+    /// Puts `blocks` in their places in `table` on the device, each from its compile's copy there (its index, and the
+    /// [`Built::resident`] this device's [`Device::compile`] made): no copy from the host. As [`Device::copy`]: called
+    /// under the table's lock held alone; returns the submissions it made; with `wait`, returns once they are in
+    /// place, without, every later [`Device::run`] of the table sees them; on `Err` none counts as installed and the
+    /// table fails to the CPU. The shared layer drops each copy once this returns: a backend that returns before the
+    /// device has read one keeps what it reads alive until then. Asked only of a device that [`Device::compiles`].
+    fn install(
+        &self,
+        _table: &Self::Table,
+        _blocks: &[(usize, &(dyn Any + Send + Sync))],
+        _wait: bool,
+    ) -> Result<u64, String> {
+        Err(format!("the {} backend installs no block", Self::NAME))
     }
 }
 

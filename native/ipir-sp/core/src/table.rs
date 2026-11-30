@@ -1,6 +1,6 @@
 //! A table allocated for a capacity of column blocks, compiled and answered block by block.
 
-use crate::backend::{AnswerBackend, Ask, CpuBackend, TableChange, CPU};
+use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, TableChange, CPU};
 use crate::lane::Lane;
 use crate::past::{CellBefore, HeldState, PastBlock, PastCall};
 use crate::pools::{self, Pool, Witness};
@@ -95,10 +95,12 @@ struct State {
     prepared: BTreeMap<u64, Prepared>,
 }
 
-/// A block compiled aside: the block's index, the count of writes to it its cells started from, and the block.
+/// A block compiled aside: the block's index, the count of writes to it its cells started from, and the block; with
+/// what the caller should know when it is served (why a device did not compile it).
 struct Prepared {
     base: u64,
     block: Arc<ServedBlock>,
+    warnings: Vec<String>,
 }
 
 /// One column block: its cells as written, and the compiled block answers use.
@@ -173,6 +175,34 @@ impl ServedBlock {
     /// Upstream's compiled state of the block.
     pub fn preprocessed(&self) -> &NativePreprocessed {
         &self.pre
+    }
+
+    /// Block `index` of a table of `setup`, from `cells` and its compiled state `pre` made elsewhere than by the
+    /// table's compile (on a device, from the parts it read back): its published masks encoded from `pre` as the
+    /// table's compile encodes them.
+    pub(crate) fn from_state(
+        setup: &NativePublicSetup,
+        index: usize,
+        cells: Arc<Vec<u16>>,
+        pre: NativePreprocessed,
+        timing: BlockTiming,
+    ) -> Result<Self, Error> {
+        let rows = setup.profile().rows();
+        if cells.len() != rows * RING {
+            return Err(Error::failed(format!(
+                "block {index} of a {rows}-row table has {} cells",
+                cells.len()
+            )));
+        }
+        let masks = published_masks_of(setup, &pre)?;
+        Ok(Self {
+            index,
+            rows,
+            cells,
+            pre,
+            masks,
+            timing,
+        })
     }
 
     /// The block's compiled matrix as signed 32-bit words (`NativePreprocessed::matrix()`, then `to_compiled()`,
@@ -314,7 +344,8 @@ pub struct ServedSet {
     /// The other prepared blocks of the blocks served, which could no longer be served (their cells changed): dropped,
     /// by number.
     pub dropped: Vec<u64>,
-    /// What the caller should know: the backend panicked when told of the set, and the CPU answers from now on.
+    /// What the caller should know: the backend panicked when told of the set, and the CPU answers from now on; or why
+    /// a device did not compile a block of the set when it was prepared (the CPU did).
     pub warnings: Vec<String>,
 }
 
@@ -373,7 +404,8 @@ pub struct CompiledBlock {
     pub timing: BlockTiming,
     /// The compiled block this one replaced, handed back to the caller, who keeps it or drops it.
     pub previous: Option<Arc<ServedBlock>>,
-    /// What the caller should know: the backend panicked when told of the block, and the CPU answers from now on.
+    /// What the caller should know: the backend panicked when told of the block, and the CPU answers from now on; or
+    /// why a device did not compile the block (the CPU did).
     pub warnings: Vec<String>,
 }
 
@@ -400,6 +432,8 @@ pub struct CompiledAside {
     table: u64,
     version: u64,
     block: Arc<ServedBlock>,
+    /// Why a device did not compile the block, said when it is put in place.
+    warnings: Vec<String>,
 }
 
 /// A block's preparation, with its cells taken when it was asked for ([`Table::begin_prepare`]): the block's cells as
@@ -1011,8 +1045,20 @@ impl Table {
     /// rayon's pool after the block work queued before it: a table's block work runs one piece after another, so a
     /// worker of the pool waiting inside an answer finds at most one of the table's compiles to take up. Another
     /// table's block work runs beside it.
+    ///
+    /// When the table's backend compiles its blocks on its device ([`AnswerBackend::compiles`]), the piece runs on a
+    /// thread of its own instead (`ipir-sp-<backend>-compile`, at the process's priority), still after the work queued
+    /// before it: a compile that waits for the device never holds a worker of the pool.
     pub fn queue_block_work(&self, work: impl FnOnce() + Send + 'static) {
-        self.lane.queue(work);
+        let backend = self.current_backend();
+        let compiles =
+            catch_unwind(AssertUnwindSafe(|| backend.compiles(self.number))).unwrap_or(false);
+        if compiles {
+            self.lane
+                .queue_apart(format!("ipir-sp-{}-compile", backend.name()), work);
+        } else {
+            self.lane.queue(work);
+        }
     }
 
     /// Block work of this table queued behind the piece running ([`Table::queue_block_work`]).
@@ -1051,7 +1097,10 @@ impl Table {
     }
 
     /// Compiles the cells a [`CompileJob`] took, on the calling thread and the current rayon pool, without the table's
-    /// lock: answers and writes go on meanwhile. Nothing of the table changes.
+    /// lock: answers and writes go on meanwhile. Nothing of the table changes. When the table's backend compiles on its
+    /// device ([`AnswerBackend::compile`]) and the calling thread is no rayon worker, the device compiles the block,
+    /// whose copy it then holds for the step that serves it; a device that fails or has no room leaves the block to the
+    /// CPU, and [`CompiledBlock::warnings`] says why once it is put in place.
     pub fn compile_aside(&self, job: CompileJob) -> Result<CompiledAside, Error> {
         self.compile_aside_with(job, None)
     }
@@ -1074,12 +1123,54 @@ impl Table {
         if job.table != self.number {
             return Err(Error::invalid("this compile is another table's"));
         }
-        let block = compile_cells(&self.setup, &self.context, job.index, job.cells, witness)?;
+        let (block, warnings) = self.compile_here(job.index, job.cells, witness)?;
         Ok(CompiledAside {
             table: self.number,
             version: job.version,
-            block: Arc::new(block),
+            block,
+            warnings,
         })
+    }
+
+    /// Compiles block `index` from `cells`: on the device of the table's backend when it compiles there
+    /// ([`AnswerBackend::compile`]) and the calling thread is no worker of a rayon pool, else by the CPU's compile on
+    /// the current rayon pool. Gives the block, and what the caller should know: why the device did not compile a
+    /// block it was asked to (the CPU compiled it). No lock of the table is held while the block is compiled.
+    fn compile_here(
+        &self,
+        index: usize,
+        cells: Arc<Vec<u16>>,
+        witness: Option<&Witness>,
+    ) -> Result<(Arc<ServedBlock>, Vec<String>), Error> {
+        let mut warnings = Vec::new();
+        // A compile on a device waits for the device: never on a worker of a rayon pool, whose other work it would hold.
+        if rayon::current_thread_index().is_none() {
+            let backend = self.current_backend();
+            let asked = catch_unwind(AssertUnwindSafe(|| {
+                backend.compile(self.number, &self.setup, index, &cells)
+            }))
+            .unwrap_or_else(|_| Some(Err(AnswerFailure("it panicked".to_string()))));
+            match asked {
+                None => {}
+                Some(Ok(block))
+                    if block.index == index
+                        && block.rows == self.rows()
+                        && Arc::ptr_eq(&block.cells, &cells) =>
+                {
+                    return Ok((block, warnings));
+                }
+                Some(Ok(_)) => warnings.push(format!(
+                    "block {index} was compiled on the CPU: the {} backend gave another block for it",
+                    backend.name()
+                )),
+                Some(Err(failure)) => warnings.push(format!(
+                    "block {index} was compiled on the CPU: the {} backend did not compile it on its device ({failure})",
+                    backend.name()
+                )),
+            }
+        }
+        let block = compile_cells(&self.setup, &self.context, index, cells, witness)?;
+        Ok((Arc::new(block), warnings))
     }
 
     /// Puts a block compiled by [`Table::compile_aside`] in place, under the table's lock, unless later cells of its
@@ -1090,7 +1181,12 @@ impl Table {
         if aside.table != self.number {
             return Err(Error::invalid("this compiled block is another table's"));
         }
-        let CompiledAside { version, block, .. } = aside;
+        let CompiledAside {
+            version,
+            block,
+            warnings: compiled,
+            ..
+        } = aside;
         let index = block.index;
         let mut state = self.write_state();
         let served = state.served;
@@ -1109,7 +1205,7 @@ impl Table {
                 dropped: true,
                 timing: block.timing,
                 previous: None,
-                warnings: Vec::new(),
+                warnings: compiled,
             });
         }
         let previous = slot.served.replace(block.clone());
@@ -1122,7 +1218,8 @@ impl Table {
                 blocks: state.served,
             });
         }
-        let warnings = self.notify(&changes).into_iter().collect();
+        let mut warnings = compiled;
+        warnings.extend(self.notify(&changes));
         Ok(CompiledBlock {
             index,
             masks: block.masks.clone(),
@@ -1229,7 +1326,9 @@ impl Table {
     }
 
     /// Makes the prepared block a [`PrepareJob`] took, on the calling thread and the current rayon pool, and keeps it
-    /// aside under the table's lock until [`Table::serve`] or [`Table::discard`].
+    /// aside under the table's lock until [`Table::serve`] or [`Table::discard`]. It is compiled on the device of the
+    /// table's backend as [`Table::compile_aside`] says; why a device did not compile it is said in
+    /// [`ServedSet::warnings`] when it is served.
     pub fn finish_prepare(&self, job: PrepareJob) -> Result<PreparedBlock, Error> {
         if job.table != self.number {
             return Err(Error::invalid("this preparation is another table's"));
@@ -1263,13 +1362,7 @@ impl Table {
                 new[(col + i) * rows + row] = value;
             }
         }
-        let block = Arc::new(compile_cells(
-            &self.setup,
-            &self.context,
-            index,
-            Arc::new(new),
-            None,
-        )?);
+        let (block, warnings) = self.compile_here(index, Arc::new(new), None)?;
         let mut state = self.write_state();
         let id = NEXT_PREPARED.fetch_add(1, Ordering::Relaxed);
         let prepared = PreparedBlock {
@@ -1285,6 +1378,7 @@ impl Table {
             Prepared {
                 base: version,
                 block,
+                warnings,
             },
         );
         // Kept: it counts against the cap as a prepared block now, not as a preparation.
@@ -1343,8 +1437,11 @@ impl Table {
         // The whole set is put in place, then the backend is told of it in one call.
         let mut previous = Vec::new();
         let mut blocks = Vec::with_capacity(chosen.len());
+        // Why a device did not compile a block of the set, said now that it is served.
+        let mut warnings = Vec::new();
         for &(index, id) in &chosen {
             let prepared = state.prepared.remove(&id).expect("checked above");
+            warnings.extend(prepared.warnings);
             let slot = &mut state.slots[index];
             slot.cells = prepared.block.cells.clone();
             slot.version += 1;
@@ -1372,7 +1469,7 @@ impl Table {
             changes.push(TableChange::Served { blocks: served });
         }
         state.generation += 1;
-        let warnings = self.notify(&changes).into_iter().collect();
+        warnings.extend(self.notify(&changes));
         Ok(ServedSet {
             served,
             generation: state.generation,
@@ -1886,13 +1983,7 @@ fn compile_cells(
     let pack_start = Instant::now();
     let pre = NativePreprocessed::build_two_mask(setup.packing_setup(), &hints).map_err(failed)?;
     let packing = pack_start.elapsed();
-    let q = p.packing().q();
-    let bits = p.published_mask_bits();
-    let other = pre
-        .other_mask()
-        .ok_or_else(|| Error::failed("a two-mask compile gave no second mask"))?;
-    let mut masks = encode(&down(pre.mask(), q, bits), bits);
-    masks.extend(encode(&down(other, q, bits), bits));
+    let masks = published_masks_of(setup, &pre)?;
     Ok(ServedBlock {
         index,
         rows,
@@ -1905,6 +1996,23 @@ fn compile_cells(
             total: start.elapsed(),
         },
     })
+}
+
+/// A block's published masks from its compiled state, as upstream's `NativePublished` writes them: its first mask
+/// rounded to the profile's mask width and packed, then its second ([`crate::BLOCK_MASKS_BYTES`]).
+fn published_masks_of(
+    setup: &NativePublicSetup,
+    pre: &NativePreprocessed,
+) -> Result<Vec<u8>, Error> {
+    let p = setup.profile();
+    let q = p.packing().q();
+    let bits = p.published_mask_bits();
+    let other = pre
+        .other_mask()
+        .ok_or_else(|| Error::failed("a two-mask compile gave no second mask"))?;
+    let mut masks = encode(&down(pre.mask(), q, bits), bits);
+    masks.extend(encode(&down(other, q, bits), bits));
+    Ok(masks)
 }
 
 fn failed(error: impl std::fmt::Display) -> Error {

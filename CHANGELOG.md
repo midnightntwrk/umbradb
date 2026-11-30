@@ -515,6 +515,15 @@ adheres to [Semantic Versioning](https://semver.org/).
   the CPU 346); the kernels themselves 6.4 ms, as in the benchmark. Its bindings, `cudarc`, were already in the lock
   through the vendored `simplepir-kernel`: no new package. The operator guide says what an NVIDIA host needs and what
   each probe failure means.
+- `native/ipir-sp/core`: a device answer backend may compile column blocks on its device. The table asks it for each
+  block compiled alone or prepared aside while the table is on it, on a thread of its own (never a rayon worker) and
+  without the table's lock; the device reads the block's masks and compiled matrix back, so the table keeps its CPU
+  state as before, and keeps the block on the device, where the step that serves it is put in place with no copy from
+  the host. What a compile holds counts against the memory budget; a compile that fails or has no room is the CPU's,
+  with a warning in the step's result. No backend compiles yet (`metal` and `wgpu` behave as before); a stand-in
+  device that compiles with the CPU's code shows a table compiled this way equal to one compiled on the CPU at every
+  step. Vendored patch 0007 adds `NativePreprocessed::from_two_mask_parts` to `reinspiring`, which makes a block's
+  state from those parts (0.43 ms a block on an M4 Max); the wallet's WebAssembly is unchanged.
 
 ### Changed
 

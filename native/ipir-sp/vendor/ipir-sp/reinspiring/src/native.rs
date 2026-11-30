@@ -1990,3 +1990,77 @@ pub fn aggregate_masks_reference(
 ) -> Result<Vec<Vec<u64>>, ReinspiringError> {
     aggregate_masks(masks, q)
 }
+
+// UmbraDB patch 0007: a two-mask column block's compiled state made from its
+// parts, as a compile on a GPU reads them back to the host. Added at the end of
+// the file, as 0006's accessors are, so that no line of upstream's code moves.
+impl NativePreprocessed {
+    /// A two-mask compile's state from its parts: the two public masks (d words
+    /// each, below q) and the compiled matrix as centred signed 32-bit words, d
+    /// rows of `ell * d` words, row-major. Given the parts of `build_two_mask`'s
+    /// state for `setup`, it packs as that state does, word for word, and keeps
+    /// its matrix as a compile keeps one on this host: bit-packed where the host
+    /// packs (through the compile's own conversion), else the words themselves,
+    /// moved, not copied. Refused when a part has another length, a mask word is
+    /// not below q, or a matrix word is not centred modulo q. Not part of the API.
+    #[doc(hidden)]
+    pub fn from_two_mask_parts(
+        setup: &NativeSetup,
+        mask: Vec<u64>,
+        other_mask: Vec<u64>,
+        matrix: Vec<i32>,
+    ) -> Result<Self, ReinspiringError> {
+        let p = &setup.params;
+        let (d, q, ell) = (p.d, p.q, p.ell);
+        if mask.len() != d
+            || other_mask.len() != d
+            || mask.iter().chain(&other_mask).any(|&x| x >= q)
+        {
+            return Err(invalid("two-mask parts: two masks of d words below q"));
+        }
+        if matrix.len() != d * d * ell {
+            return Err(invalid(
+                "two-mask parts: a matrix of d rows of ell * d words",
+            ));
+        }
+        // A centred word lies in (-q/2, q/2]: every i32 does once q/2 >= 2^31.
+        let half = i128::from(q / 2);
+        if half < 1 << 31
+            && matrix
+                .iter()
+                .any(|&x| i128::from(x) <= -half || i128::from(x) > half)
+        {
+            return Err(invalid(
+                "two-mask parts: a matrix word not centred modulo q",
+            ));
+        }
+        let h = if q.is_power_of_two() && d % 4 == 0 && crate::native_kernel::supports_packed() {
+            let data = matrix
+                .iter()
+                .map(|&x| i128::from(x).rem_euclid(i128::from(q)) as u64)
+                .collect();
+            NativeMatrix::from_compiled(PackingMatrix {
+                rows: d,
+                cols: d * ell,
+                q,
+                data,
+            })?
+        } else {
+            NativeMatrix {
+                rows: d,
+                cols: d * ell,
+                q,
+                words: crate::native_matrix::Words::Narrow(matrix.into()),
+            }
+        };
+        Ok(Self {
+            params: p.clone(),
+            id: setup.id,
+            a: mask,
+            a_other: Some(other_mask),
+            h,
+            leftover: None,
+            lift: LiftContext::new(d, q)?,
+        })
+    }
+}

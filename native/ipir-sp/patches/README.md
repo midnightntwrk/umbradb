@@ -7,7 +7,7 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 
 | File | What it is |
 |---|---|
-| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch`, `0004-take-records-back.patch`, `0005-answer-chosen-matrix.patch`, `0006-device-build-accessors.patch` | The patches, numbered in the order they apply |
+| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch`, `0004-take-records-back.patch`, `0005-answer-chosen-matrix.patch`, `0006-device-build-accessors.patch`, `0007-two-mask-state-from-parts.patch` | The patches, numbered in the order they apply |
 | `apply.sh` | Builds the tree: a fresh `git archive` of the pinned commit, less the paths left out, with the patches applied |
 | `../vendor/check-copy.sh` | Builds the tree with `apply.sh` in a scratch folder and compares it with `../vendor/ipir-sp/`, file by file |
 
@@ -21,11 +21,12 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 | 0004 | `ipir-sp`, `NativeServer` | Cuts `respond` into its stages, `read_request`, `first_pass` and `pack_response`, which give the same bytes, and adds `take_back`: cells named with their earlier values are taken back from a first pass, which is then the first pass of the table as it was. `NativeServerRequest`, `NativeCellChange`. | To answer at an earlier height from the current cells: the first pass runs over the table as it is, and the part of it that cells written since contribute is taken back, one multiply-add a cell, never a pass over the table. | Applied. Its test passes in both builds of 0002, in both scan layouts and both storages; from tables with records appended and changed in place, the cells taken back give the earlier table's first pass word for word; `respond` gives the answers it gave before (`../checks/`). |
 | 0005 | `ipir-sp`, `native`: `pack_blocks`, `packing_state_to_bytes`, `packing_state_from_bytes`, `NativeServerRequest::read`; `NativeServer::pack_response_with`, `respond_earlier`, `packing_state`, `replace_block`; its manifest | Packs each column block of an answer with the packing state chosen for it (a table's own, one taken out of it when its block was compiled again, or one read back from bytes), for as many blocks as asked; the whole answer at an earlier state, which refuses the table's own state for a block that changed; a block's packing state written to bytes under a label the caller gives (its table, block and height) and read back, refused with the reason when it belongs elsewhere. `pack_response` is `pack_blocks` over the table's own states, with the same bytes. `replace_block` hands back the state it replaces. The packing, the request's reading and the stored form need no `NativeServer`. | To answer at an earlier height: the blocks that changed since are packed with their packing states of then, kept on disk; the others with the current ones; only the blocks the table had then are answered. | Applied. Its test passes in both builds of 0002, in a two-mask and a one-mask profile; from a table followed block by block, the answers at earlier states equal whole builds of those states byte for byte, with the states as kept and as read back from bytes (`../checks/`). |
 | 0006 | `reinspiring`, `native`: `NativeSetup::gadget_masks`, `aggregate_masks_reference` | Two hidden read-only accessors: the packing setup's public gadget masks, and the aggregation of a compile's hint masks (`aggregate_masks`, of whichever build of 0002). No computation changes. | A column block compiled on a GPU prepares the gadget masks as constant tables of its collapse chains (`../core/src/device/`), and its checks compare the GPU's aggregation, stage by stage, with the CPU's. | Applied. Its check passes in both builds of 0002: a compile done step by step through the two accessors gives `build_two_mask`'s masks and compiled matrix word for word (`../checks/`). |
+| 0007 | `reinspiring`, `native`: `NativePreprocessed::from_two_mask_parts` | A hidden constructor: a two-mask column block's compiled state from its two public masks and its compiled matrix as centred 32-bit words, the matrix kept as the compile keeps one on the host (bit-packed where the host packs, the words moved otherwise). No computation changes. | A column block compiled on a GPU reads its masks and matrix back to the host, which keeps every block's compiled state: the CPU's fallback, answers at earlier heights, stored states and the masks file read it (`../core/src/device/compile.rs`). | Applied. Its check passes in both builds of 0002: the state made from a compile's parts equals the compile's (masks, matrix words and storage, stored bytes, a packing) (`../checks/`). |
 
 The design's first list numbered "compile one block", "take records back" and "answer with a chosen matrix" 0002 to
 0004; taking the benchmark's patch as 0002 moved them to 0003 to 0005.
 
-Every place a patch changes carries a comment naming it (`UmbraDB patch 0001` to `0006`), so a reader of a
+Every place a patch changes carries a comment naming it (`UmbraDB patch 0001` to `0007`), so a reader of a
 vendored file sees what is not upstream's.
 
 ## Privacy of the setup without the column count (0001)
@@ -324,6 +325,32 @@ own tests, against the benchmark's recorded values, are `../core/tests/device_pr
 The patch's own test (`chosen_state_tests` in `ipir-sp/src/native.rs`, d = 16, a two-mask and a one-mask profile)
 follows a table through three states and answers the two earlier ones from the last; `../checks/tests/chosen_states.rs`
 does it at the production profile at 2,048 and 8,192 rows.
+
+## A compiled state from its parts (0007)
+
+A column block compiled on a device leaves its compiled matrix on the device, where the answers read it, and reads it
+back to the host with the block's two public masks: the host keeps every served block's compiled state, which the
+CPU's fallback, the answers at earlier heights (`pack_blocks`), the stored states (`packing_state_to_bytes`) and the
+masks file read. Upstream has no public constructor of `NativePreprocessed` from those parts; its reader of stored
+states (`prepared_native::read`) makes one from bytes, which costs a copy of the 32 MiB matrix into a mapping (and, through
+0005's stored state, a SHA-256 of it: 70.7 ms a block on an M4 Max). This patch adds the constructor:
+
+- `NativePreprocessed::from_two_mask_parts(setup, mask, other_mask, matrix)`: the two masks (d words each, below q) and
+  the compiled matrix as centred signed 32-bit words (d rows of `ell × d`, row-major, the words a device's compile
+  writes and its answer kernels read). It checks the lengths, the mask words and, where q/2 is below 2^31, the
+  matrix words, and keeps the matrix as the compile keeps one on this host: where the host bit-packs a compile's matrix
+  (AVX-512 VBMI), through the compile's own conversion (`NativeMatrix::from_compiled`), so the storage is the same;
+  elsewhere the words themselves, moved, not copied (0.43 ms a block on an M4 Max, median of 7). The state's other
+  fields are the compile's: the packing setup's identifier and parameters, no leftover (two masks), a new
+  `LiftContext`.
+
+It is added at the end of `reinspiring/src/native.rs`, after 0006's accessors, in an `impl` block of its own, so no line
+of upstream's code moves and `../build.sh --check` finds the committed WebAssembly (the wallet's build does not call
+it). `#[doc(hidden)]`; no upstream function changes. Its check (`../checks/tests/state_from_parts.rs`) makes the state
+from a compile's parts at the production profile, 2,048 rows, two cell streams, and finds the compile's masks, matrix
+words, storage, retained bytes, stored bytes (`prepared_native::write`) and packing of a request's keys; parts of
+another length or a mask word not below q are refused; in both builds of 0002. The table's side is
+`../core/tests/device_compile.rs`.
 
 ## Taking the copy again from a newer upstream
 

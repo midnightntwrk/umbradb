@@ -179,6 +179,18 @@ It runs in both builds of 0002, so through each of the two `aggregate_masks` the
 compile on a device (`../core/src/device/`) is checked against the NVIDIA benchmark's recorded values in
 `../core/tests/device_prep.rs`.
 
+## The check of 0007, a compiled state from its parts
+
+`tests/state_from_parts.rs`, at the production profile with the setup without the column count, 2,048 rows:
+
+| Test | What it shows |
+|---|---|
+| `a_state_made_from_a_compiles_parts_equals_the_compiles_state` | For cell streams 1 and 2, a block compiled by `NativePreprocessed::build_two_mask`, its two masks and its compiled matrix as centred 32-bit words given to `NativePreprocessed::from_two_mask_parts`: the state made has the compile's masks, matrix words, storage, retained bytes and signed width, writes the same bytes (`prepared_native::write`), and packs a request's keys to the same rows, whole and in its two steps |
+| `parts_of_another_length_or_out_of_range_are_refused` | A mask one word short or long, a matrix one word short, a mask word equal to q or above: refused; the parts themselves: accepted |
+
+It runs in both builds of 0002. How a table serves a block compiled on a device, from such a state, is checked in
+`../core/tests/device_compile.rs`.
+
 ## Timing an answer at an earlier state
 
 `examples/chosen_state_time.rs [rows] [cols] [runs] [folder]` builds one table of the production profile (8,192 ×

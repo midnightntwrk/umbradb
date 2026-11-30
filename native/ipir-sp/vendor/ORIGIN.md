@@ -101,6 +101,9 @@ changes and why in `../patches/README.md`:
   read back; it adds `memmap2` (already in the lock, through `reinspiring`) to `ipir-sp`'s dependencies.
 - `0006-device-build-accessors.patch`: `reinspiring` gains two hidden read-only accessors, `NativeSetup::gadget_masks`
   and `aggregate_masks_reference`, for a column block's compile on a GPU and its checks; no computation changes.
+- `0007-two-mask-state-from-parts.patch`: `reinspiring` gains a hidden constructor,
+  `NativePreprocessed::from_two_mask_parts`, a two-mask block's compiled state from the masks and matrix a compile on a
+  GPU reads back; no computation changes.
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.

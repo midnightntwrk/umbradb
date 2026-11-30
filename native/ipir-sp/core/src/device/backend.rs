@@ -13,17 +13,26 @@
 //! scratch memory does not fit the memory budget; neither is a failure. A failure of the device (a lost device, an
 //! allocation it refuses, a mapping error, while it answers or while it copies a step) fails the call: its table
 //! answers it with the CPU and moves to the CPU for good, each later answer with a warning.
+//!
+//! A device that compiles column blocks ([`Device::compiles`]) is asked to compile each block of a table placed here
+//! that is compiled alone or prepared aside, off rayon's workers and without the table's lock ([`AnswerBackend::compile`]);
+//! the block's state is made on the host from the parts the device read back, and its copy left on the device is put
+//! in place by the copy of the step that serves the block ([`Device::install`]), under the same lock and with the same
+//! failure handling as a copy from the host. A compile that fails, or has no room in the budget, is the CPU's.
 
+use super::compile::{self, BlockBuild, BuildFootprint, Builds, CompileCounts, Reserved, Taken};
 use super::ops::{words, Device, Mode, MATRIX_BYTES, MAX_BATCH};
 use super::table::{holds, DeviceTable};
 use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, Encoded, TableChange, CPU};
-use crate::{CheckedRequest, MatrixWords, TableView};
+use crate::{CheckedRequest, MatrixWords, ServedBlock, TableView};
+use ipir_sp::native::NativePublicSetup;
 use ipir_sp_client::profile::RING;
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -41,6 +50,15 @@ fn u64s(bytes: &[u8]) -> Vec<u64> {
 
 fn mib(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64)
+}
+
+/// What compiles on the device hold beside the tables, said after the tables' bytes: nothing when they hold none.
+fn compiles_held(building: u64) -> String {
+    if building == 0 {
+        String::new()
+    } else {
+        format!(" and the {} of blocks compiled on it", mib(building))
+    }
 }
 
 /// What a panic said, when it said it as text.
@@ -70,6 +88,8 @@ pub enum Fault {
     SetBlock,
     /// A call.
     Call,
+    /// A block's compile on the device (on a device that compiles): the CPU compiles the block instead.
+    Compile,
 }
 
 #[derive(Default)]
@@ -77,6 +97,7 @@ struct Faults {
     open: u32,
     set_block: u32,
     call: u32,
+    compile: u32,
 }
 
 /// What a call's scratch memory may take on the device: the budget less the tables' resident bytes, or 1 GiB without
@@ -131,6 +152,8 @@ struct Inner<D: Device> {
     uploads_freed: Condvar,
     /// The priority the last thread that copied steps to the device ran at, read back from the system: for tests.
     upload_priority: Mutex<Option<crate::Priority>>,
+    /// The compiles on the device: the constant tables by shape, the bytes they hold, their counts.
+    builds: Builds,
 }
 
 /// The copies of tables' steps to the device: counted, and held for tests.
@@ -185,6 +208,7 @@ impl<D: Device> DeviceBackend<D> {
                 uploads: Mutex::new(Uploads::default()),
                 uploads_freed: Condvar::new(),
                 upload_priority: Mutex::new(None),
+                builds: Builds::default(),
             }),
         }
     }
@@ -215,6 +239,7 @@ impl<D: Device> DeviceBackend<D> {
             Fault::Open => faults.open += 1,
             Fault::SetBlock => faults.set_block += 1,
             Fault::Call => faults.call += 1,
+            Fault::Compile => faults.compile += 1,
         }
     }
 
@@ -254,6 +279,21 @@ impl<D: Device> DeviceBackend<D> {
     /// Whether the copies are held ([`DeviceBackend::hold_uploads`]).
     pub fn uploads_held(&self) -> bool {
         lock(&self.inner.uploads).held
+    }
+
+    /// For tests only: while `on_cpu` is true, every block is compiled on the CPU, on a device that compiles too.
+    pub fn compile_on_cpu(&self, on_cpu: bool) {
+        self.inner.builds.on_cpu.store(on_cpu, Ordering::Release);
+    }
+
+    /// The compiles on the device since the backend was opened.
+    pub fn compile_counts(&self) -> CompileCounts {
+        *lock(&self.inner.builds.counts)
+    }
+
+    /// Bytes the memory budget counts for compiles on the device under way and blocks compiled there and not installed.
+    pub fn building_bytes(&self) -> u64 {
+        self.inner.builds.bytes()
     }
 
     /// The first pass alone, unrounded: `count × cols` values modulo 2^54, request-major (upstream's `dot` a column).
@@ -314,6 +354,12 @@ pub trait DeviceAnswerBackend: AnswerBackend {
     fn upload_thread_priority(&self) -> Option<crate::Priority>;
     /// For tests only: loses the device for the rest of the process ([`Device::lose`]); false when the backend cannot.
     fn lose(&self) -> bool;
+    /// For tests only: while `on_cpu` is true, every block is compiled on the CPU, on a device that compiles too.
+    fn compile_on_cpu(&self, on_cpu: bool);
+    /// The compiles on the device since the backend was opened.
+    fn compile_counts(&self) -> CompileCounts;
+    /// Bytes the memory budget counts for compiles on the device under way and blocks compiled and not installed.
+    fn building_bytes(&self) -> u64;
     /// The first pass alone, unrounded. For checks only.
     fn first_pass(
         &self,
@@ -365,6 +411,18 @@ impl<D: Device> DeviceAnswerBackend for DeviceBackend<D> {
         self.inner.device.lose()
     }
 
+    fn compile_on_cpu(&self, on_cpu: bool) {
+        DeviceBackend::compile_on_cpu(self, on_cpu)
+    }
+
+    fn compile_counts(&self) -> CompileCounts {
+        DeviceBackend::compile_counts(self)
+    }
+
+    fn building_bytes(&self) -> u64 {
+        DeviceBackend::building_bytes(self)
+    }
+
     fn first_pass(
         &self,
         view: &TableView<'_>,
@@ -389,6 +447,7 @@ impl<D: Device> Inner<D> {
             Fault::Open => &mut faults.open,
             Fault::SetBlock => &mut faults.set_block,
             Fault::Call => &mut faults.call,
+            Fault::Compile => &mut faults.compile,
         };
         if *count > 0 {
             *count -= 1;
@@ -419,6 +478,9 @@ impl<D: Device> Inner<D> {
     ///   [`Device::copy`] a block, each waited for before the next is staged: no more than one block is staged at a
     ///   time, on the host or on the device, and other tables' calls run between the blocks.
     ///
+    /// A block compiled on the device is put in place from its copy there ([`Device::install`], in the same copy and
+    /// under the same lock as the step's other blocks), not copied from the host; its copy is freed once it is.
+    ///
     /// A failure ends the table's use of the device; the table's next call reports it, and its table moves to the CPU.
     /// `copier` is true on the thread that copies steps ([`Inner::schedule_upload`]), false on a call's.
     fn bring_up_to_date(&self, table: &DeviceTable<D::Table>, copier: bool) -> Result<(), String> {
@@ -428,6 +490,10 @@ impl<D: Device> Inner<D> {
             let physical = table.read();
             if physical.iter().any(Option::is_some) {
                 for block in table.pending(&physical).unwrap_or_default() {
+                    // A block compiled on the device is installed from its copy there: nothing to turn into words.
+                    if table.residents.holds(&block) {
+                        continue;
+                    }
                     let words = words(&block).inspect_err(|why| table.fail(why))?;
                     converted.push((block, words));
                 }
@@ -449,44 +515,73 @@ impl<D: Device> Inner<D> {
                 ));
             }
             let build = physical.iter().all(Option::is_none);
+            // The blocks compiled on the device are installed from their copies there, the others copied from the host.
+            let mut installs: Vec<Taken> = Vec::new();
+            let mut copies: Vec<&Arc<ServedBlock>> = Vec::with_capacity(pending.len());
+            for block in &pending {
+                match table.residents.take(block) {
+                    Some(taken) => installs.push(taken),
+                    None => copies.push(block),
+                }
+            }
             // A panic of the copy is the copy's failure, with what it said.
-            let submissions = catch_unwind(AssertUnwindSafe(|| -> Result<u64, String> {
-                if build {
+            let (submissions, installed) =
+                catch_unwind(AssertUnwindSafe(|| -> Result<(u64, u64), String> {
                     let mut submissions = 0;
-                    for block in &pending {
-                        let words = words(block)?;
-                        submissions +=
-                            self.device
-                                .copy(&table.part, &[(block.clone(), words)], true)?;
+                    if build {
+                        for &block in &copies {
+                            let words = words(block)?;
+                            submissions +=
+                                self.device
+                                    .copy(&table.part, &[(block.clone(), words)], true)?;
+                        }
+                    } else if !copies.is_empty() {
+                        let mut staged = Vec::with_capacity(copies.len());
+                        for &block in &copies {
+                            // Converted before the lock, unless a newer step came meanwhile.
+                            let words =
+                                match converted.iter().position(|(c, _)| Arc::ptr_eq(c, block)) {
+                                    Some(at) => converted.swap_remove(at).1,
+                                    None => words(block)?,
+                                };
+                            staged.push((block.clone(), words));
+                        }
+                        submissions = self.device.copy(&table.part, &staged, false)?;
                     }
-                    return Ok(submissions);
-                }
-                let mut staged = Vec::with_capacity(pending.len());
-                for block in &pending {
-                    // Converted before the lock, unless a newer step came meanwhile.
-                    let words = match converted.iter().position(|(c, _)| Arc::ptr_eq(c, block)) {
-                        Some(at) => converted.swap_remove(at).1,
-                        None => words(block)?,
+                    let installed = if installs.is_empty() {
+                        0
+                    } else {
+                        let blocks: Vec<(usize, &(dyn Any + Send + Sync))> = installs
+                            .iter()
+                            .map(|taken| (taken.index(), taken.copy()))
+                            .collect();
+                        self.device.install(&table.part, &blocks, build)?
                     };
-                    staged.push((block.clone(), words));
-                }
-                self.device.copy(&table.part, &staged, false)
-            }))
-            .unwrap_or_else(|panic| {
-                Err(format!(
-                    "the copy to the device panicked ({})",
-                    panic_text(&*panic)
-                ))
-            })?;
-            let mut uploads = lock(&self.uploads);
-            uploads.counts.copies += 1;
-            uploads.counts.submissions += submissions;
-            uploads.counts.blocks += pending.len() as u64;
-            drop(uploads);
+                    Ok((submissions, installed))
+                }))
+                .unwrap_or_else(|panic| {
+                    Err(format!(
+                        "the copy to the device panicked ({})",
+                        panic_text(&*panic)
+                    ))
+                })?;
+            if !copies.is_empty() {
+                let mut uploads = lock(&self.uploads);
+                uploads.counts.copies += 1;
+                uploads.counts.submissions += submissions;
+                uploads.counts.blocks += copies.len() as u64;
+            }
+            if !installs.is_empty() {
+                let mut counts = lock(&self.builds.counts);
+                counts.installed += installs.len() as u64;
+                counts.submissions += installed;
+            }
             for block in pending {
                 let index = block.index();
                 physical[index] = Some(block);
             }
+            // The device's copies of the blocks installed are freed, and their bytes leave the budget's count.
+            drop(installs);
             Ok(())
         })();
         // A failure is recorded before the copy ends: a call waiting for this copy then finds the table failed, instead
@@ -519,7 +614,10 @@ impl<D: Device> Inner<D> {
             })
             .max()
             .unwrap_or(0);
-        let resident = self.resident();
+        // Compiles on the device and their blocks not installed yet hold memory beside the tables (none on a device
+        // that does not compile).
+        let (tables, building) = (self.resident(), self.builds.bytes());
+        let resident = tables + building;
         let room = self.budget.map_or(SCRATCH_WITHOUT_BUDGET, |budget| {
             budget.saturating_sub(resident)
         });
@@ -529,14 +627,102 @@ impl<D: Device> Inner<D> {
             .map(|budget| {
                 format!(
                     "a call of {requests} requests needs {} of scratch on the device, and the memory budget of {} has \
-                     {} beside the tables' {}: the CPU answered it",
+                     {} beside the tables' {}{}: the CPU answered it",
                     mib(scratch),
                     mib(budget),
                     mib(budget.saturating_sub(resident)),
-                    mib(resident)
+                    mib(tables),
+                    compiles_held(building)
                 )
             });
         (scratch, room, over)
+    }
+
+    /// Compiles block `index` of `table` from `cells` on the device, its working bytes and its block's counted against
+    /// the budget: the served block, its state made from what the device read back, its copy on the device kept with
+    /// the table until the step that serves it installs it. No lock of the table is held while the device works.
+    fn compile(
+        &self,
+        table: &DeviceTable<D::Table>,
+        setup: &NativePublicSetup,
+        index: usize,
+        cells: &Arc<Vec<u16>>,
+    ) -> Result<Arc<ServedBlock>, String> {
+        let start = Instant::now();
+        if let Some(why) = table.failed() {
+            return Err(why);
+        }
+        if let Some(why) = self.device.lost() {
+            return Err(why);
+        }
+        if self.take_fault(Fault::Compile) {
+            return Err(format!(
+                "out of memory: the device refused a buffer while block {index} was compiled (a test's fault)"
+            ));
+        }
+        let rows = setup.profile().rows();
+        let need = self.device.build_footprint(rows)?;
+        // Copies whose blocks are gone make room first.
+        table.residents.prune();
+        let mut reserved = self.reserve_build(need)?;
+        let prep = self.builds.prep(rows)?;
+        let build = BlockBuild {
+            index,
+            rows,
+            cells,
+            prep: &prep,
+        };
+        // A panic of the compile is the compile's failure, with what it said.
+        let built = catch_unwind(AssertUnwindSafe(|| self.device.compile(&build))).unwrap_or_else(
+            |panic| {
+                Err(format!(
+                    "the compile on the device panicked ({})",
+                    panic_text(&*panic)
+                ))
+            },
+        )?;
+        // The working bytes are let go; the block's stay counted until its copy is installed or dropped.
+        let block_bytes = reserved.split(need.block);
+        drop(reserved);
+        let (block, copy) = compile::served(setup, index, cells, built, start)?;
+        table.residents.add(&block, copy, block_bytes);
+        Ok(block)
+    }
+
+    /// Reserves a compile's bytes (`need`) within the budget, after the tables' resident bytes, the compiles' and the
+    /// largest call of 32's scratch; ordered with the tables' allocations. Without a budget, always.
+    fn reserve_build(&self, need: BuildFootprint) -> Result<Reserved, String> {
+        let bytes = need.working + need.block;
+        let _opening = lock(&self.opening);
+        if let Some(budget) = self.budget {
+            let (resident, scratch) = {
+                let tables = lock(&self.tables);
+                let resident: u64 = tables.values().map(|t| t.footprint.resident).sum();
+                let scratch = tables
+                    .values()
+                    .map(|t| t.footprint.scratch)
+                    .max()
+                    .unwrap_or(0);
+                (resident, scratch)
+            };
+            let building = self.builds.bytes();
+            if resident + building + bytes + scratch > budget {
+                return Err(format!(
+                    "no room in the memory budget: a block's compile needs {} on the device ({} while it runs, {} for \
+                     the block until it is installed), and the budget of {} has {} beside the tables' {}{} and a call \
+                     of 32's {}",
+                    mib(bytes),
+                    mib(need.working),
+                    mib(need.block),
+                    mib(budget),
+                    mib(budget.saturating_sub(resident + building + scratch)),
+                    mib(resident),
+                    compiles_held(building),
+                    mib(scratch)
+                ));
+            }
+        }
+        Ok(self.builds.reserve(bytes))
     }
 
     /// Waits, after a copy the copying thread ended, while the tests hold the copies that ended.
@@ -756,7 +942,9 @@ impl<D: Device> AnswerBackend for DeviceBackend<D> {
         if let Some(budget) = inner.budget {
             let (resident, scratch) = {
                 let tables = lock(&inner.tables);
-                let resident: u64 = tables.values().map(|t| t.footprint.resident).sum();
+                // Blocks compiled on the device and not installed hold memory beside the tables.
+                let resident: u64 = tables.values().map(|t| t.footprint.resident).sum::<u64>()
+                    + inner.builds.bytes();
                 let scratch = tables
                     .values()
                     .map(|t| t.footprint.scratch)
@@ -806,6 +994,9 @@ impl<D: Device> AnswerBackend for DeviceBackend<D> {
         if !blocks.is_empty() {
             if let Some(device) = inner.table(table) {
                 device.set_step(&blocks);
+                // Blocks compiled on the device are installed from their copies there; a copy this step replaced
+                // before it was installed is freed.
+                device.residents.stepped(&blocks);
                 inner.schedule_upload(device);
             }
         }
@@ -862,5 +1053,39 @@ impl<D: Device> AnswerBackend for DeviceBackend<D> {
 
     fn device_errors(&self) -> Vec<String> {
         self.inner.device.unattributed()
+    }
+
+    /// A device that compiles compiles the blocks of the tables it holds, while the table has not failed here, the
+    /// device works and the tests do not send the compiles to the CPU.
+    fn compiles(&self, table: u64) -> bool {
+        let inner = &self.inner;
+        inner.device.compiles()
+            && !inner.builds.on_cpu.load(Ordering::Acquire)
+            && inner.device.lost().is_none()
+            && inner
+                .table(table)
+                .is_some_and(|device| device.failed().is_none())
+    }
+
+    fn compile(
+        &self,
+        table: u64,
+        setup: &NativePublicSetup,
+        index: usize,
+        cells: &Arc<Vec<u16>>,
+    ) -> Option<Result<Arc<ServedBlock>, AnswerFailure>> {
+        let inner = &self.inner;
+        if !inner.device.compiles() || inner.builds.on_cpu.load(Ordering::Acquire) {
+            return None;
+        }
+        // A table no longer here is compiled by whatever answers it now.
+        let device = inner.table(table)?;
+        let compiled = inner.compile(&device, setup, index, cells);
+        let mut counts = lock(&inner.builds.counts);
+        match compiled {
+            Ok(_) => counts.compiled += 1,
+            Err(_) => counts.fell_back += 1,
+        }
+        Some(compiled.map_err(AnswerFailure))
     }
 }

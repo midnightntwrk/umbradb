@@ -2,6 +2,7 @@
 //! table's steps set, the blocks the device holds by index, the calls made against those and the copy that waits for
 //! them, and a failure that ends the table's use of the device.
 
+use super::compile::Residents;
 use super::ops::Footprint;
 use crate::ServedBlock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +59,8 @@ pub(crate) struct DeviceTable<T> {
     /// An upload of the blocks set is running or queued on a thread of its own.
     pub upload_scheduled: AtomicBool,
     pub released: AtomicBool,
+    /// The table's blocks compiled on the device and not installed yet: their copies there.
+    pub residents: Residents,
 }
 
 impl<T> DeviceTable<T> {
@@ -80,6 +83,7 @@ impl<T> DeviceTable<T> {
             asked_changed: Condvar::new(),
             upload_scheduled: AtomicBool::new(false),
             released: AtomicBool::new(false),
+            residents: Residents::default(),
         }
     }
 
