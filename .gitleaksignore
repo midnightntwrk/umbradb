@@ -1,7 +1,7 @@
 # Exact-fingerprint suppressions for `gitleaks detect` (format: commit:path:rule:line).
 #
-# These are the ONLY suppressed findings: the Preview wallet's two lines, the two WebSocket keys
-# and the proof-of-concept branches' ten below. G19 deliberately performs no git-history rewrite, so the
+# These are the ONLY suppressed findings: the Preview wallet's two lines, the two WebSocket keys,
+# the proof-of-concept branches' ten and the private sync stack's 33 below. G19 deliberately performs no git-history rewrite, so the
 # valueless Preview testnet wallet secret committed before it was untracked recurs on every
 # full-history scan. Pinning fingerprints suppresses precisely those occurrences: a different
 # secret, the same file at a different commit, or either field in the working tree still fails.
@@ -47,3 +47,52 @@ cccdb2eb3878c624f59fca8328430b355a6cb280:.gitleaksignore:generic-api-key:21
 ae8e8c15fade27cd0ac2c2d6c7bede84e9d80ab1:examples/private-shielded-sync/test/server-config.test.ts:generic-api-key:97
 cb5a3fa5de4c53a393383913dd16544770760a0f:examples/private-shielded-sync/test/server-chain.ts:generic-api-key:32
 ad5e29731059183223ed4eafb56501a7cd8d914c:examples/private-shielded-sync/test/bench-run.test.ts:generic-api-key:50
+#
+# 33 findings in commits of the private sync stack (the branches PIR-01-… to PIR-44-…, pull requests 82 to
+# 125). This gate scans every branch's history, so they fail every pull request, whatever it changes.
+# All are test data, none a credential in use:
+# - 14: the `stateKey` of recorded chains in a ledger-parameters fixture, a hash that names a ledger
+#   state, which the stock rule matches by the field's name;
+# - 12: the `seedHex` of a table's public setup in the manifest's vectors, a value every client derives
+#   and the wallet-key rule matches by its name;
+# - 5: the `secret` of the two wallets of the scan, hash and read-record vectors, encryption secrets
+#   made from a fixed stream of bytes for the vectors: test wallets that hold nothing, published so a
+#   client can check its scan and its decryption against them;
+# - 1: the `key` of a test wallet in the generated Dust world of the first-coins vectors;
+# - 1: a TypeScript declaration whose type name the stock rule matches.
+# Pinned to the commits that added the lines: the same lines in a later commit, or after the branches
+# are rebased, are new findings, and these entries are then written again.
+# Verified after committing: a scan of every commit of those branches reports no leaks.
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:17
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:26
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:35
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:44
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:53
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:62
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:71
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:80
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:89
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:98
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:107
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:116
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:125
+b5776a3d3c68b923202488ef6fead68fd49afa5c:test/ledger/fixtures/ledger-parameters/chains.json:generic-api-key:134
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:33
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:63
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:99
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:158
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:188
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:231
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:274
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:304
+ff28c851e4d66a1cf158e56b037123bdbc5a669e:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:340
+7f7c762680af388e18e941de3fc6064ef810466c:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:385
+7f7c762680af388e18e941de3fc6064ef810466c:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:415
+7f7c762680af388e18e941de3fc6064ef810466c:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:451
+636229f832638385287477322e93f2a968f271f8:test/features/mod-shielded/fixture-chain.ts:generic-api-key:34
+3ec8a001c7868bfdc712720089c51de97dc11510:test/private-sync/vectors/commitments-file/scan.json:umbradb-wallet-seed-hex:7
+3ec8a001c7868bfdc712720089c51de97dc11510:test/private-sync/vectors/commitments-file/scan.json:umbradb-wallet-seed-hex:40
+eb1464c505ffc59c76d442ebb2d3a2f2d86cdab0:test/private-sync/vectors/poseidon/hashes.json:umbradb-wallet-seed-hex:75
+9da6bc17f9ae304ce8bdf0fe20b1a6547e0b4273:test/private-sync/vectors/read-record/decrypt.json:umbradb-wallet-seed-hex:7
+9da6bc17f9ae304ce8bdf0fe20b1a6547e0b4273:test/private-sync/vectors/read-record/decrypt.json:umbradb-wallet-seed-hex:281
+abc98f1db26469418e1fbb93cfc29c1483a40af5:test/private-sync/vectors/first-coins/fixture-world.json:generic-api-key:157
