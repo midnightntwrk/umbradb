@@ -3,18 +3,12 @@
 
 use super::device::{scoped, Gpu, Pipelines};
 use super::kernels::{MAX_REQUESTS_PER_INVOCATION, PACK_ROWS, SCAN_COLUMNS};
+use crate::device::{Mode, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS, MAX_BATCH};
 use crate::{CheckedRequest, MatrixWords, ServedBlock};
-use ipir_sp_client::profile::{GADGET_DIGITS, HEADER_BYTES, KEY_BYTES, RESPONSE_BITS, RING};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use ipir_sp_client::profile::{HEADER_BYTES, KEY_BYTES, RESPONSE_BITS, RING};
+use std::sync::Arc;
 use std::time::Duration;
 
-/// Key words of a request, and columns of a block's compiled matrix (two limbs of [`RING`]).
-pub const KEY_WORDS: usize = GADGET_DIGITS * RING;
-/// Entries of a block's compiled matrix: [`RING`] rows × [`KEY_WORDS`] columns.
-pub const MATRIX_WORDS: usize = RING * KEY_WORDS;
-/// Bytes of a block's compiled matrix on the device (32 MiB).
-pub const MATRIX_BYTES: u64 = (MATRIX_WORDS * 4) as u64;
 /// Byte offset of a request's selection words: after the magic, the setup identifier and the key.
 const SELECTION_OFFSET: usize = HEADER_BYTES + KEY_BYTES;
 /// Invocations a dispatch should have at least, to keep the device busy; segments are made shorter until it has.
@@ -23,19 +17,10 @@ const TARGET_INVOCATIONS: u64 = 65_536;
 const SEGMENT_ROWS: [usize; 4] = [2048, 1024, 512, 256];
 /// The largest partial-sum buffer the first pass of a call makes; past it, segments get longer.
 const PARTIAL_BUDGET: u64 = 512 << 20;
-/// Most requests answered in one submission: a longer call is answered in batches of this many, so no call needs
-/// more scratch memory than a call of 32, which a table's placement reserved.
-pub const MAX_BATCH: usize = 32;
 /// Timestamps a timed call writes: the start and the end of its unpacking, first pass and packing.
 const STAMPS: u32 = 6;
 /// How long a call waits for the device before it is a failure.
 const DEVICE_WAIT: Duration = Duration::from_secs(120);
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// How a table is laid out on the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,29 +162,6 @@ impl Layout {
     }
 }
 
-/// What a call computes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// The answers, rounded and packed.
-    Answer,
-    /// The answers' coefficients before the rounding (first pass plus packing product, modulo 2^54).
-    Sums,
-    /// The first pass alone.
-    FirstPass,
-    /// The packing product alone.
-    Packing,
-}
-
-impl Mode {
-    fn scans(self) -> bool {
-        self != Mode::Packing
-    }
-
-    fn packs(self) -> bool {
-        self != Mode::FirstPass
-    }
-}
-
 /// How one call is laid out on the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallShape {
@@ -229,53 +191,17 @@ struct MatrixChunk {
     blocks: usize,
 }
 
-/// The blocks the table holds now, as its changes told them, and a failure that ended the table's use of the device.
-struct Logical {
-    blocks: Vec<Option<Arc<ServedBlock>>>,
-    failed: Option<String>,
-}
-
-/// The calls made against the blocks the device holds, not answered yet, and the copy that waits for them.
-struct Asked {
-    /// Calls made against the blocks the device holds and not answered yet: a copy waits until there are none.
-    present: usize,
-    /// A copy is under way: a call made now is not counted against the blocks it replaces.
-    copying: bool,
-    /// The blocks the device holds, as the last copy left them: read here without waiting for the device's lock.
-    held: Vec<Option<Arc<ServedBlock>>>,
-}
-
-/// A call made against the blocks the device holds, until it is answered (dropped): no copy replaces them meanwhile.
-pub struct PresentCall(Arc<DeviceTable>);
-
-impl Drop for PresentCall {
-    fn drop(&mut self) {
-        let mut asked = lock(&self.0.asked);
-        asked.present -= 1;
-        drop(asked);
-        self.0.asked_changed.notify_all();
-    }
-}
-
-/// A table on the device.
-pub struct DeviceTable {
-    /// The table's number in the process.
+/// A table's part on the GPU: its cells in chunks of whole rows and its blocks' compiled matrices in chunks of whole
+/// blocks, allocated for its capacity.
+pub struct WgpuTable {
+    /// The table's number in the process: the device's errors raised while working for it are its.
     pub number: u64,
     pub layout: Layout,
     cells: Vec<CellChunk>,
     matrices: Vec<MatrixChunk>,
-    logical: Mutex<Logical>,
-    /// The blocks whose cells and matrix the device holds, by index. A call takes it to read, a block's upload to
-    /// write: a call sees a block's old cells with its old matrix, or both new, never one with the other.
-    physical: RwLock<Vec<Option<Arc<ServedBlock>>>>,
-    asked: Mutex<Asked>,
-    asked_changed: Condvar,
-    /// An upload of the blocks set is running or queued on a thread of its own.
-    pub upload_scheduled: AtomicBool,
-    pub released: AtomicBool,
 }
 
-impl DeviceTable {
+impl WgpuTable {
     /// Allocates the buffers of table `number` for its whole capacity (the device zero-fills them).
     pub fn allocate(gpu: &Gpu, number: u64, layout: Layout) -> Result<Self, String> {
         let row_bytes = (layout.cols() * 2) as u64;
@@ -317,64 +243,7 @@ impl DeviceTable {
             layout,
             cells,
             matrices,
-            logical: Mutex::new(Logical {
-                blocks: vec![None; layout.capacity],
-                failed: None,
-            }),
-            physical: RwLock::new(vec![None; layout.capacity]),
-            asked: Mutex::new(Asked {
-                present: 0,
-                copying: false,
-                held: vec![None; layout.capacity],
-            }),
-            asked_changed: Condvar::new(),
-            upload_scheduled: AtomicBool::new(false),
-            released: AtomicBool::new(false),
         })
-    }
-
-    /// Counts a call made against `blocks` when the device holds them now and no copy is under way: the copy that
-    /// would replace them waits until the call is answered ([`PresentCall`] dropped). `None` otherwise. Never waits.
-    pub fn hold_present(self: &Arc<Self>, blocks: &[Arc<ServedBlock>]) -> Option<PresentCall> {
-        let mut asked = lock(&self.asked);
-        if asked.copying || !prefix(&asked.held, blocks) {
-            return None;
-        }
-        asked.present += 1;
-        Some(PresentCall(self.clone()))
-    }
-
-    /// Waits until no call made against the blocks the device holds is still to be answered, and no other copy is
-    /// under way, then marks a copy under way. False when the table was released meanwhile: nothing is to be copied.
-    pub fn begin_copy(&self) -> bool {
-        let mut asked = lock(&self.asked);
-        while (asked.present > 0 || asked.copying) && !self.released.load(Ordering::Acquire) {
-            asked = self
-                .asked_changed
-                .wait(asked)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        if self.released.load(Ordering::Acquire) {
-            return false;
-        }
-        asked.copying = true;
-        true
-    }
-
-    /// Ends the copy [`DeviceTable::begin_copy`] began: the device holds `held`.
-    pub fn end_copy(&self, held: Vec<Option<Arc<ServedBlock>>>) {
-        let mut asked = lock(&self.asked);
-        asked.copying = false;
-        asked.held = held;
-        drop(asked);
-        self.asked_changed.notify_all();
-    }
-
-    /// Marks the table released and wakes a copy waiting for its calls.
-    pub fn release(&self) {
-        self.released.store(true, Ordering::Release);
-        let _asked = lock(&self.asked);
-        self.asked_changed.notify_all();
     }
 
     /// Buffers of cells and of matrices.
@@ -382,73 +251,12 @@ impl DeviceTable {
         (self.cells.len(), self.matrices.len())
     }
 
-    /// Records the blocks of one step of the table (a build, a block put in place, a set served together) at once,
-    /// so that an upload copies all of them or none; the device copy follows at the next upload.
-    pub fn set_step(&self, blocks: &[&Arc<ServedBlock>]) {
-        let mut logical = lock(&self.logical);
-        for block in blocks {
-            if let Some(slot) = logical.blocks.get_mut(block.index()) {
-                *slot = Some((*block).clone());
-            }
-        }
-    }
-
-    /// Why the table can no longer be answered on the device, if it cannot.
-    pub fn failed(&self) -> Option<String> {
-        lock(&self.logical).failed.clone()
-    }
-
-    /// Ends the table's use of the device with `why`.
-    pub fn fail(&self, why: &str) {
-        let mut logical = lock(&self.logical);
-        if logical.failed.is_none() {
-            logical.failed = Some(why.to_string());
-        }
-    }
-
-    pub fn read(&self) -> RwLockReadGuard<'_, Vec<Option<Arc<ServedBlock>>>> {
-        self.physical
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    pub fn write(&self) -> RwLockWriteGuard<'_, Vec<Option<Arc<ServedBlock>>>> {
-        self.physical
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Whether the table's latest blocks hold `blocks` (the blocks an answer was asked against) as their first ones.
-    pub fn current(&self, blocks: &[Arc<ServedBlock>]) -> bool {
-        prefix(&lock(&self.logical).blocks, blocks)
-    }
-
-    /// Blocks set and not yet on the device, given what the device holds.
-    pub fn pending(
-        &self,
-        physical: &[Option<Arc<ServedBlock>>],
-    ) -> Result<Vec<Arc<ServedBlock>>, String> {
-        let logical = lock(&self.logical);
-        if let Some(why) = &logical.failed {
-            return Err(why.clone());
-        }
-        Ok(logical
-            .blocks
-            .iter()
-            .zip(physical)
-            .filter_map(|(want, have)| match (want, have) {
-                (Some(want), Some(have)) if Arc::ptr_eq(want, have) => None,
-                (Some(want), _) => Some(want.clone()),
-                (None, _) => None,
-            })
-            .collect())
-    }
-
     /// Copies the cells and compiled matrices of `blocks` (a step's, or the steps' set since the last copy, each with its
-    /// matrix as [`words`] gives it) to the device, each block into its place in the chunks, in one submission, and
-    /// returns that submission. Each block's cells and matrix are staged in buffers of their own for the submission's
-    /// length (`rows × 4 KiB` and 32 MiB a block), so that one submission carries them all. The caller holds the
-    /// physical lock for writing and records the blocks there once this returns; on a failure it records none.
+    /// matrix as [`crate::device::words`] gives it) to the device, each block into its place in the chunks, in one
+    /// submission, and returns that submission. Each block's cells and matrix are staged in buffers of their own for the
+    /// submission's length (`rows × 4 KiB` and 32 MiB a block), so that one submission carries them all. The caller
+    /// holds the physical lock for writing and records the blocks there once this returns; on a failure it records
+    /// none.
     pub fn upload(
         &self,
         gpu: &Gpu,
@@ -745,34 +553,6 @@ impl DeviceTable {
         };
         Ok((bytes, device_ms))
     }
-}
-
-/// A block's compiled matrix as the device takes it: signed 32-bit words, [`RING`] × [`KEY_WORDS`].
-pub fn words(block: &ServedBlock) -> Result<MatrixWords, String> {
-    let words = block.matrix_words().map_err(|e| e.message().to_string())?;
-    if (words.rows, words.cols) != (RING, KEY_WORDS) {
-        return Err(format!(
-            "block {}'s compiled matrix is {} × {}, not {RING} × {KEY_WORDS}",
-            block.index(),
-            words.rows,
-            words.cols
-        ));
-    }
-    Ok(words)
-}
-
-/// Whether `held` holds `blocks` as its first blocks, the very same ones.
-fn prefix(held: &[Option<Arc<ServedBlock>>], blocks: &[Arc<ServedBlock>]) -> bool {
-    blocks.len() <= held.len()
-        && blocks
-            .iter()
-            .zip(held)
-            .all(|(want, have)| have.as_ref().is_some_and(|have| Arc::ptr_eq(want, have)))
-}
-
-/// Whether the device holds `blocks` as the table's first blocks.
-pub fn holds(physical: &[Option<Arc<ServedBlock>>], blocks: &[Arc<ServedBlock>]) -> bool {
-    prefix(physical, blocks)
 }
 
 /// Waits for submission `index` and copies the mappable buffer `buffer` to the host.

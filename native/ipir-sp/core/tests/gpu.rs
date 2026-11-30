@@ -11,7 +11,8 @@ mod common;
 
 use common::*;
 use ipir_sp_client::profile::RING;
-use ipir_sp_core::gpu::{Fault, Layout, WgpuBackend, MATRIX_BYTES};
+use ipir_sp_core::device::{Fault, MATRIX_BYTES};
+use ipir_sp_core::gpu::{Layout, WgpuBackend};
 use ipir_sp_core::probe::{BackendState, Testing};
 use ipir_sp_core::{AnswerBackend, Backends, CpuBackend, Run, Settings, Table};
 use reinspiring::native_kernel::PreparedU16Query;

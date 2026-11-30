@@ -23,8 +23,8 @@ import { cell, type ScriptedRandom, scriptedRandom, wasmBytes } from "./client/v
  *   the tests instead of skipping them.
  * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; by default every backend that passed the probe of the
  *   tests' process (each one absent is printed with its probe's reason).
- * - `UMBRADB_IPIR_SP_GPU_REQUIRED=1`: the GPU's tests fail, instead of being skipped, where the `wgpu` backend did not
- *   pass the probe.
+ * - `UMBRADB_IPIR_SP_GPU_REQUIRED=1`: the GPU's tests fail, instead of being skipped, where a device backend the add-on
+ *   has (`wgpu`) did not pass the probe ({@link required}).
  * - `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1`: the tests' probes may pick a software adapter (Mesa's lavapipe in the
  *   workflow), so the GPU's code runs where no GPU is.
  */
@@ -35,6 +35,14 @@ const REQUIRED = flag("UMBRADB_IPIR_SP_REQUIRED");
 
 /** Whether the GPU's tests must find a GPU (`UMBRADB_IPIR_SP_GPU_REQUIRED=1`). */
 export const GPU_REQUIRED = flag("UMBRADB_IPIR_SP_GPU_REQUIRED");
+
+/**
+ * Whether answer backend `name` must pass the probe here: a GPU is required ({@link GPU_REQUIRED}) and the add-on has
+ * the backend (`about.backends`; the CPU always passes).
+ */
+export function required(addon: IpirSpAddon, name: string): boolean {
+  return GPU_REQUIRED && name !== "cpu" && addon.about.backends.includes(name);
+}
 
 /** The probe's test switches the environment asks for: a software adapter allowed. */
 export const TEST_SWITCHES: IpirSpTestingSwitches = flag("UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU") ? { allowSoftware: true } : {};
@@ -71,9 +79,11 @@ export async function backendsOf(addon: IpirSpAddon | undefined): Promise<readon
   const named = process.env.UMBRADB_IPIR_SP_BACKENDS?.split(",").filter((b) => b !== "");
   if (named !== undefined && named.length > 0) return named;
   const report = await addon.backends();
-  const wgpu = report.backends.find((b) => b.name === "wgpu");
-  if (GPU_REQUIRED && addon.about.features.includes("wgpu") && wgpu?.state !== "picked" && wgpu?.state !== "usable") {
-    throw new Error(`UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the wgpu backend did not pass its probe: ${wgpu?.reason ?? ""}`);
+  for (const name of addon.about.backends.filter((b) => required(addon, b))) {
+    const device = report.backends.find((b) => b.name === name);
+    if (device?.state !== "picked" && device?.state !== "usable") {
+      throw new Error(`UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the ${name} backend did not pass its probe: ${device?.reason ?? ""}`);
+    }
   }
   for (const b of report.backends) {
     if (b.state !== "picked" && b.state !== "usable") {

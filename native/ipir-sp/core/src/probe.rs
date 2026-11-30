@@ -1,14 +1,15 @@
 //! Which answer backend a process uses: the setting (an ordered list of backends), the probe of each listed backend
 //! at the first use, its report, and where a table is placed.
 //!
-//! A probe proves a backend before any table uses it: for `wgpu`, it opens the device, answers a call of 32 requests
-//! on a small table and compares the bytes with the CPU's, then allocates and frees one buffer of the largest size a
-//! table binds. The first listed backend that passes is the process's backend; a table is placed on it if it fits,
-//! else on the next listed backend that passed and takes it, down to the CPU when the CPU is listed. The native
-//! backends `cuda` and `metal` are known names this build does not have: listed, each is reported `not-built`, and the
-//! next listed backend is probed.
+//! A probe proves a backend before any table uses it: for a device backend (`wgpu`), it opens the device, answers a
+//! call of 32 requests on a small table and compares the bytes with the CPU's, then allocates and frees one buffer of
+//! the largest size a table binds ([`crate::device::probe_device`], the same for every device). The first listed
+//! backend that passes is the process's backend; a table is placed on it if it fits, else on the next listed backend
+//! that passed and takes it, down to the CPU when the CPU is listed. The native backends `cuda` and `metal` are known
+//! names this build does not have: listed, each is reported `not-built`, and the next listed backend is probed.
 
 use crate::backend::{AnswerBackend, CpuBackend, CPU};
+use crate::device::{Device, DeviceAnswerBackend, DeviceBackend, ProbeOutcome, Probed};
 use crate::Error;
 use std::sync::Arc;
 
@@ -53,10 +54,13 @@ pub struct Settings {
     pub testing: Testing,
 }
 
-/// Switches that make the failures of a device happen on any machine. For tests only.
+/// Switches that make the failures of a device happen on any machine. For tests only. `no_adapter` is honoured by the
+/// probe every device backend shares, `kernel_fault` by each device backend's kernels; the other three are the `wgpu`
+/// backend's own. (The faults a test injects into a backend that passed, [`crate::device::Fault`], are the shared
+/// layer's too.)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Testing {
-    /// The adapter request returns none, as on a host without a GPU.
+    /// The adapter request returns none, as on a host without a GPU: every listed device backend fails its probe.
     pub no_adapter: bool,
     /// A software adapter (llvmpipe, lavapipe, SwiftShader) may be picked, so the kernels can be checked where no GPU
     /// exists.
@@ -148,7 +152,8 @@ impl BackendState {
     }
 }
 
-/// A device's limits that decide how tables are laid out on it.
+/// A device's limits that decide how tables are laid out on it, as the `wgpu` backend reports them; another device
+/// backend reports its own in its probe ([`crate::device::Opened::limits`]), or none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceLimits {
     pub max_buffer_size: u64,
@@ -212,8 +217,22 @@ pub struct Backends {
     settings: Settings,
     report: ProbeReport,
     usable: Vec<Arc<dyn AnswerBackend>>,
-    #[cfg(feature = "wgpu")]
-    wgpu: Option<Arc<crate::gpu::WgpuBackend>>,
+    /// The device backends that passed, in the setting's order: each by its name.
+    devices: Vec<Probed>,
+}
+
+/// The probe of device backend `name` in this build, or why this build does not have it.
+#[cfg_attr(not(feature = "wgpu"), allow(unused_variables))]
+fn probe_device(name: &str, settings: &Settings) -> Result<ProbeOutcome, &'static str> {
+    match name {
+        CUDA => Err("this add-on has no CUDA backend"),
+        METAL => Err("this add-on has no Metal backend"),
+        #[cfg(feature = "wgpu")]
+        WGPU => Ok(crate::device::probe_device::<crate::gpu::Wgpu>(settings)),
+        #[cfg(not(feature = "wgpu"))]
+        WGPU => Err("this add-on was built without the Cargo feature `wgpu`"),
+        _ => unreachable!("checked by Settings::order"),
+    }
 }
 
 impl Backends {
@@ -234,71 +253,49 @@ impl Backends {
             })
             .collect();
         let mut usable: Vec<Arc<dyn AnswerBackend>> = Vec::new();
+        let mut devices = Vec::new();
         let mut log = Vec::new();
         let mut warnings = Vec::new();
-        #[cfg(feature = "wgpu")]
-        let mut wgpu = None;
         for name in &order {
             let report = reports
                 .iter_mut()
                 .find(|r| &r.name == name)
                 .expect("the setting's names are known");
-            match name.as_str() {
-                CPU => {
+            if name == CPU {
+                report.state = BackendState::Usable;
+                report.reason = Some("answers on this machine's cores".to_string());
+                usable.push(Arc::new(CpuBackend));
+                continue;
+            }
+            let outcome = match probe_device(name, &settings) {
+                Ok(outcome) => outcome,
+                Err(not_built) => {
+                    report.state = BackendState::NotBuilt;
+                    report.reason = Some(not_built.to_string());
+                    continue;
+                }
+            };
+            report.adapter = outcome.adapter;
+            report.limits = outcome.limits;
+            report.probe_ms = Some(outcome.ms);
+            match outcome.result {
+                Ok(probed) => {
                     report.state = BackendState::Usable;
-                    report.reason = Some("answers on this machine's cores".to_string());
-                    usable.push(Arc::new(CpuBackend));
+                    report.reason = None;
+                    usable.push(probed.answers());
+                    devices.push(probed);
                 }
-                CUDA => {
-                    report.state = BackendState::NotBuilt;
-                    report.reason = Some("this add-on has no CUDA backend".to_string());
-                }
-                METAL => {
-                    report.state = BackendState::NotBuilt;
-                    report.reason = Some("this add-on has no Metal backend".to_string());
-                }
-                WGPU => {
-                    #[cfg(feature = "wgpu")]
-                    {
-                        // A panic in the probe fails the backend, as a refusal does: the next one answers.
-                        let outcome =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                crate::gpu::probe(&settings)
-                            }))
-                            .unwrap_or_else(|panic| crate::gpu::probe_panicked(&*panic));
-                        report.adapter = outcome.adapter;
-                        report.limits = outcome.limits;
-                        report.probe_ms = Some(outcome.ms);
-                        match outcome.result {
-                            Ok(backend) => {
-                                report.state = BackendState::Usable;
-                                report.reason = None;
-                                usable.push(backend.clone());
-                                wgpu = Some(backend);
-                            }
-                            Err(why) => {
-                                report.state = BackendState::Failed;
-                                let line =
-                                    format!("the wgpu answer backend failed its probe: {why}");
-                                log.push(line.clone());
-                                warnings.push(line);
-                                if let Some(hint) = outcome.hint {
-                                    log.push(hint.clone());
-                                    warnings.push(hint);
-                                }
-                                report.reason = Some(why);
-                            }
-                        }
+                Err(why) => {
+                    report.state = BackendState::Failed;
+                    let line = format!("the {name} answer backend failed its probe: {why}");
+                    log.push(line.clone());
+                    warnings.push(line);
+                    if let Some(hint) = outcome.hint {
+                        log.push(hint.clone());
+                        warnings.push(hint);
                     }
-                    #[cfg(not(feature = "wgpu"))]
-                    {
-                        report.state = BackendState::NotBuilt;
-                        report.reason = Some(
-                            "this add-on was built without the Cargo feature `wgpu`".to_string(),
-                        );
-                    }
+                    report.reason = Some(why);
                 }
-                _ => unreachable!("checked by Settings::order"),
             }
         }
         let picked = usable.first().map(|b| b.name().to_string());
@@ -342,8 +339,7 @@ impl Backends {
             },
             settings,
             usable,
-            #[cfg(feature = "wgpu")]
-            wgpu,
+            devices,
         })
     }
 
@@ -451,19 +447,33 @@ impl Backends {
         Ok(self.usable[start..].to_vec())
     }
 
-    /// Bytes held on devices for every table, by all the backends that passed.
+    /// Bytes held on devices for every table, by all the backends that passed, each counting its own.
     pub fn device_bytes(&self) -> u64 {
-        #[cfg(feature = "wgpu")]
-        if let Some(wgpu) = &self.wgpu {
-            return wgpu.total_device_bytes();
-        }
-        0
+        self.devices
+            .iter()
+            .map(|device| device.backend().total_device_bytes())
+            .sum()
+    }
+
+    /// The device backends that passed their probes, in the setting's order.
+    pub fn devices(&self) -> impl Iterator<Item = &Arc<dyn DeviceAnswerBackend>> {
+        self.devices.iter().map(Probed::backend)
+    }
+
+    /// Device backend `name`, if it passed its probe: its bytes and the shared layer's hooks (for tests).
+    pub fn device(&self, name: &str) -> Option<&Arc<dyn DeviceAnswerBackend>> {
+        self.devices().find(|device| device.name() == name)
+    }
+
+    /// The device backend over `D`, if it passed its probe, as its own type (for its own hooks).
+    pub fn device_of<D: Device>(&self) -> Option<&Arc<DeviceBackend<D>>> {
+        self.devices.iter().find_map(Probed::own::<D>)
     }
 
     /// The `wgpu` backend, if it passed its probe (for the tests' failure hooks and the timing code).
     #[cfg(feature = "wgpu")]
     pub fn wgpu(&self) -> Option<&Arc<crate::gpu::WgpuBackend>> {
-        self.wgpu.as_ref()
+        self.device_of::<crate::gpu::Wgpu>()
     }
 }
 

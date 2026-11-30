@@ -494,6 +494,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `native/ipir-sp/core`: the `wgpu` answer backend's bookkeeping (which blocks the GPU holds, a step's copy after the
+  calls made against the blocks it replaces, the CPU's answers instead, the memory budget, the copy thread, the faults
+  tests inject, the probe) is shared by every device backend, over a trait of the operations a device supplies, for
+  the native `metal` and `cuda` backends to implement. The add-on behaves and reports as before.
+  `UMBRADB_IPIR_SP_GPU_REQUIRED=1` asks every device backend a build has to pass its probe (today `wgpu`).
 - A PostgreSQL backup holds its rows as `COPY … FROM stdin` data instead of one `INSERT` per row (`pg_dump` without
   `--inserts`), and a restore loads that data through the driver's `COPY`, still in one transaction: a restore of a
   1.5 GB backup took 19 s instead of 11 minutes. Earlier backups, and PGlite's, which stay `INSERT`s, restore as

@@ -110,15 +110,10 @@ type OpenedAs = (bool, Option<u64>);
 static OPENED: Mutex<Vec<(OpenedAs, Opened)>> = Mutex::new(Vec::new());
 
 /// The process's GPU, opened at the first call. Fails with the reason when there is no adapter, when the only one is
-/// a software adapter (unless `testing.allow_software`), or when the adapter gives no device; `testing.no_adapter`
-/// makes the adapter request return none, and `testing.device_buffer_bytes` opens a device of its own that refuses
-/// larger buffers.
+/// a software adapter (unless `testing.allow_software`), or when the adapter gives no device;
+/// `testing.device_buffer_bytes` opens a device of its own that refuses larger buffers. (`testing.no_adapter` is the
+/// shared probe's: it opens no device.)
 pub fn open(testing: &Testing) -> Opened {
-    if testing.no_adapter {
-        return Err(
-            "no GPU adapter: the adapter request returned none (a test's switch)".to_string(),
-        );
-    }
     let key = (testing.allow_software, testing.device_buffer_bytes);
     let mut opened = lock(&OPENED);
     if let Some((_, result)) = opened.iter().find(|(as_, _)| *as_ == key) {

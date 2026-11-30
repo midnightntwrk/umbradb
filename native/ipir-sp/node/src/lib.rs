@@ -511,7 +511,7 @@ pub fn backends() -> Option<BackendsReport> {
 pub fn inject_fault(kind: String) -> Result<bool> {
     #[cfg(feature = "wgpu")]
     {
-        use ipir_sp_core::gpu::Fault;
+        use ipir_sp_core::device::Fault;
         let fault = match kind.as_str() {
             "open" => Some(Fault::Open),
             "set-block" => Some(Fault::SetBlock),

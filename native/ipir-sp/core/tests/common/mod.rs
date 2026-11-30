@@ -367,9 +367,15 @@ fn env_flag(name: &str) -> bool {
 }
 
 /// Whether the GPU's tests must find a GPU (`UMBRADB_IPIR_SP_GPU_REQUIRED=1`): each then fails, instead of being skipped,
-/// where the `wgpu` backend did not pass its probe.
+/// where a device backend this build has did not pass its probe ([`required`]).
 pub fn gpu_required() -> bool {
     env_flag("UMBRADB_IPIR_SP_GPU_REQUIRED")
+}
+
+/// Whether answer backend `name` must pass its probe here: a GPU is required ([`gpu_required`]) and this build has the
+/// backend (the CPU always passes).
+pub fn required(name: &str) -> bool {
+    gpu_required() && name != ipir_sp_core::CPU && ipir_sp_core::backends().contains(&name)
 }
 
 /// `settings` with what the environment asks of the tests' probes: `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1` lets the probe
@@ -390,38 +396,49 @@ pub fn probed() -> &'static ipir_sp_core::Backends {
     })
 }
 
-/// The `wgpu` backend of the tests' process, or `None` where it did not pass its probe: printed with the reason, or a
-/// failure where a GPU is required ([`gpu_required`]).
-#[cfg(feature = "wgpu")]
-pub fn gpu_or_skip() -> Option<&'static Arc<ipir_sp_core::gpu::WgpuBackend>> {
-    let backend = probed().wgpu();
+/// Device backend `name` of the tests' process, with the hooks every device backend has, or `None` where it did not
+/// pass its probe: printed with the reason, or a failure where it is required ([`required`]).
+pub fn device_or_skip(
+    name: &str,
+) -> Option<&'static Arc<dyn ipir_sp_core::device::DeviceAnswerBackend>> {
+    let backend = probed().device(name);
     if backend.is_none() {
         let reason = probed()
             .report()
-            .backend("wgpu")
+            .backend(name)
             .and_then(|b| b.reason.clone())
             .unwrap_or_default();
         assert!(
-            !gpu_required(),
-            "UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the wgpu backend did not pass its probe: {reason}"
+            !required(name),
+            "UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the {name} backend did not pass its probe: {reason}"
         );
-        eprintln!("skipped: the wgpu backend did not pass its probe here ({reason})");
+        eprintln!("skipped: the {name} backend did not pass its probe here ({reason})");
     }
     backend
 }
 
+/// The `wgpu` backend of the tests' process as its own type, or `None` where it did not pass its probe
+/// ([`device_or_skip`]).
+#[cfg(feature = "wgpu")]
+pub fn gpu_or_skip() -> Option<&'static Arc<ipir_sp_core::gpu::WgpuBackend>> {
+    device_or_skip(ipir_sp_core::probe::WGPU)?;
+    probed().wgpu()
+}
+
 /// The backends to test, in the order a server tries them: every one that passed its probe. Each one absent is
-/// printed with its probe's reason.
+/// printed with its probe's reason; one that is [`required`] and absent fails.
 pub fn present() -> Vec<String> {
     use ipir_sp_core::probe::BackendState;
     let mut names = Vec::new();
-    if gpu_required() && cfg!(feature = "wgpu") {
-        let wgpu = probed().report().backend("wgpu").expect("a known backend");
-        assert!(
-            matches!(wgpu.state, BackendState::Picked | BackendState::Usable),
-            "UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the wgpu backend did not pass its probe: {:?}",
-            wgpu.reason
-        );
+    for backend in &probed().report().backends {
+        if required(&backend.name) {
+            assert!(
+                matches!(backend.state, BackendState::Picked | BackendState::Usable),
+                "UMBRADB_IPIR_SP_GPU_REQUIRED is set, and the {} backend did not pass its probe: {:?}",
+                backend.name,
+                backend.reason
+            );
+        }
     }
     for backend in &probed().report().backends {
         match backend.state {
