@@ -96,3 +96,29 @@ eb1464c505ffc59c76d442ebb2d3a2f2d86cdab0:test/private-sync/vectors/poseidon/hash
 9da6bc17f9ae304ce8bdf0fe20b1a6547e0b4273:test/private-sync/vectors/read-record/decrypt.json:umbradb-wallet-seed-hex:7
 9da6bc17f9ae304ce8bdf0fe20b1a6547e0b4273:test/private-sync/vectors/read-record/decrypt.json:umbradb-wallet-seed-hex:281
 abc98f1db26469418e1fbb93cfc29c1483a40af5:test/private-sync/vectors/first-coins/fixture-world.json:generic-api-key:157
+#
+# The same findings again for 19 of those 33: the branches from PIR-11 on were rewritten (the client's
+# WebAssembly is committed one pull request earlier, so that each branch rebuilds its own), which gave new
+# commits to the lines first listed above from PIR-17 on. Same paths, rules and lines; the 14 of the
+# ledger-parameters fixture keep their commit. The 19 entries above for the earlier commits stay until those
+# branches are updated on the remote, so that no scan fails in between; they match nothing afterwards.
+# Verified after committing: a scan of the rewritten branches, and of every branch of the remote, reports no leaks.
+21d8dcc15c61302e4c8f42a3485153c871fb2fe0:test/features/mod-shielded/fixture-chain.ts:generic-api-key:34
+553d3eb23094510a80acd81a1c014d280ec0c369:test/private-sync/vectors/commitments-file/scan.json:umbradb-wallet-seed-hex:7
+553d3eb23094510a80acd81a1c014d280ec0c369:test/private-sync/vectors/commitments-file/scan.json:umbradb-wallet-seed-hex:40
+f275e6b450c4e99d2030507cb8f9e8119f3cf970:test/private-sync/vectors/first-coins/fixture-world.json:generic-api-key:157
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:33
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:63
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:99
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:158
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:188
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:231
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:274
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:304
+1cb1f35f9edf19e9c212ddc15a7af90461e25088:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:340
+cdf8f77aedf0aedb27e1d1c2660bc153b5fed4fe:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:385
+cdf8f77aedf0aedb27e1d1c2660bc153b5fed4fe:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:415
+cdf8f77aedf0aedb27e1d1c2660bc153b5fed4fe:test/private-sync/vectors/manifest/derived.json:umbradb-wallet-seed-hex:451
+8f051cc3c6df19de253537b958bd236b04f70a18:test/private-sync/vectors/poseidon/hashes.json:umbradb-wallet-seed-hex:75
+ae615be8fbeb4a6e18b29297a7fb97e4ae4027e3:test/private-sync/vectors/read-record/decrypt.json:umbradb-wallet-seed-hex:7
+ae615be8fbeb4a6e18b29297a7fb97e4ae4027e3:test/private-sync/vectors/read-record/decrypt.json:umbradb-wallet-seed-hex:281
