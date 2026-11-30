@@ -14,7 +14,8 @@
  * - **Public modules**: {@link TOKEN_METADATA}, MIP-0018 token metadata in its tables, and the errors its refused
  *   starts carry ({@link TokenMetadataStartAfterDatabase}, {@link TokenMetadataRevisionGap}); {@link TOKEN_METADATA_API},
  *   the route over them; {@link MOD_SHIELDED}, private shielded sync, and {@link MOD_DUST}, private Dust sync (their
- *   submodules give their names: {@link MOD_SHIELDED_NULLIFIERS}, `mod-shielded`'s nullifier file and table).
+ *   submodules give their names: {@link MOD_SHIELDED_NULLIFIERS}, `mod-shielded`'s nullifier file and table, and
+ *   {@link MOD_DUST_SPENDS}, the Dust spend file).
  * - **Contract logs**: {@link contractLogsItemOf} and {@link unresolvedLogSitesOf}, a module's reads of the
  *   `contract-logs` item (its logs and its unresolved log sites), with their types.
  * - **A host program**: {@link startUmbraDB}, UmbraDB run in the host's own process, with its options, its handle and
@@ -68,6 +69,7 @@ export { MOD_SHIELDED_OUTPUTS } from "./features/mod-shielded-outputs/mod-shield
 export { MOD_SHIELDED_NULLIFIERS } from "./features/mod-shielded-nullifiers/mod-shielded-nullifiers.js";
 export { MOD_SHIELDED_PATHS } from "./features/mod-shielded-paths/mod-shielded-paths.js";
 export { MOD_DUST } from "./features/mod-dust/mod-dust.js";
+export { MOD_DUST_SPENDS } from "./features/mod-dust-spends/mod-dust-spends.js";
 export { hexBytes } from "./config/core-settings.js";
 export { coreEntry, defineConfig, type Entry, type UmbraConfig, versionEntry } from "./config/entries.js";
 export type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "./db/api.js";

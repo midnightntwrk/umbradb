@@ -6,7 +6,7 @@ manifest; its bytes are what the height added, in the form its line gives.
 
 | Name | Bytes a height adds | Given by |
 |---|---|---|
-| `spends` | One chunk in the spend file's own format holding the height's spend entries alone, its header's first entry number the first entry's position in the file; empty for a height without a spend. Not the file's bytes: the file's last chunk is rewritten as entries arrive | `mod-dust-spends` (its document gives the chunk's format) |
+| `spends` | One chunk in the spend file's own format holding the height's spend entries alone, its header's first entry number the first entry's position in the file and its first height the height; empty for a height without a spend. Not the file's bytes: the file's last chunk is rewritten as entries arrive | `mod-dust-spends` ([spend-file.md](spend-file.md) gives the chunk's format) |
 | `first-coins` | The first-coins map's entries of the height's first coins, 4 bytes each, in index order | `mod-dust-first-coins` |
 | `first-coins-changes` | The change log's entries of the height, 8 bytes each: each first-coin record changed in place, its index and new spent time | `mod-dust-first-coins` |
 

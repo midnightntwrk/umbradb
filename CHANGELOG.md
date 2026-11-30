@@ -294,6 +294,16 @@ adheres to [Semantic Versioning](https://semver.org/).
   each of the add-on's warnings, as `mod-shielded` does. The client documents `docs/private-sync/dust/era.md`,
   `manifest-fields.md` and `generations-topic.md`, with the vector `test/private-sync/vectors/dust-generations/era.json`.
   Module guide §19, operator guide "Private Dust sync".
+- `mod-dust-spends` (`MOD_DUST_SPENDS`), a submodule of `mod-dust`: the Dust spend file, `GET /mod-dust/file/spends`,
+  every Dust spend of the ledger era as an entry of about 9 bytes (the nullifier's first 4 bytes, the declared time,
+  the fee, the new coin's position) in chunks of 4,096 (`PSSDUST1`), the full chunks never rewritten and the chunk
+  still filling rewritten as spends arrive, with its index `GET /mod-dust/file/spends-chunks` (8 bytes a chunk, where
+  it starts), read from the stored spends of `core-dust-spends`, and the date map's first column. A start checks both
+  files against the chain and brings them to the start's height in pieces; each block gives the `generations` topic
+  its entries alone as a chunk. The chunk's codec (`encodeSpendChunk`, `decodeSpendChunk`, `findSpendPrefix`, …) and
+  the index's reader (`spendIndexStarts(bytes, firstChunk)`, the whole index or the part a returning wallet reads from
+  its chunk) are in the table layer's pure index. Client document `docs/private-sync/dust/spend-file.md`, with its
+  vectors in `test/private-sync/vectors/dust-spends/`.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
