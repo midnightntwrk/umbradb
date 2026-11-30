@@ -178,6 +178,9 @@ fn a_block_set_while_calls_run_gives_the_answer_before_or_after_never_a_third() 
     let cells = cells(rows, 2 * RING, 331);
     let table = on(&backends, "wgpu", rows, 2, &cells);
     let (call, _) = call_of(rows, 8, 330);
+    // The device holds the build's blocks (the first call copies them, if the copy thread has not), so the calls
+    // made below are made against blocks the device holds.
+    assert_eq!(table.respond(&call).unwrap().backend, "wgpu");
     let before = cpu_answers(&table, &call);
     let record: Vec<u16> = (0..200).map(|i| 0x5000 + i).collect();
     let prepared = table
@@ -603,7 +606,9 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
         (1, 2, 2),
         "the build's two blocks, in one copy of one submission a block"
     );
-    // While the copies are held, a step of three blocks (two replaced, one added) is served: it returns at once.
+    // While the copies are held, a step of three blocks (two replaced, one added), compiled on the CPU, is served: it
+    // returns at once. (Blocks the GPU compiled are installed instead: `gpu_build.rs`.)
+    wgpu.compile_on_cpu(true);
     wgpu.hold_uploads(true);
     let fresh = cells(rows, 3 * RING, 392);
     let served = serve_step(&table, rows, &fresh);
@@ -616,6 +621,7 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
     // The next call copies the step itself: one copy, one submission, the three blocks.
     let answers = table.respond(&call).unwrap();
     wgpu.hold_uploads(false);
+    wgpu.compile_on_cpu(false);
     assert_eq!(
         (answers.backend.as_str(), answers.warnings.len()),
         ("wgpu", 0)
@@ -716,9 +722,12 @@ fn calls_made_against_the_blocks_the_device_holds_are_answered_there_across_a_st
     let queued: Vec<_> = (0..6).map(|_| table.ask(4)).collect();
     assert!(queued.iter().all(|asked| asked.on_device()));
     let copies = wgpu.upload_counts();
-    // A step: its copy waits for the six calls.
+    // A step, compiled on the CPU: its copy waits for the six calls. (Blocks the GPU compiled are installed instead,
+    // after the calls the same way: `gpu_build.rs`.)
+    wgpu.compile_on_cpu(true);
     let new_cells = cells(rows, 2 * RING, 462);
     let served = serve_step(&table, rows, &new_cells);
+    wgpu.compile_on_cpu(false);
     let later = table.ask(4);
     assert!(
         later.on_device(),

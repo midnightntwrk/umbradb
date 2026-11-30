@@ -10,16 +10,31 @@
 //! holds, when a step is copied, which calls the CPU answers instead and what a failure does are the shared
 //! bookkeeping's ([`crate::device`]); the device's errors raised outside an error scope are the table's whose work
 //! raised them.
+//!
+//! A device opened with the workgroups of the block build (1,024 invocations, 32 KB of workgroup memory: asked for
+//! where the adapter offers them) compiles a table's column blocks itself (`build.rs`, the NVIDIA benchmark's WGSL
+//! block build of [`build_kernels`]): each compile one submission on the device's one queue, which the calls share, its
+//! masks and matrix read back for the host, the block's cells and matrix left on the device and put in place by the
+//! step that serves the block, with the copy's own kernels and nothing from the host.
 
+mod build;
+pub mod build_kernels;
 mod device;
 pub mod kernels;
 mod table;
 
-use crate::device::{Device, DeviceBackend, Footprint, Mode, NotOpened, Opened};
+use crate::device::{
+    BlockBuild, BuildFootprint, Built, Device, DeviceBackend, Footprint, Mode, NotOpened, Opened,
+};
 use crate::probe::{resizable_bar_hint, DeviceLimits, Settings, WGPU};
 use crate::{CheckedRequest, MatrixWords, ServedBlock};
+pub use build::{BuildTiming, InstallTiming, WgpuBlock};
+#[doc(hidden)]
+pub use device::take_compute_limits_as_defaults;
 use device::{working_for, Gpu, Pipelines};
-use std::sync::Arc;
+use std::any::Any;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use table::WgpuTable;
 pub use table::{CallShape, Layout};
 
@@ -61,19 +76,93 @@ impl DeviceBackend<Wgpu> {
         let _working = table.map(working_for);
         self.device().gpu.provoke_uncaptured_error();
     }
+
+    /// Why the device compiles no column block (it was opened without the workgroups the block build needs, or its
+    /// shader compiler refused the build's kernels), or `None` when it compiles them.
+    pub fn builds_refused(&self) -> Option<String> {
+        self.device().build.as_ref().err().cloned()
+    }
+
+    /// For measurements: where the time of each compile and each install since the last call went (the latest 256 of
+    /// each), taken.
+    #[doc(hidden)]
+    pub fn take_timings(&self) -> (Vec<BuildTiming>, Vec<InstallTiming>) {
+        lock(&self.device().timings).take()
+    }
+
+    /// Bytes kept between compiles for the next ones: working buffers and each shape's constant tables (only without a
+    /// memory budget; outside the budget's count, as no budget is set).
+    pub fn kept_build_bytes(&self) -> u64 {
+        self.device().kept_bytes()
+    }
+
+    /// For tests only: the next `count` compiles on the device fail once their submission has run, as one the device
+    /// fails does.
+    #[doc(hidden)]
+    pub fn fail_next_builds(&self, count: u32) {
+        self.device()
+            .build_faults
+            .fetch_add(count, Ordering::SeqCst);
+    }
+
+    /// For tests only: while `held`, the device's compiles wait and no set of them starts; let go, the next set takes
+    /// every compile waiting.
+    #[doc(hidden)]
+    pub fn hold_sets(&self, held: bool) {
+        self.device().builder.hold(held);
+    }
+
+    /// For tests only: the compiles waiting for a set.
+    #[doc(hidden)]
+    pub fn compiles_waiting(&self) -> usize {
+        self.device().builder.waiting()
+    }
+
+    /// For tests only: compiles one column block on the device as [`Device::compile`] does, and also reads back its
+    /// hint masks (2,048 words a column, column after column).
+    #[doc(hidden)]
+    pub fn compile_with_hints(&self, build: &BlockBuild<'_>) -> Result<(Built, Vec<u64>), String> {
+        let compiled = self.device().compile_block(build, true)?;
+        Ok((compiled.built, compiled.hints.unwrap_or_default()))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The `wgpu` backend's device: the process's GPU through `wgpu`, its kernels, and the largest buffer a table binds
-/// (the device's limit, or a test's smaller one).
+/// (the device's limit, or a test's smaller one); the block build's kernels and what its compiles keep.
 pub struct Wgpu {
     gpu: Arc<Gpu>,
     pipelines: Arc<Pipelines>,
     chunk_limit: u64,
+    /// The block build's kernels every shape shares, or why the device compiles no block.
+    build: Result<Arc<build::BuildPipelines>, String>,
+    /// Whether compiles are timed on the device (timestamp queries), as calls are.
+    timing: bool,
+    /// Without a memory budget, what compiles that ended leave for the next ones.
+    kept: Option<Mutex<build::Kept>>,
+    /// Where the latest compiles' and installs' time went.
+    timings: Mutex<build::Timings>,
+    /// For tests only: compiles left to fail.
+    build_faults: AtomicU32,
+    /// The compiles waiting, gathered into sets.
+    builder: build::Builder,
 }
 
 impl Wgpu {
     fn layout(&self, rows: usize, capacity: usize) -> Result<Layout, String> {
         Layout::new(rows, capacity, self.chunk_limit, self.gpu.binding_limit())
+    }
+
+    /// Takes one of the compiles the tests asked to fail, if any is left.
+    fn take_build_fault(&self) -> bool {
+        self.build_faults
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
     }
 }
 
@@ -82,7 +171,8 @@ impl Device for Wgpu {
     type Table = WgpuTable;
 
     /// Opens the process's GPU (a software adapter only with `settings.testing.allow_software`; with a test's buffer
-    /// limit, `settings.testing.device_buffer_bytes`) and compiles the kernels.
+    /// limit, `settings.testing.device_buffer_bytes`) and compiles the kernels, and the block build's (once a process; a
+    /// device that cannot run them compiles no block, and answers all the same).
     fn open(settings: &Settings) -> Result<Opened<Self>, NotOpened> {
         let gpu = device::open(&settings.testing).map_err(|why| NotOpened {
             why,
@@ -102,11 +192,21 @@ impl Device for Wgpu {
             .testing
             .chunk_bytes
             .map_or(binding, |forced| forced.min(binding));
+        let build = gpu.build.pipelines(&gpu);
         Ok(Opened {
             device: Wgpu {
                 gpu,
                 pipelines,
                 chunk_limit,
+                build,
+                timing: settings.timing,
+                kept: settings
+                    .memory_budget
+                    .is_none()
+                    .then(|| Mutex::new(build::Kept::default())),
+                timings: Mutex::new(build::Timings::default()),
+                build_faults: AtomicU32::new(0),
+                builder: build::Builder::default(),
             },
             adapter,
             limits: Some(limits),
@@ -194,5 +294,30 @@ impl Device for Wgpu {
             timeout: Some(std::time::Duration::from_secs(10)),
         });
         true
+    }
+
+    /// When the device was opened with the block build's workgroups and its kernels compiled.
+    fn compiles(&self) -> bool {
+        self.build.is_ok()
+    }
+
+    fn build_footprint(&self, rows: usize) -> Result<BuildFootprint, String> {
+        build::build_footprint(&self.gpu, rows)
+    }
+
+    fn compile(&self, build: &BlockBuild<'_>) -> Result<Built, String> {
+        self.compile_block(build, false)
+            .map(|compiled| compiled.built)
+    }
+
+    /// One submission for all of `blocks`, waited for with `wait`.
+    fn install(
+        &self,
+        table: &WgpuTable,
+        blocks: &[(usize, &(dyn Any + Send + Sync))],
+        wait: bool,
+    ) -> Result<u64, String> {
+        let _working = working_for(table.number);
+        build::install(self, table, blocks, wait)
     }
 }
