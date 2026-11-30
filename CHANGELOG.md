@@ -304,6 +304,14 @@ adheres to [Semantic Versioning](https://semver.org/).
   the index's reader (`spendIndexStarts(bytes, firstChunk)`, the whole index or the part a returning wallet reads from
   its chunk) are in the table layer's pure index. Client document `docs/private-sync/dust/spend-file.md`, with its
   vectors in `test/private-sync/vectors/dust-spends/`.
+- `mod-dust-first-coins` (`MOD_DUST_FIRST_COINS`), `mod-dust`'s first coins, a public module off by default: the map
+  `first-coins` (4 bytes a first coin, bytes 0 to 3 of its owner's Dust public key, entry i for generation index i),
+  the table of 64-byte first-coin records a wallet reads by PIR (the Night output's initial nonce, the initial value,
+  the creation time, the commitment position, the Night value and the time it was spent, the times in seconds since
+  2000-01-01), and the change log `first-coins-changes` (8 bytes each time a record's spent time changes in place),
+  from the rows of `core-dust-generations`. A stored value the record cannot hold drops it with its names. The formats
+  are the table layer's (`dust-first-coins.ts`); the client document `docs/private-sync/dust/first-coins.md`, with the
+  vectors under `test/private-sync/vectors/first-coins/`. Operator guide "Private Dust sync".
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

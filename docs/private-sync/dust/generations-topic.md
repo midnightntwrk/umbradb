@@ -7,8 +7,8 @@ manifest; its bytes are what the height added, in the form its line gives.
 | Name | Bytes a height adds | Given by |
 |---|---|---|
 | `spends` | One chunk in the spend file's own format holding the height's spend entries alone, its header's first entry number the first entry's position in the file and its first height the height; empty for a height without a spend. Not the file's bytes: the file's last chunk is rewritten as entries arrive | `mod-dust-spends` ([spend-file.md](spend-file.md) gives the chunk's format) |
-| `first-coins` | The first-coins map's entries of the height's first coins, 4 bytes each, in index order | `mod-dust-first-coins` |
-| `first-coins-changes` | The change log's entries of the height, 8 bytes each: each first-coin record changed in place, its index and new spent time | `mod-dust-first-coins` |
+| `first-coins` | The first-coins map's entries of the height's first coins, 4 bytes each, in index order | `mod-dust-first-coins` ([first-coins.md](first-coins.md)) |
+| `first-coins-changes` | The change log's entries of the height, 8 bytes each: each first-coin record changed in place, its index and new spent time | `mod-dust-first-coins` ([first-coins.md](first-coins.md)) |
 
 - A connected wallet decodes the `spends` chunk and keeps its entries in its own form, following its chains as it does
   from the file; it appends the map's entries to its copy of `file/first-coins` and the changes to its copy of

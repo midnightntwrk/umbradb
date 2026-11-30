@@ -1407,6 +1407,11 @@ stored rows (`TreeRows`), its hash, its own id and the name, which stay in the s
   ([docs/private-sync/dust/era.md](private-sync/dust/era.md), [operator-guide.md](operator-guide.md#private-dust-sync-mod-dust)).
 - **Its submodules read the Dust core modules** (`dust-spends`, `dust-generations`), which they require; `mod-dust`
   itself reads only `blocks`, `chain-identity`, `ledger-version`, `ledger-parameters` and `db`.
+- **`mod-dust-first-coins`** (`src/features/mod-dust-first-coins/`) is one of its submodules: it requires
+  `mod-dust-registry`, `dust-generations` and `ledger-state`, and registers the map and the table of `first-coins` and
+  the change log `first-coins-changes` from its `on-start-api` (one registration, three parts of two names). Its
+  builder reads the stored rows through `FirstCoinRows` (the SQL by default, a stand-in in its tests); its formats are
+  the table layer's `dust-first-coins.ts` ([docs/private-sync/dust/first-coins.md](private-sync/dust/first-coins.md)).
 
 ### `mod-dust-spends`: the Dust spend file
 
