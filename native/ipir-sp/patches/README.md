@@ -7,7 +7,7 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 
 | File | What it is |
 |---|---|
-| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch`, `0004-take-records-back.patch`, `0005-answer-chosen-matrix.patch` | The patches, numbered in the order they apply |
+| `0001-setup-without-columns.patch`, `0002-faster-block-compile.patch`, `0003-compile-one-block.patch`, `0004-take-records-back.patch`, `0005-answer-chosen-matrix.patch`, `0006-device-build-accessors.patch` | The patches, numbered in the order they apply |
 | `apply.sh` | Builds the tree: a fresh `git archive` of the pinned commit, less the paths left out, with the patches applied |
 | `../vendor/check-copy.sh` | Builds the tree with `apply.sh` in a scratch folder and compares it with `../vendor/ipir-sp/`, file by file |
 
@@ -20,11 +20,12 @@ network. Each patch is one unified diff against upstream's files, so the copy ca
 | 0003 | `ipir-sp`, `NativeServer` | Compiles one column block alone and puts separately compiled blocks into a table: `NativeServerBlock`, `NativeServer::block_hints`, `compile_block`, `from_blocks`, `replace_block`, `push_block`. Upstream's whole build is unchanged. | A chain block recompiles only the column blocks it touched, and a table gains a column block without compiling the others again. | Applied. Its test passes in both builds of 0002; tables put together from blocks compiled alone equal whole builds (`../checks/`). |
 | 0004 | `ipir-sp`, `NativeServer` | Cuts `respond` into its stages, `read_request`, `first_pass` and `pack_response`, which give the same bytes, and adds `take_back`: cells named with their earlier values are taken back from a first pass, which is then the first pass of the table as it was. `NativeServerRequest`, `NativeCellChange`. | To answer at an earlier height from the current cells: the first pass runs over the table as it is, and the part of it that cells written since contribute is taken back, one multiply-add a cell, never a pass over the table. | Applied. Its test passes in both builds of 0002, in both scan layouts and both storages; from tables with records appended and changed in place, the cells taken back give the earlier table's first pass word for word; `respond` gives the answers it gave before (`../checks/`). |
 | 0005 | `ipir-sp`, `native`: `pack_blocks`, `packing_state_to_bytes`, `packing_state_from_bytes`, `NativeServerRequest::read`; `NativeServer::pack_response_with`, `respond_earlier`, `packing_state`, `replace_block`; its manifest | Packs each column block of an answer with the packing state chosen for it (a table's own, one taken out of it when its block was compiled again, or one read back from bytes), for as many blocks as asked; the whole answer at an earlier state, which refuses the table's own state for a block that changed; a block's packing state written to bytes under a label the caller gives (its table, block and height) and read back, refused with the reason when it belongs elsewhere. `pack_response` is `pack_blocks` over the table's own states, with the same bytes. `replace_block` hands back the state it replaces. The packing, the request's reading and the stored form need no `NativeServer`. | To answer at an earlier height: the blocks that changed since are packed with their packing states of then, kept on disk; the others with the current ones; only the blocks the table had then are answered. | Applied. Its test passes in both builds of 0002, in a two-mask and a one-mask profile; from a table followed block by block, the answers at earlier states equal whole builds of those states byte for byte, with the states as kept and as read back from bytes (`../checks/`). |
+| 0006 | `reinspiring`, `native`: `NativeSetup::gadget_masks`, `aggregate_masks_reference` | Two hidden read-only accessors: the packing setup's public gadget masks, and the aggregation of a compile's hint masks (`aggregate_masks`, of whichever build of 0002). No computation changes. | A column block compiled on a GPU prepares the gadget masks as constant tables of its collapse chains (`../core/src/device/`), and its checks compare the GPU's aggregation, stage by stage, with the CPU's. | Applied. Its check passes in both builds of 0002: a compile done step by step through the two accessors gives `build_two_mask`'s masks and compiled matrix word for word (`../checks/`). |
 
 The design's first list numbered "compile one block", "take records back" and "answer with a chosen matrix" 0002 to
 0004; taking the benchmark's patch as 0002 moved them to 0003 to 0005.
 
-Every place a patch changes carries a comment naming it (`UmbraDB patch 0001` to `0005`), so a reader of a
+Every place a patch changes carries a comment naming it (`UmbraDB patch 0001` to `0006`), so a reader of a
 vendored file sees what is not upstream's.
 
 ## Privacy of the setup without the column count (0001)
@@ -285,6 +286,40 @@ SHA instructions it finds).
 
 **Not in it.** Which blocks differ at a height, the files on disk and their cache, the window of heights and the
 refusal of a height outside it belong to the table layer; the add-on's interface to these calls is its own.
+
+## Accessors for a compile on a device (0006)
+
+A column block compiled on a GPU (Metal, CUDA or `wgpu`) gives the CPU's words, computed from constant tables the host
+prepares once per table shape (`../core/src/device/`). The NVIDIA benchmark's patch 0003
+(`ipir/patches/0003-gpu-build-accessors.patch` in `midnight-experiments/ipir-benchmark-nvidia`, commit `88fe02c`, against
+the same upstream commit) adds seven hidden read-only accessors for its GPU builds. This patch takes the two that the
+server's compile on a device and its checks read, with the benchmark's names:
+
+- `NativeSetup::gadget_masks()`: the packing setup's public masks w, which `build_internal_screened` prepares for the
+  dot products of the collapse chains (`prepare_public_dot(&setup.w, 2^(bits − 1))`). A device prepares the same masks
+  over its own three 30-bit primes. The other data a device's tables come from is public already: the query masks
+  (`NativePublicSetup::query_masks`) and the collapse exponents (`compile::collapse_kg_exponents`).
+- `aggregate_masks_reference(masks, q)`: the integer ring FFT that aggregates a compile's hint masks
+  (`aggregate_masks`, private upstream). Reordered into slots, its output is what a device's aggregation is compared
+  with before the chains. Patch 0002 keeps two `aggregate_masks` (upstream's, and the faster one under
+  `fast-block-compile`); the accessor is written once and calls the one the build compiles.
+
+Both are added at the end of `reinspiring/src/native.rs` (the accessor of `NativeSetup` in an `impl` block of its own),
+after upstream's tests, so that no line of upstream's code moves. The wallet's WebAssembly is built from `reinspiring`
+too and holds the file's line numbers in its panic locations: placed beside `NativeSetup::id` and above
+`aggregate_masks`, as the benchmark places them, the same accessors rebuilt it to other bytes of the same length, and
+`../build.sh --check` failed. At the end of the file it rebuilds to the committed bytes. A later patch to a file the
+wallet's build compiles keeps to the same rule, or rebuilds the WebAssembly in its own change.
+
+Left out, the benchmark's other five: `AUX_PRIMES`, `PreparedPublicDot::gpu_view` and `LiftContext::aux_params` serve
+only its Metal build's 64-bit variant (`Arith::U64`, a measurement), and `build_two_mask_timed` and
+`public_dot_parallel_primes_profiled` its profiling.
+
+Both are `#[doc(hidden)]`, take `&self` or slices, and return what the compile already holds or computes: no
+upstream function changes. The check (`../checks/tests/device_build_accessors.rs`) compiles a block step by step through
+the two accessors, as a device does (aggregation, slot order, the two chains dotted with the gadget masks, each limb's
+digits compiled), and finds `build_two_mask`'s masks and matrix word for word, in both builds of 0002. The device side's
+own tests, against the benchmark's recorded values, are `../core/tests/device_prep.rs`.
 
 The patch's own test (`chosen_state_tests` in `ipir-sp/src/native.rs`, d = 16, a two-mask and a one-mask profile)
 follows a table through three states and answers the two earlier ones from the last; `../checks/tests/chosen_states.rs`

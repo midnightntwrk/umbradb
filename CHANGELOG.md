@@ -52,6 +52,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   table followed block by block, the answers at earlier heights equal those of tables built whole at those heights.
   The client document `docs/private-sync/ipir-sp/answer-at-a-height.md` says what a wallet may assume of such an
   answer, with test vectors in `test/private-sync/vectors/answer-at-a-height/`.
+- `native/ipir-sp/patches/`: patch 0006 adds two read-only accessors to `reinspiring`, `NativeSetup::gadget_masks` and
+  `aggregate_masks_reference`, for a column block's compile on a GPU and its checks; no computation changes.
+  `native/ipir-sp/core/src/device/` holds the host side of such a compile, taken from the NVIDIA benchmark: the
+  constant tables of a table shape over three 30-bit primes (`BuildPrep`, `rns32`) and the CPU's output of each stage
+  of a block's compile. Its tests show the tables equal the benchmark's byte for byte, a block compiled by a table
+  gives the benchmark's digest of every output word, and each stage, also when computed from the tables alone, gives
+  the benchmark's values. Nothing runs on a GPU yet; tables are compiled and answered as before.
 - The wallet's IPIR+SP client: a request for one row of a table with its keys, and the decoding of the answer, for the
   profile `ipir-sp-1`. `native/ipir-sp/client/` is the Rust crate; `native/ipir-sp/wasm/` builds it into a
   WebAssembly module with a C ABI and one host import for randomness, committed as `ipir-sp-client.wasm` with its

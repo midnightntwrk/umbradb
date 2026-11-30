@@ -166,6 +166,19 @@ cargo run --locked --release -p ipir-sp-checks --example answer_at_a_height_vect
   ../../test/private-sync/vectors/answer-at-a-height/answers.json
 ```
 
+## The check of 0006, accessors for a compile on a device
+
+`tests/device_build_accessors.rs`, at the production profile with the setup without the column count, 2,048 rows:
+
+| Test | What it shows |
+|---|---|
+| `a_compile_through_the_accessors_gives_the_words_of_build_two_mask` | One column block's two-mask compile done step by step through the two accessors, as a compile on a GPU does it: the hints aggregated by `aggregate_masks_reference`, reordered into slots, the two collapse chains dotted with `NativeSetup::gadget_masks()`, each gadget limb's digits compiled. For cell streams 1 and 2, the first mask, the second mask and the compiled matrix equal those of `NativePreprocessed::build_two_mask` on the same hints, word for word |
+| `the_aggregation_reference_is_the_compiles_own` | The aggregation gives the same words twice and d rows of d words, and another when one hint word changes; a table four blocks wide has the same gadget masks as a one-block table (patch 0001) |
+
+It runs in both builds of 0002, so through each of the two `aggregate_masks` the tree keeps. The host side of the
+compile on a device (`../core/src/device/`) is checked against the NVIDIA benchmark's recorded values in
+`../core/tests/device_prep.rs`.
+
 ## Timing an answer at an earlier state
 
 `examples/chosen_state_time.rs [rows] [cols] [runs] [folder]` builds one table of the production profile (8,192 ×

@@ -99,6 +99,8 @@ changes and why in `../patches/README.md`:
   packing state chosen for it, `NativeServer::respond_earlier`, the answer at an earlier state, and
   `packing_state_to_bytes` / `packing_state_from_bytes`, a block's packing state written to bytes under a label and
   read back; it adds `memmap2` (already in the lock, through `reinspiring`) to `ipir-sp`'s dependencies.
+- `0006-device-build-accessors.patch`: `reinspiring` gains two hidden read-only accessors, `NativeSetup::gadget_masks`
+  and `aggregate_masks_reference`, for a column block's compile on a GPU and its checks; no computation changes.
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.
