@@ -3,21 +3,24 @@
 //! `ipir-sp-server.node` beside its manifest.
 //!
 //! Tables live in a registry by an integer handle; `release` removes one (an answer in flight keeps its table until it
-//! ends). Nothing heavy runs on the JavaScript thread, which only copies the bytes it is given:
+//! ends). Nothing heavy runs on the JavaScript thread, which only copies the bytes it is given. The work runs on two
+//! pools of threads (`ipir_sp_core::pools`, `pools()`): the main pool, rayon's global pool sized to the cores, and the
+//! build pool, a quarter of the cores at a lower priority, made at its first use:
 //!
 //! - **Every array a call is given is read during the call only.** `build`, `addBuildCells`, `prepareBlock`, `write`
 //!   and `respond` copy what they need from their arrays before they return, so the caller may change, reuse or
 //!   detach an array once the call has returned. One call copies at most [`COPY_LIMIT_CELLS`] cells (256 MiB): a
 //!   larger table is built block by block (`beginBuild`, `addBuildCells` with one or more blocks at a time,
 //!   `endBuild`).
-//! - `build` and `endBuild` run on rayon's pool (one per process, sized to the cores) and settle their promise from
-//!   there, so no libuv thread waits on them;
-//! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on rayon's pool, one after
-//!   another for one table (another table's beside them), and settle their promise from there. `compileBlock` puts
-//!   its block in place in the step that settles its promise, on the JavaScript thread: code that runs before that
-//!   step sees the old block, code after it the new one;
+//! - `build` and `endBuild` run on the build pool, or on the main pool when their options ask for it, one after another
+//!   on each pool in the order they were called, and settle their promise from there, so no libuv thread waits on
+//!   them;
+//! - `compileBlock` and `prepareBlock` take the block's cells when they are called, compile on the main pool, one
+//!   after another for one table (another table's beside them), and settle their promise from there. `compileBlock`
+//!   puts its block in place in the step that settles its promise, on the JavaScript thread: code that runs before
+//!   that step sees the old block, code after it the new one;
 //! - `respond` checks the call's length and count and takes the table's served blocks when it is called, then answers
-//!   on rayon's pool and settles its promise from there, so no libuv thread waits on an answer. Answers in flight are
+//!   on the main pool and settles its promise from there, so no libuv thread waits on an answer. Answers in flight are
 //!   bounded per process (`configureAnswers`, 64 by default): above the bound a call is refused at once with `[busy]`;
 //! - `serveBlocks` serves prepared blocks together, at once, on the calling thread (it only swaps them in under the
 //!   table's lock).
@@ -32,21 +35,29 @@
 //! it as `[failed]` instead of ending the process.
 
 use ipir_sp_client::profile;
+use ipir_sp_core::pools::{self, Pool, PoolStatus, Witness};
 use ipir_sp_core::{Error as CoreError, Run, Table, BLOCK_MASKS_BYTES};
 use napi::bindgen_prelude::*;
-use napi::JsDeferred;
 use napi_derive::napi;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
-const ABI: u32 = 3;
+const ABI: u32 = 4;
+
+/// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
+/// the pool is idle, so that `pools()` never waits for the pool's threads.
+#[napi(module_exports)]
+pub fn read_pools_when_loaded(_exports: Object) -> Result<()> {
+    pools::read_main_pool();
+    Ok(())
+}
 
 /// The most cells one call copies from the JavaScript thread: 2^27, 256 MiB (two column blocks at 32,768 rows).
 pub const COPY_LIMIT_CELLS: usize = 1 << 27;
@@ -222,6 +233,9 @@ pub fn sizes(rows: u32, cols: u32) -> Result<Sizes> {
 pub struct BuildOptions {
     /// The answer backend (`about().backends`); the CPU's by default.
     pub backend: Option<String>,
+    /// The pool the build runs on: `build` (the default: a quarter of the cores, at a lower priority, so that answers
+    /// go on) or `main` (where answers run: for a start, before anything is answered).
+    pub pool: Option<String>,
 }
 
 #[napi(object)]
@@ -233,6 +247,51 @@ pub struct Built {
     pub generation: f64,
     /// The build, wall time from the pool's start on it.
     pub build_ms: f64,
+    /// The pool it ran on: `build` or `main`.
+    pub pool: String,
+    /// What the caller should know: the build pool's threads could not lower their priority (said once a process).
+    pub warnings: Vec<String>,
+}
+
+/// The pool `name` names (`build` when none).
+fn pool_named(name: Option<String>) -> Result<Pool> {
+    match name {
+        None => Ok(Pool::Build),
+        Some(name) => Pool::from_name(&name).ok_or_else(|| {
+            invalid(format!(
+                "a build runs on the pool \"build\" or \"main\", not {name:?}"
+            ))
+        }),
+    }
+}
+
+type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
+
+/// Queues `work` on `pool` and returns its promise, settled from the pool's thread: resolved with `resolve`'s value,
+/// or rejected with `work`'s error, or with a `[failed]` error naming `what` if it panicked. The build pool is made
+/// before the promise, so that nothing can fail once the promise exists.
+fn on_pool<'env, T, W>(
+    env: &'env Env,
+    pool: Pool,
+    what: &'static str,
+    work: impl FnOnce() -> Result<W> + Send + 'static,
+    resolve: impl FnOnce(W) -> Resolver<T> + Send + 'static,
+) -> Result<Object<'env>>
+where
+    T: ToNapiValue + 'static,
+    W: Send + 'static,
+{
+    if pool == Pool::Build {
+        pools::build_pool().map_err(core_error)?;
+    }
+    let (deferred, promise) = env.create_deferred::<T, Resolver<T>>()?;
+    pools::spawn_build(pool, work, move |result| match result {
+        Ok(Ok(value)) => deferred.resolve(resolve(value)),
+        Ok(Err(error)) => deferred.reject(error),
+        Err(_) => deferred.reject(kind_error("failed", format!("the IPIR+SP {what} panicked"))),
+    })
+    .map_err(core_error)?;
+    Ok(promise)
 }
 
 /// Checks that `cells` (column-major blocks end to end) are whole blocks of `rows × RING` cells, at most
@@ -256,37 +315,30 @@ fn copy_blocks(cells: &[u16], rows: u32) -> Result<Vec<Vec<u16>>> {
     Ok(cells.chunks_exact(block_len).map(<[u16]>::to_vec).collect())
 }
 
-/// Hands a built table to the JavaScript thread, which registers it, or rejects.
-fn settle_build(
-    deferred: JsDeferred<Built, Box<dyn FnOnce(Env) -> Result<Built> + Send>>,
-    result: Result<(Table, Vec<Vec<u8>>)>,
-    started: std::time::Instant,
-) {
-    match result {
-        Ok((table, masks)) => {
-            let build_ms = ms(started.elapsed());
-            deferred.resolve(Box::new(move |env| {
-                let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-                let generation = table.generation() as f64;
-                register(&env, handle, table);
-                Ok(Built {
-                    handle,
-                    block_masks: masks.into_iter().map(Buffer::from).collect(),
-                    generation,
-                    build_ms,
-                })
-            }))
-        }
-        Err(error) => deferred.reject(error),
-    }
+/// What a build hands to the JavaScript thread, which registers the table.
+fn built(table: Table, masks: Vec<Vec<u8>>, build_ms: f64, pool: Pool) -> Resolver<Built> {
+    let warnings = pools::take_warning().into_iter().collect();
+    Box::new(move |env| {
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let generation = table.generation() as f64;
+        register(&env, handle, table);
+        Ok(Built {
+            handle,
+            block_masks: masks.into_iter().map(Buffer::from).collect(),
+            generation,
+            build_ms,
+            pool: pool.name().to_string(),
+            warnings,
+        })
+    })
 }
 
-/// What a build is checked against before any cell is copied: the shape and the backend.
+/// What a build is checked against before any cell is copied: the shape, the backend and the pool.
 fn build_shape(
     rows: u32,
     capacity: u32,
     options: Option<BuildOptions>,
-) -> Result<Arc<dyn ipir_sp_core::AnswerBackend>> {
+) -> Result<(Arc<dyn ipir_sp_core::AnswerBackend>, Pool)> {
     let cols = (capacity as usize).saturating_mul(profile::RING);
     if capacity == 0 {
         return Err(invalid(
@@ -294,24 +346,25 @@ fn build_shape(
         ));
     }
     guarded("build", || ipir_sp_core::sizes(rows as usize, cols))?;
-    let name = options
-        .and_then(|o| o.backend)
-        .unwrap_or_else(|| ipir_sp_core::CPU.to_string());
-    ipir_sp_core::backend(&name).ok_or_else(|| {
+    let (backend, pool) = options.map_or((None, None), |o| (o.backend, o.pool));
+    let name = backend.unwrap_or_else(|| ipir_sp_core::CPU.to_string());
+    let backend = ipir_sp_core::backend(&name).ok_or_else(|| {
         invalid(format!(
             "this add-on has no answer backend {name:?}; it has {:?}",
             ipir_sp_core::backends()
         ))
-    })
+    })?;
+    Ok((backend, pool_named(pool)?))
 }
 
-/// Queues the build of a table from its blocks (copied already) on rayon's pool, and returns its promise.
+/// Queues the build of a table from its blocks (copied already) on `pool`, and returns its promise.
 fn queue_build<'env>(
     env: &'env Env,
     rows: u32,
     capacity: u32,
     blocks: Vec<Vec<u16>>,
     backend: Arc<dyn ipir_sp_core::AnswerBackend>,
+    pool: Pool,
 ) -> Result<Object<'env>> {
     if blocks.len() > capacity as usize {
         return Err(invalid(format!(
@@ -319,21 +372,25 @@ fn queue_build<'env>(
             blocks.len()
         )));
     }
-    let (deferred, promise) = env.create_deferred()?;
-    rayon::spawn(move || {
-        let started = std::time::Instant::now();
-        let result = guarded("build", || {
-            Table::build(rows as usize, capacity as usize, blocks, backend)
-        });
-        settle_build(deferred, result, started);
-    });
-    Ok(promise)
+    on_pool(
+        env,
+        pool,
+        "build",
+        move || {
+            hold::point(hold::Work::Builds);
+            let started = Instant::now();
+            let (table, masks) = Table::build(rows as usize, capacity as usize, blocks, backend)
+                .map_err(core_error)?;
+            Ok((table, masks, ms(started.elapsed())))
+        },
+        move |(table, masks, build_ms)| built(table, masks, build_ms, pool),
+    )
 }
 
 /// Allocates a table of `rows` rows for `capacity` column blocks, from `cells`: the served blocks' cells,
 /// column-major, blocks end to end (at least one block, at most [`COPY_LIMIT_CELLS`] cells). Resolves to its handle and
-/// each served block's masks. The cells are copied before the call returns; the build runs on rayon's pool. A table
-/// of more cells is built block by block: `beginBuild`.
+/// each served block's masks. The cells are copied before the call returns; the build runs on the build pool, or on
+/// the main pool when `options.pool` is `main`. A table of more cells is built block by block: `beginBuild`.
 #[napi(ts_return_type = "Promise<Built>")]
 pub fn build<'env>(
     env: &'env Env,
@@ -343,17 +400,18 @@ pub fn build<'env>(
     options: Option<BuildOptions>,
 ) -> Result<Object<'env>> {
     // The shape first, so that a refused one copies no cells.
-    let backend = build_shape(rows, capacity, options)?;
+    let (backend, pool) = build_shape(rows, capacity, options)?;
     let blocks = copy_blocks(&cells, rows)?;
     drop(cells);
-    queue_build(env, rows, capacity, blocks, backend)
+    queue_build(env, rows, capacity, blocks, backend, pool)
 }
 
-/// A build given block by block: its shape and backend, and the blocks copied so far.
+/// A build given block by block: its shape, backend and pool, and the blocks copied so far.
 struct Builder {
     rows: u32,
     capacity: u32,
     backend: Arc<dyn ipir_sp_core::AnswerBackend>,
+    pool: Pool,
     blocks: Vec<Vec<u16>>,
 }
 
@@ -362,7 +420,7 @@ struct Builder {
 /// or `discardBuild` ends.
 #[napi]
 pub fn begin_build(rows: u32, capacity: u32, options: Option<BuildOptions>) -> Result<u32> {
-    let backend = build_shape(rows, capacity, options)?;
+    let (backend, pool) = build_shape(rows, capacity, options)?;
     let handle = NEXT_BUILDER.fetch_add(1, Ordering::Relaxed);
     builders().insert(
         handle,
@@ -370,6 +428,7 @@ pub fn begin_build(rows: u32, capacity: u32, options: Option<BuildOptions>) -> R
             rows,
             capacity,
             backend,
+            pool,
             blocks: Vec::new(),
         },
     );
@@ -400,8 +459,8 @@ pub fn add_build_cells(builder: u32, cells: Uint16Array) -> Result<u32> {
     Ok(build.blocks.len() as u32)
 }
 
-/// Ends a build given block by block: builds the table from the blocks given, on rayon's pool, and resolves as
-/// `build` does.
+/// Ends a build given block by block: builds the table from the blocks given, on the pool its options named, and
+/// resolves as `build` does.
 #[napi(ts_return_type = "Promise<Built>")]
 pub fn end_build<'env>(env: &'env Env, builder: u32) -> Result<Object<'env>> {
     let build = builders().remove(&builder).ok_or_else(|| {
@@ -414,7 +473,14 @@ pub fn end_build<'env>(env: &'env Env, builder: u32) -> Result<Object<'env>> {
             "a table is built from at least one column block of cells, got none",
         ));
     }
-    queue_build(env, build.rows, build.capacity, build.blocks, build.backend)
+    queue_build(
+        env,
+        build.rows,
+        build.capacity,
+        build.blocks,
+        build.backend,
+        build.pool,
+    )
 }
 
 /// Drops a build given block by block, and the blocks copied for it. False if there was none of that handle.
@@ -446,11 +512,13 @@ pub fn build_on_upstream_setup<'env>(
     );
     let blocks = copy_blocks(&cells, rows)?;
     drop(cells);
-    let (deferred, promise) = env.create_deferred()?;
-    rayon::spawn(move || {
-        let started = std::time::Instant::now();
-        let result = guarded("build", || {
-            Table::build_on_upstream_setup(
+    on_pool(
+        env,
+        Pool::Main,
+        "build",
+        move || {
+            let started = Instant::now();
+            let (table, masks) = Table::build_on_upstream_setup(
                 rows as usize,
                 cols as usize,
                 seed,
@@ -458,10 +526,83 @@ pub fn build_on_upstream_setup<'env>(
                 blocks,
                 Arc::new(ipir_sp_core::CpuBackend),
             )
-        });
-        settle_build(deferred, result, started);
+            .map_err(core_error)?;
+            Ok((table, masks, ms(started.elapsed())))
+        },
+        |(table, masks, build_ms)| built(table, masks, build_ms, Pool::Main),
+    )
+}
+
+/// For tests only: a build as `build` makes it, on the pool `options.pool` names, resolving to the names of the
+/// threads that compiled its blocks' hints (`ipir_sp_core::pools::Witness`). The table is not kept.
+#[doc(hidden)]
+#[napi(ts_return_type = "Promise<string[]>")]
+pub fn test_witness_build<'env>(
+    env: &'env Env,
+    rows: u32,
+    capacity: u32,
+    cells: Uint16Array,
+    options: Option<BuildOptions>,
+) -> Result<Object<'env>> {
+    let (backend, pool) = build_shape(rows, capacity, options)?;
+    let blocks = copy_blocks(&cells, rows)?;
+    drop(cells);
+    on_pool(
+        env,
+        pool,
+        "build",
+        move || {
+            let witness = Witness::new();
+            Table::build_witnessed(rows as usize, capacity as usize, blocks, backend, &witness)
+                .map_err(core_error)?;
+            Ok(witness.threads())
+        },
+        |threads| -> Resolver<Vec<String>> { Box::new(move |_env| Ok(threads)) },
+    )
+}
+
+/// For tests only: `compileBlock`, as it runs (the cells taken at the call, the compile in the table's lane, the block
+/// put in place on the JavaScript thread when the promise settles), resolving to the names of the threads that
+/// compiled the block's hints.
+#[doc(hidden)]
+#[napi(ts_return_type = "Promise<string[]>")]
+pub fn test_witness_compile<'env>(env: &'env Env, handle: u32, block: u32) -> Result<Object<'env>> {
+    let table = table(handle)?;
+    let job = guarded("compile", || table.begin_compile(block as usize))?;
+    let (deferred, promise) = env.create_deferred::<Vec<String>, Resolver<Vec<String>>>()?;
+    let lane = table.clone();
+    lane.queue_block_work(move || {
+        let witness = Witness::new();
+        match guarded("compile", || table.compile_aside_witnessed(job, &witness)) {
+            Ok(aside) => {
+                let threads = witness.threads();
+                deferred.resolve(Box::new(move |_env| {
+                    guarded("compile", || table.put_compiled(aside))?;
+                    Ok(threads)
+                }))
+            }
+            Err(error) => deferred.reject(error),
+        }
     });
     Ok(promise)
+}
+
+/// For tests only: a build on the pool `options.pool` names whose work panics. Its promise rejects as a build's panic
+/// does, and the pool goes on.
+#[doc(hidden)]
+#[napi(ts_return_type = "Promise<void>")]
+pub fn test_panicking_build<'env>(
+    env: &'env Env,
+    options: Option<BuildOptions>,
+) -> Result<Object<'env>> {
+    let pool = pool_named(options.and_then(|o| o.pool))?;
+    on_pool(
+        env,
+        pool,
+        "build",
+        || -> Result<()> { panic!("a build made to panic, for a test") },
+        |()| -> Resolver<()> { Box::new(|_env| Ok(())) },
+    )
 }
 
 /// Writes `cells` along row `row` from column `col`, in place; answers see them once each block written is compiled
@@ -493,10 +634,8 @@ pub struct Compiled {
     pub warnings: Vec<String>,
 }
 
-type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
-
 /// Compiles block `block` from its cells as written when this is called: again, or for the first time when it is the
-/// first block past the served ones, which serves it. Cells written after the call do not reach it. Runs on rayon's
+/// first block past the served ones, which serves it. Cells written after the call do not reach it. Runs on the main
 /// pool; the block is put in place in the step that settles the promise, on the JavaScript thread, and answers go on
 /// with the block's old state until then. The compiled state it replaces is dropped (freed once no answer uses it).
 #[napi(ts_return_type = "Promise<Compiled>")]
@@ -857,6 +996,8 @@ pub struct TableInfo {
     pub pending: Vec<u32>,
     /// The numbers of the blocks prepared and not served yet.
     pub prepared: Vec<u32>,
+    /// The pool that built it: `build` or `main`.
+    pub pool: String,
 }
 
 /// The table under `handle`, or null when there is none.
@@ -877,6 +1018,7 @@ pub fn info(handle: u32) -> Option<TableInfo> {
         packing_bytes: info.packing_bytes as f64,
         pending: info.pending.into_iter().map(|b| b as u32).collect(),
         prepared: info.prepared.into_iter().map(|(id, _)| id as u32).collect(),
+        pool: info.pool.name().to_string(),
     })
 }
 
@@ -884,6 +1026,76 @@ pub fn info(handle: u32) -> Option<TableInfo> {
 #[napi]
 pub fn table_count() -> u32 {
     tables().len() as u32
+}
+
+/// One pool of threads, now.
+#[napi(object)]
+pub struct PoolInfo {
+    pub threads: u32,
+    /// Its threads' priority as the system reported it: `nice 10`, `nice 0` (Linux), `qos utility`, `qos default`
+    /// (macOS), `unknown`; `mixed: …` when its threads differ.
+    pub priority: String,
+    /// Whether the add-on lowered its threads' priority (the build pool's, on Linux and macOS).
+    pub lowered: bool,
+    /// Why its threads' priority could not be lowered, when it could not.
+    pub warning: Option<String>,
+    /// Builds running on it.
+    pub running: u32,
+    /// Builds queued on it and not started.
+    pub waiting: u32,
+}
+
+/// The two pools.
+#[napi(object)]
+pub struct Pools {
+    /// rayon's global pool: answers, a block's compile, a build sent there.
+    pub main: PoolInfo,
+    /// The pool of full builds.
+    pub build: PoolInfo,
+}
+
+fn pool_info(status: PoolStatus) -> PoolInfo {
+    PoolInfo {
+        threads: status.threads as u32,
+        priority: status.priority,
+        lowered: status.lowered,
+        warning: status.warning,
+        running: status.running as u32,
+        waiting: status.waiting as u32,
+    }
+}
+
+/// The two pools now. Makes the build pool if no build made it yet (which fixes its size). It waits for no thread of
+/// either pool: the main pool's priority is read when the add-on is loaded.
+#[napi]
+pub fn pools() -> Result<Pools> {
+    let [main, build] = guarded("pools", pools::status)?;
+    Ok(Pools {
+        main: pool_info(main),
+        build: pool_info(build),
+    })
+}
+
+#[napi(object)]
+pub struct PoolOptions {
+    /// The build pool's thread count: a whole number from 1 to rayon's limit (65,535).
+    pub build_threads: Option<f64>,
+}
+
+/// Sets the build pool's size before its first use (a build or `pools()`). The size in force again succeeds; another
+/// is refused (`[invalid]`), as is a number that is not a whole number of threads.
+#[napi]
+pub fn configure_pools(options: PoolOptions) -> Result<()> {
+    if let Some(threads) = options.build_threads {
+        if !(threads.is_finite() && threads.fract() == 0.0 && threads >= 0.0) {
+            return Err(invalid(format!(
+                "the build pool's size is a whole number of threads from 1 to {}, got {threads}",
+                rayon::max_num_threads()
+            )));
+        }
+        guarded("pools", || pools::set_build_threads(threads as usize))?;
+    }
+    Ok(())
 }
 
 /// How a kind of pool work behaves at its hold point, for tests only: `run` (the default), `hold` (wait there until
@@ -895,6 +1107,8 @@ pub struct TestHold {
     pub answers: Option<String>,
     /// `compileBlock`'s and `prepareBlock`'s work.
     pub block_jobs: Option<String>,
+    /// `build`'s and `endBuild`'s work.
+    pub builds: Option<String>,
 }
 
 /// For tests only: makes pool work wait at its hold point (after what it took at its call, before it compiles or
@@ -905,6 +1119,7 @@ pub fn test_hold(options: TestHold) -> Result<()> {
     for (work, mode) in [
         (hold::Work::Answers, options.answers),
         (hold::Work::BlockJobs, options.block_jobs),
+        (hold::Work::Builds, options.builds),
     ] {
         if let Some(mode) = mode {
             let mode = hold::Mode::from_name(&mode)
@@ -927,6 +1142,8 @@ pub struct TestHolds {
     pub block_jobs_waiting: u32,
     /// `compileBlock`'s and `prepareBlock`'s work ended on the pool (their promise is settled after).
     pub block_jobs_done: f64,
+    /// `build`'s and `endBuild`'s work waiting at its hold point.
+    pub builds_waiting: u32,
 }
 
 /// For tests only: the pool work waiting at its hold point, and the block work ended.
@@ -935,12 +1152,22 @@ pub struct TestHolds {
 pub fn test_holds() -> TestHolds {
     let (answers_waiting, _) = hold::counts(hold::Work::Answers);
     let (block_jobs_waiting, block_jobs_done) = hold::counts(hold::Work::BlockJobs);
+    let (builds_waiting, _) = hold::counts(hold::Work::Builds);
     TestHolds {
         answers_in_flight: ANSWERS_IN_FLIGHT.load(Ordering::SeqCst) as u32,
         answers_waiting: answers_waiting as u32,
         block_jobs_waiting: block_jobs_waiting as u32,
         block_jobs_done: block_jobs_done as f64,
+        builds_waiting: builds_waiting as u32,
     }
+}
+
+/// For tests only, in a process of its own and before the build pool is made: every build thread's lowering of its
+/// priority fails, as on a system that refuses it, so that the warning a build then carries can be seen.
+#[doc(hidden)]
+#[napi]
+pub fn test_refuse_lowering() {
+    pools::refuse_lowering();
 }
 
 /// What V8 is told of the tables' memory, for tests only.

@@ -1,0 +1,1372 @@
+{
+  "measurement": "full builds beside answers, on the add-on's two pools",
+  "startedAt": "2026-11-26T17:58:04.407Z",
+  "endedAt": "2026-11-26T18:10:42.475Z",
+  "machine": {
+    "cpu": "Apple M4 Max",
+    "cores": 16,
+    "memoryGB": 48,
+    "platform": "darwin",
+    "arch": "arm64",
+    "osRelease": "24.6.0",
+    "node": "v24.9.0",
+    "addon": {
+      "abi": 4,
+      "version": "0.0.0",
+      "features": [
+        "fast-block-compile"
+      ],
+      "backends": [
+        "cpu"
+      ]
+    }
+  },
+  "loadAtStart": [
+    9.45,
+    10.22,
+    8.42
+  ],
+  "loadAtEnd": [
+    3.86,
+    7.57,
+    8.22
+  ],
+  "method": {
+    "seconds": 120,
+    "rounds": 2,
+    "callsPerSecond": 2,
+    "requestsPerCall": 32,
+    "shapes": {
+      "answered": {
+        "rows": 4096,
+        "cols": 12288
+      },
+      "built": {
+        "rows": 12288,
+        "cols": 26624
+      },
+      "compiled": {
+        "rows": 16384,
+        "cols": 2048
+      }
+    },
+    "buildThreads": "default",
+    "p99": "nearest rank over a phase's answered calls; a phase's figure is the median of its rounds"
+  },
+  "pools": {
+    "main": {
+      "threads": 16,
+      "priority": "qos default",
+      "lowered": false,
+      "running": 0,
+      "waiting": 0
+    },
+    "build": {
+      "threads": 4,
+      "priority": "qos utility",
+      "lowered": true,
+      "running": 0,
+      "waiting": 0
+    }
+  },
+  "phases": [
+    {
+      "phase": "A",
+      "round": 1,
+      "builds": "none",
+      "loadBefore": [
+        9.45,
+        10.22,
+        8.42
+      ],
+      "loadAfter": [
+        7.08,
+        9.53,
+        8.41
+      ],
+      "calls": {
+        "issued": 240,
+        "answered": 240,
+        "failed": 0,
+        "p50": 85.4,
+        "p99": 103.3,
+        "max": 178.3
+      },
+      "buildsRun": [],
+      "compile": {
+        "compileMs": 163.9,
+        "wallMs": 166.4
+      }
+    },
+    {
+      "phase": "B",
+      "round": 1,
+      "builds": "main",
+      "loadBefore": [
+        6.91,
+        9.46,
+        8.39
+      ],
+      "loadAfter": [
+        9.61,
+        9.54,
+        8.55
+      ],
+      "calls": {
+        "issued": 240,
+        "answered": 240,
+        "failed": 0,
+        "p50": 77.1,
+        "p99": 1681.1,
+        "max": 1712.1
+      },
+      "buildsRun": [
+        {
+          "buildMs": 1584,
+          "wallMs": 1677.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1552.6,
+          "wallMs": 1583.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1554.2,
+          "wallMs": 1585.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1572.7,
+          "wallMs": 1606,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1541.2,
+          "wallMs": 1589.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1573.1,
+          "wallMs": 1615.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1573.1,
+          "wallMs": 1613.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1572,
+          "wallMs": 1605.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1659.3,
+          "wallMs": 1692.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1617.4,
+          "wallMs": 1650.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1519,
+          "wallMs": 1553.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1772.8,
+          "wallMs": 1806.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1548.8,
+          "wallMs": 1583.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1554.4,
+          "wallMs": 1586.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1578.2,
+          "wallMs": 1608.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1537.9,
+          "wallMs": 1587.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1835.1,
+          "wallMs": 1874.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1526.3,
+          "wallMs": 1565.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1522.7,
+          "wallMs": 1582.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1579,
+          "wallMs": 1617.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1587.3,
+          "wallMs": 1616.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1555.5,
+          "wallMs": 1588.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1638,
+          "wallMs": 1686.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1586,
+          "wallMs": 1621.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1571.4,
+          "wallMs": 1605.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1696.3,
+          "wallMs": 1728,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1581.6,
+          "wallMs": 1616.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1585,
+          "wallMs": 1622.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1703,
+          "wallMs": 1738.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1564.9,
+          "wallMs": 1601.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1614.8,
+          "wallMs": 1646.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1651.1,
+          "wallMs": 1689.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1581.5,
+          "wallMs": 1617,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1578.3,
+          "wallMs": 1611,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1568.9,
+          "wallMs": 1601.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1592.7,
+          "wallMs": 1644.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1672.4,
+          "wallMs": 1703.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1618.7,
+          "wallMs": 1650.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1592.6,
+          "wallMs": 1637.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1597.2,
+          "wallMs": 1627.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1628.4,
+          "wallMs": 1660.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1630.7,
+          "wallMs": 1676.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1575.8,
+          "wallMs": 1609.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1585.6,
+          "wallMs": 1618.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1577.7,
+          "wallMs": 1608.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1593.6,
+          "wallMs": 1639.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1562.2,
+          "wallMs": 1592,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1573.7,
+          "wallMs": 1604.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1560.1,
+          "wallMs": 1592.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1602.8,
+          "wallMs": 1656.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1608.5,
+          "wallMs": 1638.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1567.6,
+          "wallMs": 1599.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1698.3,
+          "wallMs": 1732.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1586.6,
+          "wallMs": 1617.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1555.7,
+          "wallMs": 1586.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1572.2,
+          "wallMs": 1603.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1610,
+          "wallMs": 1658.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1555.1,
+          "wallMs": 1592.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1579.3,
+          "wallMs": 1615.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1582.9,
+          "wallMs": 1612.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1581.2,
+          "wallMs": 1635.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1580.4,
+          "wallMs": 1611.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1600.9,
+          "wallMs": 1633.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1618.1,
+          "wallMs": 1648.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1579.6,
+          "wallMs": 1612.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1634.7,
+          "wallMs": 1668,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1577.4,
+          "wallMs": 1611.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1594.3,
+          "wallMs": 1646.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1580.4,
+          "wallMs": 1613.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1566.8,
+          "wallMs": 1598.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1640.8,
+          "wallMs": 1676.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1531.4,
+          "wallMs": 1566.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1589.4,
+          "wallMs": 1629,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1433.3,
+          "wallMs": 1463.9,
+          "endedAfterPhase": true
+        }
+      ],
+      "compile": {
+        "compileMs": 263.9,
+        "wallMs": 265
+      }
+    },
+    {
+      "phase": "C",
+      "round": 1,
+      "builds": "build",
+      "loadBefore": [
+        8.92,
+        9.39,
+        8.51
+      ],
+      "loadAfter": [
+        11.14,
+        9.64,
+        8.68
+      ],
+      "calls": {
+        "issued": 240,
+        "answered": 240,
+        "failed": 0,
+        "p50": 75.2,
+        "p99": 127.9,
+        "max": 221.4
+      },
+      "buildsRun": [
+        {
+          "buildMs": 2345.7,
+          "wallMs": 2411.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3051.3,
+          "wallMs": 3080.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3488.1,
+          "wallMs": 3544.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3861.6,
+          "wallMs": 3893.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4602.5,
+          "wallMs": 4652.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4684.3,
+          "wallMs": 4718.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4870.9,
+          "wallMs": 4904.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4950.8,
+          "wallMs": 4983.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4991.3,
+          "wallMs": 5033,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4893.6,
+          "wallMs": 4925,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4781,
+          "wallMs": 4821.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4587.6,
+          "wallMs": 4616.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4576.3,
+          "wallMs": 4614.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4507,
+          "wallMs": 4542.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4311.9,
+          "wallMs": 4341,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4217.1,
+          "wallMs": 4251.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3982.6,
+          "wallMs": 4032.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4224.3,
+          "wallMs": 4262.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4040.7,
+          "wallMs": 4072.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 4093.3,
+          "wallMs": 4121.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3989.2,
+          "wallMs": 4026.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3926,
+          "wallMs": 3955,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3806.1,
+          "wallMs": 3840.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3757.1,
+          "wallMs": 3786.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3736.9,
+          "wallMs": 3766.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3667.8,
+          "wallMs": 3703.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3578.4,
+          "wallMs": 3607.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3536.9,
+          "wallMs": 3567.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3434.7,
+          "wallMs": 3464.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 3216.5,
+          "wallMs": 3244.2,
+          "endedAfterPhase": true
+        }
+      ],
+      "compile": {
+        "compileMs": 155.8,
+        "wallMs": 157.1
+      }
+    },
+    {
+      "phase": "C",
+      "round": 2,
+      "builds": "build",
+      "loadBefore": [
+        10.25,
+        9.48,
+        8.63
+      ],
+      "loadAfter": [
+        7.9,
+        9.42,
+        8.76
+      ],
+      "calls": {
+        "issued": 240,
+        "answered": 240,
+        "failed": 0,
+        "p50": 71.2,
+        "p99": 94.1,
+        "max": 183.8
+      },
+      "buildsRun": [
+        {
+          "buildMs": 2318.6,
+          "wallMs": 2381.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2773.5,
+          "wallMs": 2801.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2890.9,
+          "wallMs": 2920,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2710,
+          "wallMs": 2738.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2721,
+          "wallMs": 2750.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2696.2,
+          "wallMs": 2724.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2736.5,
+          "wallMs": 2766,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2689.6,
+          "wallMs": 2717.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2743.9,
+          "wallMs": 2772.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2719.9,
+          "wallMs": 2751,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2752.7,
+          "wallMs": 2780.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2733.4,
+          "wallMs": 2763.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2691.8,
+          "wallMs": 2724.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2718,
+          "wallMs": 2749.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2707.7,
+          "wallMs": 2738.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2723.8,
+          "wallMs": 2754.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2731.9,
+          "wallMs": 2771.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2712.3,
+          "wallMs": 2740.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2685.9,
+          "wallMs": 2738.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2697.7,
+          "wallMs": 2725.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2708.1,
+          "wallMs": 2758.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2730.7,
+          "wallMs": 2763.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2724.7,
+          "wallMs": 2769.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2748.8,
+          "wallMs": 2779,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2697.7,
+          "wallMs": 2735.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2748,
+          "wallMs": 2782.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2692.6,
+          "wallMs": 2721.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2755.6,
+          "wallMs": 2785.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2693.5,
+          "wallMs": 2726.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2737.9,
+          "wallMs": 2768.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2753.1,
+          "wallMs": 2782.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2719.4,
+          "wallMs": 2754.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2651.2,
+          "wallMs": 2679.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2846.9,
+          "wallMs": 2884,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2765.9,
+          "wallMs": 2795.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2706.1,
+          "wallMs": 2736.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2742.1,
+          "wallMs": 2771.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2682,
+          "wallMs": 2716.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2748.1,
+          "wallMs": 2776.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2691.8,
+          "wallMs": 2720.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2742.8,
+          "wallMs": 2773.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2713.6,
+          "wallMs": 2744.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2742.8,
+          "wallMs": 2772.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 2659.8,
+          "wallMs": 2692.4,
+          "endedAfterPhase": true
+        }
+      ],
+      "compile": {
+        "compileMs": 155.1,
+        "wallMs": 156
+      }
+    },
+    {
+      "phase": "B",
+      "round": 2,
+      "builds": "main",
+      "loadBefore": [
+        7.35,
+        9.28,
+        8.71
+      ],
+      "loadAfter": [
+        11.57,
+        10.16,
+        9.12
+      ],
+      "calls": {
+        "issued": 240,
+        "answered": 240,
+        "failed": 0,
+        "p50": 79.3,
+        "p99": 1701.7,
+        "max": 1832.1
+      },
+      "buildsRun": [
+        {
+          "buildMs": 1563,
+          "wallMs": 1623.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1538.2,
+          "wallMs": 1578.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1519.3,
+          "wallMs": 1551.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1560.6,
+          "wallMs": 1588.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1559.9,
+          "wallMs": 1592.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1512.2,
+          "wallMs": 1546.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1572.9,
+          "wallMs": 1622.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1558.7,
+          "wallMs": 1587.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1580.9,
+          "wallMs": 1612.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1521.5,
+          "wallMs": 1551.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1602.6,
+          "wallMs": 1633.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1520.3,
+          "wallMs": 1550,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1530.2,
+          "wallMs": 1566.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1576.5,
+          "wallMs": 1613.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1606.8,
+          "wallMs": 1637,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1585.2,
+          "wallMs": 1630.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1580.7,
+          "wallMs": 1619.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1587.5,
+          "wallMs": 1619.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1571.1,
+          "wallMs": 1600.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1616.2,
+          "wallMs": 1664.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1565.1,
+          "wallMs": 1603,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1553.6,
+          "wallMs": 1587.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1568,
+          "wallMs": 1600.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1611.8,
+          "wallMs": 1657.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1557.4,
+          "wallMs": 1601.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1583,
+          "wallMs": 1613.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1571,
+          "wallMs": 1600.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1610.3,
+          "wallMs": 1660.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1579.2,
+          "wallMs": 1613.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1595.8,
+          "wallMs": 1627.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1616.1,
+          "wallMs": 1649,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1546.3,
+          "wallMs": 1576,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1561.8,
+          "wallMs": 1592.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1583.1,
+          "wallMs": 1620.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1584.9,
+          "wallMs": 1616.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1599.4,
+          "wallMs": 1652.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1576.2,
+          "wallMs": 1610.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1628.4,
+          "wallMs": 1667,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1610.4,
+          "wallMs": 1658.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1582,
+          "wallMs": 1620.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1554.7,
+          "wallMs": 1588,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1566.7,
+          "wallMs": 1596.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1624.5,
+          "wallMs": 1670.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1593.4,
+          "wallMs": 1635.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1598.3,
+          "wallMs": 1632.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1678,
+          "wallMs": 1708.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1955.7,
+          "wallMs": 1988.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1573.1,
+          "wallMs": 1604.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1546.9,
+          "wallMs": 1576.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1575.6,
+          "wallMs": 1605.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1628.8,
+          "wallMs": 1675.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1612.2,
+          "wallMs": 1659.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1629,
+          "wallMs": 1660.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1610.2,
+          "wallMs": 1662.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1567.5,
+          "wallMs": 1607.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1598.6,
+          "wallMs": 1637.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1675.8,
+          "wallMs": 1705.3,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1571.3,
+          "wallMs": 1603.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1620.2,
+          "wallMs": 1651.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1611.7,
+          "wallMs": 1641,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1587.6,
+          "wallMs": 1616.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1591.8,
+          "wallMs": 1624.7,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1594.7,
+          "wallMs": 1630.6,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1546.9,
+          "wallMs": 1590.5,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1563.5,
+          "wallMs": 1608.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1567.8,
+          "wallMs": 1601.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1564.5,
+          "wallMs": 1599.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1664.4,
+          "wallMs": 1694.1,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1601.2,
+          "wallMs": 1634.2,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1589.5,
+          "wallMs": 1619.9,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1556,
+          "wallMs": 1586.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1593,
+          "wallMs": 1642.4,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1577.8,
+          "wallMs": 1617.8,
+          "endedAfterPhase": false
+        },
+        {
+          "buildMs": 1481.2,
+          "wallMs": 1511.2,
+          "endedAfterPhase": true
+        }
+      ],
+      "compile": {
+        "compileMs": 273.7,
+        "wallMs": 274.5
+      }
+    },
+    {
+      "phase": "A",
+      "round": 2,
+      "builds": "none",
+      "loadBefore": [
+        10.81,
+        10.02,
+        9.08
+      ],
+      "loadAfter": [
+        4.02,
+        7.66,
+        8.26
+      ],
+      "calls": {
+        "issued": 240,
+        "answered": 240,
+        "failed": 0,
+        "p50": 88.3,
+        "p99": 200.8,
+        "max": 304.6
+      },
+      "buildsRun": [],
+      "compile": {
+        "compileMs": 176.8,
+        "wallMs": 179.1
+      }
+    }
+  ],
+  "summary": {
+    "p99": {
+      "A": 152.1,
+      "B": 1691.4,
+      "C": 111
+    },
+    "bound": 1.5,
+    "cOverA": 0.73,
+    "bOverA": 11.12,
+    "buildWallMs": {
+      "B": 1616.7,
+      "C": 2779.7
+    },
+    "buildCOverB": 1.72,
+    "met": true
+  }
+}

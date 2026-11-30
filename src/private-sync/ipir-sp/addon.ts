@@ -29,7 +29,7 @@ export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ip
 export const BUILD_COMMAND = "npm run build:native";
 
 /** The add-on's interface version this layer speaks. */
-export const ADDON_ABI = 3;
+export const ADDON_ABI = 4;
 
 /** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
 export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
@@ -87,6 +87,38 @@ export interface IpirSpSizes {
 }
 
 /**
+ * The add-on's two pools of threads. `main`: rayon's global pool, sized to the cores (`RAYON_NUM_THREADS` as rayon
+ * reads it), where answers, a block's compile and a build sent there run. `build`: a quarter of the cores, no more than
+ * the main pool's threads (or {@link LoadOptions.buildThreads}), its threads at a lower priority, where full builds run
+ * by default. A pool's builds run one after another, in the order they were asked for.
+ */
+export type IpirSpPoolName = "main" | "build";
+
+/** One pool of threads, now. */
+export interface IpirSpPool {
+  readonly threads: number;
+  /**
+   * Its threads' priority as the system reported it: `nice 10` or `nice 0` on Linux, `qos utility` or `qos default`
+   * on macOS, `unknown` elsewhere; `mixed: …` when its threads differ.
+   */
+  readonly priority: string;
+  /** Whether the add-on lowered its threads' priority (the build pool's, on Linux and macOS). */
+  readonly lowered: boolean;
+  /** Why its threads' priority could not be lowered, when it could not; the pool then runs at the priority it had. */
+  readonly warning?: string;
+  /** Builds running on it: at most one, since a pool's builds run one after another. */
+  readonly running: number;
+  /** Builds queued on it and not started. */
+  readonly waiting: number;
+}
+
+/** The add-on's two pools ({@link IpirSpPoolName}). */
+export interface IpirSpPools {
+  readonly main: IpirSpPool;
+  readonly build: IpirSpPool;
+}
+
+/**
  * What a table is built from: its cells in one array (`cells`, at most {@link MAX_CELLS_AT_ONCE}), or block by block
  * (`blocks`), for a table of more cells or one whose cells are produced a block at a time.
  */
@@ -108,6 +140,11 @@ export interface IpirSpBuildInput {
   readonly blocks?: Iterable<Uint16Array> | AsyncIterable<Uint16Array>;
   /** The answer backend ({@link IpirSpAbout.backends}); the CPU's by default. */
   readonly backend?: string;
+  /**
+   * The pool the build runs on: `build` by default, so that answers running meanwhile keep their cores; `main` for a
+   * build that nothing waits beside, such as a start before any table answers. The table is the same either way.
+   */
+  readonly pool?: IpirSpPoolName;
 }
 
 /** A built table and each served block's masks. */
@@ -119,6 +156,10 @@ export interface IpirSpBuilt {
   readonly generation: number;
   /** The build's time on the pool, in milliseconds. */
   readonly buildMs: number;
+  /** The pool it ran on. */
+  readonly pool: IpirSpPoolName;
+  /** What the caller should know, also passed to {@link LoadOptions.onWarning}: once a process, a build pool whose threads could not lower their priority. */
+  readonly warnings: readonly string[];
 }
 
 /** How the add-on is loaded. */
@@ -127,8 +168,8 @@ export interface LoadOptions {
   readonly path?: string;
   /**
    * Called with what a caller should know but that is not an error, such as a backend that failed and the CPU that
-   * answered instead. Without it the layer reports warnings nowhere but in `IpirSpTable.answer`'s result: a library
-   * leaves its host's process, and so its warnings, alone.
+   * answered instead. Without it the layer reports warnings nowhere but in `IpirSpTable.answer`'s and
+   * `IpirSpAddon.build`'s results: a library leaves its host's process, and so its warnings, alone.
    */
   readonly onWarning?: (warning: string) => void;
   /**
@@ -138,6 +179,14 @@ export interface LoadOptions {
    * calls made after.
    */
   readonly maxAnswersInFlight?: number;
+  /**
+   * The build pool's thread count: a whole number of 1 or more; by default a quarter of the cores, at least 1 and no
+   * more than the main pool's threads (the design gives builds half the cores, but measured, half let builds raise the
+   * answers' p99 past its bound and a quarter did not: `docs/operator-guide.md`). The pool is made once a process, at
+   * its first use (a build or `pools()`), so the size is fixed by then: a load that gives another size afterwards is
+   * refused (`invalid`).
+   */
+  readonly buildThreads?: number;
 }
 
 /** What the add-on's `build` and `endBuild` resolve to. */
@@ -146,6 +195,14 @@ interface AddonBuilt {
   blockMasks: Uint8Array[];
   generation: number;
   buildMs: number;
+  pool: IpirSpPoolName;
+  warnings: string[];
+}
+
+/** A build's options, as the add-on takes them. */
+interface AddonBuildOptions {
+  backend?: string;
+  pool?: IpirSpPoolName;
 }
 
 /** The add-on's exports (`native/ipir-sp/node/src/lib.rs`). Internal: the layer exposes none of them. */
@@ -153,13 +210,15 @@ export interface AddonModule extends TableModule {
   about(): IpirSpAbout;
   setup(rows: number): IpirSpSetup;
   sizes(rows: number, cols: number): IpirSpSizes;
-  build(rows: number, capacity: number, cells: Uint16Array, options?: { backend?: string }): Promise<AddonBuilt>;
-  beginBuild(rows: number, capacity: number, options?: { backend?: string }): number;
+  build(rows: number, capacity: number, cells: Uint16Array, options?: AddonBuildOptions): Promise<AddonBuilt>;
+  beginBuild(rows: number, capacity: number, options?: AddonBuildOptions): number;
   addBuildCells(builder: number, cells: Uint16Array): number;
   endBuild(builder: number): Promise<AddonBuilt>;
   discardBuild(builder: number): boolean;
   configureAnswers(options: { maxInFlight?: number }): void;
   tableCount(): number;
+  pools(): IpirSpPools;
+  configurePools(options: { buildThreads?: number }): void;
 }
 
 const modules = new Map<string, AddonModule>();
@@ -193,6 +252,8 @@ const EXPORTS: readonly (keyof AddonModule)[] = [
   "discardBuild",
   "configureAnswers",
   "tableCount",
+  "pools",
+  "configurePools",
   "write",
   "compileBlock",
   "respond",
@@ -239,12 +300,24 @@ function checked(module: AddonModule, path: string): AddonModule {
   return module;
 }
 
+/** `value` when it is a whole number of 1 or more; otherwise an `invalid` error naming `what`. */
+function threadCount(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    const shown = typeof value === "string" ? JSON.stringify(value) : String(value);
+    throw new IpirSpError("invalid", `${what} must be a whole number of 1 or more, got ${shown}`);
+  }
+  return value;
+}
+
 /**
  * Loads the add-on (its file once per path) and returns it. Throws an {@link IpirSpError} of kind `not-built` when the
  * file is absent, does not load, or is not an add-on of this layer's interface and profile, and one of kind `invalid`
- * when {@link LoadOptions.maxAnswersInFlight} is not a whole number of 1 or more.
+ * when {@link LoadOptions.maxAnswersInFlight} or {@link LoadOptions.buildThreads} is not a whole number of 1 or more,
+ * or the second is not the size the build pool has.
  */
 export function load(options: LoadOptions = {}): IpirSpAddon {
+  const buildThreads =
+    options.buildThreads === undefined ? undefined : threadCount(options.buildThreads, "buildThreads");
   const maxInFlight = options.maxAnswersInFlight;
   if (
     maxInFlight !== undefined &&
@@ -267,6 +340,10 @@ export function load(options: LoadOptions = {}): IpirSpAddon {
     }
     module = checked(loaded, path);
     modules.set(path, module);
+  }
+  if (buildThreads !== undefined) {
+    const configured = module;
+    call(() => configured.configurePools({ buildThreads }));
   }
   if (maxInFlight !== undefined) {
     const configured = module;
@@ -319,8 +396,10 @@ export class IpirSpAddon {
 
   /**
    * Allocates a table of `rows` rows for `capacity` column blocks and compiles the blocks its cells hold, off the
-   * JavaScript thread. The cells, in one array or block by block ({@link IpirSpBuildInput}), are copied when they are
-   * given; nothing reads them afterwards. Resolves to the table and each served block's masks.
+   * JavaScript thread, on the build pool unless `input.pool` is `main`; no thread of Node's own waits for it. A pool's
+   * builds run one after another, in the order asked for. The cells, in one array or block by block
+   * ({@link IpirSpBuildInput}), are copied when they are given; nothing reads them afterwards. Resolves to the table
+   * and each served block's masks.
    */
   async build(input: IpirSpBuildInput): Promise<IpirSpBuilt> {
     const rows = whole(input.rows, "rows");
@@ -328,7 +407,14 @@ export class IpirSpAddon {
     if (input.backend !== undefined && typeof input.backend !== "string") {
       throw new IpirSpError("invalid", `a table's backend is named by a string, got ${String(input.backend)}`);
     }
-    const options = input.backend === undefined ? undefined : { backend: input.backend };
+    if (input.pool !== undefined && input.pool !== "main" && input.pool !== "build") {
+      throw new IpirSpError("invalid", `a build runs on the pool "build" or "main", not ${JSON.stringify(input.pool)}`);
+    }
+    const given: AddonBuildOptions = {
+      ...(input.backend === undefined ? {} : { backend: input.backend }),
+      ...(input.pool === undefined ? {} : { pool: input.pool }),
+    };
+    const options = Object.keys(given).length > 0 ? given : undefined;
     let built: AddonBuilt;
     if (input.blocks === undefined) {
       if (!(input.cells instanceof Uint16Array)) throw new IpirSpError("invalid", "a table's cells are a Uint16Array");
@@ -350,11 +436,14 @@ export class IpirSpAddon {
       }
       built = await this.#buildByBlocks(rows, capacity, input.blocks, options);
     }
+    for (const warning of built.warnings) this.#onWarning(warning);
     return {
       table: new IpirSpTable(this.#module, built.handle, rows, capacity, this.#onWarning),
       blockMasks: built.blockMasks.map(plain),
       generation: built.generation,
       buildMs: built.buildMs,
+      pool: built.pool,
+      warnings: built.warnings,
     };
   }
 
@@ -362,7 +451,7 @@ export class IpirSpAddon {
     rows: number,
     capacity: number,
     blocks: Iterable<Uint16Array> | AsyncIterable<Uint16Array>,
-    options: { backend?: string } | undefined,
+    options: AddonBuildOptions | undefined,
   ): Promise<AddonBuilt> {
     const builder = call(() => this.#module.beginBuild(rows, capacity, options));
     try {
@@ -388,6 +477,15 @@ export class IpirSpAddon {
     } catch (error) {
       throw addonError(error);
     }
+  }
+
+  /**
+   * The two pools now: each one's threads, their priority as the system reports it, and the builds running and
+   * waiting on it. Makes the build pool if no build has (which fixes its size). It waits for no thread of either pool:
+   * the main pool's priority is read when the add-on is loaded.
+   */
+  pools(): IpirSpPools {
+    return call(() => this.#module.pools());
   }
 
   /** Tables the add-on holds, in this process. */

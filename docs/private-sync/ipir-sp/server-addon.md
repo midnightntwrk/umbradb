@@ -28,10 +28,29 @@ the published masks (`request-and-answer.md`).
   code after it sees the new one. When later cells of the block were served while it compiled (another compile, or a
   prepared block), it is dropped instead: its result says `dropped: true`, and its masks are the block's served now.
 - **A table's compiles and preparations run one after another**, in the order they were called, on the add-on's
-  pool; another table's run beside them. So answers wait behind at most one block's compile of each table.
+  main pool; another table's run beside them. So answers wait behind at most one block's compile of each table.
 - **`prepareBlock` puts nothing in place.** `serve(prepared)` puts a set of prepared blocks in place together, at
   once and on the calling thread: an answer called before it sees none of them, one called after sees all.
 - **A build** puts its table in place when its promise resolves; before that there is no table.
+
+## The two pools a table's work runs on
+
+- **Answers, compiles and preparations run on the main pool**, sized to the cores (`RAYON_NUM_THREADS` as rayon reads
+  it), at the process's priority. **A build runs on the build pool** unless its caller asks for the main pool
+  (`build({ …, pool: "main" })`, for a build that nothing answers beside, such as a start): a build takes no thread of
+  the main pool unless asked to, so answers keep their threads during a rebuild. A table is the same, byte for byte,
+  whichever pool built it (`info().pool` says which).
+- **The build pool's size is fixed at its first use** (a build, or `pools()`): a quarter of the cores, at least one
+  and no more than the main pool's threads, or `load({ buildThreads })` given before that use. A later `load` with
+  another size is refused (`invalid`); the size in force is accepted again.
+- **Builds queue.** A pool's builds run one after another, in the order they were asked for, each with the whole
+  pool: `pools()` counts, per pool, the build running (at most one) and the builds waiting behind it. A build asked
+  for while six others wait resolves after them; a caller that needs one table first asks for it first.
+- **A build's result may carry a warning**: once a process, the first build after the build pool was made says when
+  its threads could not lower their priority (they then run at the priority they had); it is passed to
+  `load({ onWarning })` too, and `pools().build.warning` keeps it.
+- **`pools()` waits for no thread**, of either pool: the main pool's priority is read when the add-on is loaded,
+  before it has any work. It may be called from a request handler.
 
 ## Prepared blocks
 
@@ -69,7 +88,7 @@ the published masks (`request-and-answer.md`).
 ## Answers in flight
 
 - **An answer holds no thread of Node's own.** `respond` and `answer` check the call, copy it and take the table's
-  served blocks when they are called, then answer on the add-on's pool, which settles the promise. Node's file, DNS,
+  served blocks when they are called, then answer on the add-on's main pool, which settles the promise. Node's file, DNS,
   `crypto` and `zlib` work goes on beside any number of answers.
 - **A call holds 1 to 32 requests** (the profile's `callRequests`), each of the table's request length. A call that
   is not whole requests, or holds more, is refused with kind `refused` before it is copied or queued.
