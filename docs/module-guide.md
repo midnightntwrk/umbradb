@@ -1427,6 +1427,20 @@ the date map's first column.
   block that adds to it, and the index gains 8 bytes when a chunk opens. Both are checked against the chain at each
   start and brought to the start's height in pieces.
 
+### `mod-dust-paths`: a submodule of `mod-dust`
+
+`mod-dust-paths` (`src/features/mod-dust-paths/`) gives `mod-dust` the name `paths`: the Dust commitment tree's file of
+full groups' roots and its PIR table of groups of 256 commitments, which a wallet reads at every sync, in one padded
+call, to check every coin its walk reached and to take a coin's lower siblings to pay a fee
+([docs/private-sync/dust/commitment-path.md](private-sync/dust/commitment-path.md)). It is the submodule pattern of
+`mod-shielded-paths` over another tree: it requires `mod-dust-registry` and the items of the tables it reads
+(`ledger-state`, `dust-generations`, `dust-spends`), and registers the library's `PathsBuilder` with the Dust tree's
+rows and `leaves: true` (`paths` carries the tree's size itself). The builder starts the tree at
+`BuilderStart.first`, the era's first block, and reads no row below it. The ledger's tree hash both path modules use is
+loaded once (`src/ledger/tree-hash.ts`). A builder of a tree whose leaves change in place takes the builder's parts
+(`src/private-sync/tables/module/paths/parts.ts`: the values of a range, the restore with its root check, the source,
+the fields) and writes its own block step and file.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,

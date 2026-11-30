@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../../src/backbone/core-ledger-state/core-ledger-state.js";
-import { shieldedTreeHash } from "../../../src/features/mod-shielded-paths/hash.js";
+import { loadLedgerTreeHash } from "../../../src/ledger/tree-hash.js";
 import { MOD_SHIELDED_PATHS, MOD_SHIELDED_PATHS_ID, modShieldedPaths } from "../../../src/features/mod-shielded-paths/mod-shielded-paths.js";
 import { MOD_SHIELDED_REGISTRY_ITEM } from "../../../src/features/mod-shielded/mod-shielded.js";
 import { GROUP_SIZE, groupRootOf, NODE_BYTES } from "../../../src/private-sync/merkle/index.js";
@@ -53,8 +53,8 @@ describe("mod-shielded-paths: the declaration", () => {
   });
 
   it("hashes with the ledger's own tree hash, from the v9 package loaded once", async () => {
-    const first = shieldedTreeHash();
-    expect(shieldedTreeHash()).toBe(first);
+    const first = loadLedgerTreeHash();
+    expect(loadLedgerTreeHash()).toBe(first);
     const hash = await first;
     const element = (n: number): Uint8Array => Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? n : 0));
     // The ledger's known answer for Poseidon(1, 2) (the Merkle library's ledger-hash test).

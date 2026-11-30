@@ -19,8 +19,11 @@ The top fields `mod-dust`'s manifest has beside the fields every manifest has ([
   It is not how long a Dust path stays usable: the ledger checks a Dust spend against each tree's root in force at
   the time the spend declares, and that time may be at most `dustGracePeriodSeconds` before the block that holds the
   spend. So a spend built from the paths of the manifest's height declares a time at or after its `blockTime` and
-  before the next height that changed a root; past the grace period the paths are read again at a newer height. The
-  grace period (10,800 s on those networks) binds long before `globalTtl` does.
+  before the next height that changed a root. The grace period (10,800 s on those networks) binds long before
+  `globalTtl` does. Past it a spend needs the paths of a newer height: recommended, those of the wallet's next sync,
+  which reads them as every sync does; a sync made for the spend is allowed, and shows the server, by its time, that a
+  Dust spend follows ([commitment-path.md](commitment-path.md#paying-a-fee-with-the-path)).
 - The parameters change only by governance, at a height; the manifest of that height and every later one carries the
   new values. The fee prices and the other ledger parameters are not in the manifest: read them from the parameters
-  route ([../common/parameters.md](../common/parameters.md), "The route").
+  route ([../common/parameters.md](../common/parameters.md), "The route"), recommended at each sync
+  ([../common/parameters.md](../common/parameters.md#how-the-fee-prices-price-a-transaction)).

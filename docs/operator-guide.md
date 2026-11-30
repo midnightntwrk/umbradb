@@ -770,6 +770,15 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   `first-coins` and `generation-paths` changed in one chain block: 1.7 s on the CPU), two cases pass it and are left
   for the performance work: hashing alone takes 1.24 s when Nights are spent in about 100 different groups of the
   generation tree in one block, plus about 1.1 s once when those groups' records are loaded for the first time.
+- **The submodule `mod-dust-paths`** (`MOD_DUST_PATHS.entry({ start: 0, config: {} })`, no setting; it needs
+  `core-dust-generations`, `core-dust-spends` and `core-ledger-state`) gives `paths`, the Dust commitment tree's group
+  roots and groups, which wallets read at every sync. Its file is 32 bytes a group of 256 commitments (about 114 KB on
+  Mainnet's era today, which grows by about 54,000 commitments a day). A restart restores its tree from that file; a
+  first start in an era hashes every full group once on the main thread, about 12 ms a group on an Apple M4 Max (about
+  44 s on Mainnet's era today), and the module answers `503 not-ready` meanwhile; a stop continues from the roots
+  written. Its tree in memory holds 32 bytes a full group and the open group's 8 KB, so it does not grow with the time
+  the process runs. It loads the vendored `v9` ledger package on the main thread once for both path submodules (about
+  70 MB of memory). A file or a block whose root is not the stored one leaves `paths` out until a restart.
 
 ### `mod-dust-first-coins`: the first coins
 
