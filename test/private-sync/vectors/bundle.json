@@ -63,11 +63,6 @@
         "ipir-sp",
         "ipir-sp-client"
       ]
-    },
-    {
-      "item": 9,
-      "words": "A known Preprod wallet and its coins",
-      "pending": "No Preprod wallet whose seed may be published is chosen yet, nor funded: a project decision. The sync modules' tests use a generated test chain and a generated Dust world, whose wallets stand in for it."
     }
   ],
   "folders": [

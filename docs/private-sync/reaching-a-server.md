@@ -1,15 +1,13 @@
 # Reaching a server
 
 Where a client finds a sync server, what it asks first, and how it checks that the server serves the chain it
-expects. Everything here but the address holds for any server that runs both sync modules.
+expects. Everything here holds for any server that runs both sync modules.
 
-## The address
+## No official server
 
-**Address:** `not published`
-
-No public Preprod server is published yet: who runs it, its host name, its port and certificate, and what it keeps
-are not decided. Until an address is given here, a client is built against a server of its own
-([below](#a-server-of-ones-own)). No other page of these documents names a host.
+No UmbraDB server is run for client developers, on any network: these documents give no address and name no host. A
+client is built against a server its developer deploys ([below](#a-server-of-ones-own)): UmbraDB with both sync
+modules, following the network the client is built for, with Blockfrost's Midnight RPC as the default node.
 
 ## The base URL and the routes
 
@@ -122,8 +120,13 @@ UMBRADB_PRIVATE_SYNC_SERVER=https://<host> npx vitest run test/private-sync/firs
 
 ## A server of one's own
 
-Until a Preprod address is published, a client is built against a server of its own, run against a Preprod node:
+A client is built against a server its developer runs, for the network the client is built for:
 
+- a Midnight node's WebSocket RPC, the core's `node` setting. The default is Blockfrost's Midnight RPC of the network,
+  which asks for no node of one's own: `wss://rpc.midnight-<network>.blockfrost.io?project_id=<project id>`, with the
+  id of a Blockfrost project of that network. The address holds the project's key: the configuration file that names
+  it stays private. A node of one's own is given the same way (`ws://<host>:<port>`), and a sync from it is faster
+  the nearer it is, since every block costs the node several requests;
 - UmbraDB from a clone of this repository, its database synced from height 0 with the core modules
   `core-ledger-state` and `core-ledger-parameters` ([operator guide](../operator-guide.md#private-shielded-sync-mod-shielded)),
   and `core-dust-spends` and `core-dust-generations`, which the Dust submodules read: without them `mod-dust`

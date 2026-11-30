@@ -44,11 +44,10 @@ export interface VectorSet {
   readonly checked: string;
 }
 
-/** An item of the specification's list of vectors: its words, and why it has no folder when it has none. */
+/** An item of the specification's list of vectors: its words. */
 export interface Item {
   readonly item: number;
   readonly words: string;
-  readonly pending?: string;
 }
 
 /** The specification's list of vectors, in its words. */
@@ -61,12 +60,6 @@ export const ITEMS: readonly Item[] = Object.freeze([
   { item: 6, words: "A Dust chain's walk" },
   { item: 7, words: "A group with its roots and the path it gives" },
   { item: 8, words: "IPIR+SP answers for a known table and the rows they decode to" },
-  {
-    item: 9,
-    words: "A known Preprod wallet and its coins",
-    pending:
-      "No Preprod wallet whose seed may be published is chosen yet, nor funded: a project decision. The sync modules' tests use a generated test chain and a generated Dust world, whose wallets stand in for it.",
-  },
 ]);
 
 const DOCS = "docs/private-sync";
@@ -367,7 +360,7 @@ export function bundleList(root = REPOSITORY): Record<string, unknown> {
     items: ITEMS.map((i) => ({
       item: i.item,
       words: i.words,
-      ...(i.pending === undefined ? { folders: VECTOR_SETS.filter((s) => s.items.includes(i.item)).map((s) => s.folder) } : { pending: i.pending }),
+      folders: VECTOR_SETS.filter((s) => s.items.includes(i.item)).map((s) => s.folder),
     })),
     folders: VECTOR_SETS.map((s) => ({
       folder: s.folder,
@@ -413,11 +406,9 @@ export function bundlePage(root = REPOSITORY): string {
   const items = ITEMS.map((i) => [
     String(i.item),
     i.words,
-    i.pending === undefined
-      ? VECTOR_SETS.filter((s) => s.items.includes(i.item))
-          .map((s) => `[${code(s.folder)}](${s.folder}/)`)
-          .join(", ")
-      : `Pending. ${i.pending}`,
+    VECTOR_SETS.filter((s) => s.items.includes(i.item))
+      .map((s) => `[${code(s.folder)}](${s.folder}/)`)
+      .join(", "),
   ]);
   const files = VECTOR_SETS.reduce((a, s) => a + folderFiles(s.folder, root).length, 0);
   return `${[

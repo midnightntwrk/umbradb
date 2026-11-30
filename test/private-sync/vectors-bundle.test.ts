@@ -19,11 +19,11 @@ import {
 /**
  * The vectors bundle (`test/private-sync/vectors/`, its list `bundle.json` and its page `README.md`, written by
  * `scripts/private-sync/vectors-bundle.ts`): every item of the specification's list of vectors has a folder that holds
- * files, but the one item still pending; the list and the page are what the script writes from the folders, so every
- * file is listed with its length and SHA-256 (one byte changed, or a file added, in a copy of the folder makes them
- * differ); every folder names the files that read it, each of which reads it, and every file of the list is read in
- * the code of one of them (comments aside), or through a vector or a pattern listed here; every writer is one of the
- * four kinds and names what writes it; and the npm package ships neither the vectors nor the documents.
+ * files; the list and the page are what the script writes from the folders, so every file is listed with its length and
+ * SHA-256 (one byte changed, or a file added, in a copy of the folder makes them differ); every folder names the files
+ * that read it, each of which reads it, and every file of the list is read in the code of one of them (comments aside),
+ * or through a vector or a pattern listed here; every writer is one of the four kinds and names what writes it; and the
+ * npm package ships neither the vectors nor the documents.
  */
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -39,28 +39,23 @@ const SPECIFICATION_ITEMS = [
   "A Dust chain's walk",
   "A group with its roots and the path it gives",
   "IPIR+SP answers for a known table and the rows they decode to",
-  "A known Preprod wallet and its coins",
 ];
 
-/** The items still pending: a known Preprod wallet, until one is chosen and funded. */
-const PENDING = [9];
-
 const list = JSON.parse(read(BUNDLE_LIST)) as {
-  items: { item: number; words: string; folders?: string[]; pending?: string }[];
+  items: { item: number; words: string; folders: string[] }[];
   folders: { folder: string; items: number[]; files: { path: string; bytes: number; sha256: string }[] }[];
 };
 
 describe("every vector of the specification's list is present", () => {
-  it("the list's nine items are the specification's, in its words", () => {
+  it("the list's eight items are the specification's, in its words", () => {
     expect(ITEMS.map((i) => i.words)).toEqual(SPECIFICATION_ITEMS);
     expect(list.items.map((i) => i.words)).toEqual(SPECIFICATION_ITEMS);
   });
 
-  it("each item has a folder that exists and holds files, but the pending ones", () => {
-    expect(list.items.filter((i) => i.pending !== undefined).map((i) => i.item)).toEqual(PENDING);
-    for (const item of list.items.filter((i) => i.pending === undefined)) {
-      expect(item.folders?.length ?? 0, `item ${item.item}`).toBeGreaterThan(0);
-      for (const folder of item.folders!) {
+  it("each item has a folder that exists and holds files", () => {
+    for (const item of list.items) {
+      expect(item.folders.length, `item ${item.item}`).toBeGreaterThan(0);
+      for (const folder of item.folders) {
         const set = list.folders.find((f) => f.folder === folder);
         expect(set?.files.length ?? 0, `item ${item.item}: ${folder}`).toBeGreaterThan(0);
         expect(set!.items).toContain(item.item);

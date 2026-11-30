@@ -19,7 +19,6 @@ The specification's list of the vectors the documents come with, in its words:
 | 6 | A Dust chain's walk | [`dust-spends`](dust-spends/) |
 | 7 | A group with its roots and the path it gives | [`dust-commitment-path`](dust-commitment-path/), [`dust-generation-path`](dust-generation-path/), [`merkle-path`](merkle-path/), [`shielded-path`](shielded-path/) |
 | 8 | IPIR+SP answers for a known table and the rows they decode to | [`answer-at-a-height`](answer-at-a-height/), [`ipir-sp`](ipir-sp/), [`ipir-sp-client`](ipir-sp-client/) |
-| 9 | A known Preprod wallet and its coins | Pending. No Preprod wallet whose seed may be published is chosen yet, nor funded: a project decision. The sync modules' tests use a generated test chain and a generated Dust world, whose wallets stand in for it. |
 
 ## The folders
 

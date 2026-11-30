@@ -592,11 +592,11 @@ describe("network rules", () => {
 describe("no invented address", () => {
   const reaching = page(doc("reaching-a-server.md"));
 
-  it("the one address line says `not published` or holds one base URL, and no other page names a host", () => {
-    const lines = ALL.flatMap((p) => proseLines(page(p)).filter((l) => l.text.startsWith("**Address:**")).map((l) => ({ p, ...l })));
-    expect(lines.map((l) => l.p)).toEqual([doc("reaching-a-server.md")]);
-    expect(lines[0]!.text).toMatch(/^\*\*Address:\*\* `(not published|https:\/\/[a-z0-9.-]+(:\d+)?)`$/);
-    // Every other URL of the pages is a public repository's.
+  it("no page gives a server's address: no official server is run, and the page on reaching one says so", () => {
+    const lines = ALL.flatMap((p) => proseLines(page(p)).filter((l) => l.text.startsWith("**Address:**")).map((l) => `${p}:${l.line}`));
+    expect(lines).toEqual([]);
+    expect(anchors(reaching).has("no-official-server")).toBe(true);
+    // Every URL of the pages is a public repository's.
     const urls = ALL.flatMap((p) => [...page(p).matchAll(/https?:\/\/[^\s)`>"']+/g)].map((m) => ({ p, url: m[0] })));
     expect(urls.filter(({ url }) => !url.startsWith("https://github.com/") && !url.includes("<"))).toEqual([]);
   });
@@ -647,7 +647,7 @@ const AFTER_FAILURE = /\bfail(?:s|ed|ing|ure)?\b|\brefus(?:e|es|ed)\b|\bwrong\b/
 
 /** The sentences that use a phrase of `CALL_PHRASES` and are not such a call, by page and line, with why. */
 const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
-  ["README.md", 183, "at once: the requests of one call, together"],
+  ["README.md", 184, "at once: the requests of one call, together"],
   ["common/binary-routes.md", 56, "at once: one answer's bytes"],
   ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
   ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
@@ -666,8 +666,8 @@ const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: s
   ["dust/spend-file.md", 114, "the manifest read again after a 412: a public route"],
   ["ipir-sp/wasm-client.md", 160, "says what a retry shows the server"],
   ["shielded/read-record.md", 128, "a position read again only inside the next sync's own calls"],
-  ["../../test/private-sync/vectors/README.md", 37, "the vectors of what a returning wallet reads again"],
-  ["../../test/private-sync/vectors/README.md", 52, "the vectors of a refresh's reads"],
+  ["../../test/private-sync/vectors/README.md", 36, "the vectors of what a returning wallet reads again"],
+  ["../../test/private-sync/vectors/README.md", 51, "the vectors of a refresh's reads"],
 ];
 
 /** Where a client page uses a phrase of `CALL_PHRASES` outside a sentence that forbids it, as `page:line: phrase`. */

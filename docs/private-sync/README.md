@@ -162,8 +162,9 @@ The vectors' list and its page are written the same way: `node --import tsx scri
   ([ipir-sp/setup-identifier.md](ipir-sp/setup-identifier.md#privacy)).
 - **A decoded answer is not authenticated**: a wallet checks every record it decodes
   ([what-is-authenticated.md](what-is-authenticated.md)).
-- **A public Preprod server and a known Preprod wallet** are not published yet
-  ([reaching-a-server.md](reaching-a-server.md#the-address); the vectors' item 9 is pending).
+- **No official server** is run: a client developer deploys UmbraDB with both sync modules
+  ([reaching-a-server.md](reaching-a-server.md#a-server-of-ones-own)). No vector is of a wallet on a public network:
+  checking one would need its secret keys.
 - **The measurement suite** of the server is not built yet; no page cites its results.
 
 ## Glossary
