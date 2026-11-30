@@ -574,6 +574,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   223 ms through `wgpu` on an M4 Max and 166 ms through CUDA on an RTX 2060, its 10-million table 319, 665 and 593 ms,
   against 1.2 s and 4.5 s on the M4's CPU and 3.4 s and 12.2 s on the RTX 2060 host's, compiled on the build pool and
   copied; one at a time about twice as long as four.
+- The workflow `ipir-sp.yml` covers the native backends: a job builds and lints the server's tables and the add-on
+  with the `cuda` backend, with CUDA 13's bindings and with CUDA 12's, and runs the tables' tests with CUDA 13's, on a
+  runner without an NVIDIA card (the probe fails, the tests on a card are skipped with its reason); a job on macOS on
+  Apple silicon builds the add-on with the `metal` backend, prints the probe's report, and runs the tables' tests and
+  the add-on's TypeScript tests, on the runner's GPU where it passes the probe and on the CPU where it does not. What
+  the workflow does not check (an NVIDIA card, column blocks compiled on a real GPU, the measurements) is in the
+  operator guide with the commands to run it by hand.
 
 ### Changed
 

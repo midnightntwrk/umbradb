@@ -722,6 +722,50 @@ and its bytes on the device.
   reason, and the next backend as picked. **A restart of the process brings the GPU back.**
 - An error the GPU reports outside any table's work fails no table; the report's log shows the latest few.
 
+**What the workflow checks.** `.github/workflows/ipir-sp.yml` runs on GitHub's hosted runners for every pull request
+that changes the add-on, the TypeScript over it or their tests, on `main`, and weekly:
+
+- On Linux without a GPU: the server's tables with each Cargo feature on and off, and the add-on's TypeScript tests.
+  `wgpu` finds no adapter and the CPU answers; `metal` is not built on Linux.
+- On Linux with a software Vulkan adapter (Mesa's lavapipe): `wgpu`'s tests with a GPU required: its answers against
+  the CPU's bytes, a step's copies, the memory budget, its failures and a lost device, and its column blocks and whole
+  tables compiled on the adapter against the CPU's compile.
+- On Linux, `cuda` built and linted with CUDA 13's bindings and with CUDA 12's, and the tables' tests with CUDA 13's.
+  The runner has no NVIDIA card, driver or NVRTC, which the build does not need: the probe reports the driver's
+  library not found, `cuda`'s tests on a card are skipped with that reason, and its own unit tests (its kernels' text
+  against the benchmark's files, a block build's memory) run.
+- On macOS on Apple silicon (`macos-15`): the add-on built with `metal`, the tables' tests and the add-on's TypeScript
+  tests. GitHub's macOS runners are virtual machines; whether their GPU passes the `metal` and `wgpu` probes is known
+  only from the probe's report, which the job prints (its lines also in the job's summary). Where it passes, the Metal
+  tests run there (answers and column blocks against the CPU's bytes); where it does not, they are skipped with the
+  probe's reason and the CPU answers.
+
+What it does not check, run by hand:
+
+- **An NVIDIA card**: none in CI. `cuda`'s answers, its column blocks, its failures and the card's memory after a
+  release are tested on an NVIDIA host ("What an NVIDIA host needs", above), from `native/ipir-sp/` and then from the
+  repository's folder:
+
+  ```sh
+  UMBRADB_IPIR_SP_GPU_REQUIRED=1 cargo test --locked --release --no-fail-fast -p ipir-sp-core --features cuda-13
+  UMBRADB_IPIR_SP_GPU_REQUIRED=1 UMBRADB_IPIR_SP_LARGE=1 cargo test --locked --release -p ipir-sp-core \
+    --features cuda-13 --test cuda_compile --test backends
+  npm run build:native
+  UMBRADB_IPIR_SP_REQUIRED=1 UMBRADB_IPIR_SP_GPU_REQUIRED=1 npx vitest run test/private-sync/ipir-sp \
+    test/private-sync/boundary.test.ts
+  ```
+
+  With a GPU required, every device backend the build has must pass its probe (`cuda` and `wgpu` on an NVIDIA host);
+  `UMBRADB_IPIR_SP_BACKENDS=wgpu` puts the add-on's device tests on `wgpu`. CUDA 12's bindings are built in CI and
+  have not been run on a card.
+- **Column blocks compiled on a real GPU** (`metal`, `cuda`): in CI only if the macOS runner's GPU passes its probe. On a
+  Mac, from `native/ipir-sp/`: `UMBRADB_IPIR_SP_GPU_REQUIRED=1 cargo test --locked --release --no-fail-fast -p
+  ipir-sp-core` (`metal_build.rs` checks every block size with `UMBRADB_IPIR_SP_LARGE=1`), and the add-on's TypeScript
+  tests as above; on an NVIDIA host, the commands above.
+- **The figures in this guide**, measured by hand: Metal's with `core/tests/metal_measure.rs` (ignored by default:
+  `cargo test --locked --release -p ipir-sp-core --test metal_measure -- --ignored --nocapture --test-threads 1`, on an
+  idle Mac); the NVIDIA card's with programs not kept in the repository.
+
 ### The tables following the chain
 
 A sync module's tables follow the chain through the table layer's follower (`src/private-sync/tables/follow/`): each
