@@ -275,13 +275,17 @@ export const storedStateTests = (backend: ProcessBackend) => describe(`core-ledg
 });
 
 export const nodeLayoutTests = () => describe("core-ledger-state's tables hold a node layout, and no table stores a whole serialized state", () => {
-  /** The columns `core-ledger-state`'s migrations create in each table. */
+  /** The columns `core-ledger-state`'s migrations create in each table, and those a later one adds (`ADD COLUMN`). */
   function migrationColumns(): Map<string, string[]> {
     const tables = new Map<string, string[]>();
     for (const { sql } of CORE_LEDGER_STATE_MIGRATIONS) {
       for (const match of sql.matchAll(/CREATE TABLE core_ledger_state\.([a-z_]+) \(([\s\S]*?)\n\)/g)) {
         const columns = (match[2] as string).split("\n").map((l) => /^\s*([a-z_]+) [a-z]/.exec(l)?.[1]).filter((c): c is string => c !== undefined && c !== "check");
         tables.set(match[1] as string, columns.filter((c) => c !== "primary"));
+      }
+      for (const match of sql.matchAll(/ALTER TABLE core_ledger_state\.([a-z_]+)\n([\s\S]*?);/g)) {
+        const added = [...(match[2] as string).matchAll(/ADD COLUMN ([a-z_]+) /g)].map((m) => m[1] as string);
+        tables.set(match[1] as string, [...(tables.get(match[1] as string) ?? []), ...added]);
       }
     }
     return tables;
@@ -299,7 +303,7 @@ export const nodeLayoutTests = () => describe("core-ledger-state's tables hold a
       segment_results: ["height", "tx_index", "segment", "success"],
       events: [
         "height", "tx_index", "event_index", "kind", "logical_segment", "physical_segment", "bytes", "nullifier",
-        "commitment", "tree_index", "contract_address",
+        "commitment", "tree_index", "contract_address", "evidence", "ciphertext",
       ],
       ref_counts: ["node_key", "count"],
       unreferenced: ["node_key"],

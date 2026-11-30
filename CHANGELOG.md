@@ -12,8 +12,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Module subscriptions are replaced by topics: modules declare `topics` and emit to them from `on-db-write`
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).
+- `core_ledger_state.events` stores each zswap output's preimage evidence (`core-ledger-state` migration `002`). A
+  database synced by an earlier build must be synced again: `002` refuses one whose `core_ledger_state.events` holds
+  any row, with a message that says so, so startup does not complete (`migration-failed`). The four vendored ledger
+  packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
+  `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
+  `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each
+  a 32-byte little-endian integer; null otherwise), and `core_ledger_state.events` stores both as columns of the same
+  names, with constraints that keep them consistent. Each vendored ledger package exposes the evidence the ledger's
+  event holds (`vendor/ledger/<version>/patches/*-ledger-wasm-zswap-output-evidence.patch`). The format is in
+  `docs/private-sync/shielded/output-ciphertext.md`. The exported surface is 94 names, 43 values and 51 types.
 
 - API documentation: the core setting `apiDocs` serves an OpenAPI 3.1 document of every route at `/openapi.json` and an
   AsyncAPI 3.0 document of the WebSocket topics at `/asyncapi.json` (`"spec"`), or those and vendored Swagger UI and

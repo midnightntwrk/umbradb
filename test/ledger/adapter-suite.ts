@@ -348,13 +348,17 @@ export function describeLedgerPackage(subject: AdapterSubject): void {
       ]);
       const [deployed, zswap] = output.events;
       expect(deployed!.contractAddress).toEqual(contract.address);
-      expect([deployed!.nullifier, deployed!.commitment, deployed!.treeIndex]).toEqual([null, null, null]);
+      expect([deployed!.nullifier, deployed!.commitment, deployed!.treeIndex, deployed!.evidence, deployed!.ciphertext]).toEqual([null, null, null, null, null]);
       const zswapEvent = raw.Event.deserialize(zswap!.bytes);
       expect(zswapEvent.content.tag).toBe("zswapOutput");
       const content = zswapEvent.content as { commitment: string; mtIndex: bigint };
       expect(zswap!.commitment).toEqual(fromHex(content.commitment));
       expect(zswap!.treeIndex).toBe(content.mtIndex);
       expect([zswap!.nullifier, zswap!.contractAddress]).toEqual([null, null]);
+      // An output to a user's keys: its ciphertext, as the package's event gives it.
+      const evidence = content as unknown as { preimageEvidenceKind: string; ciphertext: Uint8Array };
+      expect([zswap!.evidence, zswap!.ciphertext]).toEqual(["ciphertext", evidence.ciphertext]);
+      expect([evidence.preimageEvidenceKind, zswap!.ciphertext!.length]).toEqual(["ciphertext", 224]);
       for (const event of output.events) {
         expect(Buffer.from(event.bytes.subarray(0, 15)).toString("latin1")).toBe("midnight:event[");
       }

@@ -1,0 +1,102 @@
+{
+  "about": "Real zswap-output events of Preprod and Mainnet, as the ledger serialized them (core_ledger_state.events.bytes of a database an earlier UmbraDB build synced; the events bytes do not depend on the build). Ledger v8 (Preprod 1,207 and 2,008,099) and ledger 9.1.0.1 (Preprod from 3,348,434 and Mainnet from 3,346,139): outputs to users (with a ciphertext) and outputs contracts own (without). Read in a read-only transaction from the lss-bench-pg container (databases tm_full, Preprod, and tm_mainnet, Mainnet) on 2026-11-25.",
+  "query": "docker exec lss-bench-pg psql -U postgres -d <tm_full | tm_mainnet>: BEGIN READ ONLY; SELECT e.height, e.tx_index, e.event_index, e.kind, encode(e.commitment, 'hex'), e.tree_index, encode(e.contract_address, 'hex'), b.ledger_version, encode(e.bytes, 'hex') FROM core_ledger_state.events e JOIN core_block_commit.blocks b ON b.height = e.height WHERE (e.height, e.tx_index, e.event_index) IN (<the keys below>) ORDER BY 1, 2, 3; COMMIT;",
+  "events": [
+    {
+      "network": "preprod",
+      "database": "tm_full",
+      "height": 1207,
+      "txIndex": 0,
+      "eventIndex": 1,
+      "ledger": "v8",
+      "commitment": "3e34b34aaf37734295bd872122ee71b55e1392ffb2fdd89185a047ac60c20582",
+      "treeIndex": 28,
+      "contractAddress": null,
+      "bytes": "6d69646e696768743a6576656e745b76395d3a0400b904c8b09aace2aaf63b54bd24c980df95b7d80304c2181ac5b200fc50906ea3ba0500000000013e34b34aaf37734295bd872122ee71b55e1392ffb2fdd89185a047ac60c2058200fa6a32dcb3a38e84d887d0197c31fadd57bf07aabd768cb078ee89c3edd103c173b01b12bf12cdede1e53b60a4887138a0cda909cf49126db6ed2fede491c3012c73e183ce095653cab461dd6301109f772689c533a58a24dda2187f396ac7fbe21273e2c963a3341c0f23658e4c13b62b12efc2e7eba0edd805acc93f95ef6ce43c667329a165d39fb0422f1394ebc874368ac63ae4c2a5293bd99b5d69ccaae12b9b32731d976ba9e605812bda2249cc73fc77307ca2f4bbedd7ba8975acaa70351bc80173c4620dde4fdbde68a141de9992b07080376d217c695b7d4d3bb71accc50634600170"
+    },
+    {
+      "network": "preprod",
+      "database": "tm_full",
+      "height": 1207,
+      "txIndex": 0,
+      "eventIndex": 2,
+      "ledger": "v8",
+      "commitment": "7167668a74d5006a56271c52242073e74fb39d1b95b07f3d1e70b1c05cbb4ad2",
+      "treeIndex": 29,
+      "contractAddress": null,
+      "bytes": "6d69646e696768743a6576656e745b76395d3a0400b504c8b09aace2aaf63b54bd24c980df95b7d80304c2181ac5b200fc50906ea3ba0500000000017167668a74d5006a56271c52242073e74fb39d1b95b07f3d1e70b1c05cbb4ad200988463bd540f33552f32f6bd5557a003d80159e8d0e70b7161cc05dd1b6490376fa97716cb0da17cef3b83f2d6c11975fc0dbd439bc6215d6e53454b77dc733773a67c02a71ea88e597fc6cdaec225a718f1b2eafedd018c08af55d41a8471ed4e736ecfacdcc609e5ef55c6d30e2ab0cae7d39395deac18f17d3b763353f257810873409c13399d51e1011504a75ae4aeb7d0f402c5431c86713f48586f71bc4b836473ab2aca72ab94b28b819076607876cc82402d1c5aeefaaaee37ffd246e841f73473f883a3fab55c59cbd38f931c3d792f1243f604012ec950411a0506a988c46b240174"
+    },
+    {
+      "network": "preprod",
+      "database": "tm_full",
+      "height": 2008099,
+      "txIndex": 0,
+      "eventIndex": 2,
+      "ledger": "v8",
+      "commitment": "18cdbc434ac63c76c99a34bb4d4ab593b9fdd99670a5ecccb757395db05cc68d",
+      "treeIndex": 17936,
+      "contractAddress": "765b722a514dcb9135e5e6f4faf5f3426e40480340f1e298e6f4480d52a8553d",
+      "bytes": "6d69646e696768743a6576656e745b76395d3a080080765b722a514dcb9135e5e6f4faf5f3426e40480340f1e298e6f4480d52a8553d04002d01f6f16ff92968acdbd413e656c183448d4e76e8b3c7d71deed759642d9c3bb011000000000118cdbc434ac63c76c99a34bb4d4ab593b9fdd99670a5ecccb757395db05cc68d020042180100"
+    },
+    {
+      "network": "preprod",
+      "database": "tm_full",
+      "height": 3349606,
+      "txIndex": 0,
+      "eventIndex": 0,
+      "ledger": "v9",
+      "commitment": "eab4a5551d09c653de5a311a944fa048ec1c4e9c3637ee9d4007c9e0040f5c0f",
+      "treeIndex": 69108,
+      "contractAddress": "c90b86616bdbc424facbe2a2944ea74c9b6ef32d6ceb8dbb9943433f56cafdd8",
+      "bytes": "6d69646e696768743a6576656e745b7631345d3a080080c90b86616bdbc424facbe2a2944ea74c9b6ef32d6ceb8dbb9943433f56cafdd804002d01b524710b35b6f25b65c2c98c1dce2e37d85c542763a7eab417709c3f0e936b8a0000000001eab4a5551d09c653de5a311a944fa048ec1c4e9c3637ee9d4007c9e0040f5c0f0200d2370400"
+    },
+    {
+      "network": "preprod",
+      "database": "tm_full",
+      "height": 3349611,
+      "txIndex": 0,
+      "eventIndex": 2,
+      "ledger": "v9",
+      "commitment": "964e9e379ab299c465ce211eabca8d6dc6ef72eea33a783c1353cf5f6eaecfd4",
+      "treeIndex": 69110,
+      "contractAddress": null,
+      "bytes": "6d69646e696768743a6576656e745b7631345d3a0400c504f36acedc776ccafb71c939f46053974c6e059309e2d1bb870607faddf5490a700000000001964e9e379ab299c465ce211eabca8d6dc6ef72eea33a783c1353cf5f6eaecfd40069cd2e951b52a1b1a192dc8293f220a1ee2556a31bb93e531fcecfcbac936c1e73d281d2b5204a4205230d55062fceace57c731fd6402b001a6dbdb5a6ab805d51731b434e78a45105690704335a9b8a91831bdd0457e3b18b7c907bcd1792485a09736328ae86991835b3c6f1b98b948f03ba5cb524d8015eab458a95d7815aa37828731eb296ca4cc05a8fcc89161763eabc863465a615a6594baeba0622da58fed50b7349fe35b0d5841a47571bae403d7f614aa4a2c77e29c33530cb7fd6875edb57317375ca32533a0786d163fd257546d77569353baebdf6b850dc07248a872ab5495c01da370400"
+    },
+    {
+      "network": "preprod",
+      "database": "tm_full",
+      "height": 3349970,
+      "txIndex": 0,
+      "eventIndex": 0,
+      "ledger": "v9",
+      "commitment": "4a9ff21814cf52c123191af3e1f4db240aed109499493a5fb3528b17f857b6d9",
+      "treeIndex": 69113,
+      "contractAddress": null,
+      "bytes": "6d69646e696768743a6576656e745b7631345d3a0400c504b6622573aac54123a9ce49da37eeac045770f9326a2e23e751f90e8e9aa2d40600000000014a9ff21814cf52c123191af3e1f4db240aed109499493a5fb3528b17f857b6d900385dc3ddb088cd02572f55e85b0ef0b892b62fc6177ed284c33a767d5e9b312d73aa35b9ff78e06e209838c44b278138cf7cb0b77dd0fba01a1fe71328b7170c36737adbd40e258b24af486235cadb4b49e818b43ee92d5b708544f6697ff020cb18733c0fcc0184009f014c12fda58260d58a994fb65b50b9b79e0d685a8992915e7073d1dd2f233622ec349f49102d7c2d6b409f60c3da92cec4b51c00e9dbfc3a712d7332a0e4fea0ec1959554935bcee78ab2e46ecf89af4a6fc6cfce898eb5593e73973a7f83edd3355dc2694061896eebb0195086db8175632ac28ab0693505cceff6401e6370400"
+    },
+    {
+      "network": "mainnet",
+      "database": "tm_mainnet",
+      "height": 3353224,
+      "txIndex": 0,
+      "eventIndex": 1,
+      "ledger": "v9",
+      "commitment": "c61fd6a6192f257bbf37f45ef0a3d6f919adadd9181ba13f4bcae2b617d021ba",
+      "treeIndex": 32883,
+      "contractAddress": null,
+      "bytes": "6d69646e696768743a6576656e745b7631345d3a0400c504391c210da6cfd7610a76d99e316762a0cf1b2b1a28871e621b5fe8c4cdc18e580000000001c61fd6a6192f257bbf37f45ef0a3d6f919adadd9181ba13f4bcae2b617d021ba00556252f9df21853f2660a8d2e5a2295102cef0d46bc3a996d0ea7b52d48538d3730557ae6018d174ed0570c1da585f1ef513303788d96310c97b79d45904eccd2673b64d097a51c84b346492c1e9d97b76cc15d447843aaf50e75913f09e0fa7a96e734e9071d0b017d5d1c8176df7900c7cf0399907e0e98a8384c4f45bca6dfa8721738342707bcdef39aa84c92353a234fd5396b28fca0aae5bd9878d17cb057d1b67733ab178fcb927aed1ddb3ea04f0deaccdbd4653583f7ad72ef983e560a7932b34736aac9039b840e87945ec4e07d71ed232a3127b23388035da200e50e0cb85a41401ce010200"
+    },
+    {
+      "network": "mainnet",
+      "database": "tm_mainnet",
+      "height": 3358234,
+      "txIndex": 0,
+      "eventIndex": 1,
+      "ledger": "v9",
+      "commitment": "37b59b4e28fae7cc5b19e92be2bf5d6fefbf9fb1c269564bef73c970d61500c2",
+      "treeIndex": 32885,
+      "contractAddress": null,
+      "bytes": "6d69646e696768743a6576656e745b7631345d3a0400c504b1b8c6f0d86d7eb3e4f09f21f8d8df549ad074064e45da12a5269b8762ebf2b6000000000137b59b4e28fae7cc5b19e92be2bf5d6fefbf9fb1c269564bef73c970d61500c200f36affb72556b71d16ee60c373f9206c467585d92933f52c300ea3e1220d0ae473f8604305365990262599f659932ca528b7c2db80bb69bf65e06c170121012f6c73649149bbaecb0e62349f02f6a162eeca5429169c3eb0c68ab9f7ba864abaa66373d0b8b5de121d3a01c039815eb6c7aea584ac20133de30828f78ea14dd2dc7d3973e60574a05d942b8c855b4480456edd5f69b00be9d92fcb1594a23feaf9379e047343487530f3632eafd5090bce5c83679d2c48f7081c880d5dabfcbe52822ea22a73420768986c914b6faa6a2c0d50a2a508d595251fb62be83c0a0e2d121a01914501d6010200"
+    }
+  ]
+}

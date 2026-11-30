@@ -33,12 +33,12 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
   ]),
   types: Object.freeze([
     "Address", "ApiRegistry", "BinaryFile", "BinaryRoute", "BlockContext", "BlockRef", "BlockRun", "BlockWriteHandle", "ContractLog", "CoreVersion",
-    "Entry",     "ErrorCode", "FieldKind", "FieldSchema", "ItemDeclaration", "ItemSink", "LedgerPackage", "LedgerTask", "Lifetime",
+    "Entry",     "ErrorCode", "FieldKind", "FieldSchema", "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage", "LedgerTask", "Lifetime",
     "MessagePortLike", "Migration", "ModuleDeclaration", "NodeHttpHandler", "NodeUpgradeHandler", "PageCursor",
     "ParsedTransaction", "PointCallbacks", "PointName", "PrivateLinkChannel", "ProcessContext", "ReadHandle",
     "Revision", "Route", "RouteContext", "RouteErrorKind", "SchemaWriteHandle", "Topic", "TopicSink", "UmbraConfig", "UmbraDBBackup",
     "UmbraDBCondition", "UmbraDBEnd", "UmbraDBHandle", "UmbraDBNetwork", "UmbraDBOptions", "UmbraDBReason",
-    "UmbraDBStarted", "UmbraDBStatus", "UnresolvedLogSite",
+    "UmbraDBStarted", "UmbraDBStatus", "UnresolvedLogSite", "ZswapEvidence",
   ]),
 });
 

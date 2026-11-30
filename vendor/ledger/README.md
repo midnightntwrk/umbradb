@@ -71,7 +71,8 @@ Its patches are v9's where they apply:
   `apply_system_tx`): the update is the ledger's `post_block_update`, whose prevalidation a clamped fullness always
   passes, as that node calls it;
 - `0006-ledger-wasm-state-trees.patch` — the tree values, as v8's `0005-…` and v9's `0007-…` (below);
-- `0007-midnight-circuits-poseidon-pre-computation-kept.patch` — as v8's `0006-…` and v9's `0008-…` (below).
+- `0007-midnight-circuits-poseidon-pre-computation-kept.patch` — as v8's `0006-…` and v9's `0008-…` (below);
+- `0008-ledger-wasm-zswap-output-evidence.patch` — a zswap output's preimage evidence, as v9's `0009-…` (below).
 
 v9's `0004-…` (the translation's timers) and `0005-…` (the conversion) do not apply: `midnight-node` 2.0.0-rc.4 carries
 no v8 → v9 translation, and the rc.3 package has no `convertFromV8`. The build takes about three minutes on this
@@ -98,7 +99,7 @@ conversion and up to block 124, and halts at block 125, its first contract call,
 deletions. So rc.5 stays as a package of its own, `v9-rc5`, for runtime 2.1.0, as `v9-rc3` does for runtime 2.0, and
 `v9` is 9.1.0.1 from runtime 2.1.100 on.
 
-`v9/`'s patches are rc.5's (`v9-rc5/`) rebased onto 9.1.0.1: `0001-…`, `0002-…`, `0006-…` and `0007-…` apply as they
+`v9/`'s patches are rc.5's (`v9-rc5/`) rebased onto 9.1.0.1: `0001-…`, `0002-…`, `0006-…`, `0007-…` and `0009-…` apply as they
 are; `0008-…` names `midnight-circuits` 7.3.0, the version 9.1.0.1 pins, where rc.5 pins 7.2.4 (the crate patch is the
 same for both); `0003-…` differs in its `Cargo.lock` line (`midnight-storage-core 1.2.3`), `0004-…` in its context (9.1.0.1 adds
 `NODE_OVERHEAD` there), and `0005-…` pins ledger v8 8.1.3, the translation at `39cfd05` and the `[patch.crates-io]`
@@ -219,6 +220,24 @@ patch at a fixed path, and the workspace patch points Cargo at that path (`[patc
 registry's source and checksum of that version out of `Cargo.lock`, so the build stays `--locked`. The `Cargo.lock` of
 each v9 package also pins an older `midnight-circuits` (6.2.1 at rc.3, 6.3.0 at rc.5 and 9.1.0.1, for `midnight-zkir`
 2.2.0); that one is left as it is.
+
+A zswap output's preimage evidence (`v8/patches/0007-…`, `v9-rc3/patches/0008-…`, `v9-rc5/patches/0009-…`,
+`v9/patches/0009-…`, the same lines in each, last). The published packages describe a `zswapOutput` event by its
+commitment, contract and tree index only, though the event holds the output's `ZswapPreimageEvidence`
+(`ledger/src/events.rs`): its coin encrypted to the recipient, its coin and recipient in the clear (outputs the
+shielded treasury payment makes, a system transaction disabled in all four releases), or nothing (outputs whose sender
+left the ciphertext out, as outputs contracts own). Each package's `ledger-wasm` event conversion
+(`src/conversions.rs` `event_details_to_value`) reads it, changing nothing, into two more fields of the event's
+details, declared in the package's `.d.ts`:
+
+- `preimageEvidenceKind`: `'ciphertext'`, `'publicPreimage'` or `'none'`;
+- `ciphertext` (a ciphertext only, absent otherwise): a `Uint8Array` of 224 bytes, the `CoinCiphertext`'s point `c` in
+  its 32-byte compressed encoding (the bytes its `Serializable` writes), then its six elements `ciph`, each its 32-byte
+  little-endian integer (`Fr::as_le_bytes`, zero-padded to 32). The event's own serialization holds the same values,
+  each element as a SCALE compact integer there.
+
+`test/ledger/zswap-output-evidence.test.ts` checks, in each package, that the 224 bytes are the ciphertext the
+transaction itself holds for the output, read from the package's `Transaction` (`test/ledger/evidence-checks.ts`).
 
 The v8 package has no `decodeLogItem`: v8 contract logs are not MIP-0002 events, and the v8 adapter returns null for
 them. The owner proposes these patches upstream, as a few pull requests, once `midnight-ledger`
