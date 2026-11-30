@@ -138,27 +138,10 @@ export class LedgerChain {
     throw new Error(`wallet ${owner} owns no coin in [${first}, ${end})`);
   }
 
-  /**
-   * The one-use local state a wallet builds from `path` alone: one collapsed update over the positions left of its coin
-   * whose hashes are the path's left siblings, its coin at its position, then a single-hash update per non-empty right
-   * sibling. Its root is the root the path leads to, computed by the ledger.
-   */
+  /** The one-use local state the owner of the coin at `path.position` builds from `path` alone ({@link localStateOf}). */
   localState(path: MerklePath, siblings: readonly Uint8Array[] = path.siblings): LocalState {
     const coin = this.coins[path.position]!;
-    const p = BigInt(path.position);
-    let local = new ledger.ZswapLocalState();
-    const left: bigint[] = [];
-    for (let l = TREE_DEPTH - 1; l >= 0; l--) if (!path.goesLeft[l]) left.push(le(siblings[l]!));
-    if (p > 0n) local = local.applyCollapsedUpdate(collapsedUpdate(0n, p - 1n, left));
-    local = local.insertCoin(this.keys[coin.owner]!, coin.info);
-    for (let l = 0; l < TREE_DEPTH; l++) {
-      const sibling = le(siblings[l]!);
-      if (path.goesLeft[l] && sibling !== 0n) {
-        const start = ((p >> BigInt(l)) ^ 1n) << BigInt(l);
-        local = local.applyCollapsedUpdate(collapsedUpdate(start, start + (1n << BigInt(l)) - 1n, [sibling]));
-      }
-    }
-    return local;
+    return localStateOf(this.keys[coin.owner]!, coin.info, path, siblings);
   }
 
   /** The ledger's root of `local`, as 32 little-endian bytes. */
@@ -169,13 +152,7 @@ export class LedgerChain {
   /** Spends the coin at `path.position` built from `path` alone, its value sent back to its owner, on `state`. */
   spend(path: MerklePath, state: ChainState = this.#state, siblings?: readonly Uint8Array[]): void {
     const coin = this.coins[path.position]!;
-    const keys = this.keys[coin.owner]!;
-    const [, input] = this.localState(path, siblings).spend(keys, { ...coin.info, mt_index: BigInt(path.position) }, 0);
-    const back = ledger.createShieldedCoinInfo(this.token, coin.info.value);
-    const offer = ledger.ZswapOffer.fromInput(input).merge(
-      ledger.ZswapOffer.fromOutput(ledger.ZswapOutput.new(back, 0, keys.coinPublicKey, keys.encryptionPublicKey), this.token, back.value),
-    );
-    state.tryApply(offer);
+    spendFromPath(this.keys[coin.owner]!, coin.info, path, state, siblings);
   }
 
   /** The statements that create `core-ledger-state`'s tables (its migrations) and write this chain's rows into them. */
@@ -199,6 +176,42 @@ export class LedgerChain {
     }
     return { schema, inserts };
   }
+}
+
+/**
+ * The one-use local state a wallet holding `keys` builds from `path` alone for its coin `info`: one collapsed update over
+ * the positions left of its coin whose hashes are the path's left siblings, its coin at its position, then a
+ * single-hash update per non-empty right sibling. Its root is the root the path leads to, computed by the ledger.
+ */
+export function localStateOf(keys: Keys, info: CoinInfo, path: MerklePath, siblings: readonly Uint8Array[] = path.siblings): LocalState {
+  const p = BigInt(path.position);
+  let local = new ledger.ZswapLocalState();
+  const left: bigint[] = [];
+  for (let l = TREE_DEPTH - 1; l >= 0; l--) if (!path.goesLeft[l]) left.push(le(siblings[l]!));
+  if (p > 0n) local = local.applyCollapsedUpdate(collapsedUpdate(0n, p - 1n, left));
+  local = local.insertCoin(keys, info);
+  for (let l = 0; l < TREE_DEPTH; l++) {
+    const sibling = le(siblings[l]!);
+    if (path.goesLeft[l] && sibling !== 0n) {
+      const start = ((p >> BigInt(l)) ^ 1n) << BigInt(l);
+      local = local.applyCollapsedUpdate(collapsedUpdate(start, start + (1n << BigInt(l)) - 1n, [sibling]));
+    }
+  }
+  return local;
+}
+
+/**
+ * Spends the coin `info` of the wallet holding `keys`, at `path.position`, built from `path` alone, its value sent back
+ * to its owner, on `state`: throws when the chain state refuses it.
+ */
+export function spendFromPath(keys: Keys, info: CoinInfo, path: MerklePath, state: ChainState, siblings?: readonly Uint8Array[]): void {
+  const [, input] = localStateOf(keys, info, path, siblings).spend(keys, { ...info, mt_index: BigInt(path.position) }, 0);
+  const token = ledger.shieldedToken().raw;
+  const back = ledger.createShieldedCoinInfo(token, info.value);
+  const offer = ledger.ZswapOffer.fromInput(input).merge(
+    ledger.ZswapOffer.fromOutput(ledger.ZswapOutput.new(back, 0, keys.coinPublicKey, keys.encryptionPublicKey), token, back.value),
+  );
+  state.tryApply(offer);
 }
 
 // The ledger's serialized collapsed update: its tag, then the start, the inclusive end, the number of hashes and each

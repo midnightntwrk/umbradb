@@ -335,6 +335,21 @@ adheres to [Semantic Versioning](https://semver.org/).
   `src/private-sync/tables/module/paths/in-place.ts`): its file an `InPlaceFile`, a full group's leaves loaded from the
   rows the first time one is rewritten. The client document is `docs/private-sync/dust/generation-path.md`, with its
   vectors in `test/private-sync/vectors/dust-generation-path/`.
+- The private sync client documents put together: `docs/private-sync/README.md`, an index with the reading order, each
+  wallet task's steps linked to the sections that define them, the generated pages, the open items and a glossary; one
+  page per part listing its documents in reading order (`common/`, `ipir-sp/`, `shielded/`, `dust/`);
+  `what-is-authenticated.md`, for each kind of record what checks it, what it leaves unshown and what a wallet cannot
+  detect; and `reaching-a-server.md`, the routes, the genesis check with Preprod's genesis, Preprod's Dust era, a
+  first-contact sequence and how to run a server of one's own (no public address is published yet). The vectors bundle:
+  `test/private-sync/vectors/bundle.json` lists every vectors folder with the item of the specification's list of
+  vectors it serves, its documents, the files that read it, how it is written, and each file's length and SHA-256;
+  `README.md` beside it presents the list; both are written by `scripts/private-sync/vectors-bundle.ts`. The tests:
+  the documents as one set (`test/private-sync/documents.test.ts`: links and anchors, every page and vectors folder
+  reached from the index, a page for every format, one name for each thing, sizes equal to the table layer's, no
+  leftover of the earlier nullifier file, no decoded answer called authenticated, no network rule on a client page, no
+  invented address), the bundle (`vectors-bundle.test.ts`), the two script-written vector sets written again and
+  compared (`vectors-writers.test.ts`), and the first contact against a test listener of both sync modules, or against
+  the server `UMBRADB_PRIVATE_SYNC_SERVER` names (`first-contact.test.ts`, `first-contact-addon.test.ts`).
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

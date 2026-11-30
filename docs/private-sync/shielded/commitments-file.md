@@ -48,7 +48,7 @@ server which they are: one 36-byte entry per shielded output, in tree order. It 
 
 - **Nothing in the file proves an entry.** A match is a candidate: the wallet's own output, or another's whose 4 bytes
   happen to equal its pad (about once in 2^32 entries), or an entry a server forged. Every matching entry is kept,
-  never only the first. A candidate becomes the wallet's coin once the wallet has read the output's record from the
+  never only the first ([../common/manifest.md](../common/manifest.md#every-match-is-a-candidate)). A candidate becomes the wallet's coin once the wallet has read the output's record from the
   name's table, decrypted the coin, and found that the commitment it recomputes from the coin starts with the record's
   16 bytes; a decoded PIR answer is not authenticated either, so this check is the one that counts. It shows the
   coin was made for the wallet's key, not that it is on chain: the coin can be spent only with a Merkle path, which a

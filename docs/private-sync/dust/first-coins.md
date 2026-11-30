@@ -14,8 +14,8 @@ Both are written by the submodule `mod-dust-first-coins` (`src/features/mod-dust
 of `core-dust-generations` ([events.md](events.md)); the formats are `src/private-sync/tables/dust-first-coins.ts`,
 which imports no other file, no package and nothing of Node.js, so a Web wallet copies that one file as it is.
 Without the submodule, both names are absent,
-with `generation-paths` (its tree's size is `first-coins.entries`) and `date-map` (its second column counts first
-coins), and their routes answer `404`.
+with `generation-paths` ([generation-path.md](generation-path.md): its tree's size is `first-coins.entries`) and
+`date-map` (its second column counts first coins), and their routes answer `404`.
 
 ## The map
 
@@ -29,8 +29,9 @@ coins), and their routes answer `404`.
 - **The scan**: a wallet compares each entry with the low 4 bytes of each of its keys, on the CPU (41.6 KB on Mainnet
   at 10,410 first coins; 40 MB at 10 million). It collects **every** entry that matches, never only the first: a match
   is a candidate, its own first coin or another owner's whose key shares the 4 bytes (about n / 2^32 for n entries and
-  a key: 0.002 at 10 million). The record settles it (below). `firstCoinMatches(range, keys, first)` gives every match
-  of a range with the key it matched.
+  a key: 0.002 at 10 million). The record settles it (below), as every match of the four files that carry part of a
+  value is settled ([../common/manifest.md](../common/manifest.md#every-match-is-a-candidate)).
+  `firstCoinMatches(range, keys, first)` gives every match of a range with the key it matched.
 - **Reading it**: from the start; from what it holds (n entries: from byte 4 n); or from a date: the date map's
   second counter of the day's pointer is the index of the day's first first coin ([../common/date-map.md](../common/date-map.md)).
   In ranges with `Range: bytes=<first>-<last>` and the manifest's `first-coins.etag` as `If-Match`; a file that moved
@@ -99,12 +100,15 @@ With the record of a candidate i and the key it matched, the wallet computes, wi
 1. the coin's nonce: `dust_first_nonce(initial nonce, key)` (the package's `dustFirstNonce(backingNight, dustAddress)`);
 2. the coin's commitment: the ledger's `dustCommitment` of the coin (initial value, owner = its key, the nonce,
    sequence 0, creation time, `backing_night` = the initial nonce, position);
-3. it checks that commitment at the record's position in `paths` (one group read by PIR, given by the submodule
-   `mod-dust-paths`), on a path that leads to the manifest's root of `paths`.
+3. it checks that commitment at the record's position in `paths` (its group read by PIR in the sync's one padded call
+   to `paths`, with the coins its chains reach, given by the submodule `mod-dust-paths`,
+   [commitment-path.md](commitment-path.md#the-check-of-a-chains-last-coin)), on a path that leads to the manifest's
+   root of `paths`.
 
 A candidate whose commitment is not the tree's at that position is another owner's first coin (a false match) or a
-record decoded wrong: it is dropped from the wallet's first coins (after one more read, below). One that passes is the
-wallet's: the first coin of a chain, which the wallet walks through the spend file `spends` (given by `mod-dust-spends`).
+record decoded wrong: it is dropped from the wallet's first coins, and no read is made for it (below). One that passes
+is the wallet's: the first coin of a chain, which the wallet walks through the spend file `spends` (given by
+`mod-dust-spends`, [spend-file.md](spend-file.md), "Following a chain through the file").
 
 ## The Night record and its leaf
 
@@ -146,9 +150,12 @@ path that leads to that name's root.
 - **Bytes 52 to 63** (the Night value, the spent time) are not in the commitment: they are authenticated by the
   generation leaf the wallet hashes from them, checked in `generation-paths` at index i on a path to that name's root.
   A stale or changed spent time fails there; so does a change-log entry that is not the chain's.
-- **After a failed check** the wallet reads the record once more at the latest height, with that height's manifest and
-  masks; after a second failure the candidate is another's and is dropped. A server that always answers wrong still
-  hides the coin.
+- **After a failed check** the candidate is dropped at this sync, and no read is made for it: a wallet sends the same
+  calls whatever it found, and a call made after a failure would show the server that a check failed. A wallet that
+  wants to tell wrong cells (a forged or stale answer, masks of another height) from another owner's coin reads the
+  candidate again only inside the next sync's own calls: its record among the rows of that sync's call to
+  `first-coins`, its commitment's group among those of that sync's call to `paths`. A server that always answers wrong
+  still hides the coin.
 - **What a wallet cannot detect**: a map entry left out (it misses a first coin), and a change-log entry left out
   before it reads its generation group again. Two servers serve the same bytes at one height (each writes the files
   from the chain alone), so a wallet can compare the `etag`s of two servers at one height.

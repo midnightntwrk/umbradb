@@ -152,8 +152,8 @@ each spend of a coin makes the next one. To find where its chains are now:
 2. **Where the search starts**: at the first entry whose position is above the coin's own (a spend's new coin is
    appended to the tree after the coin it spends; positions rise, so a binary search over them finds it), or at the
    entry after the one the coin came from.
-3. **Every match is a candidate.** Every entry from there whose 4 bytes equal the prefix is collected, never only the
-   first: another owner's spend shares 4 bytes with the coin about once in 2^32 entries. From each candidate the
+3. **Every match is a candidate** ([../common/manifest.md](../common/manifest.md#every-match-is-a-candidate)). Every
+   entry from there whose 4 bytes equal the prefix is collected, never only the first: another owner's spend shares 4 bytes with the coin about once in 2^32 entries. From each candidate the
    wallet derives the next coin with the ledger's `successorDustUtxo`, from the entry's declared time, fee and position
    and the chain's generation record (its `dtime` from the first-coins change log), and goes on from the entry after it
    with the new coin's prefix. Each candidate is a branch.

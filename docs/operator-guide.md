@@ -611,7 +611,10 @@ tables of the add-on, built at a start and changed at each chain block.
 ## Private shielded sync: `mod-shielded`
 
 `mod-shielded` serves private shielded sync: a generation at every height, its manifest, its public files and its
-IPIR+SP tables ([private-sync/common/generations.md](private-sync/common/generations.md)). It needs the IPIR+SP add-on
+IPIR+SP tables ([private-sync/common/generations.md](private-sync/common/generations.md)). What a wallet asks of a
+server running it and `mod-dust`, and how a client checks it reached the right chain, is in
+[private-sync/reaching-a-server.md](private-sync/reaching-a-server.md); every client document is listed in
+[private-sync/README.md](private-sync/README.md). It needs the IPIR+SP add-on
 (above), a database synced from height 0 with `core-ledger-state` and `core-ledger-parameters`, and its submodules,
 which give its names; with none it publishes a manifest with no name.
 

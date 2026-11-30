@@ -54,12 +54,14 @@ cells; a row of a column block of 2,048 columns holds 41 records side by side, s
 ## The masks a wallet keeps
 
 A wallet decodes an answer with the masks of the table at the height its call names
-([../common/masks.md](../common/masks.md)): every column block holding records, of every table of `commitments`
-(`masksToDownload`), never only the blocks its own records are in, which would tell the server where they are. The
+([../common/masks.md](../common/masks.md)): every column block the route serves, of every table of `commitments`
+(`masksToDownload`: blocks 0 to `cols` / `ring` − 1 of each, a table whose records stop a block short of table 0's
+included), never only the blocks its own records are in, which would tell the server where they are. The
 client takes them as one masks file: its header, then every block's first mask in order, then every block's second
 mask ([../ipir-sp/request-and-answer.md](../ipir-sp/request-and-answer.md#the-masks)); laying the blocks' masks one
 after another decodes nothing. Records are only appended, so a returning wallet downloads only the blocks that changed
-since its copy. An empty table (0 entries) has no block holding records: the wallet has nothing to read.
+since its copy and those served since. An empty table (0 entries) has no record: the wallet downloads no masks and
+has nothing to read.
 
 ## Reading the records of its matches
 
@@ -120,8 +122,9 @@ With the position, the coin (nonce, token type, value) is what the wallet spends
   key, starts with the record's 16 bytes shows, at 128-bit strength, that the record is that coin's and that the
   ciphertext was made for this wallet. It drops a false match of the commitments file and a ciphertext a sender forged
   (the ledger does not check that a ciphertext matches its commitment).
-- **Not shown by the record**: that the commitment is in the chain's tree. The coin's path leading to the manifest's
-  root of `paths` shows it, and the ledger accepts a spend only against a root of its own history.
+- **Not shown by the record**: that the commitment is in the chain's tree. The coin's path shows it only against the
+  manifest's root of `paths`, which is the server's word ([path.md](path.md#what-authenticates-a-path)); the ledger
+  accepts a spend only against a root of its own history.
 - **A failed check does not prove the entry is not the wallet's**: a decoded PIR answer is not authenticated, so a
   forged or stale answer, or masks of another height, give wrong cells that fail it too. A call names its height and
   the masks must be those of the same height. **After a failure** the candidate is dropped at this sync, and no call
@@ -132,7 +135,9 @@ With the position, the coin (nonce, token type, value) is what the wallet spends
   answers wrong still hides it.
 - **What a wallet cannot detect**: a server that answers with other cells on purpose, beyond the failed check, or that
   leaves an entry out of the commitments file: the wallet then misses a coin. Two servers serve the same records at one
-  height, so a wallet can compare.
+  height, so a wallet can compare. And a server that knows the wallet's public key can make a coin for it, write the
+  entry and the record of that coin, and serve a path to a root of its own: every check passes, and the wallet holds a
+  coin that is not on chain until the ledger refuses its spend.
 
 ## Test vectors
 
