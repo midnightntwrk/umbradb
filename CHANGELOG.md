@@ -46,6 +46,14 @@ adheres to [Semantic Versioning](https://semver.org/).
   JSON body of its own; other transports still write the kind. A header the core or Node.js writes, one that changes
   how the answer is carried (`Content-Encoding`, `TE`, `Trailer`, `Upgrade`) and `__proto__` are refused when the
   error is made.
+- Cross-origin answers on the module API's listener, off by default: the core entry's operational setting
+  `apiCorsOrigins`, `"*"` or a list of origins as a browser sends them (`["https://wallet.example"]`), lets web pages of
+  those origins call the server from a browser. A preflight from an allowed origin on a served path is answered 204
+  with the path's methods, the request headers the routes read (`Content-Type`, `If-Match`, `Range`) and
+  `Access-Control-Max-Age: 7200`; every answer to an allowed origin carries `Access-Control-Allow-Origin` and
+  `Access-Control-Expose-Headers`, and every answer carries `Vary: Origin`. Without the setting no answer changes. The
+  WebSocket's upgrade, the mounted handlers and the admin listener are unchanged (operator guide, "Web pages on another
+  origin").
 - Recorded history files: a configuration's `history: "<file>"` supplies every revision the database ran up to the
   file's height, so the configuration lists only what it runs now. `umbradb restore` writes the backup's history there
   once it commits, refusing with `backup-history-mismatch` when the file holds another history unless given

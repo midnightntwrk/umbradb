@@ -139,6 +139,11 @@ query, and an operator who exposes such routes should bound connections in front
 The listener supplies no authentication, authorization, TLS or WebSocket Origin policy
 (`src/runner/api-socket.ts:333`, `src/runner/api-socket.ts:299`).
 A handler serving private data can therefore disclose it to anyone reaching the listener.
+Cross-origin answers are off unless the core entry sets `apiCorsOrigins` (`src/config/core-settings.ts:247`). With it,
+pages of the listed origins, or of any origin under `"*"`, read the answers through their visitors' browsers; no
+answer allows credentials, and a WebSocket upgrade is accepted from any origin, with the setting or without
+(`src/runner/api-cross-origin.ts:25`, `src/runner/api-socket.ts:117`, `src/runner/api-socket.ts:272`). The setting
+is no access control: a client that is not a browser reads every route either way.
 Aggregate connection and subscription admission limits are also absent
 (`src/runner/api-socket.ts:286`, `src/runner/api-session.ts:207`; gaps 5 and 6).
 
@@ -374,7 +379,8 @@ The current defaults are:
   (`src/config/core-settings.ts:59`, `src/admin/serve.ts:81`).
 - **Module API:** no listener unless `listen.api` is set; then HTTP and WebSocket
   (`src/runner/api-socket.ts:324`, `src/runner/api-socket.ts:333`,
-  `src/runner/api-socket.ts:299`).
+  `src/runner/api-socket.ts:299`). Cross-origin answers only with `apiCorsOrigins`
+  (`src/config/core-settings.ts:247`).
 - **Private transport:** no configured listener by default; without `tls`, its server is plaintext HTTP/WebSocket
   (`src/config/core-settings.ts:169`, `src/private/core-transport.ts:263`).
 - **PostgreSQL:** the database's parts, `ssl` passed to the driver explicitly: `require` unless the host is loopback

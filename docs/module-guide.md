@@ -704,9 +704,14 @@ counts and queue (after a restart, for one).
 - **Answers.** Return `{ status, headers?, body }`, the status from 200 to 599. The body is sent as JSON unless you set
   a `Content-Type` and give a string or bytes; UmbraDB changes no body. It adds two headers to every answer:
   `X-Umbra-Version` (the build) and `X-Umbra-Config-Hash` (it changes when the process restarts with other
-  configuration data). Name your own headers without `X-Umbra-`. A handler that throws is answered 500
-  `internal-error` with a fixed message, its error going to the log. On PostgreSQL a request's read is bounded by the
-  core entry's `apiReadTimeoutMs` (504 `query-timeout`).
+  configuration data). Name your own headers without `X-Umbra-`. Where the operator sets `apiCorsOrigins`, the
+  listener also adds `Vary: Origin` (merged into yours) and, for an allowed origin, `Access-Control-Allow-Origin` and
+  `Access-Control-Expose-Headers` (replacing yours). A page on that origin can then read `ETag`, `Content-Range`,
+  `Accept-Ranges`, `Allow`, `Retry-After` and the `X-Umbra-*` headers besides those every browser shows, and send
+  `Content-Type`, `If-Match` and `Range`; any other header of your answer stays hidden from it
+  ([operator guide](operator-guide.md#web-pages-on-another-origin-apicorsorigins)). A handler that throws is answered
+  500 `internal-error` with a fixed message, its error going to the log. On PostgreSQL a request's read is bounded by
+  the core entry's `apiReadTimeoutMs` (504 `query-timeout`).
 - **Stating the height you read.** `answerChainData(read, answer)` as in §2.4. For other shapes:
   `readChainDataView(read)` gives `{ view, height, hash }`, `chainDataHeaders(view)` the three headers, and
   `withViewExtensions(body, view)` puts them in a GraphQL response's `extensions`, its `data` unchanged.
@@ -1188,8 +1193,8 @@ command ignores it. `/config` shows the addresses as bound and, in `network`, ea
   they answer reads at its cursor until `stop()`. `admin.http` answers the four admin endpoints from memory in every
   state, and after `closed` from the last snapshot; its `/health/live` runs on your thread and answers 200 with
   `"thread": "host"`, so it cannot see that thread blocked: for that probe, ask admin to listen (`admin: true` or `{
-  port }`), which answers from a thread of its own. TLS, authentication, Origin checks, connection and rate limits are
-  your server's, and so are its own error answers.
+  port }`), which answers from a thread of its own. TLS, authentication, Origin checks, cross-origin (CORS) answers
+  (`apiCorsOrigins` is the listener's), connection and rate limits are your server's, and so are its own error answers.
 - **The private link over channels** (§14), when the host carries it — a `MessageChannel`, a TEE's own carrier. The
   public process asks `privateLink: { publicSide: { channels: true } }` and gets each channel through
   `privateLink.accept(channel)`, from `startUmbraDB`'s return on: channels accepted before the link starts (after the

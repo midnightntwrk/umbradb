@@ -13,6 +13,7 @@
 
 import type { PrivateLinkChannel } from "../library/channels.js";
 import { coreHeaders } from "./api-answers.js";
+import type { CorsOrigins } from "./api-cross-origin.js";
 import { connectChannel, connectionRules, type FetchHandler, moduleApiFetch, type ModuleApiLimits, type ServedConnection } from "./api-session.js";
 import { listenModuleApi, type ModuleApiHandlers, moduleApiHandlers, type ModuleApiServer } from "./api-socket.js";
 import type { ApiDocs } from "./api-docs.js";
@@ -63,6 +64,8 @@ export interface ModuleApiStart extends ApiStartup {
   readonly routes?: ApiRoutes;
   /** The process's configuration hash, on every answer of the listener and the handlers; none unless given. */
   readonly configHash?: string;
+  /** `apiCorsOrigins`: the origins the listener answers cross-origin (`./api-cross-origin.ts`); none unless given. */
+  readonly corsOrigins?: CorsOrigins;
   /** The negative controls' changes of the mounted handlers ({@link MountedApiSeams}); none unless given. */
   readonly mounted?: MountedApiSeams;
   /** The process's topic bus, which subscriptions are served from; one with no topics unless given. */
@@ -104,8 +107,9 @@ export async function startModuleApi(input: ModuleApiStart): Promise<StartedModu
     ...(input.topics === undefined ? {} : { topics: input.topics }),
   };
   const api = new ModuleApi(routes, options);
-  const { configHash } = input;
-  const server = input.address === undefined ? null : await listenModuleApi(api, input.address, configHash === undefined ? {} : { configHash });
+  const { configHash, corsOrigins } = input;
+  const listening = { ...(configHash === undefined ? {} : { configHash }), ...(corsOrigins === undefined ? {} : { corsOrigins }) };
+  const server = input.address === undefined ? null : await listenModuleApi(api, input.address, listening);
   const { moduleApi, ...seams } = input.mounted ?? {};
   const mounted = moduleApi === undefined ? api : moduleApi(routes, options);
   const core = seams.coreHeaders === "none" ? null : coreHeaders(configHash);

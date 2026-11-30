@@ -26,7 +26,9 @@
  * - addresses are `host:port`: a host name, an IPv4 address or a bracketed IPv6 address, and a port from 0 to 65535;
  * - the integers are the plain data's (0 to 2^53 − 1), and `apiReadTimeoutMs` is from 1 to
  *   {@link MAX_READ_TIMEOUT_MS}, the read option's bounds;
- * - every nested object is strict: a field it does not have is rejected, not dropped.
+ * - every nested object is strict: a field it does not have is rejected, not dropped;
+ * - `apiCorsOrigins` is `"*"` or a non-empty list of origins as a browser sends them in `Origin` ({@link isOrigin}),
+ *   with no default: absent, the module API's listener answers no cross-origin request.
  *
  * **`ledgerTable`**: its default is the network's built-in table (`../ledger/networks.json`), and a configured table
  * adds to or replaces parts of it (`../ledger/version-table.ts`). Both schemas check the version table's rules on a
@@ -102,6 +104,41 @@ function isAddress(value: string): boolean {
 
 const address = () =>
   z.string().refine(isAddress, { error: "expected an address host:port, its port from 0 to 65535" });
+
+/** An origin's form: a scheme, `://`, then a host and an optional port, in lowercase, with no path, query or user. */
+const ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^\s/?#@A-Z]+$/;
+
+/**
+ * True for an origin as a browser sends it in `Origin`: {@link ORIGIN}'s form, and for `http` and `https` exactly the URL
+ * standard's serialization (no default port, the host in its ASCII form). Another scheme (an extension's, a web view's)
+ * has no origin of its own in the URL standard, so its form is all that is checked. `null`, an opaque origin's, is not
+ * one.
+ */
+function isOrigin(value: string): boolean {
+  if (!ORIGIN.test(value)) return false;
+  if (!/^https?:/.test(value)) return true;
+  try {
+    return new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
+
+const NOT_AN_ORIGIN =
+  "expected an origin as a browser sends it in Origin: scheme://host or scheme://host:port, in lowercase, with no path, " +
+  'no trailing slash and no default port (https://wallet.example); "*" alone, not in a list, allows any origin';
+
+/** `apiCorsOrigins`: `"*"`, any origin, or the origins allowed, at least one. */
+const corsOrigins = () =>
+  z.union(
+    [
+      z.literal("*"),
+      z
+        .array(z.string().refine(isOrigin, { error: NOT_AN_ORIGIN }))
+        .min(1, { error: "an empty list allows no origin: leave apiCorsOrigins out for none" }),
+    ],
+    { error: 'expected "*" (any origin) or a list of origins, such as ["https://wallet.example"]' },
+  );
 
 /** A port: 1 to 65535. */
 const port = () => z.number().int().min(1).max(65_535);
@@ -208,6 +245,8 @@ const BASE = {
   apiReadTimeoutMs: z.number().int().min(1).max(MAX_READ_TIMEOUT_MS).default(30_000).meta(OPERATIONAL),
   // `spec` serves /openapi.json and /asyncapi.json on the module API; `ui` also their UIs at /docs and /docs/events.
   apiDocs: z.enum(["off", "spec", "ui"]).default("off").meta(OPERATIONAL),
+  // The origins whose pages the module API's listener answers cross-origin (`../runner/api-cross-origin.ts`).
+  apiCorsOrigins: corsOrigins().optional().meta(OPERATIONAL),
   slowBlockMs: count().default(60_000).meta(OPERATIONAL),
   followingThreshold: count().default(3).meta(OPERATIONAL),
   readinessLag: count().optional().meta(OPERATIONAL),
