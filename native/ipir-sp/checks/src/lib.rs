@@ -2,10 +2,11 @@
 //!
 //! What the tests share: the production profile (`ipir-sp-1`, the one the manifest names), its public setups without
 //! the column count, the sizes of its requests, answers and masks, the recorded values the tests compare with
-//! (`expected/`), upstream's noise report and correctness certificate for one table, and the digest of every word one
-//! column block's compile produces ([`pack_digest`]).
+//! (`expected/`), upstream's noise report and correctness certificate for one table, the digest of every word one
+//! column block's compile produces ([`pack_digest`]), and the digests of whole answers ([`respond_digest`]).
 
 pub mod pack_digest;
+pub mod respond_digest;
 
 use ipir_sp::native::{NativeProfile, NativePublicSetup, NativeServer};
 use rand_chacha::{

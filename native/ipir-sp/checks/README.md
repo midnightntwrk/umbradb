@@ -8,13 +8,17 @@ inside `../vendor/ipir-sp/`, so the vendored tree stays upstream plus the patche
 |---|---|
 | `src/lib.rs` | The production profile (`ipir-sp-1`: d 2,048, q 2^54, 16-bit cells, two masks published at 29 bits, 49-bit queries, 22-bit answers), its setups without the column count (zero seed and snapshot), the sizes of requests, answers and masks, and upstream's noise report and certificate for one table |
 | `src/pack_digest.rs` | The digest of every word one column block's compile produces |
+| `src/respond_digest.rs` | The digests of whole answers of `NativeServer::respond` to fixed requests from fixed tables |
 | `tests/` | The checks below |
 | `expected/setup-without-columns.json` | The values recorded on 2026-11-24 that the tests compare with |
 | `expected/pack-digests.json` | The digests of one block's compile, written by the build without the faster block compile |
+| `expected/respond-digests.json` | The digests of whole answers, written by `respond` before patch 0004 cut it into steps |
 | `examples/noise_report.rs` | Prints one table's noise report, for upstream's certificate script |
 | `examples/setup_identifier_vectors.rs` | Writes the client's test vectors, `test/private-sync/vectors/setup-identifier/identifiers.json` |
 | `examples/pack_digests.rs` | Writes `expected/pack-digests.json` |
 | `examples/block_compile_time.rs`, `time-block-compile.sh` | Time one column block's compile, in both builds (below) |
+| `examples/respond_digests.rs` | Writes `expected/respond-digests.json` |
+| `examples/take_back_time.rs` | Times taking cells back from a first pass against the first pass (below) |
 | `run-all.sh` | Runs every check, the full-size ones included |
 
 The crate turns on patch 0002's feature `fast-block-compile` by default (`[features]` in `Cargo.toml`), as the server's
@@ -88,6 +92,41 @@ The patch carries its own test as well (`compile_one_block_tests` in `ipir-sp/sr
 it runs with `ipir-sp`'s feature `native-reinspiring`), which also puts blocks into a table, replaces one and adds
 one in both scan layouts, forced on any host; these checks use the layout the host picks.
 
+## The checks of 0004, take records back
+
+`tests/take_back.rs`, at the production profile with the setup without the column count, on the scan layout the host
+picks. A record is 49 cells side by side in one row; a table's earlier state holds records in its first slots and zeros
+after.
+
+| Test | What it shows |
+|---|---|
+| `appended_records_are_taken_back_at_2048_rows`, `…_at_8192_rows` | A table of two column blocks; records appended in one block (every other row) and across the edge of the two blocks. From the table with them, the appended cells taken back (each with its earlier value, zero) give the earlier table's first pass word for word, for requests of three rows; before taking back, the first passes differ |
+| `cells_changed_in_place_are_taken_back` | Cells overwritten (a record's last two cells in every seventh row, and 16 cells of one record) and taken back with their earlier values give the earlier first pass |
+| `several_heights_are_taken_back_from_the_last` | States A to D: appends in each step, and in C cells changed in place, among them cells B appended. From D, the changes since C, since B and since A, each cell once with its value at that state as a table layer keeps them (equal to the cells that differ), give C's, B's and A's first passes |
+| `an_answer_from_a_taken_back_first_pass_equals_the_earlier_answer_in_untouched_blocks` | Four column blocks, appends in blocks 1 and 2. The answer packed from the first pass taken back to A, with the current compiled state, has the bytes of the answer of the table built whole at A in blocks 0 and 3, and decodes there to A's cells; in blocks 1 and 2 it differs, since their compiled state at A is needed there (the next patch's) |
+| `changes_outside_the_table_are_refused` | A row or column outside the table, among changes that are fine, on the serial and the parallel path, a first pass of another width and a request read for another row count are refused, and the first pass is as it was; an empty list and a cell at its value now change nothing; one wrong earlier value changes that column's word only |
+| `respond_gives_the_answers_it_gave_before` | `respond`, now made of `read_request`, `first_pass` and `pack_response`, gives the answers `expected/respond-digests.json` holds (9 requests to tables of 2,048 × 2,048, 2,048 × 6,144 and 8,192 × 4,096), and the three steps give `respond`'s bytes |
+
+The patch carries its own test (`take_back_tests` in `ipir-sp/src/native.rs`, d = 16, at 32, 2,048 and 8,192 rows): it
+lays a built table's cells out again, in both scan layouts (the 16-column tiles of the AVX-512 VNNI scan and plain
+columns) and both storages (one byte and two bytes a cell), whichever the host would pick, reads every cell back, and
+takes appended and changed cells back in each; and the refusals, with a value outside an 8-bit table's range.
+
+`expected/respond-digests.json` was written by `respond` as it was before patch 0004 (that file's version of
+`ipir-sp/src/native.rs`, put back for one build), from `native/ipir-sp/`:
+
+```sh
+cargo run --locked --release -p ipir-sp-checks --no-default-features --example respond_digests -- \
+  checks/expected/respond-digests.json
+```
+
+## Timing taking cells back
+
+`examples/take_back_time.rs [rows] [cols] [runs]` builds one table of the production profile (8,192 × 20,480 by
+default, random cells), and times the first pass of one request and `take_back` of 0, 1,000, 100,000 and 1,000,000
+changed cells, placed as appended records and scattered, each the median of the runs (9 by default) after a warm-up.
+One JSON line a measurement.
+
 ## Timing one block's compile
 
 `examples/block_compile_time.rs` times `NativeServer::compile_block` for one block at the production profile (hints,
@@ -104,8 +143,13 @@ certificate script:
 ```sh
 cargo test --locked --release -p ipir-native-client -p ipir-sp-checks
 cargo test --locked --release -p ipir-sp-checks --no-default-features
+cargo test --locked --release -p ipir-sp --features native-reinspiring
+cargo test --locked --release -p ipir-sp --features native-reinspiring,fast-block-compile
 checks/run-all.sh [<folder for the reports and certificates>]
 ```
+
+The third and fourth commands run the tests patches 0003 and 0004 carry in `ipir-sp` (with upstream's tests of its
+native server, which its feature `native-reinspiring` compiles), without and with the faster block compile.
 
 The default run leaves out the one table of 32,768 × 32,768 cells (2^30 cells, about 2 GiB and half a minute):
 its two tests are `#[ignore]`d. `run-all.sh` runs them too, one test at a time. `IPIR_SP_CHECKS_OUT=<folder>` keeps

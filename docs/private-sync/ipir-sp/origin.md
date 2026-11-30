@@ -26,7 +26,7 @@ crates.io (Valar's fork of `spiral-rs`), also pinned by upstream.
 A client written in Rust can take `reinspiring`, `inspiring` and `valar-spiral-rs` from crates.io, where each is
 published at the version above: `reinspiring =0.1.3-rc.1` pins `inspiring =0.1.0-rc.3` and `valar-spiral-rs
 =0.5.3-rc.1`, so the arithmetic is the server's. The repository's copy is the reference: where it differs from
-upstream, `native/ipir-sp/patches/` holds the changes. Today there are three:
+upstream, `native/ipir-sp/patches/` holds the changes. Today there are four:
 
 - 0001, in `ipir-native-client`: the setup without the column count (`NativePublicSetup::new_without_columns`,
   `setup-identifier.md`), which the crates.io release `0.1.0-rc.1` does not have. So a Rust client takes
@@ -35,3 +35,6 @@ upstream, `native/ipir-sp/patches/` holds the changes. Today there are three:
   `fast-block-compile`, which is off unless a build turns it on. It gives the same words. A client builds without it
   and so runs upstream's code, the same as `reinspiring` on crates.io (`server-notes.md`).
 - 0003, in `ipir-sp`: the server compiles one column block alone (`server-notes.md`). A client does not use `ipir-sp`.
+- 0004, in `ipir-sp`: the server cuts its answer into steps and can take changed cells back from the first of them,
+  the scan of the table, toward answering as the table was at an earlier height. An answer at the current height is
+  the bytes it was. A client does not use `ipir-sp`.

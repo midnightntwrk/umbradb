@@ -39,6 +39,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   a table (`from_blocks`, `replace_block`, `push_block`), so a block is compiled alone and a table gains a block without
   compiling the others; tables put together this way equal whole builds byte for byte. `ipir-sp.yml` runs the tests
   and checks in both builds.
+- `native/ipir-sp/patches/`: patch 0004 cuts `NativeServer::respond` into its stages (`read_request`, `first_pass`,
+  `pack_response`), which give the same answers, and adds `NativeServer::take_back`, which takes changed cells, each
+  named with its earlier value, back from a first pass, so the first pass of an answer at an earlier height comes from
+  the current cells at one multiply-add a changed cell. `ipir-sp.yml` also runs the tests of `ipir-sp`'s native
+  server, the patches' own among them, in both builds.
 - A zswap output's preimage evidence: `LedgerEvent` (now a type of the package entry, with `ZswapEvidence`) has
   `evidence` (`ciphertext`, `public` or `none` for a `zswap-output`, null for every other kind) and `ciphertext` (for
   `ciphertext` evidence, its 224 bytes: the sender's point in its 32-byte compressed encoding, then six elements, each

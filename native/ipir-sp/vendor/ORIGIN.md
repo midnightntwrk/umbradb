@@ -92,6 +92,9 @@ changes and why in `../patches/README.md`:
 - `0003-compile-one-block.patch`: `ipir-sp` gains `NativeServer::compile_block` and the calls that put separately
   compiled column blocks into a table (`from_blocks`, `replace_block`, `push_block`), and the feature `checks` (two
   read-only accessors that only UmbraDB's checks use).
+- `0004-take-records-back.patch`: `ipir-sp`'s `NativeServer::respond` is cut into its stages (`read_request`,
+  `first_pass`, `pack_response`), with the same output, and `NativeServer::take_back` takes changed cells back from a
+  first pass.
 
 `check-copy.sh` (below) finds the copy equal to a fresh archive of the commit, less the paths left out above, the
 two files renamed above under their name here, with those patches applied.
