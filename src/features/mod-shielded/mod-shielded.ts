@@ -18,10 +18,13 @@
  *   messages of the generations published since, which leave the core's queue once that block has committed. It writes no table and has no migration: its state is its folder of
  *   files and its tables in memory, built again at each start.
  * - **The add-on.** At `on-start-db` it loads the IPIR+SP add-on (`npm run build:native`); without it the process is
- *   refused with the add-on's message. {@link modShielded} takes the engine, so a test passes another. It logs the
- *   add-on's report of its answer backends once (the backend picked, a backend that failed its probe), and each
- *   warning the add-on gives (a table's GPU that failed, the CPU answering), with the module's prefix. It passes no
- *   other option: the add-on's default backends, `cuda,wgpu,cpu`.
+ *   refused with the add-on's message. {@link modShielded} takes the engine function, so a test passes another. Its
+ *   settings `answerBackends` and `deviceMemoryBudget` reach the add-on's `load` (`backends`, `memoryBudget`); without
+ *   them it passes neither, and the add-on's defaults hold (`cuda,metal,wgpu,cpu`, no budget). The add-on has one
+ *   setting a process: a start whose values differ from those `mod-dust` started with in the same process is refused,
+ *   naming both (`MOD_SHIELDED` and `MOD_DUST` are both given the layer's `load`, so they share one setting). It logs
+ *   the add-on's report of its answer backends once (the backend picked, a backend that failed its probe), and each
+ *   warning the add-on gives (a table's GPU that failed, the CPU answering), with the module's prefix.
  * - **Requires** `blocks` (a block's hash and time), `chain-identity` (the genesis hash; a database whose first height is
  *   not 0 is refused, the date map starting at genesis), `ledger-parameters` (`globalTtl`) and `db`. It starts mid-chain:
  *   added to a database synced from 0, it reads what the core stored.
@@ -37,13 +40,15 @@ import { load } from "../../private-sync/ipir-sp/index.js";
 import type { TableEngine } from "../../private-sync/tables/follow/index.js";
 import { masksRoute, queryRoute, type RouteRefusal } from "../../private-sync/tables/index.js";
 import {
-  backendWarnings,
+  ANSWER_BACKEND_SETTINGS,
+  type EngineOptions,
   fileRoute,
   GENERATIONS_MESSAGE,
   GENERATIONS_TOPIC,
   heightManifestRoute,
   logBackends,
   manifestRoute,
+  moduleEngine,
   type ReadSource,
   SubmoduleRegistry,
   SyncModuleCore,
@@ -79,6 +84,9 @@ const perTable = z
  * - `chunks`: per table, the free room a build adds, in records (groups for `paths`); about 6 months of Mainnet's growth
  *   by default.
  * - `margins`: per table, the room left under which its next layout is built in the background.
+ * - `answerBackends` and `deviceMemoryBudget`: the IPIR+SP add-on's answer backends to try, in order (`cuda`, `metal`,
+ *   `wgpu`, `cpu`, each once), and the bytes it may hold on a GPU (`ANSWER_BACKEND_SETTINGS`); the add-on's defaults
+ *   without them. The same as `mod-dust`'s in one process.
  */
 export const MOD_SHIELDED_SETTINGS = z.object({
   folder: z.string().min(1).meta({ kind: "operational" }),
@@ -86,6 +94,7 @@ export const MOD_SHIELDED_SETTINGS = z.object({
   windowHeights: positive.default(20).meta({ kind: "operational" }),
   chunks: perTable.meta({ kind: "operational" }),
   margins: perTable.meta({ kind: "operational" }),
+  ...ANSWER_BACKEND_SETTINGS,
 });
 
 /** The settings as the module reads them. */
@@ -116,10 +125,11 @@ export function shieldedRegistryOf(p: ProcessContext): SubmoduleRegistry {
 const log = (line: string): void => console.warn(line);
 
 /**
- * `mod-shielded` over the tables' engine `engine` gives (the add-on's `load({ onWarning })` for {@link MOD_SHIELDED}),
- * called with the handler that logs the engine's warnings.
+ * `mod-shielded` over the tables' engine `engine` gives (the add-on's `load` for {@link MOD_SHIELDED}), called with the
+ * handler that logs the engine's warnings and the add-on's options of the module's answer-backend settings. The
+ * modules given one engine function share one answer-backend setting.
  */
-export function modShielded(engine: (onWarning: (warning: string) => void) => TableEngine): DefinedModule<ModuleDeclaration> {
+export function modShielded(engine: (options: EngineOptions) => TableEngine): DefinedModule<ModuleDeclaration> {
   return defineModule({
     id: MOD_SHIELDED_ID,
     version: UMBRADB_VERSION,
@@ -142,7 +152,8 @@ export function modShielded(engine: (onWarning: (warning: string) => void) => Ta
           );
         }
         // Without the add-on built, this throws its message, naming the command that builds it: the process is refused.
-        const tables = engine(backendWarnings(MOD_SHIELDED_ID, log));
+        // So is a start whose answer-backend settings differ from those of the process's other sync module.
+        const tables = moduleEngine(MOD_SHIELDED_ID, settings, engine, log);
         await logBackends(MOD_SHIELDED_ID, tables, log);
         const registry = new SubmoduleRegistry("mod-shielded");
         const core = new SyncModuleCore({
@@ -193,5 +204,5 @@ export function shieldedCoreOf(p: ProcessContext): SyncModuleCore {
   return coreOf(p);
 }
 
-/** `mod-shielded` over the server's IPIR+SP add-on (see the module comment). */
-export const MOD_SHIELDED = modShielded((onWarning) => load({ onWarning }));
+/** `mod-shielded` over the server's IPIR+SP add-on, given the layer's `load` itself (see the module comment). */
+export const MOD_SHIELDED = modShielded(load);

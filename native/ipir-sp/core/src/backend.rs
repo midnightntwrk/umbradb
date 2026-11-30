@@ -2,11 +2,11 @@
 //! table". The CPU's implementation is [`CpuBackend`], upstream's answer assembled from its public functions; a device
 //! backend answers all of a call's requests in one scan behind the same trait, without touching the callers.
 //!
-//! A backend is one per process and kind (`cpu`, `wgpu`, `cuda`), shared by the tables placed on it, which it tells
-//! apart by their numbers. A table's part on a backend lives from [`AnswerBackend::open`] (allocated once, for the
-//! table's capacity, or refused) to [`TableChange::Released`]; between the two the backend is told of every block set
-//! and of the count of blocks served, one call a step ([`AnswerBackend::changes`]), and answers whole calls
-//! ([`AnswerBackend::answer_encoded`]).
+//! A backend is one per process and kind (`cpu`, `wgpu`; later the native `cuda` and `metal`), shared by the tables
+//! placed on it, which it tells apart by their numbers. A table's part on a backend lives from [`AnswerBackend::open`]
+//! (allocated once, for the table's capacity, or refused) to [`TableChange::Released`]; between the two the backend is
+//! told of every block set and of the count of blocks served, one call a step ([`AnswerBackend::changes`]), and answers
+//! whole calls ([`AnswerBackend::answer_encoded`]).
 
 use crate::{CheckedRequest, ServedBlock, TableView};
 use ipir_native_client::wire::{down, encode, packed_len};
@@ -237,7 +237,7 @@ fn answer_one(table: &TableView<'_>, request: &CheckedRequest) -> Result<Vec<u64
 }
 
 /// The backends this build has, by name, in the order a server tries them: `wgpu` when built with the feature of
-/// that name, then the CPU. (`cuda` is a known name this build does not have: [`crate::probe`].)
+/// that name, then the CPU. (`cuda` and `metal` are known names this build does not have: [`crate::probe`].)
 pub fn backends() -> Vec<&'static str> {
     let mut built = Vec::new();
     if cfg!(feature = "wgpu") {

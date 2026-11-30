@@ -70,7 +70,7 @@ mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
-const ABI: u32 = 7;
+const ABI: u32 = 8;
 
 /// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
 /// the pool is idle, so that `pools()` never waits for the pool's threads, and makes, on the JavaScript thread, the
@@ -311,7 +311,8 @@ fn current_backends() -> Option<Arc<Backends>> {
 /// How the answer backends of this process are chosen (`probe`).
 #[napi(object)]
 pub struct ProbeSettings {
-    /// The backends to try, in order (`cuda`, `wgpu`, `cpu`); `cuda,wgpu,cpu` by default.
+    /// The backends to try, in order (`cuda`, `metal`, `wgpu`, `cpu`); `cuda,metal,wgpu,cpu` by default. `cuda` and
+    /// `metal` are known names this add-on does not build: probed, each is `not-built`.
     pub backends: Option<Vec<String>>,
     /// Bytes the add-on may hold on a device for its tables, each with one call's scratch.
     pub memory_budget: Option<f64>,
@@ -598,7 +599,7 @@ pub struct About {
     pub features: Vec<String>,
     /// The answer backends it has, in the order a server tries them (`wgpu`, `cpu`).
     pub backends: Vec<String>,
-    /// The answer backends a setting may name, in the default order (`cuda`, `wgpu`, `cpu`).
+    /// The answer backends a setting may name, in the default order (`cuda`, `metal`, `wgpu`, `cpu`).
     pub known: Vec<String>,
 }
 

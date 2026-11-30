@@ -105,19 +105,20 @@ const ABOUT = {
   version: "0.0.0",
   features: ["fast-block-compile"],
   backends: ["cpu"],
-  known: ["cuda", "wgpu", "cpu"],
+  known: ["cuda", "metal", "wgpu", "cpu"],
 };
 
 /** A probe's report as the add-on gives it: absent values left out. */
 const REPORT = {
-  order: ["cuda", "wgpu", "cpu"],
+  order: ["cuda", "metal", "wgpu", "cpu"],
   picked: "cpu",
   backends: [
     { name: "cuda", state: "not-built", reason: "this add-on has no CUDA backend" },
+    { name: "metal", state: "not-built", reason: "this add-on has no Metal backend" },
     { name: "wgpu", state: "failed", reason: "no GPU adapter", probeMs: 3 },
     { name: "cpu", state: "picked", reason: "answers on this machine's cores" },
   ],
-  log: ["IPIR+SP answers are made by the cpu backend (setting cuda,wgpu,cpu)"],
+  log: ["IPIR+SP answers are made by the cpu backend (setting cuda,metal,wgpu,cpu)"],
   warnings: [],
   deviceBytes: 0,
 };
@@ -372,11 +373,12 @@ describe("the answer backends", () => {
     const addon = load({ path: standIn(), backends: ["wgpu", "cpu"], memoryBudget: 2 ** 30, onWarning: (w) => seen.push(w) });
     const report = await addon.backends();
     expect(report).toEqual({
-      order: ["cuda", "wgpu", "cpu"],
+      order: ["cuda", "metal", "wgpu", "cpu"],
       picked: "cpu",
       memoryBudget: null,
       backends: [
         { name: "cuda", state: "not-built", reason: "this add-on has no CUDA backend", adapter: null, limits: null, probeMs: null },
+        { name: "metal", state: "not-built", reason: "this add-on has no Metal backend", adapter: null, limits: null, probeMs: null },
         { name: "wgpu", state: "failed", reason: "no GPU adapter", adapter: null, limits: null, probeMs: 3 },
         { name: "cpu", state: "picked", reason: "answers on this machine's cores", adapter: null, limits: null, probeMs: null },
       ],
@@ -399,7 +401,7 @@ describe("the answer backends", () => {
     const file = standIn();
     expect(() => load({ path: file, memoryBudget: 0 })).toThrow(expect.objectContaining({ kind: "invalid" }));
     expect(() => load({ path: file, memoryBudget: 1.5 })).toThrow(/whole number of bytes/);
-    expect(() => load({ path: file, backends: [1] as unknown as string[] })).toThrow(/list of names/);
+    expect(() => load({ path: file, backends: [1] as unknown as string[] })).toThrow("the answer backends are a list of names (cuda, metal, wgpu, cpu)");
     probes.length = 0;
     const addon = load({ path: file, timing: true, testing: { noAdapter: true } });
     expect((await addon.testing.probeAgain({ backends: ["cpu"] })).picked).toBe("wgpu");

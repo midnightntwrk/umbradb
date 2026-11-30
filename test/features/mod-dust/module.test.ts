@@ -372,7 +372,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust on $name", (backend) => {
       lines.push(String(line));
     });
     let engine: ReportingEngine | undefined;
-    const module = modDust((onWarning) => (engine = new ReportingEngine(onWarning))) as ModuleDeclaration;
+    const module = modDust(({ onWarning }) => (engine = new ReportingEngine(onWarning))) as ModuleDeclaration;
     const model = new DustModel("module backends", { eras: [0] });
     const sub = new DustSubmodule(model, { id: "test-dust-all", names: ALL_DUST_NAMES });
     const run = await startRun(await backend.database(), {

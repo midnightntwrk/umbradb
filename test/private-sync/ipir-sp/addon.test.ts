@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { masksBytes, responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
 import {
   ADDON_ABI,
+  ANSWER_BACKENDS,
   type IpirSpAddon,
   IpirSpError,
   load,
@@ -53,7 +54,8 @@ describe.skipIf(addon === undefined)(`the server's add-on${skip}`, () => {
   it("reports its interface, its features, its backends, the profile and the sizes", () => {
     expect(ipir.about.abi).toBe(ADDON_ABI);
     expect(ipir.about.backends).toContain("cpu");
-    expect(ipir.about.known).toEqual(["cuda", "wgpu", "cpu"]);
+    expect(ipir.about.known).toEqual(["cuda", "metal", "wgpu", "cpu"]);
+    expect(ipir.about.known).toEqual([...ANSWER_BACKENDS]);
     for (const feature of ipir.about.features) expect(["fast-block-compile", "wgpu"]).toContain(feature);
     const setup = ipir.setup(2048);
     expect(setup.profile).toMatchObject({ name: "ipir-sp-1", ring: 2048, qBits: 54, pBits: 16, maskBits: 29 });

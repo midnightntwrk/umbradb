@@ -54,9 +54,10 @@
 //! `unsafe` code is denied but in one private module: the two system calls a thread's priority takes on Linux and on
 //! macOS.
 //! The answer backends ([`probe`]): `cpu`, always; `wgpu` with the feature of that name ([`gpu`]: Metal on macOS,
-//! Vulkan on Linux); `cuda`, a known name this build does not have. A process probes the backends its setting lists,
-//! in order, at its first use ([`Backends::probe`]); a table is placed on the first that passed and takes it
-//! ([`Table::build_placed`], [`Backends::placement`]). Every backend gives the same bytes.
+//! Vulkan on Linux); `cuda` and `metal`, the native backends, known names this build does not have. A process probes
+//! the backends its setting lists, in order (`cuda,metal,wgpu,cpu` by default), at its first use
+//! ([`Backends::probe`]); a table is placed on the first that passed and takes it ([`Table::build_placed`],
+//! [`Backends::placement`]). Every backend gives the same bytes.
 
 #![deny(unsafe_code)]
 

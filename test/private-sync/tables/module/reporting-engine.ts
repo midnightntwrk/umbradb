@@ -10,7 +10,7 @@ import { StandInEngine } from "../follow/stand-in-engine.js";
 export const PROBE_WARNING = "the wgpu answer backend failed its probe: no GPU adapter (a test's)";
 
 /** The report's line naming the backend picked. */
-export const PICKED = "IPIR+SP answers are made by the cpu backend (setting cuda,wgpu,cpu)";
+export const PICKED = "IPIR+SP answers are made by the cpu backend (setting cuda,metal,wgpu,cpu)";
 
 /** A warning of a table while it runs (its GPU failed, the CPU answered). */
 export const CALL_WARNING = "the wgpu backend failed to answer a call of 32 requests (a test's); the CPU answered it";

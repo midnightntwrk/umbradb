@@ -1346,7 +1346,10 @@ its own, built around the module API rather than in it:
   no name. What both private sync modules share is in `src/private-sync/tables/module/`, which imports nothing of the
   core.
 - **It needs the IPIR+SP add-on** built on the machine (`npm run build:native`); without it, startup is refused with
-  the add-on's message ([operator-guide.md](operator-guide.md#private-shielded-sync-mod-shielded)).
+  the add-on's message ([operator-guide.md](operator-guide.md#private-shielded-sync-mod-shielded)). Its settings
+  `answerBackends` and `deviceMemoryBudget` reach the add-on's `load`; the add-on has one setting a process, so both
+  sync modules give the same values, which the shared library checks at each module's start
+  (`src/private-sync/tables/module/backends.ts`) rather than one module reading the other's settings.
 - **Its submodules ship as modules of their own**, each enabled by its entry. `mod-shielded-nullifiers`
   (`src/features/mod-shielded-nullifiers/`) gives `nullifiers`, its file and its table, from the `zswap-input` rows
   `core-ledger-state` stores (it requires `mod-shielded-registry` and `ledger-events`); it has no table, setting or

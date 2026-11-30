@@ -43,7 +43,7 @@ without that feature, because two of the functions it changes also handle the wa
 ## Every answer backend gives the same bytes
 
 A server answers on one of its answer backends: its cores, or a GPU (through `wgpu`: Metal on macOS, Vulkan on Linux),
-and later CUDA on NVIDIA cards. The GPU computes the same arithmetic in exact integer steps (every sum modulo 2^54, the
+and later the native backends, CUDA on NVIDIA cards and Metal on Apple's. The GPU computes the same arithmetic in exact integer steps (every sum modulo 2^54, the
 same rounding to 22 bits, the same packing), so an answer is byte-identical whichever backend made it, and a server
 moves a table between backends (a GPU that fails, a table that does not fit) without a client noticing. A server
 checks it when it starts: its probe answers a call on a small table on the GPU and on the CPU and uses the GPU only if

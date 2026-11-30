@@ -418,29 +418,48 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
 
 ### Answer backends
 
-The add-on answers a table's requests on one of three answer backends, and every one gives the same bytes:
+The add-on answers a table's requests on one of four answer backends, and every one gives the same bytes:
 
-- `cuda`: NVIDIA cards through CUDA. A known name; this version does not build it.
+- `cuda`: NVIDIA cards through CUDA, natively. A known name; this version does not build it.
+- `metal`: Apple GPUs through Metal, natively. A known name; this version does not build it. (`wgpu` reaches the same
+  GPUs through Metal.)
 - `wgpu`: a GPU through Metal (macOS) or Vulkan (Linux): the table's cells and its blocks' compiled matrices stay on
   the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
 - `cpu`: the machine's cores, always there.
 
-**The setting** is the add-on's `load` option `backends`, an ordered list of backends, `cuda,wgpu,cpu` by default; a
-program that loads the add-on passes its own. When the process first uses the add-on it probes each listed backend in
-order: for `wgpu`, it opens the GPU, answers a call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU
-and compares the bytes, then allocates and frees one buffer of the largest size a table binds (1 GiB at most). The
-first backend that passes answers the process's tables; the ones after it that pass take the tables that do not fit
-it. The probe runs on a thread of its own, its work on a pool of its own; builds asked for meanwhile wait for it on
-their pool, and the report (`backends()`) never waits for it. A buffer the GPU refuses during the probe, or a probe
-that panics, fails `wgpu` like any refusal: the next listed backend answers.
+**The setting** is an ordered list of backends, `cuda,metal,wgpu,cpu` by default: the sync modules' setting
+`answerBackends` (in the entries of `mod-shielded` and `mod-dust`, below), or the add-on's `load` option `backends` for
+a program that loads the add-on itself. A list names each backend once, and at least one. When the process first uses
+the add-on it probes each listed backend in order. A backend this version does not build (`cuda`, `metal`) is reported
+`not-built` at once, without a warning, and the next is probed. For `wgpu`, the probe opens the GPU, answers a call of
+32 requests on a 2,048 × 2,048 table on the GPU and on the CPU and compares the bytes, then allocates and frees one
+buffer of the largest size a table binds (1 GiB at most). The first backend that passes answers the process's tables;
+the ones after it that pass take the tables that do not fit it. The probe runs on a thread of its own, its work on a
+pool of its own; builds asked for meanwhile wait for it on their pool, and the report (`backends()`) never waits for
+it. A buffer the GPU refuses during the probe, or a probe that panics, fails `wgpu` like any refusal: the next listed
+backend answers.
 
-- `cpu` alone: no GPU is opened.
-- A list without `cpu` (`wgpu`, or later `cuda,wgpu`) is strict: when none of its backends passes, the process builds
-  no table and the module refuses to start, with the probe's report in the error; a table none of them takes is
-  refused with the figures. Use it where answering at the CPU's speed is worse than not starting.
+**One version, forced** by the list:
+
+- `["cpu"]`: the CPU alone; no GPU is opened.
+- One backend alone (`["wgpu"]`; `["cuda"]` and `["metal"]` once they are built) is strict: when it does not pass its
+  probe, the process builds no table. The sync modules log the probe's report at the process's start (`no IPIR+SP
+  answer backend of the setting wgpu passed its probe`), their tables are refused with it, and their routes answer
+  `503 not-ready`; a table it does not take is refused with the figures. Use it where answering at the CPU's speed is
+  worse than not serving.
+- One backend and then `cpu` (`["wgpu", "cpu"]`): that backend where it passes, the CPU where it does not, never
+  another GPU path.
 - A software GPU (llvmpipe, lavapipe, SwiftShader) is never picked: the cores answer faster than an emulated GPU.
 
-**The memory budget** (optional, in bytes) is what the add-on may hold on a GPU: for a card shared with other work. A
+**One setting a process.** The add-on probes once a process, with one setting. Both sync modules of a process give
+the same `answerBackends` and `deviceMemoryBudget` (left out in both, or written alike; the default list written out
+is the same as none); otherwise the module that starts second is refused, and the process with it:
+`mod-dust is refused: its answerBackends wgpu,cpu and deviceMemoryBudget none differ from mod-shielded's, which started
+first in this process: answerBackends cuda,metal,wgpu,cpu (the default) and deviceMemoryBudget none. The IPIR+SP add-on
+has one setting a process: give every sync module of the process the same answerBackends and deviceMemoryBudget`.
+
+**The memory budget** (optional, in bytes) is what the add-on may hold on a GPU: for a card shared with other work. It
+is the sync modules' setting `deviceMemoryBudget`, or the add-on's `load` option `memoryBudget`. A
 table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
 block, held from the build to the release) plus the scratch of one call of 32 requests (13 MiB at 2,048 × 2,048, 86 MiB
 at 14,336 × 34,816, 167 MiB at 32,768 × 32,768) fit it. Without a budget only the device's limits and its refusals
@@ -456,8 +475,8 @@ host bytes.
 
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
-- `IPIR+SP answers are made by the wgpu backend on Apple M4 Max, integrated GPU, Metal (setting cuda,wgpu,cpu)`: the
-  backend picked, and the GPU it opened.
+- `IPIR+SP answers are made by the wgpu backend on Apple M4 Max, integrated GPU, Metal (setting cuda,metal,wgpu,cpu)`:
+  the backend picked, and the GPU it opened. A backend not built is not logged: `backends()` reports it `not-built`.
 - `the wgpu answer backend failed its probe: …`, with the reason: `no GPU adapter …` (no GPU, or no Vulkan driver on
   Linux), `the only adapter is a software one …`, `answers differ from the CPU's on the probe's table …` (a driver or
   device fault: report it), `the device refused a buffer of … bytes, the largest a table binds …`. The next backend
@@ -657,9 +676,17 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
     manifests are kept, and each public file keeps their states. The window's files and memory grow with it.
   - `chunks` and `margins`: per table (`commitments`, `nullifiers`, `paths`), the room a build adds and the room left
     under which the next layout is built (the tables, above). The defaults are about 6 months of Mainnet's growth.
-  - No answer-backend setting: the module loads the add-on with its default list, `cuda,wgpu,cpu` ("Answer
-    backends", above), and with no memory budget or build-thread count. This version has no configuration setting
-    for any of them.
+  - `answerBackends` and `deviceMemoryBudget` (neither by default): the add-on's answer backends to try, in order, and
+    the bytes it may hold on a GPU ("Answer backends", above: forcing one version, and the start refused when
+    `mod-dust` in the same process gives other values). Without them the add-on's defaults hold, `cuda,metal,wgpu,cpu`
+    and no budget. The CPU alone, for both modules:
+
+    ```ts
+    MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded", answerBackends: ["cpu"] } }),
+    MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust", answerBackends: ["cpu"] } }),
+    ```
+
+    The module loads the add-on with no build-thread count; this version has no configuration setting for it.
 - **A start** (at the first committed height within the distance, or after a restart once the node announced the
   head): its folder is checked against the chain (its record `module.json`: another genesis, a height above the
   database's, or another block's hash at that height empty what the module owns there), each submodule brings its files from their records to
@@ -763,9 +790,8 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
     `mod-shielded` checks its own. The public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8
     a change of one, and 32 a full group of each tree; about 9 MB for Mainnet's era as read on 2026-11-23 (923,157
     spends, 10,392 first coins).
-  - No answer-backend setting: the module loads the add-on with its default list, `cuda,wgpu,cpu` ("Answer
-    backends", above), and with no memory budget or build-thread count, as `mod-shielded` does. This version has no
-    configuration setting for any of them.
+  - `answerBackends` and `deviceMemoryBudget`, as `mod-shielded`'s ("Answer backends", above), with the same values as
+    `mod-shielded`'s in one process: the module that starts second with other values is refused.
   - **A new ledger era** (a later fork that empties the Dust state) stops what it serves and starts again at its first
     block, in a new era folder: every submodule is started again (one dropped in the earlier era too), every table is
     built again and the window holds one height. Earlier heights answer `410 era-changed`.

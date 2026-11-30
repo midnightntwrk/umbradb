@@ -4,9 +4,10 @@
  * {@link load} throws one {@link IpirSpError} of kind `not-built`, naming the command that builds it, when it is
  * absent. A sync module calls `load()` when it starts and refuses to start with that error.
  *
- * The add-on answers on one of its answer backends: `cuda` (not built in this version), `wgpu` (a GPU through Metal
- * or Vulkan) and `cpu`. A process probes the backends its setting lists ({@link LoadOptions.backends}), in order, once,
- * before its first table ({@link IpirSpAddon.backends}); every backend gives the same bytes.
+ * The add-on answers on one of its answer backends: the native `cuda` (NVIDIA cards) and `metal` (Apple GPUs), neither
+ * built in this version, `wgpu` (a GPU through Metal or Vulkan) and `cpu`. A process probes the backends its setting
+ * lists ({@link LoadOptions.backends}), in order, once, before its first table ({@link IpirSpAddon.backends}); every
+ * backend gives the same bytes.
  */
 
 import { existsSync } from "node:fs";
@@ -33,7 +34,7 @@ export const ADDON_PATH = fileURLToPath(new URL("../../../native/ipir-sp/node/ip
 export const BUILD_COMMAND = "npm run build:native";
 
 /** The add-on's interface version this layer speaks. */
-export const ADDON_ABI = 7;
+export const ADDON_ABI = 8;
 
 /** The most answers in flight in the process when {@link LoadOptions.maxAnswersInFlight} sets none. */
 export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
@@ -44,8 +45,11 @@ export const DEFAULT_ANSWERS_IN_FLIGHT = 64;
  */
 export const MAX_CELLS_AT_ONCE = 2 ** 27;
 
-/** The answer backends a setting may name, in the order a server tries them by default. */
-export const ANSWER_BACKENDS = ["cuda", "wgpu", "cpu"] as const;
+/**
+ * The answer backends a setting may name, in the order a server tries them by default: the native backends (`cuda`,
+ * `metal`), then `wgpu`, then the CPU.
+ */
+export const ANSWER_BACKENDS = ["cuda", "metal", "wgpu", "cpu"] as const;
 
 /** The profile `ipir-sp-1`'s constants, as the add-on reports them. */
 export interface IpirSpProfile {
@@ -95,7 +99,7 @@ export interface IpirSpDeviceLimits {
 
 /** One answer backend in the probe's report. */
 export interface IpirSpBackendReport {
-  /** `cuda`, `wgpu` or `cpu`. */
+  /** `cuda`, `metal`, `wgpu` or `cpu`. */
   readonly name: string;
   readonly state: IpirSpBackendState;
   /** Why it failed, is not built or not listed; for the CPU, what it is. */
@@ -279,15 +283,19 @@ export interface LoadOptions {
    */
   readonly buildThreads?: number;
   /**
-   * The answer backends to try, in order, from `cuda`, `wgpu` and `cpu`; all three in that order by default. The first
-   * that passes its probe answers the process's tables; a table that does not fit it goes to the next listed backend
-   * that takes it. Without `cpu`, a process whose listed backends all fail refuses to build tables, and so does a
-   * table none of them takes. Read by the first probe of the process: later loads may only repeat it.
+   * The answer backends to try, in order, from {@link ANSWER_BACKENDS} (`cuda`, `metal`, `wgpu`, `cpu`), each once;
+   * all four in that order by default. The first that passes its probe answers the process's tables; a table that does
+   * not fit it goes to the next listed backend that takes it. A backend this add-on does not build (`cuda` and `metal`
+   * in this version) is reported `not-built` and the next is probed. Without `cpu`, a process whose listed backends
+   * all fail refuses to build tables, and so does a table none of them takes: a list of one backend forces it, and one
+   * backend then `cpu` uses it where it passes. Read by the first probe of the process: later loads may only repeat it
+   * (the default list written out is the same as none).
    */
   readonly backends?: readonly string[];
   /**
    * Bytes the add-on may hold on a GPU for all its tables, each with the scratch of one call of 32 requests: for a card
-   * shared with other work. Without it, only the device's limits and its refusals decide.
+   * shared with other work; a whole number above 0. Without it, only the device's limits and its refusals decide.
+   * Read by the first probe of the process, as {@link backends}.
    */
   readonly memoryBudget?: number;
   /** Times each call on the device ({@link IpirSpAnswers.deviceMs}): for the timing code; off in a server. */
@@ -397,7 +405,7 @@ function probeSettings(options: LoadOptions): AddonProbeSettings | undefined {
     return undefined;
   }
   if (backends !== undefined && (!Array.isArray(backends) || backends.some((b) => typeof b !== "string"))) {
-    throw new IpirSpError("invalid", "the answer backends are a list of names (cuda, wgpu, cpu)");
+    throw new IpirSpError("invalid", `the answer backends are a list of names (${ANSWER_BACKENDS.join(", ")})`);
   }
   if (memoryBudget !== undefined && (!Number.isSafeInteger(memoryBudget) || memoryBudget < 1)) {
     throw new IpirSpError("invalid", `a memory budget is a whole number of bytes above 0, got ${memoryBudget}`);

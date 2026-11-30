@@ -4,10 +4,10 @@
  * `IpirSpError` of kind `not-built` that names the command building it.
  *
  * - `load({ path?, onWarning?, maxAnswersInFlight?, buildThreads?, backends?, memoryBudget?, timing? })` →
- *   `IpirSpAddon`: `about`, `backends()` (the probe of the answer backends, once a process: `cuda`, `wgpu`, `cpu`),
- *   `setup(rows)`, `sizes(rows, cols)`, `build({ rows, capacity, cells | blocks, backend?, pool? })` → `{ table,
- *   blockMasks, generation, buildMs, pool, warnings }`, `pools()`, `tableCount()`. Builds run on the build pool (a
- *   quarter of the cores, at a lower priority) unless `pool` is `main`, where answers and a block's compile run.
+ *   `IpirSpAddon`: `about`, `backends()` (the probe of the answer backends, once a process: `cuda`, `metal`, `wgpu`,
+ *   `cpu` by default), `setup(rows)`, `sizes(rows, cols)`, `build({ rows, capacity, cells | blocks, backend?, pool? })`
+ *   → `{ table, blockMasks, generation, buildMs, pool, warnings }`, `pools()`, `tableCount()`. Builds run on the build
+ *   pool (a quarter of the cores, at a lower priority) unless `pool` is `main`, where answers and a block's compile run.
  * - `IpirSpTable`: `write(row, col, cells)`, `compileBlock(block)`, `prepareBlock(block, { cells?, runs? })` with
  *   `serve(prepared)` and `discard(prepared)` (blocks compiled aside, then served together), `respond(call)` (and
  *   `answer(call)`, with the generation, the backend and the warnings), `masks(block)` and `publishedMasks()` (with
