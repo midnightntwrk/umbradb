@@ -36,7 +36,7 @@ pub use backend::{DeviceAnswerBackend, DeviceBackend, Fault, UploadCounts};
 pub(crate) use compile::build_compiles_at_once;
 pub use compile::{
     set_build_compiles_at_once, BlockBuild, BuildFootprint, Built, CompileCounts,
-    BUILD_COMPILES_AT_ONCE,
+    BUILD_COMPILES_AT_ONCE, BUILD_POOL_COMPILES_AT_ONCE,
 };
 pub use ops::{
     words, Device, Footprint, Mode, NotOpened, Opened, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS,

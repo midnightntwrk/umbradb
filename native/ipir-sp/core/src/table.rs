@@ -521,8 +521,8 @@ impl Table {
     ///
     /// Runs on the current rayon pool: called inside `ThreadPool::install`, or in a job of [`pools::spawn_build`], all
     /// of its work on the CPU stays in that pool. The table is placed before its blocks are compiled: when its backend
-    /// compiles blocks on its device, the device compiles them, a few at once, asked from threads of the build's own
-    /// while the calling thread waits, and puts each in place there as it comes; a block the device does not compile is
+    /// compiles blocks on its device, the device compiles them, asked from threads of the build's own while the calling
+    /// thread waits (four at once, or one at a time on the build pool), and puts each in place there as it comes; a block the device does not compile is
     /// the CPU's, on the calling thread's pool, and [`Table::build_warnings`] says why.
     pub fn build(
         rows: usize,
@@ -1998,9 +1998,10 @@ type Asked = Option<Result<Arc<ServedBlock>, AnswerFailure>>;
 /// `backend`).
 ///
 /// When the backend compiles the table's blocks on its device ([`AnswerBackend::compiles`]), the device compiles them,
-/// [`crate::device::build_compiles_at_once`] at a time, each asked from a thread of the build's own
-/// (`ipir-sp-<backend>-build`; never a worker of a rayon pool, at the build pool's lower priority when the build runs
-/// there), while the build's thread waits. The backend is told of the build first (`Built`), then of each block the
+/// each asked from a thread of the build's own (`ipir-sp-<backend>-build`; never a worker of a rayon pool), while the
+/// build's thread waits: [`crate::device::BUILD_COMPILES_AT_ONCE`] at a time, or, for a build on the build pool (a
+/// rebuild or a split while the tables answer), [`crate::device::BUILD_POOL_COMPILES_AT_ONCE`], at the build pool's lower
+/// priority, so that the device's calls meanwhile wait about as during a build on the CPU. The backend is told of the build first (`Built`), then of each block the
 /// device compiled as it comes (`BlockCompiled`), so that its copy there is installed while the others compile and its
 /// bytes leave the memory budget's count: the table answers nothing before its build ends. A block the device did not
 /// compile (a failure, no room in the budget, a lost device) is compiled on the CPU after them, on the build's thread and
@@ -2048,10 +2049,11 @@ fn compile_build(
         let next = AtomicUsize::new(0);
         let asked: Mutex<Vec<(usize, Asked)>> = Mutex::new(Vec::with_capacity(n));
         let told_panicked = AtomicBool::new(false);
-        // The device threads take the build's priority: a build on the build pool gives way to answers.
+        // A build on the build pool gives way to the answers: its device threads take its priority, and it compiles
+        // fewer blocks at once.
         let lower = pools::current() == Pool::Build;
         std::thread::scope(|scope| {
-            for _ in 0..crate::device::build_compiles_at_once().clamp(1, n) {
+            for _ in 0..crate::device::build_compiles_at_once(lower).clamp(1, n) {
                 let work = || {
                     if lower {
                         // A refusal leaves the thread at the priority it started with.

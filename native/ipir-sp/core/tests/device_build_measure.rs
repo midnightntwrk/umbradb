@@ -1,10 +1,11 @@
-//! Measurements of a whole table's build on this host's GPU (`metal` on a Mac, `cuda` on an NVIDIA card) against the
-//! CPU's build followed by its copies, through `Table`'s API. Ignored by default: each runs for minutes and wants an
+//! Measurements of a whole table's build on this host's GPU (`metal` on a Mac, `cuda` on an NVIDIA card, or `wgpu`)
+//! against the CPU's build followed by its copies, through `Table`'s API. Ignored by default: each runs for minutes and wants an
 //! idle host and GPU (run them alone, one at a time):
 //!
 //!   cargo test --release -p ipir-sp-core --test device_build_measure -- --ignored --nocapture --test-threads 1 NAME
 //!
-//! The device is `UMBRADB_IPIR_SP_MEASURE` (`metal` or `cuda`; by default the first device backend the probe picked).
+//! The device is `UMBRADB_IPIR_SP_MEASURE` (`metal`, `cuda` or `wgpu`; by default the first device backend the probe
+//! picked).
 //! The tables are the NVIDIA benchmark's `1m` and `10m` shielded tables (4,096 × 12,288 and 14,336 × 34,816, every block
 //! served; `UMBRADB_IPIR_SP_MEASURE_SETS=1m` for the first alone), built from nothing by a job of the build pool, as the
 //! add-on builds one, and timed from the cells to the table answering on the device (every block installed there, or
@@ -12,16 +13,19 @@
 //!
 //! - `at_once`: each table built with 1, 2, 4 and 6 compiles on the device at once (a backend of its own for each
 //!   count), and what the device holds at the peak: the tables' bytes and the build's reservations, as the memory budget
-//!   counts them, with on `metal` the working buffers it keeps without a budget, and on `cuda` the card's memory in use
+//!   counts them, with on `metal` and `wgpu` the working buffers they keep without a budget, and on `cuda` the card's
+//!   memory in use
 //!   (every process's). Then the CPU's build on the build pool followed by its copies, and on all cores (the main pool).
 //!   1 warm-up and 5 builds each (3 of the CPU's).
-//! - `parts`: the same build with the compiles a build makes at once, and where its time goes: each compile on the
+//! - `parts`: the same build with the compiles a start's build makes at once (four), and where its time goes: each
+//!   compile on the
 //!   device (on `metal` its parts: buffers, cells copied in, kernels, read-back; on `cuda` the same compiles made at once
 //!   outside the table, with theirs), a block's state made on the host from what was read back, the installs after the
 //!   last compile.
 //! - `calls_during_builds`: a `1m` table already on the device answers calls of 32 at 2 a second (open loop) while the
-//!   `10m` table is built again and again, on the device, then on the CPU; what a call waits during a build against
-//!   outside one.
+//!   `10m` table is built again and again by the build pool, on the device (one compile at a time, the build pool's
+//!   count, unless `UMBRADB_IPIR_SP_MEASURE_AT_ONCE` sets another), then on the CPU; what a call waits during a build
+//!   against outside one.
 
 mod common;
 
@@ -29,6 +33,7 @@ use common::*;
 use ipir_sp_client::profile::RING;
 use ipir_sp_core::device::{
     set_build_compiles_at_once, DeviceAnswerBackend, BUILD_COMPILES_AT_ONCE,
+    BUILD_POOL_COMPILES_AT_ONCE,
 };
 use ipir_sp_core::pools::{self, Pool};
 use ipir_sp_core::{AnswerBackend, Backends, Settings, Table};
@@ -136,6 +141,13 @@ fn held(backends: &Backends, name: &str) -> Held {
         .filter(|_| name == ipir_sp_core::probe::METAL)
     {
         now.kept = metal.kept_build_bytes();
+    }
+    #[cfg(feature = "wgpu")]
+    if let Some(wgpu) = backends
+        .wgpu()
+        .filter(|_| name == ipir_sp_core::probe::WGPU)
+    {
+        now.kept = wgpu.kept_build_bytes();
     }
     #[cfg(feature = "cuda")]
     if let Some(cuda) = backends
@@ -343,6 +355,8 @@ fn at_once() {
 #[ignore = "a measurement: minutes, on an idle host"]
 fn parts() {
     let name = name();
+    // The count of a start's build, though these builds run on the build pool.
+    set_build_compiles_at_once(BUILD_COMPILES_AT_ONCE);
     eprintln!(
         "parts on {name}: {} compiles at once; load {}",
         BUILD_COMPILES_AT_ONCE,
@@ -359,10 +373,16 @@ fn parts() {
         let (mut built, mut on_device, mut tail, mut each) = (vec![], vec![], vec![], vec![]);
         #[cfg(all(feature = "metal", target_os = "macos"))]
         let mut metal_parts: (Vec<ipir_sp_core::metal::BuildTiming>, Vec<f64>) = (vec![], vec![]);
+        #[cfg(feature = "wgpu")]
+        let mut wgpu_parts: (Vec<ipir_sp_core::gpu::BuildTiming>, Vec<f64>) = (vec![], vec![]);
         for run in 0..5 {
             #[cfg(all(feature = "metal", target_os = "macos"))]
             if let Some(metal) = backends.metal() {
                 metal.take_timings();
+            }
+            #[cfg(feature = "wgpu")]
+            if let Some(wgpu) = backends.wgpu() {
+                wgpu.take_timings();
             }
             let timed = build(&device, &placement, rows, blocks.clone(), Pool::Build);
             if run == 0 {
@@ -384,6 +404,26 @@ fn parts() {
                 let (builds, installs) = metal.take_timings();
                 metal_parts.0.extend(builds);
                 metal_parts.1.extend(installs.iter().map(|i| i.wall));
+            }
+            #[cfg(feature = "wgpu")]
+            if let Some(wgpu) = backends.wgpu().filter(|_| name == "wgpu") {
+                let (builds, installs) = wgpu.take_timings();
+                // The sets of the build, in the order they ran (a set's compiles each say its size).
+                let mut sets = Vec::new();
+                let mut left = 0;
+                for b in &builds {
+                    if left == 0 {
+                        sets.push(b.set);
+                        left = b.set;
+                    }
+                    left -= 1;
+                }
+                eprintln!(
+                    "    run {run}: the sets of {} compiles: {sets:?}",
+                    builds.len()
+                );
+                wgpu_parts.0.extend(builds);
+                wgpu_parts.1.extend(installs.iter().map(|i| i.wall));
             }
         }
         eprintln!(
@@ -411,6 +451,25 @@ fn parts() {
                 p(|t| t.total),
                 metal_parts.1.len(),
                 stats(&metal_parts.1)
+            );
+        }
+        #[cfg(feature = "wgpu")]
+        if !wgpu_parts.0.is_empty() {
+            let p = |f: fn(&ipir_sp_core::gpu::BuildTiming) -> f64| {
+                median(&wgpu_parts.0.iter().map(f).collect::<Vec<_>>())
+            };
+            eprintln!(
+                "    wgpu, a compile's medians, ms: buffers {:.2}, cells queued {:.2}, waited for its set {:.2}, the set's \
+                 submission to completion {:.2}, device {:.2}, read-back {:.2}, all {:.2}; installs {} (each {})",
+                p(|t| t.buffers),
+                p(|t| t.upload),
+                p(|t| t.waited),
+                p(|t| t.kernels),
+                p(|t| t.device.unwrap_or(f64::NAN)),
+                p(|t| t.read_back),
+                p(|t| t.total),
+                wgpu_parts.1.len(),
+                stats(&wgpu_parts.1)
             );
         }
         #[cfg(feature = "cuda")]
@@ -478,6 +537,7 @@ fn parts() {
             load()
         );
     }
+    set_build_compiles_at_once(0);
 }
 
 /// On `cuda`: the build's compiles made `BUILD_COMPILES_AT_ONCE` at a time outside the table, with their parts.
@@ -535,7 +595,7 @@ struct Call {
 #[ignore = "a measurement: minutes, on an idle host"]
 fn calls_during_builds() {
     let name = name();
-    // The compiles a build makes at once (`UMBRADB_IPIR_SP_MEASURE_AT_ONCE`, by default the build's own) and the builds
+    // The compiles a build makes at once (`UMBRADB_IPIR_SP_MEASURE_AT_ONCE`, by default the build pool's) and the builds
     // made on the device (`UMBRADB_IPIR_SP_MEASURE_BUILDS`, 24 by default).
     let number = |key: &str| {
         std::env::var(key)
@@ -562,7 +622,7 @@ fn calls_during_builds() {
     let expected = cpu_answers(&answering, &call);
     eprintln!(
         "calls_during_builds on {name}: {} compiles at once; load {}",
-        number("UMBRADB_IPIR_SP_MEASURE_AT_ONCE").unwrap_or(BUILD_COMPILES_AT_ONCE),
+        number("UMBRADB_IPIR_SP_MEASURE_AT_ONCE").unwrap_or(BUILD_POOL_COMPILES_AT_ONCE),
         load()
     );
     let (rate, baseline, gap) = (2.0, 10_000.0, 3_000.0);

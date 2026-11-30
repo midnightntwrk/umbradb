@@ -23,23 +23,29 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-/// Column blocks a table's build compiles on a device at once ([`crate::Table::build`] on a backend that compiles):
-/// each on a thread of the build's own, a submission of its own on the device.
+/// Column blocks a table's build compiles on a device at once ([`crate::Table::build`] on a backend that compiles)
+/// when the build runs off the build pool, as a server's start does before anything is answered: each on a thread of
+/// the build's own, a submission of its own on the device.
 pub const BUILD_COMPILES_AT_ONCE: usize = 4;
 
-/// The count a test or a measurement set in place of [`BUILD_COMPILES_AT_ONCE`]; 0 when none is set.
+/// Column blocks a build on the build pool (a rebuild or a split while the tables answer) compiles on a device at
+/// once: one at a time, so that the calls the device answers meanwhile wait about as long as during a build on the CPU.
+pub const BUILD_POOL_COMPILES_AT_ONCE: usize = 1;
+
+/// The count a test or a measurement set in place of both; 0 when none is set.
 static BUILD_COMPILES_SET: AtomicUsize = AtomicUsize::new(0);
 
-/// For tests and measurements only: a build compiles `count` blocks on a device at once from now on, in the whole
-/// process; 0 gives [`BUILD_COMPILES_AT_ONCE`] back.
+/// For tests and measurements only: every build compiles `count` blocks on a device at once from now on, in the whole
+/// process, whatever pool it runs on; 0 gives [`BUILD_COMPILES_AT_ONCE`] and [`BUILD_POOL_COMPILES_AT_ONCE`] back.
 #[doc(hidden)]
 pub fn set_build_compiles_at_once(count: usize) {
     BUILD_COMPILES_SET.store(count, Ordering::SeqCst);
 }
 
-/// Column blocks a build compiles on a device at once now.
-pub(crate) fn build_compiles_at_once() -> usize {
+/// Column blocks a build compiles on a device at once now: on the build pool, or elsewhere.
+pub(crate) fn build_compiles_at_once(on_build_pool: bool) -> usize {
     match BUILD_COMPILES_SET.load(Ordering::SeqCst) {
+        0 if on_build_pool => BUILD_POOL_COMPILES_AT_ONCE,
         0 => BUILD_COMPILES_AT_ONCE,
         set => set,
     }

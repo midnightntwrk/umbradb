@@ -12,7 +12,8 @@
 //!   block compiled on the device, on threads of the build's own at the build pool's priority, and installed there,
 //!   none copied from the host; the table equals one built on the CPU. A block the device does not compile (a fault, no
 //!   room in the memory budget) is the CPU's, with a warning, and the build goes on; a device that compiles no block
-//!   leaves the whole build to the CPU, on the build pool.
+//!   leaves the whole build to the CPU, on the build pool. A build on the main pool has four blocks compiled at once,
+//!   one on the build pool one at a time.
 //! - The compile runs on a thread of its own, never on a rayon worker, holds no lock of the table: a call made while a
 //!   compile is held is answered.
 //! - A compile that fails, meets a lost device, or has no room in the memory budget is the CPU's, with a warning; a
@@ -31,7 +32,9 @@ use followed::{placed_table, run_cells, run_of_changes, setup, stored, ROWS};
 use ipir_native_client::wire::{down, encode};
 use ipir_sp::native::{pack_blocks, packing_state_from_bytes, NativeServerRequest};
 use ipir_sp_client::profile::RING;
-use ipir_sp_core::device::{probe_device, words, DeviceAnswerBackend, Fault, MATRIX_BYTES};
+use ipir_sp_core::device::{
+    probe_device, words, DeviceAnswerBackend, Fault, BUILD_COMPILES_AT_ONCE, MATRIX_BYTES,
+};
 use ipir_sp_core::pools::{self, Pool};
 use ipir_sp_core::probe::{Settings, Testing, CUDA};
 use ipir_sp_core::{AnswerBackend, Run, Table, CPU};
@@ -335,6 +338,48 @@ fn a_build_without_room_in_the_memory_budget_is_the_cpus() {
     );
     assert_eq!(backend.upload_counts().blocks, 3);
     assert_eq!(backend.building_bytes(), 0);
+}
+
+#[test]
+fn a_build_on_the_build_pool_compiles_one_block_at_a_time_and_elsewhere_four_at_once() {
+    let (backend, device) = stand_in(None);
+    // A build on the main pool (a start, before anything is answered) has four blocks compiled on the device at once; a
+    // build on the build pool (a rebuild while the tables answer) one at a time, giving way to the device's calls.
+    for (pool, at_once, salt) in [
+        (Pool::Main, BUILD_COMPILES_AT_ONCE, 641),
+        (Pool::Build, 1, 642),
+    ] {
+        backend.device().hold(true);
+        let cells = cells(ROWS, CAPACITY * RING, salt);
+        let placement = vec![device.clone(), cpu()];
+        let (sent, received) = mpsc::channel();
+        pools::spawn_build(
+            pool,
+            move || Table::build_placed(ROWS, CAPACITY, blocks(ROWS, &cells), &placement),
+            move |result| sent.send(result).unwrap(),
+        )
+        .unwrap();
+        backend.device().wait_for_waiting(at_once);
+        // Given the time, no more compiles start than that.
+        std::thread::sleep(Duration::from_millis(200));
+        let waiting = backend.device().waiting();
+        backend.device().hold(false);
+        let (table, _) = received
+            .recv_timeout(Duration::from_secs(120))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(waiting, at_once, "compiles at once on the {pool:?} pool");
+        assert_eq!(table.info().pool, pool);
+        assert!(table.build_warnings().is_empty());
+        same_tables(
+            &on_the_cpu(ROWS, CAPACITY, CAPACITY, salt),
+            &table,
+            u64::from(salt),
+        );
+    }
+    assert_eq!(backend.compile_counts().compiled, 2 * CAPACITY as u64);
+    assert_eq!(backend.upload_counts().blocks, 0);
 }
 
 #[test]
