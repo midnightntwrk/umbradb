@@ -49,9 +49,10 @@ the published masks (`request-and-answer.md`).
 - **Builds queue.** A pool's builds run one after another, in the order they were asked for, each with the whole
   pool: `pools()` counts, per pool, the build running (at most one) and the builds waiting behind it. A build asked
   for while six others wait resolves after them; a caller that needs one table first asks for it first.
-- **A build's result may carry a warning**: once a process, the first build after the build pool was made says when
-  its threads could not lower their priority (they then run at the priority they had); it is passed to
-  `load({ onWarning })` too, and `pools().build.warning` keeps it.
+- **A build's result may carry warnings**: once a process, the first build after the build pool was made says when
+  its threads could not lower their priority (they then run at the priority they had), and `pools().build.warning`
+  keeps it; a build on a GPU that compiles blocks names each block the GPU did not compile (`block N was compiled on
+  the CPU: the cuda backend did not compile it on its device (…)`). Each is passed to `load({ onWarning })` too.
 - **`pools()` waits for no thread**, of either pool: the main pool's priority is read when the add-on is loaded,
   before it has any work. It may be called from a request handler.
 
@@ -145,9 +146,10 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   CPU's; the step that serves it puts it in place from the GPU's copy, not from the host, under the table's lock as a
   copy is. A compile the GPU fails, or has no room for in the memory budget, is the CPU's: `compileBlock`'s `warnings`
   say why, and for a prepared block `serveBlocks`' `warnings`. A GPU whose compile of the probe's block differs from the
-  CPU's compiles none (the probe's report says why, once). A build's blocks (`build`) are the CPU's. Its result's
-  `hintsMs` and `packingMs` are 0 for a block the GPU compiled, and `compileMs` the whole. The add-on's exports do not
-  change.
+  CPU's compiles none (the probe's report says why, once). A build's blocks (`build`) are compiled on the GPU too, four
+  at once, each put in place there as it comes, before the table answers anything; a block the GPU does not compile is
+  the CPU's, on the build's pool, and `build`'s `warnings` say why. A `compileBlock` result's `hintsMs` and `packingMs`
+  are 0 for a block the GPU compiled, and `compileMs` the whole. The add-on's exports do not change.
 - **A call the GPU answers is answered on the add-on's threads for device calls**, four of them, which wait while the
   device works; a call the CPU answers (a table on the CPU, or one whose GPU failed) is answered on the add-on's main
   pool and holds no thread for device calls. No worker of that pool waits for a device.

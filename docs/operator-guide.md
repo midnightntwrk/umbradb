@@ -496,16 +496,17 @@ are held there once more for the copy's length (`rows × 4 KiB` and 32 MiB a blo
 time), outside the budget; a table's build is copied a block at a time, so it holds one block's more.
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
-answers it: a build's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment. A
-block compiled on the GPU has its compiled state read back to the host at once, for the same reason.
+answers it: the CPU must be able to answer at any moment, and answers at earlier heights, stored states and the masks
+read them. A block compiled on the GPU, a build's included, has its compiled state read back to the host at once, for
+the same reason.
 On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
 host bytes.
 
 **Column blocks compiled on the GPU** (`metal`; `cuda` and `wgpu` below). For a table on `metal`, a column block compiled
 alone or prepared for a height (the blocks a chain block changes: the sync modules' `compileBlock` and `prepareBlock`)
 is compiled on the GPU with the IPIR benchmark's Metal block build kernels, compiled by the GPU's driver when the probe
-opens it. A table's build (at the start, when it gains rows) is still compiled on the CPU, on the build pool. Each
-compile runs on a thread of its own and a GPU queue of its own, apart from the answers' queue and without the table's
+opens it. A table's build (at the start, when it gains rows) is compiled on the GPU too (below, "A table's build on
+the GPU"). Each compile runs on a thread of its own and a GPU queue of its own, apart from the answers' queue and without the table's
 lock, so the table goes on answering. The block's masks and compiled matrix are read back to the host at once (the
 bytes are the CPU's compile's, word for word); the step that serves the block copies it into the table on the GPU from
 the GPU's copy (about 1 ms, under the table's lock, so that table's calls wait that long), never from the host. On an
@@ -589,6 +590,33 @@ buffers beside the tables (the CPU compiled the blocks, with the warning).
   GPU fails or has no room for is the CPU's, with the warning `block N was compiled on the CPU: the wgpu backend did not
   compile it on its device (…)`. On lavapipe (allowed only by the tests' switch) a compile of 2,048 rows takes about
   0.5 s and the probe about 1.8 s.
+
+**A table's build on the GPU** (`metal` and `cuda`). A table placed on a GPU that compiles blocks has its build's
+blocks compiled there, at the start as when it gains rows (a rebuild or a split builds the table again whole): the
+table is placed first, then its blocks are compiled four at once, each from a thread of the build's own while the
+build's thread waits (at the build pool's lower priority for a build there; no thread of the main pool waits), and
+each is put in place in the table on the GPU as it comes, never copied from the host. The table answers nothing until
+its build ends, as before. The CPU still compiles a block the GPU does not (a fault, no room in the memory budget, a
+block larger than the card), on the build's pool, and the build's `warnings` say why (`block N was compiled on the CPU:
+the cuda backend did not compile it on its device (…)`; the sync modules log them); a GPU whose compile of the probe's
+block differs from the CPU's leaves the whole build to the CPU, as before.
+
+- **What a build holds on the GPU** beside its table: each compile under way (above: `metal` 352 MiB and the block's
+  cells, `cuda` 256 MiB) and each block compiled and not yet put in place (its cells and 32 MiB). Measured at the
+  IPIR benchmark's 10-million-output table (14,336 × 34,816, 1,496 MiB on the GPU): 3.1 GiB at the peak with the
+  table on an RTX 2060 (the card's memory in use 4.0 GB of 5.7), 4.6 GiB on an M4 Max with `metal`'s kept working
+  buffers. With a memory budget all of it counts. Without one, `metal` keeps the working buffers of the four compiles
+  for later compiles of that shape (1.6 GiB at 14,336 rows), until the process ends.
+- **How long it takes**, from the cells to every block on the GPU, against the CPU's build on the build pool followed
+  by its copies to the GPU: on an M4 Max 112 ms against 1.2 s at 1 million outputs (4,096 × 12,288) and 319 ms against
+  4.5 s at 10 million; on an RTX 2060 with a Ryzen 7 2700X 166 ms against 3.4 s and 593 ms against 12.2 s. A start
+  that builds six tables builds them one after another.
+- **Another table's calls during a build** wait longer than during a build on the CPU, whose compiles run on the build
+  pool's cores at a lower priority and leave the GPU to the calls: on an M4 Max a call of 32 to a 1-million table made
+  during a 10-million build waited up to 0.1 to 0.2 s more (for the build's 0.4 s), against none during the CPU's
+  build (4.4 s); on an RTX 2060 up to about 60 ms more during a 1.2 s build, against 11 ms at most during the
+  CPU's (13 s). With one compile at a time instead of four, the calls wait about as during the CPU's build, and the
+  build takes about twice as long; which a server should do is an open question.
 
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
