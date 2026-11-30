@@ -22,9 +22,11 @@ import { cell, type ScriptedRandom, scriptedRandom, wasmBytes } from "./client/v
  * - `UMBRADB_IPIR_SP_REQUIRED=1`: the add-on must be there (the `ipir-sp` workflow builds it first): its absence fails
  *   the tests instead of skipping them.
  * - `UMBRADB_IPIR_SP_BACKENDS=cpu,…`: the backends tested; by default every backend that passed the probe of the
- *   tests' process (each one absent is printed with its probe's reason).
+ *   tests' process (each one absent is printed with its probe's reason). The tests of one device backend's own paths
+ *   (failures, copies, a lost device) run on the first device backend among them ({@link deviceOf}): `wgpu` names
+ *   `wgpu` there on a Mac, where `metal` would be the first, and `cpu` names none.
  * - `UMBRADB_IPIR_SP_GPU_REQUIRED=1`: the GPU's tests fail, instead of being skipped, where a device backend the add-on
- *   has (`wgpu`) did not pass the probe ({@link required}).
+ *   has (`metal` on macOS, `wgpu`) did not pass the probe ({@link required}).
  * - `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1`: the tests' probes may pick a software adapter (Mesa's lavapipe in the
  *   workflow), so the GPU's code runs where no GPU is.
  */
@@ -91,6 +93,11 @@ export async function backendsOf(addon: IpirSpAddon | undefined): Promise<readon
     }
   }
   return report.backends.filter((b) => b.state === "picked" || b.state === "usable").map((b) => b.name);
+}
+
+/** The first device backend (any but the CPU) of `backends` (those {@link backendsOf} gives), if one is there. */
+export function deviceOf(backends: readonly string[]): string | undefined {
+  return backends.find((b) => b !== "cpu");
 }
 
 /**

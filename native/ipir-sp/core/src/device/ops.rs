@@ -149,6 +149,13 @@ pub trait Device: Send + Sync + Sized + 'static {
     fn hint(&self, _why: &str) -> Option<String> {
         None
     }
+
+    /// For tests only: loses the device for the rest of the process, as a driver reset or a removed card does, so
+    /// that [`Device::lost`] says why from then on. False, and nothing done, when the backend cannot (the default).
+    #[doc(hidden)]
+    fn lose(&self) -> bool {
+        false
+    }
 }
 
 /// A block's compiled matrix as the device takes it: signed 32-bit words, [`RING`] × [`KEY_WORDS`].

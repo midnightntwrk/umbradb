@@ -421,8 +421,11 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
 The add-on answers a table's requests on one of four answer backends, and every one gives the same bytes:
 
 - `cuda`: NVIDIA cards through CUDA, natively. A known name; this version does not build it.
-- `metal`: Apple GPUs through Metal, natively. A known name; this version does not build it. (`wgpu` reaches the same
-  GPUs through Metal.)
+- `metal`: Apple GPUs through Metal, natively: the table's cells and its blocks' compiled matrices stay on the device,
+  and a call's requests are answered in one pass of each of its kernels (the IPIR benchmark's Metal kernels, compiled
+  by the GPU's driver when the probe opens it). Built by default on macOS (`npm run build:native`); on Linux it is not
+  built. `wgpu` reaches the same GPUs through Metal; `metal` is tried first. On an M4 Max a call of 32 took 15.4 ms on
+  `metal` and 17.3 on `wgpu` at 4,096 × 12,288, 53.9 and 71.8 at 14,336 × 34,816; a call of 1 about the same on both.
 - `wgpu`: a GPU through Metal (macOS) or Vulkan (Linux): the table's cells and its blocks' compiled matrices stay on
   the device, and a call's requests are answered in one scan. Built by default (`npm run build:native`).
 - `cpu`: the machine's cores, always there.
@@ -430,25 +433,28 @@ The add-on answers a table's requests on one of four answer backends, and every 
 **The setting** is an ordered list of backends, `cuda,metal,wgpu,cpu` by default: the sync modules' setting
 `answerBackends` (in the entries of `mod-shielded` and `mod-dust`, below), or the add-on's `load` option `backends` for
 a program that loads the add-on itself. A list names each backend once, and at least one. When the process first uses
-the add-on it probes each listed backend in order. A backend this version does not build (`cuda`, `metal`) is reported
-`not-built` at once, without a warning, and the next is probed. For `wgpu`, the probe opens the GPU, answers a call of
-32 requests on a 2,048 × 2,048 table on the GPU and on the CPU and compares the bytes, then allocates and frees one
-buffer of the largest size a table binds (1 GiB at most). The first backend that passes answers the process's tables;
-the ones after it that pass take the tables that do not fit it. The probe runs on a thread of its own, its work on a
-pool of its own; builds asked for meanwhile wait for it on their pool, and the report (`backends()`) never waits for
-it. A buffer the GPU refuses during the probe, or a probe that panics, fails `wgpu` like any refusal: the next listed
-backend answers.
+the add-on it probes each listed backend in order. A backend this version does not build (`cuda`; `metal` on Linux)
+is reported `not-built` at once, without a warning, and the next is probed. For a GPU backend (`metal`, `wgpu`), the
+probe opens the GPU (`metal` compiles its kernels then: its probe took a quarter of a second on an M4 Max), answers a
+call of 32 requests on a 2,048 × 2,048 table on the GPU and on the CPU and compares the bytes, then allocates and frees
+one buffer of the largest size a table allocates there (`wgpu`: 1 GiB at most; `metal`: 8 GiB, the matrices of its
+widest table, or the device's largest buffer when smaller), or of the memory budget when that is smaller. The first
+backend that passes answers the process's tables; the ones after it that pass take the tables that do not fit it. The
+probe runs on a thread of its own, its work on a pool of its own; builds asked for meanwhile wait for it on their pool,
+and the report (`backends()`) never waits for it. A buffer the GPU refuses during the probe, or a probe that panics,
+fails the backend like any refusal: the next listed backend answers. On a Mac, a `metal` that fails its probe leaves the
+tables to `wgpu` on the same GPU.
 
 **One version, forced** by the list:
 
 - `["cpu"]`: the CPU alone; no GPU is opened.
-- One backend alone (`["wgpu"]`; `["cuda"]` and `["metal"]` once they are built) is strict: when it does not pass its
-  probe, the process builds no table. The sync modules log the probe's report at the process's start (`no IPIR+SP
+- One backend alone (`["metal"]` on a Mac, `["wgpu"]`; `["cuda"]` once it is built) is strict: when it does not pass
+  its probe, the process builds no table. The sync modules log the probe's report at the process's start (`no IPIR+SP
   answer backend of the setting wgpu passed its probe`), their tables are refused with it, and their routes answer
   `503 not-ready`; a table it does not take is refused with the figures. Use it where answering at the CPU's speed is
   worse than not serving.
-- One backend and then `cpu` (`["wgpu", "cpu"]`): that backend where it passes, the CPU where it does not, never
-  another GPU path.
+- One backend and then `cpu` (`["wgpu", "cpu"]`, to keep a Mac on `wgpu`; `["metal", "cpu"]`): that backend where it
+  passes, the CPU where it does not, never another GPU path.
 - A software GPU (llvmpipe, lavapipe, SwiftShader) is never picked: the cores answer faster than an emulated GPU.
 
 **One setting a process.** The add-on probes once a process, with one setting. Both sync modules of a process give
@@ -461,12 +467,13 @@ has one setting a process: give every sync module of the process the same answer
 **The memory budget** (optional, in bytes) is what the add-on may hold on a GPU: for a card shared with other work. It
 is the sync modules' setting `deviceMemoryBudget`, or the add-on's `load` option `memoryBudget`. A
 table is placed on the GPU while every table's cells and matrices (2 bytes a cell of its capacity and 32 MiB a column
-block, held from the build to the release) plus the scratch of one call of 32 requests (13 MiB at 2,048 × 2,048, 86 MiB
-at 14,336 × 34,816, 167 MiB at 32,768 × 32,768) fit it. Without a budget only the device's limits and its refusals
-decide. A table that does not fit is answered by the CPU; it never fails the build. While a step of a table (a block
-compiled again, a set of blocks served together) is copied to the GPU, its blocks' cells and compiled matrices are held
-there once more for the copy's length (`rows × 4 KiB` and 32 MiB a block), outside the budget; a table's build is
-copied a block at a time, so it holds one block's more.
+block, held from the build to the release) plus the scratch of one call of 32 requests (`wgpu`: 13 MiB at
+2,048 × 2,048, 86 MiB at 14,336 × 34,816, 167 MiB at 32,768 × 32,768; `metal`: 14, 102 and 173 MiB) fit it. Each GPU
+backend counts its own tables: with `metal` and `wgpu` both in use on one Mac, the two may hold up to twice the budget.
+Without a budget only the device's limits and its refusals decide. A table that does not fit is answered by the CPU;
+it never fails the build. While a step of a table (a block compiled again, a set of blocks served together) is copied
+to the GPU, its blocks' cells and compiled matrices are held there once more for the copy's length (`rows × 4 KiB` and
+32 MiB a block), outside the budget; a table's build is copied a block at a time, so it holds one block's more.
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
 answers it: the block's compile runs on the CPU and reads the cells, and the CPU must be able to answer at any moment.
@@ -475,12 +482,13 @@ host bytes.
 
 **What the probe logs**, one line each (the add-on's report, `IpirSpAddon.backends()`; the module logs them):
 
-- `IPIR+SP answers are made by the wgpu backend on Apple M4 Max, integrated GPU, Metal (setting cuda,metal,wgpu,cpu)`:
-  the backend picked, and the GPU it opened. A backend not built is not logged: `backends()` reports it `not-built`.
-- `the wgpu answer backend failed its probe: …`, with the reason: `no GPU adapter …` (no GPU, or no Vulkan driver on
-  Linux), `the only adapter is a software one …`, `answers differ from the CPU's on the probe's table …` (a driver or
-  device fault: report it), `the device refused a buffer of … bytes, the largest a table binds …`. The next backend
-  answers.
+- `IPIR+SP answers are made by the metal backend on Apple M4 Max, integrated GPU, Metal (setting
+  cuda,metal,wgpu,cpu)`: the backend picked, and the GPU it opened (on Linux, `wgpu` and the Vulkan device). A backend
+  not built is not logged: `backends()` reports it `not-built`.
+- `the wgpu answer backend failed its probe: …` (or `the metal answer backend …`), with the reason: `no GPU adapter …`
+  (no GPU, or no Vulkan driver on Linux), `no Metal device …`, `the only adapter is a software one …`, `the Metal
+  compiler refused the kernels …`, `answers differ from the CPU's on the probe's table …` (a driver or device fault:
+  report it), `the device refused a buffer of … bytes, the largest a table binds …`. The next backend answers.
 - `no IPIR+SP answer backend of the setting … passed its probe`: with a strict list, nothing can answer.
 - On an NVIDIA card driven through Vulkan whose buffers are refused for memory: `… resizable BAR is likely off.` Check
   it with `nvidia-smi -q -d MEMORY`: a `BAR1` total below the framebuffer's total means it is off; turn it on in the
@@ -500,17 +508,18 @@ and its bytes on the device.
 **When the GPU fails.** An answer is never lost to a device.
 
 - A call whose GPU fails (a buffer it refuses, an error it reports while working for that table) is answered by the
-  CPU, with the warning `the wgpu backend failed to answer a call of N requests (…); the CPU answered it`. The table is
-  then answered by the CPU until its next step, each answer with a warning that says why; the call after that step
-  places it on the GPU again. A table is placed on the GPU again at most three times in a row (a call the GPU answers
-  starts the count over); after the third failure in a row the CPU answers it until it is rebuilt. The other tables
-  stay on the GPU.
+  CPU, with the warning `the metal backend failed to answer a call of N requests (…); the CPU answered it` (the GPU
+  backend's name). The table is then answered by the CPU until its next step, each answer with a warning that says
+  why; the call after that step places it on the GPU again. A table is placed on the GPU again at most three times in a
+  row (a call the GPU answers starts the count over); after the third failure in a row the CPU answers it until it is
+  rebuilt. The other tables stay on the GPU.
 - Each change of a table's placement is said once, in the answer that made or met it (`placement`) and to the layer's
   `onWarning`; the warnings of the answers in between stay in their results, so a module's log gets one line per
   change, not one per answer.
-- A device that is lost (a driver reset, a card removed) gets no table again: every table on it is answered by the CPU
-  from its next call, tables built later go to the next listed backend, and `backends()` reports the backend as `lost`,
-  with the reason, and the next backend as picked. **A restart of the process brings the GPU back.**
+- A device that is lost (a driver reset, a card removed; for `metal`, a command buffer that reports the device removed
+  or the process's access to the GPU revoked) gets no table again: every table on it is answered by the CPU from its
+  next call, tables built later go to the next listed backend, and `backends()` reports the backend as `lost`, with the
+  reason, and the next backend as picked. **A restart of the process brings the GPU back.**
 - An error the GPU reports outside any table's work fails no table; the report's log shows the latest few.
 
 ### The tables following the chain

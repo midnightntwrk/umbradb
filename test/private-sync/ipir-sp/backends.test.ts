@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
 import {
   type IpirSpAddon,
@@ -12,7 +12,10 @@ import {
 import {
   ADDON_FILE,
   addonOrSkip,
+  backendsOf,
+  deviceOf,
   GPU_REQUIRED,
+  required,
   rowOf,
   rowsRead,
   tableCells,
@@ -26,8 +29,10 @@ import {
  * (no adapter, answers that differ), and every failure of the GPU ending on the CPU with the CPU's bytes and the
  * reason in `info()` and in the call's warnings. The probes after the first are `testing.probeAgain`, which replaces
  * the process's backends (each test file runs in a process of its own); the file ends on the default setting again.
- * The GPU's tests are skipped, with the probe's reason, where `wgpu` did not pass it, and fail there instead with
- * `UMBRADB_IPIR_SP_GPU_REQUIRED=1` (`helpers.ts`).
+ * The GPU's tests run on one device backend, the first of those tested (`helpers.ts`: `metal` on a Mac, `wgpu`
+ * elsewhere or when `UMBRADB_IPIR_SP_BACKENDS` names it), probed with that backend and the CPU as the setting. They are
+ * skipped, with the probe's reason, where no device backend passed it, and fail there instead with
+ * `UMBRADB_IPIR_SP_GPU_REQUIRED=1`.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -38,10 +43,24 @@ const first = addon === undefined ? undefined : await addon.backends();
 /** The report's entry of backend `name`. */
 const named = (report: IpirSpBackends | undefined, name: string): IpirSpBackendReport | undefined =>
   report?.backends.find((b) => b.name === name);
-const GPU = first?.picked === "wgpu";
+/** The device backend the GPU's tests run on, and the setting they probe: it, then the CPU. */
+const TESTED = await backendsOf(addon);
+const DEVICE = deviceOf(TESTED);
+const GPU = DEVICE !== undefined;
+const SETTING = { backends: [DEVICE ?? "cpu", "cpu"] };
 /** Whether the add-on was built with the GPU backend; without it the probe reports `wgpu` as not built. */
 const BUILT = addon?.about.features.includes("wgpu") ?? false;
 const NO_WGPU = BUILT ? "failed (no GPU adapter" : "not-built (";
+/** The native backends this add-on does not build, with the probe's reason: `cuda`, and `metal` off macOS. */
+const NOT_BUILT: [string, string][] = [["cuda", "this add-on has no CUDA backend"]];
+if (addon !== undefined && !addon.about.backends.includes("metal")) {
+  NOT_BUILT.push([
+    "metal",
+    process.platform === "darwin"
+      ? "this add-on was built without the Cargo feature `metal`"
+      : "this add-on has no Metal backend",
+  ]);
+}
 
 /** The add-on's test-only hold of its pool work. */
 interface Hooks {
@@ -78,29 +97,36 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
     return { cells, cpu, w, call, expected };
   }
 
-  it.runIf(GPU_REQUIRED)("a GPU passed the probe, as UMBRADB_IPIR_SP_GPU_REQUIRED asks", () => {
-    expect(named(first, "wgpu")).toMatchObject({ state: "picked" });
+  it.runIf(GPU_REQUIRED)("every device backend the add-on has passed the probe, as UMBRADB_IPIR_SP_GPU_REQUIRED asks", () => {
+    const devices = ipir.about.backends.filter((b) => required(ipir, b));
+    expect(devices.length).toBeGreaterThan(0);
+    for (const name of devices) expect(["picked", "usable"]).toContain(named(first, name)?.state);
+    expect(named(first, devices[0]!)).toMatchObject({ state: "picked" });
   });
 
   it("the probe reports every backend, the one picked and why the others are not", () => {
     const report = first!;
     expect(report.order).toEqual(["cuda", "metal", "wgpu", "cpu"]);
     expect(report.backends.map((b) => b.name)).toEqual(["cuda", "metal", "wgpu", "cpu"]);
-    expect(named(report, "cuda")).toMatchObject({ state: "not-built", reason: "this add-on has no CUDA backend" });
-    expect(named(report, "metal")).toMatchObject({ state: "not-built", reason: "this add-on has no Metal backend" });
-    expect(report.log[0]).toMatch(/^IPIR\+SP answers are made by the (wgpu|cpu) backend .*\(setting cuda,metal,wgpu,cpu\)$/);
-    const wgpu = named(report, "wgpu")!;
-    if (GPU) {
-      expect(report.picked).toBe("wgpu");
+    for (const [name, reason] of NOT_BUILT) expect(named(report, name)).toMatchObject({ state: "not-built", reason });
+    // The first device backend that passed is picked (`metal` before `wgpu` on a Mac), the CPU where none did.
+    const passed = report.backends.filter((b) => b.name !== "cpu" && (b.state === "picked" || b.state === "usable"));
+    const picked = passed[0]?.name ?? "cpu";
+    expect(report.picked).toBe(picked);
+    expect(report.log[0]).toMatch(
+      new RegExp(`^IPIR\\+SP answers are made by the ${picked} backend .*\\(setting cuda,metal,wgpu,cpu\\)$`),
+    );
+    for (const device of passed) {
+      expect(device.adapter).toEqual(expect.any(String));
+      expect(device.limits?.maxBufferSize).toBeGreaterThanOrEqual(1 << 28);
+      expect(device.probeMs).toBeGreaterThan(0);
+    }
+    if (picked !== "cpu") {
       expect(named(report, "cpu")!.state).toBe("usable");
-      expect(wgpu.adapter).toEqual(expect.any(String));
-      expect(wgpu.limits?.maxBufferSize).toBeGreaterThanOrEqual(1 << 28);
-      expect(wgpu.probeMs).toBeGreaterThan(0);
       expect(report.warnings).toEqual([]);
-    } else {
-      expect(report.picked).toBe("cpu");
-      expect(["failed", "not-built"]).toContain(wgpu.state);
-      expect(wgpu.reason).toEqual(expect.any(String));
+    }
+    for (const name of addon!.about.backends.filter((b) => b !== "cpu" && !passed.some((p) => p.name === b))) {
+      expect(named(report, name)).toMatchObject({ state: "failed", reason: expect.any(String) });
     }
   });
 
@@ -182,29 +208,38 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
   });
 
   it("a native backend this add-on does not build is not-built and the next listed answers; listed alone, nothing is built", async () => {
-    let report = await ipir.testing.probeAgain(withSwitches({ backends: ["metal", "cpu"] }));
-    expect(report.picked).toBe("cpu");
-    expect(named(report, "metal")).toMatchObject({ state: "not-built", reason: "this add-on has no Metal backend", adapter: null, probeMs: null });
-    expect(named(report, "wgpu")).toMatchObject({ state: "not-listed" });
-    expect(report.log).toEqual(["IPIR+SP answers are made by the cpu backend (setting metal,cpu)"]);
-    expect(report.warnings).toEqual([]);
-    report = await ipir.testing.probeAgain(withSwitches({ backends: ["metal"] }));
-    expect(report.picked).toBeNull();
-    await expect(ipir.build({ rows: 2048, capacity: 1, cells: tableCells(2048, RING) })).rejects.toMatchObject({
-      kind: "unavailable",
-      message: expect.stringContaining(
-        "no IPIR+SP answer backend of the setting metal passed its probe: cuda: not-listed (not in the answer backends' " +
-          "setting); metal: not-built (this add-on has no Metal backend)",
-      ),
-    });
+    for (const [name, reason] of NOT_BUILT) {
+      let report = await ipir.testing.probeAgain(withSwitches({ backends: [name, "cpu"] }));
+      expect(report.picked).toBe("cpu");
+      expect(named(report, name)).toMatchObject({ state: "not-built", reason, adapter: null, probeMs: null });
+      expect(named(report, "wgpu")).toMatchObject({ state: "not-listed" });
+      expect(report.log).toEqual([`IPIR+SP answers are made by the cpu backend (setting ${name},cpu)`]);
+      expect(report.warnings).toEqual([]);
+      report = await ipir.testing.probeAgain(withSwitches({ backends: [name] }));
+      expect(report.picked).toBeNull();
+      const summary =
+        name === "cuda"
+          ? `cuda: not-built (${reason})`
+          : `cuda: not-listed (not in the answer backends' setting); ${name}: not-built (${reason})`;
+      await expect(ipir.build({ rows: 2048, capacity: 1, cells: tableCells(2048, RING) })).rejects.toMatchObject({
+        kind: "unavailable",
+        message: expect.stringContaining(`no IPIR+SP answer backend of the setting ${name} passed its probe: ${summary}`),
+      });
+    }
   });
 
-  describe.skipIf(!GPU)(`on this machine's GPU${GPU ? "" : ` (skipped: ${named(first, "wgpu")?.reason ?? "no report"})`}`, () => {
+  const skipped = GPU ? "" : ` (skipped: no device backend among those tested, ${TESTED.join(",")})`;
+  describe.skipIf(!GPU)(`on this machine's GPU through ${DEVICE ?? "no device backend"}${skipped}`, () => {
+    const device = DEVICE!;
+    beforeAll(async () => {
+      expect((await ipir.testing.probeAgain(withSwitches(SETTING))).picked).toBe(device);
+    });
+
     it("a kernel with one constant changed fails the probe with answers that differ, and the CPU is picked", async () => {
-      const report = await ipir.testing.probeAgain(withSwitches({ testing: { kernelFault: true } }));
+      const report = await ipir.testing.probeAgain(withSwitches({ ...SETTING, testing: { kernelFault: true } }));
       expect(report.picked).toBe("cpu");
-      expect(named(report, "wgpu")).toMatchObject({ state: "failed", reason: expect.stringMatching(/^answers differ from the CPU's/) });
-      expect((await ipir.testing.probeAgain(withSwitches())).picked).toBe("wgpu");
+      expect(named(report, device)).toMatchObject({ state: "failed", reason: expect.stringMatching(/^answers differ from the CPU's/) });
+      expect((await ipir.testing.probeAgain(withSwitches(SETTING))).picked).toBe(device);
     });
 
     it("a table on the GPU: its backend, its device bytes from the build to the release, the CPU's bytes", async () => {
@@ -213,10 +248,10 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       const { cells, cpu, w, call, expected } = await reference(rows, 2 * RING, 5);
       const { table } = await ipir.build({ rows, capacity: 3, cells });
       const deviceBytes = rows * 3 * RING * 2 + 3 * MATRIX_BYTES;
-      expect(table.info()).toMatchObject({ backend: "wgpu", backendReason: null, deviceBytes });
+      expect(table.info()).toMatchObject({ backend: device, backendReason: null, deviceBytes });
       expect((await ipir.backends()).deviceBytes).toBe(before + deviceBytes);
       const answered = await table.answer(call.bytes);
-      expect(answered).toMatchObject({ backend: "wgpu", warnings: [], deviceMs: null });
+      expect(answered).toMatchObject({ backend: device, warnings: [], deviceMs: null });
       expect(Buffer.compare(answered.answers, expected)).toBe(0);
       table.release();
       expect((await ipir.backends()).deviceBytes).toBe(before);
@@ -232,7 +267,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         ipir.build({ rows, capacity: 6, cells }),
         ipir.build({ rows, capacity: 1, cells: other.cells }),
       ]);
-      expect([a.table.info().backend, b.table.info().backend]).toEqual(["wgpu", "wgpu"]);
+      expect([a.table.info().backend, b.table.info().backend]).toEqual([device, device]);
       const call = w.call(Array.from({ length: 32 }, (_, i) => (i * 977 + 5) % rows));
       const expected = await cpu.respond(call.bytes);
       // The call is held on a thread for device calls: meanwhile the JavaScript thread runs a timer, an immediate and
@@ -247,12 +282,12 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       await until(() => hooks().testHolds().answersWaiting === 1, "the call held on a thread for device calls");
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setTimeout(resolve, 1));
-      expect(a.table.info().backend).toBe("wgpu");
+      expect(a.table.info().backend).toBe(device);
       expect(ipir.pools().main.threads).toBeGreaterThan(0);
       expect(settled).toBe(false);
       hooks().testHold({ answers: "run" });
       const answered = await pending;
-      expect(answered.backend).toBe("wgpu");
+      expect(answered.backend).toBe(device);
       expect(Buffer.compare(answered.answers, expected)).toBe(0);
       const all = await Promise.all(
         Array.from({ length: 16 }, (_, i) =>
@@ -269,7 +304,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       const rows = 2048;
       const { cells, cpu, w, call } = await reference(rows, RING, 9);
       const { table } = await ipir.build({ rows, capacity: 1, cells });
-      expect(table.info().backend).toBe("wgpu");
+      expect(table.info().backend).toBe(device);
       const one = call.bytes.length / 4;
       const bad = call.bytes.slice();
       bad.set(new TextEncoder().encode("RNQ1"), 2 * one);
@@ -280,7 +315,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(errors[0]).toBeInstanceOf(IpirSpError);
         expect(errors[1]).toMatchObject({ kind: errors[0]!.kind, message: errors[0]!.message });
       }
-      expect(table.info().backend).toBe("wgpu");
+      expect(table.info().backend).toBe(device);
       for (const t of [table, cpu]) t.release();
       w.free();
     });
@@ -298,7 +333,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       const rows = 2048;
       const { cells, cpu, w, call, expected } = await reference(rows, RING, 11);
       const faults: [IpirSpFault, string][] = [
-        ["open", "the wgpu backend did not take the table (out of memory"],
+        ["open", `the ${device} backend did not take the table (out of memory`],
         ["set-block", "while block 0 was set"],
         ["call", "during a call"],
       ];
@@ -306,16 +341,18 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(ipir.testing.injectFault(fault)).toBe(true);
         const { table } = await ipir.build({ rows, capacity: 1, cells });
         if (fault !== "open") {
-          expect(table.info().backend).toBe("wgpu");
+          expect(table.info().backend).toBe(device);
           const seen = warnings.length;
           const answered = await table.answer(call.bytes);
           expect(answered.backend).toBe("cpu");
           expect(Buffer.compare(answered.answers, expected)).toBe(0);
           expect(answered.warnings).toHaveLength(1);
-          expect(answered.warnings[0]).toMatch(/^the wgpu backend failed to answer a call of 4 requests/);
+          expect(answered.warnings[0]).toMatch(new RegExp(`^the ${device} backend failed to answer a call of 4 requests`));
           expect(answered.warnings[0]).toContain(reason);
           // onWarning hears the change of placement, once; the answer's own warning stays in its result.
-          expect(answered.placement).toMatch(/^the wgpu backend failed: the CPU answers this table until the table's next step/);
+          expect(answered.placement).toMatch(
+            new RegExp(`^the ${device} backend failed: the CPU answers this table until the table's next step`),
+          );
           expect(warnings.slice(seen)).toEqual([answered.placement]);
         }
         await endsOnTheCpu(table, reason, call, expected);
@@ -328,17 +365,17 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
     it("a memory budget below a table's bytes places it on the CPU; one that holds it keeps it on the GPU", async () => {
       const rows = 2048;
       const { cells, cpu, w, call, expected } = await reference(rows, RING, 13);
-      let report = await ipir.testing.probeAgain(withSwitches({ memoryBudget: 32 * 2 ** 20 }));
-      expect(report).toMatchObject({ picked: "wgpu", memoryBudget: 32 * 2 ** 20 });
+      let report = await ipir.testing.probeAgain(withSwitches({ ...SETTING, memoryBudget: 32 * 2 ** 20 }));
+      expect(report).toMatchObject({ picked: device, memoryBudget: 32 * 2 ** 20 });
       let { table } = await ipir.build({ rows, capacity: 1, cells });
       await endsOnTheCpu(table, "memory budget", call, expected);
       table.release();
-      report = await ipir.testing.probeAgain(withSwitches({ memoryBudget: 2 ** 30 }));
+      report = await ipir.testing.probeAgain(withSwitches({ ...SETTING, memoryBudget: 2 ** 30 }));
       ({ table } = await ipir.build({ rows, capacity: 1, cells }));
-      expect(table.info().backend).toBe("wgpu");
+      expect(table.info().backend).toBe(device);
       expect(Buffer.compare(await table.respond(call.bytes), expected)).toBe(0);
       table.release();
-      await ipir.testing.probeAgain(withSwitches());
+      await ipir.testing.probeAgain(withSwitches(SETTING));
       cpu.release();
       w.free();
     });
@@ -347,7 +384,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
     async function onTheGpu(rows: number, salt: number) {
       const { cells, cpu, w, call, expected } = await reference(rows, 2 * RING, salt);
       const { table } = await ipir.build({ rows, capacity: 2, cells });
-      expect((await table.answer(call.bytes)).backend).toBe("wgpu");
+      expect((await table.answer(call.bytes)).backend).toBe(device);
       const fresh = await reference(rows, 2 * RING, salt + 1);
       const prepare = () =>
         Promise.all(
@@ -374,7 +411,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(ipir.testing.uploads()).toEqual(before);
         // The call copies the step itself, both blocks in one submission.
         const answered = await table.answer(fresh.call.bytes);
-        expect(answered).toMatchObject({ backend: "wgpu", warnings: [], generation: served.generation });
+        expect(answered).toMatchObject({ backend: device, warnings: [], generation: served.generation });
         expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
         const after = ipir.testing.uploads()!;
         expect([after.copies, after.submissions, after.blocks]).toEqual([
@@ -402,7 +439,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         expect(old).toMatchObject({ generation, warnings: [] });
         expect(Buffer.compare(old.answers, expected)).toBe(0);
         call.decode(old.answers).forEach((row, i) => expect(row).toEqual(rowOf(cells, rows, rowsRead(rows)[i]!)));
-        expect(now).toMatchObject({ backend: "wgpu", generation: served.generation, warnings: [] });
+        expect(now).toMatchObject({ backend: device, generation: served.generation, warnings: [] });
         expect(Buffer.compare(now.answers, fresh.expected)).toBe(0);
         expect(table.publishedMasks().generation).toBe(served.generation);
         fresh.call
@@ -429,11 +466,11 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       hooks().testHold({ answers: "run" });
       const [old, now] = await Promise.all([Promise.all(queued), Promise.all(later)]);
       for (const answered of old) {
-        expect(answered).toMatchObject({ backend: "wgpu", generation, warnings: [] });
+        expect(answered).toMatchObject({ backend: device, generation, warnings: [] });
         expect(Buffer.compare(answered.answers, expected)).toBe(0);
       }
       for (const answered of now) {
-        expect(answered).toMatchObject({ backend: "wgpu", generation: served.generation, warnings: [] });
+        expect(answered).toMatchObject({ backend: device, generation: served.generation, warnings: [] });
         expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
       }
       expect(ipir.testing.uploads()!.cpuAnswersOnDeviceThreads).toBe(cpuBefore);
@@ -451,7 +488,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       expect(first.backend).toBe("cpu");
       expect(Buffer.compare(first.answers, fresh.expected)).toBe(0);
       expect(first.warnings).toHaveLength(1);
-      expect(first.warnings[0]).toMatch(/^the wgpu backend failed to answer a call of 4 requests/);
+      expect(first.warnings[0]).toMatch(new RegExp(`^the ${device} backend failed to answer a call of 4 requests`));
       expect(first.warnings[0]).toContain("while block 0 was set");
       const info = table.info();
       expect(info).toMatchObject({ backend: "cpu", deviceBytes: 0 });
@@ -460,7 +497,7 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
         const answered = await table.answer(fresh.call.bytes);
         expect(answered.backend).toBe("cpu");
         expect(answered.warnings).toHaveLength(1);
-        expect(answered.warnings[0]).toMatch(/^the wgpu backend failed to answer a call \(.*the CPU answered the call$/);
+        expect(answered.warnings[0]).toMatch(new RegExp(`^the ${device} backend failed to answer a call \\(.*the CPU answered the call$`));
         expect(answered.placement).toBeNull();
         expect(Buffer.compare(answered.answers, fresh.expected)).toBe(0);
       }
@@ -483,29 +520,29 @@ describe.skipIf(addon === undefined)(`the answer backends${skip}`, () => {
       table.serve(await prepare());
       const again = await table.answer(fresh.call.bytes);
       expect(again).toMatchObject({
-        backend: "wgpu",
+        backend: device,
         warnings: [],
-        placement: "the wgpu backend answers this table again (try 1 of 3 since it failed)",
+        placement: `the ${device} backend answers this table again (try 1 of 3 since it failed)`,
       });
       expect(Buffer.compare(again.answers, fresh.expected)).toBe(0);
-      expect(table.info()).toMatchObject({ backend: "wgpu", backendReason: null });
+      expect(table.info()).toMatchObject({ backend: device, backendReason: null });
       expect(warnings.slice(seen)).toEqual([failed.placement, again.placement]);
       free();
     });
 
     it("with timing on, a call on the GPU reports the device's time", async () => {
-      const report = await ipir.testing.probeAgain(withSwitches({ timing: true }));
+      const report = await ipir.testing.probeAgain(withSwitches({ ...SETTING, timing: true }));
       const rows = 4096;
       const { cells, cpu, w } = await reference(rows, 2 * RING, 15);
       const { table } = await ipir.build({ rows, capacity: 2, cells });
       const call = w.call(Array.from({ length: 32 }, (_, i) => (i * 31 + 2) % rows));
       const answered = await table.answer(call.bytes);
       expect(answered.answers.length).toBe(32 * responseBytes(2 * RING));
-      if (named(report, "wgpu")!.limits?.timestamps) expect(answered.deviceMs).toBeGreaterThan(0);
+      if (named(report, device)!.limits?.timestamps) expect(answered.deviceMs).toBeGreaterThan(0);
       else expect(answered.deviceMs).toBeNull();
       for (const t of [table, cpu]) t.release();
       w.free();
-      await ipir.testing.probeAgain(withSwitches());
+      await ipir.testing.probeAgain(withSwitches(SETTING));
     });
   });
 });

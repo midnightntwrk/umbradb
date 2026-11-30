@@ -10,7 +10,7 @@ client, `client/`, with its WebAssembly, `wasm/`; and the server's tables, `core
 | Path | What it is |
 |---|---|
 | `Cargo.toml` | The workspace: the five vendored crates and UmbraDB's crates as members, upstream's `spiral-rs` pin and release profile, the WebAssembly's profile |
-| `Cargo.lock` | Upstream's lock at the copied commit, less the packages of the crate not copied (`vendor/ORIGIN.md`), plus UmbraDB's crates and the add-on's napi and `wgpu` crates with what they bring |
+| `Cargo.lock` | Upstream's lock at the copied commit, less the packages of the crate not copied (`vendor/ORIGIN.md`), plus UmbraDB's crates and the add-on's napi and `wgpu` crates with what they bring (the `metal` backend's bindings, `objc2-metal` and two more, are among them) |
 | `rust-toolchain.toml` | Rust 1.92.0, with clippy, rustfmt and the `wasm32-unknown-unknown` target |
 | `vendor/ORIGIN.md`, `vendor/LICENSE-MIT`, `vendor/LICENSE-APACHE`, `vendor/LICENSE-YPIR-MIT` | Where the copy comes from, and its licence texts (the last for the code of YPIR in `ipir-native-client/src/bits.rs`) |
 | `vendor/check-copy.sh` | Compares the copy with a fresh archive of the upstream commit plus the patches |
@@ -20,7 +20,7 @@ client, `client/`, with its WebAssembly, `wasm/`; and the server's tables, `core
 | `checks/` | `ipir-sp-checks`, UmbraDB's crate of the patches' checks, with the values they compare with (`checks/README.md`) |
 | `client/` | `ipir-sp-client`, the wallet's half: the profile `ipir-sp-1`, a table's setup, a request for a row and the decoding of its answer; no server code. Its feature `seeded-requests` (off by default, on in its own tests and example) adds the entries that take a request's randomness from the caller. Its tests answer its requests with upstream's server and read back the vectors of `test/private-sync/vectors/ipir-sp-client/` (its example `write_vectors` writes them) |
 | `wasm/` | `ipir-sp-wasm`, `client` behind a C ABI for `wasm32-unknown-unknown`, and its build: `ipir-sp-client.wasm` with `ipir-sp-client.wasm.sha256`, both committed (`docs/private-sync/ipir-sp/wasm-client.md`), and `rustc-wrapper.sh`, which gives its crates a `-C metadata` that is the same on every host. Its test `graph` holds that the client's crates are built with no feature and no server crate is linked |
-| `core/` | `ipir-sp-core`, the server's half: a table allocated for a capacity of column blocks, of which the blocks holding records are compiled, answered and published; cells written in place, one block compiled alone or added, blocks compiled aside then served together at one moment, a call of requests answered (with the blocks served when it was made) by one of its answer backends: the CPU's, or a GPU's through `wgpu` (`src/gpu/`: the WGSL kernels, the device and a table's buffers on it, behind the Cargo feature `wgpu`), probed at a process's start and picked by a setting, an ordered list of `cuda`, `metal`, `wgpu` and `cpu` (`src/probe.rs`; the native `cuda` and `metal` are known names this version does not build). Its tests compare every step with upstream's server and every backend with the CPU's bytes; its example `write_vectors` writes `test/private-sync/vectors/ipir-sp/`. Its `pools` are the two pools of threads the work runs on: rayon's global pool for answers and a block's compile, and a build pool of a quarter of the cores whose threads run at a lower priority for full builds. `src/device/` is what every device backend shares, behind no feature: an answer backend on a device over the operations the device supplies (a trait `wgpu` implements, as the native `metal` and `cuda` will), with the bookkeeping (which block the device holds at each index, a step's copy after the calls made against the blocks it replaces, the CPU's answer for a call the device does not hold or whose scratch does not fit the memory budget, the budget, the copy thread, the faults tests inject) and one probe for every device backend; and the host side of a block's compile on a GPU: the constant tables of a table shape over three 30-bit primes and the CPU's output of each stage of a block's compile, taken from the NVIDIA benchmark (patch 0006 exposes what they read); `tests/device_prep.rs` checks them against the benchmark's recorded values (`tests/data/benchmark-block-build.json`). No GPU compiles a block yet |
+| `core/` | `ipir-sp-core`, the server's half: a table allocated for a capacity of column blocks, of which the blocks holding records are compiled, answered and published; cells written in place, one block compiled alone or added, blocks compiled aside then served together at one moment, a call of requests answered (with the blocks served when it was made) by one of its answer backends: the CPU's, an Apple GPU's through Metal called directly (`src/metal/`: the NVIDIA benchmark's Metal fetch kernels, `shaders/fetch.metal`, compiled by the device at the probe, behind the Cargo feature `metal`, built on macOS only), or a GPU's through `wgpu` (`src/gpu/`: the WGSL kernels, the device and a table's buffers on it, behind the Cargo feature `wgpu`), probed at a process's start and picked by a setting, an ordered list of `cuda`, `metal`, `wgpu` and `cpu` (`src/probe.rs`; the native `cuda` is a known name this version does not build, and so is `metal` off macOS). Its tests compare every step with upstream's server and every backend with the CPU's bytes; its example `write_vectors` writes `test/private-sync/vectors/ipir-sp/`. Its `pools` are the two pools of threads the work runs on: rayon's global pool for answers and a block's compile, and a build pool of a quarter of the cores whose threads run at a lower priority for full builds. `src/device/` is what every device backend shares, behind no feature: an answer backend on a device over the operations the device supplies (a trait `metal` and `wgpu` implement, as the native `cuda` will), with the bookkeeping (which block the device holds at each index, a step's copy after the calls made against the blocks it replaces, the CPU's answer for a call the device does not hold or whose scratch does not fit the memory budget, the budget, the copy thread, the faults tests inject) and one probe for every device backend; how a native backend lays a call out on its device (`call.rs`: the benchmark's planner and request layout, shared by `metal` and `cuda`; `tests/device_call.rs` checks it on the host against the CPU's first pass and packing product); and the host side of a block's compile on a GPU: the constant tables of a table shape over three 30-bit primes and the CPU's output of each stage of a block's compile, taken from the NVIDIA benchmark (patch 0006 exposes what they read); `tests/device_prep.rs` checks them against the benchmark's recorded values (`tests/data/benchmark-block-build.json`). No GPU compiles a block yet |
 | `node/` | `ipir-sp-node`, the N-API add-on over `core`, built for the host into `node/ipir-sp-server.node` (git-ignored, not in the npm package); its TypeScript layer is `src/private-sync/ipir-sp/` (`docs/private-sync/ipir-sp/request-and-answer.md`; what a caller may rely on: `docs/private-sync/ipir-sp/server-addon.md`) |
 | `build.sh` | `native` builds the add-on and places it; `wasm` builds the WebAssembly reproducibly and writes the two files and the layer's `wasm-digest.ts`; `--check` builds it again from nothing and compares all three |
 
@@ -49,6 +49,7 @@ cargo test --locked --release -p ipir-sp-client -p ipir-sp-wasm
 cargo test --locked --release -p ipir-sp-core
 cargo test --locked --release -p ipir-sp-core --no-default-features
 cargo test --locked --release -p ipir-sp-core --no-default-features --features wgpu
+cargo test --locked --release -p ipir-sp-core --no-default-features --features metal
 UMBRADB_IPIR_SP_LARGE=1 cargo test --locked --release -p ipir-sp-core --test backends
 UMBRADB_IPIR_SP_LARGE=1 cargo test --locked --release -p ipir-sp-core --test device_prep
 ./build.sh native
@@ -77,18 +78,24 @@ feature on for every crate of one command, so the commands stay apart:
   and its digests again, and the client's example `write_vectors` its vectors (`cargo run --locked --release -p
   ipir-sp-client --example write_vectors`).
 - `core` and the add-on turn `fast-block-compile` on by default (the server handles no wallet's secret), and the GPU
-  backend `wgpu`; `--no-default-features` builds upstream's compile without the GPU backend, and `core`'s tests pass
-  with each feature on and off. `./build.sh native` (`npm run build:native` from the repository's folder) builds the
-  add-on and places it; arguments after `native` go to `cargo build` (`./build.sh native --no-default-features
-  --features fast-block-compile`: no GPU backend). After a change to `core`, its example `write_vectors` writes the
+  backends `metal` (built on macOS only: elsewhere the feature builds nothing) and `wgpu`; `--no-default-features`
+  builds upstream's compile without the GPU backends, and `core`'s tests pass with each feature on and off.
+  `./build.sh native` (`npm run build:native` from the repository's folder) builds the add-on and places it; arguments
+  after `native` go to `cargo build` (`./build.sh native --no-default-features --features fast-block-compile`: no GPU
+  backend). After a change to `core`, its example `write_vectors` writes the
   server's vectors again (`cargo run --locked --release -p ipir-sp-core --example write_vectors`).
-- The GPU backend's tests (`core/tests/gpu.rs`, `gpu_lost.rs`, and every backend in `core/tests/backends.rs`) run on
-  the machine's GPU, which the shared machine's heavy lock covers; on a host without a GPU they are skipped with the
-  probe's reason and the CPU's are run. `UMBRADB_IPIR_SP_GPU_REQUIRED=1` makes each of them fail there instead, in Rust
-  and in the TypeScript tests, for every device backend the build has (today `wgpu`; the helpers take a backend's
-  name: `required`, `device_or_skip`), and `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1` lets their probes pick a software adapter
-  (Mesa's lavapipe, llvmpipe). `core/tests/kernels.rs` parses and validates every WGSL kernel without a device. The
-  large shapes of `core/tests/backends.rs` run behind `UMBRADB_IPIR_SP_LARGE=1` (1.2 GB of cells at the largest).
+- The GPU backends' tests (`core/tests/metal.rs`, `metal_lost.rs`, `gpu.rs`, `gpu_lost.rs`, and every backend in
+  `core/tests/backends.rs`) run on the machine's GPU, which the shared machine's heavy lock covers; on a host without a
+  GPU (or without the backend: `metal` off macOS) they are skipped with the probe's reason and the CPU's are run.
+  `UMBRADB_IPIR_SP_GPU_REQUIRED=1` makes each of them fail there instead, in Rust and in the TypeScript tests, for
+  every device backend the build has (`metal` on macOS, `wgpu`; the helpers take a backend's name: `required`,
+  `device_or_skip`), and `UMBRADB_IPIR_SP_ALLOW_SOFTWARE_GPU=1` lets their probes pick a software adapter (Mesa's
+  lavapipe, llvmpipe; `wgpu` only). The add-on's TypeScript tests of one device's own paths (`backends.test.ts`,
+  `lost.test.ts`) run on the first device backend tested: `metal` on a Mac, `wgpu` with
+  `UMBRADB_IPIR_SP_BACKENDS=wgpu`. `core/tests/kernels.rs` parses and validates every WGSL kernel without a device; the
+  Metal kernels are compiled by the device at the probe only (`src/metal/`'s unit tests check that their text is the
+  benchmark's file). The large shapes of `core/tests/backends.rs` run behind `UMBRADB_IPIR_SP_LARGE=1` (1.2 GB of
+  cells at the largest).
 - `core/tests/device_prep.rs` needs no GPU: the host side of a block's compile on a GPU against the NVIDIA benchmark's
   recorded tables, digests and stage outputs, at 2,048 rows by default and up to 32,768 behind
   `UMBRADB_IPIR_SP_LARGE=1`. The values, with where each comes from, are `core/tests/data/benchmark-block-build.json`.
@@ -96,8 +103,8 @@ feature on for every crate of one command, so the commands stay apart:
 The workflow `.github/workflows/ipir-sp.yml` runs the copy check, the sources check, upstream's tests in both builds,
 the native server's tests in both builds, the checks in both builds, the client's tests, `build.sh --check`, the
 client's TypeScript tests, `core`'s tests with each feature on and off, and the add-on's build with and without the GPU
-backend, each with its TypeScript tests (GitHub's runners have no GPU: there the probe of `wgpu` fails, the CPU answers,
-and the GPU's tests are skipped with that reason), and, in a job of its own, the GPU's tests on a software Vulkan
+backend, each with its TypeScript tests (GitHub's runners are Linux without a GPU: there `metal` is not built, the
+probe of `wgpu` fails, the CPU answers, and the GPU's tests are skipped with that reason), and, in a job of its own, the GPU's tests on a software Vulkan
 adapter (Mesa's lavapipe) with both variables above set, so that the kernels and the GPU's failure paths run in the
 gate, on every change under this folder or the TypeScript that uses it, and reports published advisories against
 `Cargo.lock` (weekly too, without blocking).

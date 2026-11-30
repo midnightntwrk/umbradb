@@ -311,8 +311,8 @@ fn current_backends() -> Option<Arc<Backends>> {
 /// How the answer backends of this process are chosen (`probe`).
 #[napi(object)]
 pub struct ProbeSettings {
-    /// The backends to try, in order (`cuda`, `metal`, `wgpu`, `cpu`); `cuda,metal,wgpu,cpu` by default. `cuda` and
-    /// `metal` are known names this add-on does not build: probed, each is `not-built`.
+    /// The backends to try, in order (`cuda`, `metal`, `wgpu`, `cpu`); `cuda,metal,wgpu,cpu` by default. `cuda` is a
+    /// known name this add-on does not build, and so is `metal` off macOS: probed, each is `not-built`.
     pub backends: Option<Vec<String>>,
     /// Bytes the add-on may hold on a device for its tables, each with one call's scratch.
     pub memory_budget: Option<f64>,
@@ -503,43 +503,36 @@ pub fn backends() -> Option<BackendsReport> {
     current_backends().as_deref().map(report_of)
 }
 
-/// For tests only: the next failure of `kind` (`open`, `set-block`, `call`) on the process's `wgpu` backend happens
-/// as an allocation the device refused; `lose` destroys the device, as a driver reset loses it (for the rest of the
-/// process). False when the process has no `wgpu` backend.
+/// For tests only: the next failure of `kind` (`open`, `set-block`, `call`) on the process's device backend (the first
+/// of the setting that passed its probe: `metal` or `wgpu`, the picked one when a device is picked) happens as an
+/// allocation the device refused; `lose` loses that device, as a driver reset loses it (for the rest of the process).
+/// False when the process has no device backend.
 #[doc(hidden)]
 #[napi]
 pub fn inject_fault(kind: String) -> Result<bool> {
-    #[cfg(feature = "wgpu")]
-    {
-        use ipir_sp_core::device::Fault;
-        let fault = match kind.as_str() {
-            "open" => Some(Fault::Open),
-            "set-block" => Some(Fault::SetBlock),
-            "call" => Some(Fault::Call),
-            "lose" => None,
-            _ => {
-                return Err(invalid(format!(
-                    "no fault {kind:?}: open, set-block, call or lose"
-                )))
-            }
-        };
-        let held = current_backends();
-        Ok(match held.as_ref().and_then(|b| b.wgpu()) {
-            Some(wgpu) => {
-                match fault {
-                    Some(fault) => wgpu.inject(fault),
-                    None => wgpu.destroy_device(),
-                }
+    use ipir_sp_core::device::Fault;
+    let fault = match kind.as_str() {
+        "open" => Some(Fault::Open),
+        "set-block" => Some(Fault::SetBlock),
+        "call" => Some(Fault::Call),
+        "lose" => None,
+        _ => {
+            return Err(invalid(format!(
+                "no fault {kind:?}: open, set-block, call or lose"
+            )))
+        }
+    };
+    let held = current_backends();
+    Ok(match held.as_ref().and_then(|b| b.devices().next()) {
+        Some(device) => match fault {
+            Some(fault) => {
+                device.inject(fault);
                 true
             }
-            None => false,
-        })
-    }
-    #[cfg(not(feature = "wgpu"))]
-    {
-        let _ = kind;
-        Ok(false)
-    }
+            None => device.lose(),
+        },
+        None => false,
+    })
 }
 
 /// The copies of tables' steps to the GPU, for tests only.
@@ -559,33 +552,24 @@ pub struct TestUploads {
 }
 
 /// For tests only: holds the thread that copies tables' steps to the GPU (`hold` true), so the GPU keeps the blocks it
-/// has until a call copies them itself, or lets it go (false); then gives the copies made. Null when the process has
-/// no `wgpu` backend.
+/// has until a call copies them itself, or lets it go (false); then gives the copies made. On the process's device
+/// backend, as `inject_fault`; null when the process has none.
 #[doc(hidden)]
 #[napi]
 pub fn test_uploads(hold: Option<bool>) -> Option<TestUploads> {
-    #[cfg(feature = "wgpu")]
-    {
-        let held = current_backends();
-        let wgpu = held.as_ref().and_then(|b| b.wgpu())?;
-        if let Some(hold) = hold {
-            wgpu.hold_uploads(hold);
-        }
-        let counts = wgpu.upload_counts();
-        Some(TestUploads {
-            held: wgpu.uploads_held(),
-            copies: counts.copies as f64,
-            submissions: counts.submissions as f64,
-            blocks: counts.blocks as f64,
-            cpu_answers_on_device_threads: CPU_ANSWERS_ON_DEVICE_THREADS.load(Ordering::SeqCst)
-                as f64,
-        })
+    let held = current_backends();
+    let device = held.as_ref().and_then(|b| b.devices().next())?;
+    if let Some(hold) = hold {
+        device.hold_uploads(hold);
     }
-    #[cfg(not(feature = "wgpu"))]
-    {
-        let _ = hold;
-        None
-    }
+    let counts = device.upload_counts();
+    Some(TestUploads {
+        held: device.uploads_held(),
+        copies: counts.copies as f64,
+        submissions: counts.submissions as f64,
+        blocks: counts.blocks as f64,
+        cpu_answers_on_device_threads: CPU_ANSWERS_ON_DEVICE_THREADS.load(Ordering::SeqCst) as f64,
+    })
 }
 
 /// What this add-on is.
@@ -595,9 +579,10 @@ pub struct About {
     pub abi: u32,
     /// The crate's version.
     pub version: String,
-    /// The Cargo features it was built with (`fast-block-compile`, `wgpu`).
+    /// The Cargo features it was built with (`fast-block-compile`, `metal`, `wgpu`); `metal` only where it builds
+    /// something, on macOS.
     pub features: Vec<String>,
-    /// The answer backends it has, in the order a server tries them (`wgpu`, `cpu`).
+    /// The answer backends it has, in the order a server tries them (`metal`, `wgpu`, `cpu`).
     pub backends: Vec<String>,
     /// The answer backends a setting may name, in the default order (`cuda`, `metal`, `wgpu`, `cpu`).
     pub known: Vec<String>,
@@ -608,6 +593,9 @@ pub fn about() -> About {
     let mut features = Vec::new();
     if cfg!(feature = "fast-block-compile") {
         features.push("fast-block-compile".to_string());
+    }
+    if cfg!(all(feature = "metal", target_os = "macos")) {
+        features.push("metal".to_string());
     }
     if cfg!(feature = "wgpu") {
         features.push("wgpu".to_string());

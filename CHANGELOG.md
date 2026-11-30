@@ -488,9 +488,20 @@ adheres to [Semantic Versioning](https://semver.org/).
   backend forces it, the process building no table where it fails its probe; one backend followed by `cpu` uses it
   where it passes. The add-on has one setting a process: a start whose two sync modules give different values is
   refused at the second module's start, naming both. The add-on knows a fourth answer backend, `metal` (Apple GPUs
-  through Metal, natively; not built in this version, as `cuda`), and tries `cuda,metal,wgpu,cpu` by default; a
-  backend not built is reported `not-built` and the next listed one is probed. The add-on's interface version is now
-  8: build it again (`npm run build:native`). Operator guide "Answer backends" and the two modules' settings.
+  through Metal, natively, below), and tries `cuda,metal,wgpu,cpu` by default; a backend not built is reported
+  `not-built` and the next listed one is probed. The add-on's interface version is now 8: build it again (`npm run
+  build:native`). Operator guide "Answer backends" and the two modules' settings.
+- The IPIR+SP add-on's `metal` answer backend: Apple GPUs through Metal, called directly, with the NVIDIA benchmark's
+  Metal fetch kernels (`native/ipir-sp/core/src/metal/`, compiled by the GPU's driver at the probe): a call's first
+  pass for all its requests in one dispatch, the packing product of every block in one, the rounding on the GPU, the
+  answers packed by the host as the CPU's. Built by default on macOS (Cargo feature `metal`; on Linux it is not
+  built), it is tried before `wgpu`, gives the CPU's bytes at every shape the tests run, and a table it does not take,
+  a call it fails or a lost device goes to the next listed backend as with `wgpu`; `["wgpu", "cpu"]` keeps a Mac on
+  `wgpu`. On an M4 Max a call of 32 through the add-on took 15.4 ms (`wgpu` 17.3, the CPU 64.8) at 4,096 × 12,288 and
+  53.9 ms (`wgpu` 71.8, the CPU 393) at 14,336 × 34,816. Its host code uses the `objc2` bindings `wgpu` already
+  brings: no new package. `native/ipir-sp/core/src/device/call.rs` holds how a native backend lays a call out on its
+  device (the benchmark's planner and request layout), for the CUDA backend too. The add-on's test hooks
+  (`testing.injectFault`, `testing.uploads`) act on the process's first device backend, `metal` or `wgpu`.
 
 ### Changed
 
@@ -498,7 +509,7 @@ adheres to [Semantic Versioning](https://semver.org/).
   calls made against the blocks it replaces, the CPU's answers instead, the memory budget, the copy thread, the faults
   tests inject, the probe) is shared by every device backend, over a trait of the operations a device supplies, for
   the native `metal` and `cuda` backends to implement. The add-on behaves and reports as before.
-  `UMBRADB_IPIR_SP_GPU_REQUIRED=1` asks every device backend a build has to pass its probe (today `wgpu`).
+  `UMBRADB_IPIR_SP_GPU_REQUIRED=1` asks every device backend a build has to pass its probe (`metal` on macOS, `wgpu`).
 - A PostgreSQL backup holds its rows as `COPY … FROM stdin` data instead of one `INSERT` per row (`pg_dump` without
   `--inserts`), and a restore loads that data through the driver's `COPY`, still in one transaction: a restore of a
   1.5 GB backup took 19 s instead of 11 minutes. Earlier backups, and PGlite's, which stay `INSERT`s, restore as

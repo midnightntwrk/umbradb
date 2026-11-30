@@ -42,14 +42,15 @@ without that feature, because two of the functions it changes also handle the wa
 
 ## Every answer backend gives the same bytes
 
-A server answers on one of its answer backends: its cores, or a GPU (through `wgpu`: Metal on macOS, Vulkan on Linux),
-and later the native backends, CUDA on NVIDIA cards and Metal on Apple's. The GPU computes the same arithmetic in exact integer steps (every sum modulo 2^54, the
-same rounding to 22 bits, the same packing), so an answer is byte-identical whichever backend made it, and a server
-moves a table between backends (a GPU that fails, a table that does not fit) without a client noticing. A server
-checks it when it starts: its probe answers a call on a small table on the GPU and on the CPU and uses the GPU only if
-the bytes are equal. The repository's tests compare the two at every shape of its test list: on a developer's machine
-with a GPU, and in the repository's continuous integration on a software Vulkan adapter (Mesa's lavapipe, which runs the
-same kernels on the CPU), whose job fails when no adapter passes the probe rather than skipping the comparison.
+A server answers on one of its answer backends: its cores, or a GPU (natively through Metal on Apple's GPUs, or
+through `wgpu`: Metal on macOS, Vulkan on Linux), and later natively through CUDA on NVIDIA cards. A GPU computes the
+same arithmetic in exact integer steps (every sum modulo 2^54, the same rounding to 22 bits, the same packing), so an
+answer is byte-identical whichever backend made it, and a server moves a table between backends (a GPU that fails, a
+table that does not fit) without a client noticing. A server checks it when it starts: its probe answers a call on a
+small table on the GPU and on the CPU and uses the GPU only if the bytes are equal. The repository's tests compare
+each GPU backend with the CPU at every shape of its test list: on a developer's machine with a GPU (both GPU backends
+on a Mac), and in the repository's continuous integration on a software Vulkan adapter (Mesa's lavapipe, which runs
+the `wgpu` kernels on the CPU), whose job fails when no adapter passes the probe rather than skipping the comparison.
 
 For a client this means nothing to do: no setting, no format, no vector depends on the backend. The request, answer
 and masks formats and the vectors of `request-and-answer.md` hold for every backend.

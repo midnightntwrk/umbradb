@@ -50,6 +50,26 @@ fn a_setting_names_known_backends_once() {
     assert_eq!(error.kind(), ErrorKind::Invalid);
 }
 
+/// Why this build reports `metal` as not built, where it does: off macOS the backend does not exist; on macOS the
+/// build left the feature out.
+fn metal_not_built() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "this add-on was built without the Cargo feature `metal`"
+    } else {
+        "this add-on has no Metal backend"
+    }
+}
+
+/// The native backends this build does not have, with the reason the probe gives: `cuda` everywhere, and `metal` off
+/// macOS (or without its feature).
+fn not_built() -> Vec<(&'static str, &'static str)> {
+    let mut absent = vec![("cuda", "this add-on has no CUDA backend")];
+    if !ipir_sp_core::backends().contains(&"metal") {
+        absent.push(("metal", metal_not_built()));
+    }
+    absent
+}
+
 #[test]
 fn the_default_setting_tries_cuda_then_metal_then_wgpu_then_the_cpu() {
     let backends = probed();
@@ -57,51 +77,62 @@ fn the_default_setting_tries_cuda_then_metal_then_wgpu_then_the_cpu() {
     assert_eq!(report.order, ["cuda", "metal", "wgpu", "cpu"]);
     let names: Vec<&str> = report.backends.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["cuda", "metal", "wgpu", "cpu"]);
-    assert_eq!(state(backends, "cuda"), BackendState::NotBuilt);
-    let metal = report.backend("metal").unwrap();
-    assert_eq!(metal.state, BackendState::NotBuilt);
-    assert_eq!(
-        metal.reason.as_deref(),
-        Some("this add-on has no Metal backend")
-    );
-    assert!(metal.adapter.is_none() && metal.probe_ms.is_none());
-    // A backend that is not built is no warning: the default list names both native backends on every host. (The
-    // warning of a `wgpu` that found no adapter names the APIs it tried, Metal among them, so only a warning's subject
-    // is read.)
-    assert!(!report
-        .warnings
-        .iter()
-        .any(|w| w.starts_with("the metal answer backend")
-            || w.starts_with("the cuda answer backend")));
-    let wgpu = report.backend("wgpu").unwrap();
-    match wgpu.state {
-        BackendState::Picked => {
-            assert_eq!(report.picked.as_deref(), Some("wgpu"));
-            assert_eq!(state(backends, "cpu"), BackendState::Usable);
-            assert!(wgpu.adapter.is_some() && wgpu.limits.is_some() && wgpu.probe_ms.is_some());
-            eprintln!(
-                "wgpu picked on {}, probed in {:.0} ms, limits {:?}",
-                wgpu.adapter.as_deref().unwrap(),
-                wgpu.probe_ms.unwrap(),
-                wgpu.limits.unwrap()
-            );
-        }
-        other => {
-            // A host without a GPU (CI's), or a build without the feature: the CPU is picked.
-            assert!(
-                matches!(other, BackendState::Failed | BackendState::NotBuilt),
-                "{other:?}"
-            );
-            assert!(wgpu.reason.is_some());
-            assert_eq!(report.picked.as_deref(), Some("cpu"));
-            eprintln!(
-                "wgpu is {}: {}",
-                other.name(),
-                wgpu.reason.as_deref().unwrap()
-            );
+    // A native backend this build does not have is not built, and no warning: the default list names both native
+    // backends on every host. (The warning of a `wgpu` that found no adapter names the APIs it tried, Metal among
+    // them, so only a warning's subject is read.)
+    for (name, reason) in not_built() {
+        let native = report.backend(name).unwrap();
+        assert_eq!(native.state, BackendState::NotBuilt, "{name}");
+        assert_eq!(native.reason.as_deref(), Some(reason));
+        assert!(native.adapter.is_none() && native.probe_ms.is_none());
+        assert!(!report
+            .warnings
+            .iter()
+            .any(|w| w.starts_with(&format!("the {name} answer backend"))));
+    }
+    // Each device backend this build has is probed in the setting's order; the first that passed is picked, the CPU
+    // otherwise (a host without a GPU, CI's).
+    let mut first = None;
+    for name in ["metal", "wgpu"] {
+        let device = report.backend(name).unwrap();
+        match device.state {
+            BackendState::Picked | BackendState::Usable => {
+                assert!(
+                    device.adapter.is_some()
+                        && device.limits.is_some()
+                        && device.probe_ms.is_some(),
+                    "{name}"
+                );
+                first.get_or_insert(name);
+                eprintln!(
+                    "{name} {} on {}, probed in {:.0} ms, limits {:?}",
+                    device.state.name(),
+                    device.adapter.as_deref().unwrap(),
+                    device.probe_ms.unwrap(),
+                    device.limits.unwrap()
+                );
+            }
+            other => {
+                assert!(
+                    matches!(other, BackendState::Failed | BackendState::NotBuilt),
+                    "{name}: {other:?}"
+                );
+                assert!(device.reason.is_some());
+                eprintln!(
+                    "{name} is {}: {}",
+                    other.name(),
+                    device.reason.as_deref().unwrap()
+                );
+            }
         }
     }
-    assert!(report.log[0].starts_with("IPIR+SP answers are made by the "));
+    let picked = first.unwrap_or("cpu");
+    assert_eq!(report.picked.as_deref(), Some(picked));
+    assert_eq!(state(backends, picked), BackendState::Picked);
+    if picked != "cpu" {
+        assert_eq!(state(backends, "cpu"), BackendState::Usable);
+    }
+    assert!(report.log[0].starts_with(&format!("IPIR+SP answers are made by the {picked} backend")));
 }
 
 #[test]
@@ -160,34 +191,51 @@ fn without_an_adapter_wgpu_fails_its_probe_and_the_cpu_answers() {
 }
 
 #[test]
-fn a_list_naming_metal_probes_it_as_not_built_and_goes_on_to_the_next() {
-    let backends = Backends::probe(setting(&["metal", "cpu"], true)).unwrap();
-    assert_eq!(backends.picked(), Some("cpu"));
-    let report = backends.report();
-    assert_eq!(report.order, ["metal", "cpu"]);
-    assert_eq!(state(&backends, "metal"), BackendState::NotBuilt);
-    assert_eq!(state(&backends, "cuda"), BackendState::NotListed);
-    assert_eq!(state(&backends, "wgpu"), BackendState::NotListed);
-    assert_eq!(
-        report.log[0],
-        "IPIR+SP answers are made by the cpu backend (setting metal,cpu)"
-    );
-    assert!(report.warnings.is_empty());
-    assert_eq!(
-        report.summary(),
-        "cuda: not-listed (not in the answer backends' setting); \
-         metal: not-built (this add-on has no Metal backend); \
-         wgpu: not-listed (not in the answer backends' setting); \
-         cpu: picked (answers on this machine's cores)"
-    );
-    let metal = backends.placement(Some("metal")).err().unwrap();
-    assert_eq!(metal.kind(), ErrorKind::Invalid);
-    assert!(
-        metal.message().contains(
-            "\"metal\" is not usable in this process: not-built (this add-on has no Metal backend)"
-        ),
-        "{metal}"
-    );
+fn a_list_naming_a_native_backend_this_build_lacks_probes_it_as_not_built_and_goes_on_to_the_next()
+{
+    for (name, reason) in not_built() {
+        let backends = Backends::probe(setting(&[name, "cpu"], true)).unwrap();
+        assert_eq!(backends.picked(), Some("cpu"));
+        let report = backends.report();
+        assert_eq!(report.order, [name, "cpu"]);
+        for other in ["cuda", "metal", "wgpu"] {
+            let want = if other == name {
+                BackendState::NotBuilt
+            } else {
+                BackendState::NotListed
+            };
+            assert_eq!(state(&backends, other), want, "{other}");
+        }
+        assert_eq!(
+            report.log[0],
+            format!("IPIR+SP answers are made by the cpu backend (setting {name},cpu)")
+        );
+        assert!(report.warnings.is_empty());
+        let listed = |b: &str| {
+            if b == name {
+                format!("{b}: not-built ({reason})")
+            } else {
+                format!("{b}: not-listed (not in the answer backends' setting)")
+            }
+        };
+        assert_eq!(
+            report.summary(),
+            format!(
+                "{}; {}; {}; cpu: picked (answers on this machine's cores)",
+                listed("cuda"),
+                listed("metal"),
+                listed("wgpu")
+            )
+        );
+        let refused = backends.placement(Some(name)).err().unwrap();
+        assert_eq!(refused.kind(), ErrorKind::Invalid);
+        assert!(
+            refused.message().contains(&format!(
+                "\"{name}\" is not usable in this process: not-built ({reason})"
+            )),
+            "{refused}"
+        );
+    }
 }
 
 #[test]
@@ -244,9 +292,11 @@ fn a_device_that_refuses_a_buffer_fails_the_probe_and_the_next_backend_answers()
     if gpu_or_skip().is_none() {
         return;
     }
-    // A device that refuses buffers above 16 MiB: the probe's table needs one of 32 MiB for its compiled matrix.
+    // A device that refuses buffers above 16 MiB: the probe's table needs one of 32 MiB for its compiled matrix. (A
+    // switch of `wgpu`'s own: the setting lists it and the CPU.)
     let limit: u64 = 16 << 20;
     let backends = Backends::probe(test_settings(Settings {
+        order: Some(vec!["wgpu".to_string(), "cpu".to_string()]),
         testing: Testing {
             device_buffer_bytes: Some(limit),
             ..Testing::default()
