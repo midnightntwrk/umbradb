@@ -113,8 +113,10 @@ fn probe<D: Device>(settings: &Settings) -> ProbeOutcome {
     };
     let device = Arc::new(opened.device);
     let (adapter, limits) = (Some(opened.adapter), opened.limits);
-    // The probe's table on a backend of its own, outside the budget: the budget is for the tables of the process.
+    // The probe's table on a backend of its own, outside the budget: the budget is for the tables of the process. Its
+    // block is compiled on the CPU, the compile a device's is checked against.
     let trial = Arc::new(DeviceBackend::new(device.clone(), settings.timing, None));
+    trial.compile_on_cpu(true);
     let block = match check_answers(&trial) {
         Ok(block) => block,
         Err(why) => {

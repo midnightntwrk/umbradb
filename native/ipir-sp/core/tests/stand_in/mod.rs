@@ -75,6 +75,16 @@ pub struct StandIn {
     wrong: bool,
     compiled: AtomicU64,
     installed: AtomicU64,
+    /// The thread of each compile: its name, whether it was a rayon worker, its priority as the system reported it.
+    threads: Mutex<Vec<CompileThread>>,
+}
+
+/// The thread a compile ran on ([`StandIn::threads`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompileThread {
+    pub name: Option<String>,
+    pub rayon_worker: bool,
+    pub priority: String,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -158,6 +168,11 @@ impl StandIn {
     /// Blocks it installed from their compile's copy.
     pub fn installed(&self) -> u64 {
         self.installed.load(Ordering::SeqCst)
+    }
+
+    /// The threads its compiles ran on, taken.
+    pub fn take_threads(&self) -> Vec<CompileThread> {
+        std::mem::take(&mut *lock(&self.threads))
     }
 
     fn wait_at_start(&self) {
@@ -324,6 +339,11 @@ impl Device for StandIn {
     }
 
     fn compile(&self, build: &BlockBuild<'_>) -> Result<Built, String> {
+        lock(&self.threads).push(CompileThread {
+            name: std::thread::current().name().map(str::to_string),
+            rayon_worker: rayon::current_thread_index().is_some(),
+            priority: ipir_sp_core::pools::thread_priority().to_string(),
+        });
         self.wait_at_start();
         if self.fail.load(Ordering::SeqCst) {
             return Err("the stand-in's compile failed (a test's switch)".to_string());

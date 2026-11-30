@@ -249,6 +249,9 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
     }
     let backends = process(Settings::default());
     let metal = of(&backends);
+    // The blocks compiled on the CPU, so that each reaches the GPU as a copy from the host. (Blocks the GPU compiled, a
+    // build's too, are installed instead: `metal_build.rs`.)
+    metal.compile_on_cpu(true);
     let rows = 2048;
     let first = cells(rows, 2 * RING, 751);
     let table = on(&backends, METAL, rows, 4, &first);
@@ -260,9 +263,7 @@ fn a_build_reaches_the_device_a_block_at_a_time_and_a_step_in_one_submission() {
         (1, 2, 2),
         "the build's two blocks, in one copy of one submission a block"
     );
-    // While the copies are held, a step of three blocks (two replaced, one added), compiled on the CPU, is served: it
-    // returns at once. (Blocks the GPU compiled are installed instead: `metal_build.rs`.)
-    metal.compile_on_cpu(true);
+    // While the copies are held, a step of three blocks (two replaced, one added) is served: it returns at once.
     metal.hold_uploads(true);
     let fresh = cells(rows, 3 * RING, 752);
     let served = serve_step(&table, rows, &fresh);

@@ -264,7 +264,10 @@ export interface IpirSpBuilt {
   readonly buildMs: number;
   /** The pool it ran on. */
   readonly pool: IpirSpPoolName;
-  /** What the caller should know, also passed to {@link LoadOptions.onWarning}: once a process, a build pool whose threads could not lower their priority. */
+  /**
+   * What the caller should know, also passed to {@link LoadOptions.onWarning}: once a process, a build pool whose
+   * threads could not lower their priority; a block of the build the GPU did not compile (the CPU did), and why.
+   */
   readonly warnings: readonly string[];
 }
 

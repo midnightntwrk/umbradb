@@ -637,9 +637,12 @@ fn an_nvidia_host_picks_cuda_by_default_and_a_list_of_wgpu_forces_wgpu() {
     )
     .unwrap();
     assert_eq!(table.respond(&call).unwrap().backend, CUDA);
-    // Forced: `cuda` is not probed, and `wgpu` answers.
+    // Forced: `cuda` is not probed, and `wgpu` answers. Within a budget of 256 MiB, so that the probe's largest buffer
+    // fits beside what the tests running beside this one hold on the card (their builds compile there, several blocks
+    // at once).
     let forced = Backends::probe(test_settings(Settings {
         order: Some(vec![WGPU.to_string()]),
+        memory_budget: Some(256 << 20),
         ..Settings::default()
     }))
     .unwrap();

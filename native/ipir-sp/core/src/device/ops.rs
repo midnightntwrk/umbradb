@@ -160,8 +160,9 @@ pub trait Device: Send + Sync + Sized + 'static {
     }
 
     /// Whether the device compiles column blocks: the shared layer then asks it to compile each block of a table placed
-    /// here that is compiled alone or prepared aside ([`Device::compile`]), and installs the result on the device
-    /// ([`Device::install`]). False by default: the CPU compiles every block, and each is copied from the host.
+    /// here, those of its build (a few at once, each on a thread of the build's) and each compiled alone or prepared
+    /// aside ([`Device::compile`]), and installs the result on the device ([`Device::install`]). False by default: the
+    /// CPU compiles every block, and each is copied from the host.
     fn compiles(&self) -> bool {
         false
     }

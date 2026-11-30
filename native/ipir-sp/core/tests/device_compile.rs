@@ -8,6 +8,12 @@
 //!   (cells, masks, matrix words, stored state), answers (the stand-in's answered on the device), answers at every
 //!   earlier height and stored past states; each block was compiled on the device and installed there, none copied
 //!   from the host.
+//! - A table's build on the stand-in (at a start, and when a table gains rows and is built again) has every served
+//!   block compiled on the device, on threads of the build's own at the build pool's priority, and installed there,
+//!   none copied from the host; the table equals one built on the CPU. A block the device does not compile (a fault, no
+//!   room in the memory budget) is the CPU's, with a warning, and the build goes on; a device that compiles no block
+//!   leaves the whole build to the CPU, on the build pool. A build on the main pool has four blocks compiled at once,
+//!   one on the build pool one at a time.
 //! - The compile runs on a thread of its own, never on a rayon worker, holds no lock of the table: a call made while a
 //!   compile is held is answered.
 //! - A compile that fails, meets a lost device, or has no room in the memory budget is the CPU's, with a warning; a
@@ -26,7 +32,10 @@ use followed::{placed_table, run_cells, run_of_changes, setup, stored, ROWS};
 use ipir_native_client::wire::{down, encode};
 use ipir_sp::native::{pack_blocks, packing_state_from_bytes, NativeServerRequest};
 use ipir_sp_client::profile::RING;
-use ipir_sp_core::device::{probe_device, words, DeviceAnswerBackend, Fault, MATRIX_BYTES};
+use ipir_sp_core::device::{
+    probe_device, words, DeviceAnswerBackend, Fault, BUILD_COMPILES_AT_ONCE, MATRIX_BYTES,
+};
+use ipir_sp_core::pools::{self, Pool};
 use ipir_sp_core::probe::{Settings, Testing, CUDA};
 use ipir_sp_core::{AnswerBackend, Run, Table, CPU};
 use reinspiring::native::NativePreprocessed;
@@ -118,23 +127,295 @@ fn a_state_made_from_a_cpu_compiled_blocks_parts_equals_it() {
 fn a_table_whose_blocks_are_compiled_on_a_device_equals_one_compiled_on_the_cpu() {
     let (backend, device) = stand_in(None);
     let t = run_of_changes(&device, NAME);
-    // Every block compiled since the build was compiled on the device and installed from its copy there: the host
-    // copied only the build's two blocks.
+    // Every block, the build's two and the seven compiled since, was compiled on the device and installed from its copy
+    // there: the host copied none.
     let counts = backend.compile_counts();
-    assert_eq!(counts.compiled, 7, "{counts:?}");
+    assert_eq!(counts.compiled, 9, "{counts:?}");
     assert_eq!(counts.fell_back, 0);
-    assert_eq!(counts.installed, 7);
+    assert_eq!(counts.installed, 9);
     // The stand-in compiled the probe's block too.
-    assert_eq!(backend.device().compiled(), 8);
-    assert_eq!(backend.device().installed(), 7);
+    assert_eq!(backend.device().compiled(), 10);
+    assert_eq!(backend.device().installed(), 9);
     assert_eq!(
         backend.upload_counts().blocks,
-        2,
+        0,
         "no block compiled on the device was copied from the host"
     );
     assert_eq!(backend.building_bytes(), 0, "every copy installed is freed");
     // Past blocks stored by both tables are the same bytes, and answer earlier heights the same.
     t.check_stored(514);
+}
+
+/// A table of `rows` rows and `capacity` blocks serving `served` blocks of cells from `salt`, built on `placement` by a
+/// job of the build pool, as the add-on builds one; with its build's warnings.
+fn built_on_the_build_pool(
+    placement: Vec<Arc<dyn AnswerBackend>>,
+    rows: usize,
+    capacity: usize,
+    served: usize,
+    salt: u32,
+) -> (Table, Vec<String>) {
+    let cells = cells(rows, served * RING, salt);
+    let (sent, received) = mpsc::channel();
+    pools::spawn_build(
+        Pool::Build,
+        move || Table::build_placed(rows, capacity, blocks(rows, &cells), &placement),
+        move |result| sent.send(result).unwrap(),
+    )
+    .unwrap();
+    let (table, _) = received
+        .recv_timeout(Duration::from_secs(120))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(table.info().pool, Pool::Build);
+    let warnings = table.build_warnings().to_vec();
+    (table, warnings)
+}
+
+/// A table on the CPU of the same shape and cells.
+fn on_the_cpu(rows: usize, capacity: usize, served: usize, salt: u32) -> Table {
+    let cells = cells(rows, served * RING, salt);
+    Table::build(rows, capacity, blocks(rows, &cells), cpu())
+        .unwrap()
+        .0
+}
+
+/// The two tables are the same (blocks, masks file, stored states) and answer a call of 4 the same, the device's on it.
+fn same_tables(on_cpu: &Table, on_device: &Table, n: u64) {
+    let (call, _) = call_of(on_cpu.rows(), 4, n);
+    followed::assert_same(on_cpu, on_device, &call, NAME);
+}
+
+#[test]
+fn a_table_built_on_a_device_has_every_block_compiled_and_installed_there() {
+    let (backend, device) = stand_in(None);
+    backend.device().take_threads();
+    // A build at a start: every served block compiled on the device, on threads of the build's own (no rayon worker),
+    // at the build pool's priority, and installed there; the table the CPU's.
+    for (served, salt) in [(1, 601), (3, 602), (4, 603)] {
+        let (counts, uploads) = (backend.compile_counts(), backend.upload_counts());
+        let (on_device, warnings) =
+            built_on_the_build_pool(vec![device.clone(), cpu()], ROWS, CAPACITY, served, salt);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(on_device.backend(), NAME);
+        let on_cpu = on_the_cpu(ROWS, CAPACITY, served, salt);
+        same_tables(&on_cpu, &on_device, u64::from(salt));
+        let now = backend.compile_counts();
+        assert_eq!(
+            (
+                now.compiled - counts.compiled,
+                now.fell_back - counts.fell_back,
+                now.installed - counts.installed
+            ),
+            (served as u64, 0, served as u64),
+            "{now:?}"
+        );
+        assert_eq!(
+            backend.upload_counts(),
+            uploads,
+            "a block of the build was copied from the host"
+        );
+        assert_eq!(backend.building_bytes(), 0, "every copy installed is freed");
+    }
+    let build_pool = pools::status().unwrap()[1].priority.clone();
+    let threads = backend.device().take_threads();
+    assert_eq!(threads.len(), 1 + 3 + 4, "{threads:?}");
+    for thread in &threads {
+        assert_eq!(thread.name.as_deref(), Some("ipir-sp-stand-in-build"));
+        assert!(
+            !thread.rayon_worker,
+            "a build's device compile on a rayon worker"
+        );
+        assert_eq!(thread.priority, build_pool, "{threads:?}");
+    }
+    // After a run of changes, the table built on the device answers earlier heights and stores past states as the CPU's.
+    let (counts, uploads) = (backend.compile_counts(), backend.upload_counts());
+    let t = run_of_changes(&device, NAME);
+    let now = backend.compile_counts();
+    assert_eq!(
+        (
+            now.compiled - counts.compiled,
+            now.installed - counts.installed
+        ),
+        (9, 9)
+    );
+    assert_eq!(backend.upload_counts(), uploads);
+    t.check_stored(515);
+    // A table that gains rows is built again whole (a rebuild): the same build, on the device.
+    let (counts, uploads) = (backend.compile_counts(), backend.upload_counts());
+    let (grown, warnings) = built_on_the_build_pool(vec![device.clone(), cpu()], 4096, 3, 2, 604);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let on_cpu = on_the_cpu(4096, 3, 2, 604);
+    assert!(on_cpu.published_masks() == grown.published_masks());
+    for (x, y) in on_cpu.view().blocks().iter().zip(grown.view().blocks()) {
+        assert!(
+            words(x).unwrap() == words(y).unwrap(),
+            "block {}",
+            x.index()
+        );
+    }
+    let (call, _) = call_of(4096, 4, 604);
+    let answered = grown.respond(&call).unwrap();
+    assert_eq!(answered.backend, NAME, "{:?}", answered.warnings);
+    assert!(answered.bytes == on_cpu.respond(&call).unwrap().bytes);
+    assert_eq!(backend.compile_counts().installed - counts.installed, 2);
+    assert_eq!(backend.upload_counts(), uploads);
+    // Released, the tables leave nothing on the device.
+    drop((grown, t));
+    assert_eq!(backend.total_device_bytes(), 0);
+    assert_eq!(backend.building_bytes(), 0);
+}
+
+#[test]
+fn a_build_whose_device_fails_a_block_has_that_block_compiled_on_the_cpu() {
+    let (backend, device) = stand_in(None);
+    // A fault of the shared layer at one block: that block is the CPU's, with the warning, the others the device's.
+    backend.inject(Fault::Compile);
+    let (on_device, warnings) =
+        built_on_the_build_pool(vec![device.clone(), cpu()], ROWS, CAPACITY, 3, 611);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("block ")
+            && warnings[0].contains(
+                " was compiled on the CPU: the stand-in backend did not compile it on its device (out of memory"
+            ),
+        "{}",
+        warnings[0]
+    );
+    same_tables(&on_the_cpu(ROWS, CAPACITY, 3, 611), &on_device, 611);
+    let counts = backend.compile_counts();
+    assert_eq!(
+        (counts.compiled, counts.fell_back, counts.installed),
+        (2, 1, 2),
+        "{counts:?}"
+    );
+    assert_eq!(backend.upload_counts().blocks, 1, "the CPU's block copied");
+    // The device's own failure at every compile: the whole build is the CPU's, each block with its warning.
+    backend.device().fail(true);
+    let (on_device, warnings) =
+        built_on_the_build_pool(vec![device.clone(), cpu()], ROWS, CAPACITY, 2, 612);
+    backend.device().fail(false);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (block, warning) in [0, 1].iter().zip(&warnings) {
+        assert_eq!(
+            warning,
+            &format!(
+                "block {block} was compiled on the CPU: the stand-in backend did not compile it on its device (the \
+                 stand-in's compile failed (a test's switch))"
+            )
+        );
+    }
+    same_tables(&on_the_cpu(ROWS, CAPACITY, 2, 612), &on_device, 612);
+    assert_eq!(
+        backend.building_bytes(),
+        0,
+        "a failed compile holds nothing"
+    );
+}
+
+#[test]
+fn a_build_without_room_in_the_memory_budget_is_the_cpus() {
+    let resident = (ROWS * CAPACITY * RING * 2) as u64 + CAPACITY as u64 * MATRIX_BYTES;
+    let block = (ROWS * RING * 2) as u64 + MATRIX_BYTES;
+    // Half a compile's room: every block of the build is the CPU's, with the warning, and copied from the host.
+    let (backend, device) = stand_in(Some(resident + SCRATCH + (WORKING + block) / 2));
+    let (on_device, warnings) =
+        built_on_the_build_pool(vec![device.clone(), cpu()], ROWS, CAPACITY, 3, 621);
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w.contains("no room in the memory budget")),
+        "{warnings:?}"
+    );
+    same_tables(&on_the_cpu(ROWS, CAPACITY, 3, 621), &on_device, 621);
+    let counts = backend.compile_counts();
+    assert_eq!(
+        (counts.compiled, counts.fell_back, counts.installed),
+        (0, 3, 0),
+        "{counts:?}"
+    );
+    assert_eq!(backend.upload_counts().blocks, 3);
+    assert_eq!(backend.building_bytes(), 0);
+}
+
+#[test]
+fn a_build_on_the_build_pool_compiles_one_block_at_a_time_and_elsewhere_four_at_once() {
+    let (backend, device) = stand_in(None);
+    // A build on the main pool (a start, before anything is answered) has four blocks compiled on the device at once; a
+    // build on the build pool (a rebuild while the tables answer) one at a time, giving way to the device's calls.
+    for (pool, at_once, salt) in [
+        (Pool::Main, BUILD_COMPILES_AT_ONCE, 641),
+        (Pool::Build, 1, 642),
+    ] {
+        backend.device().hold(true);
+        let cells = cells(ROWS, CAPACITY * RING, salt);
+        let placement = vec![device.clone(), cpu()];
+        let (sent, received) = mpsc::channel();
+        pools::spawn_build(
+            pool,
+            move || Table::build_placed(ROWS, CAPACITY, blocks(ROWS, &cells), &placement),
+            move |result| sent.send(result).unwrap(),
+        )
+        .unwrap();
+        backend.device().wait_for_waiting(at_once);
+        // Given the time, no more compiles start than that.
+        std::thread::sleep(Duration::from_millis(200));
+        let waiting = backend.device().waiting();
+        backend.device().hold(false);
+        let (table, _) = received
+            .recv_timeout(Duration::from_secs(120))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(waiting, at_once, "compiles at once on the {pool:?} pool");
+        assert_eq!(table.info().pool, pool);
+        assert!(table.build_warnings().is_empty());
+        same_tables(
+            &on_the_cpu(ROWS, CAPACITY, CAPACITY, salt),
+            &table,
+            u64::from(salt),
+        );
+    }
+    assert_eq!(backend.compile_counts().compiled, 2 * CAPACITY as u64);
+    assert_eq!(backend.upload_counts().blocks, 0);
+}
+
+#[test]
+fn a_build_on_a_device_that_compiles_no_block_is_the_cpus_on_the_build_pool() {
+    // The test switch, and a device whose compiles the probe refused: the CPU compiles every block on the build pool,
+    // silently, and the build's blocks are copied from the host.
+    let (backend, device) = stand_in(None);
+    backend.compile_on_cpu(true);
+    let (on_device, warnings) =
+        built_on_the_build_pool(vec![device.clone(), cpu()], ROWS, CAPACITY, 2, 631);
+    backend.compile_on_cpu(false);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    same_tables(&on_the_cpu(ROWS, CAPACITY, 2, 631), &on_device, 631);
+    assert_eq!(backend.compile_counts(), Default::default());
+    assert_eq!(backend.upload_counts().blocks, 2);
+    let settings = Settings {
+        testing: Testing {
+            kernel_fault: true,
+            ..Testing::default()
+        },
+        ..Settings::default()
+    };
+    let (backend, device) = stand_in::probed(&settings);
+    assert!(backend.compiles_refused().is_some());
+    let (on_device, warnings) =
+        built_on_the_build_pool(vec![device.clone(), cpu()], ROWS, CAPACITY, 2, 632);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    same_tables(&on_the_cpu(ROWS, CAPACITY, 2, 632), &on_device, 632);
+    assert_eq!(backend.compile_counts(), Default::default());
+    assert_eq!(backend.upload_counts().blocks, 2);
+    // The CPU's compiles of a build ran on the build pool: no thread of the device's own compiled.
+    assert_eq!(
+        backend.device().take_threads().len(),
+        1,
+        "the probe's alone"
+    );
 }
 
 #[test]
@@ -146,8 +427,8 @@ fn a_table_whose_blocks_are_compiled_on_cuda_equals_one_compiled_on_the_cpu() {
     assert_eq!(device.name(), CUDA);
     let (compiled, uploaded) = (cuda.compile_counts(), cuda.upload_counts());
     let t = run_of_changes(&device, CUDA);
-    // Every block compiled since the build was compiled on the card and installed from its copy there: the host copied
-    // only the build's two blocks.
+    // Every block, the build's two and the seven compiled since, was compiled on the card and installed from its copy
+    // there: the host copied none.
     let counts = cuda.compile_counts();
     assert_eq!(
         (
@@ -155,12 +436,12 @@ fn a_table_whose_blocks_are_compiled_on_cuda_equals_one_compiled_on_the_cpu() {
             counts.fell_back - compiled.fell_back,
             counts.installed - compiled.installed
         ),
-        (7, 0, 7),
+        (9, 0, 9),
         "{counts:?}"
     );
     assert_eq!(
         cuda.upload_counts().blocks - uploaded.blocks,
-        2,
+        0,
         "no block compiled on the card was copied from the host"
     );
     assert_eq!(cuda.building_bytes(), 0, "every copy installed is freed");
@@ -189,7 +470,8 @@ fn a_device_compile_runs_on_a_thread_of_its_own_and_never_on_a_rayon_worker() {
     assert!(!worker, "a device compile on a rayon worker");
     let put = on_device.put_compiled(aside.unwrap()).unwrap();
     assert!(put.warnings.is_empty(), "{:?}", put.warnings);
-    assert_eq!(backend.compile_counts().compiled, 1);
+    // The build's two blocks and this one.
+    assert_eq!(backend.compile_counts().compiled, 3);
     on_cpu.compile_block(0).unwrap();
     let (call, _) = call_of(ROWS, 3, 520);
     assert_same(&on_cpu, &on_device, &call);
@@ -205,7 +487,7 @@ fn a_device_compile_runs_on_a_thread_of_its_own_and_never_on_a_rayon_worker() {
     assert!(done.warnings.is_empty(), "{:?}", done.warnings);
     assert_eq!(
         backend.compile_counts().compiled,
-        1,
+        3,
         "compiled on the device from a rayon worker"
     );
     on_cpu.compile_block(1).unwrap();
@@ -228,7 +510,7 @@ fn a_device_compile_runs_on_a_thread_of_its_own_and_never_on_a_rayon_worker() {
     assert!(put.warnings.is_empty(), "{:?}", put.warnings);
     on_cpu.compile_block(0).unwrap();
     let counts = backend.compile_counts();
-    assert_eq!((counts.compiled, counts.fell_back), (1, 0), "{counts:?}");
+    assert_eq!((counts.compiled, counts.fell_back), (3, 0), "{counts:?}");
     assert_same(&on_cpu, &on_device, &call);
     backend.compile_on_cpu(false);
 }
@@ -267,7 +549,8 @@ fn a_call_made_while_a_block_is_compiled_on_the_device_is_answered() {
     assert_eq!(done.generation, generation + 1);
     on_cpu.compile_block(1).unwrap();
     assert_same(&on_cpu, &on_device, &call);
-    assert_eq!(backend.compile_counts().compiled, 1);
+    // The build's two blocks and this one.
+    assert_eq!(backend.compile_counts().compiled, 3);
 }
 
 #[test]
@@ -293,7 +576,7 @@ fn a_failed_compile_is_compiled_on_the_cpu_with_a_warning() {
     assert_same(&on_cpu, &on_device, &call);
     assert_eq!(
         backend.upload_counts().blocks,
-        3,
+        1,
         "the block compiled on the CPU is copied from the host"
     );
     // The device's own failure, met by a prepared block: said when the set is served.
@@ -318,10 +601,11 @@ fn a_failed_compile_is_compiled_on_the_cpu_with_a_warning() {
         set.warnings[0]
     );
     assert_same(&on_cpu, &on_device, &call);
+    // The build's two blocks compiled on the device and installed; the two compiled since fell back.
     let counts = backend.compile_counts();
     assert_eq!(
         (counts.compiled, counts.fell_back, counts.installed),
-        (0, 2, 0),
+        (2, 2, 2),
         "{counts:?}"
     );
     assert_eq!(
@@ -392,7 +676,8 @@ fn a_compile_with_no_room_in_the_budget_is_the_cpus() {
         );
         on_cpu.compile_block(0).unwrap();
         assert_same(&on_cpu, &on_device, &call);
-        assert_eq!(backend.compile_counts().fell_back, 1);
+        // The build's two blocks fell back too.
+        assert_eq!(backend.compile_counts().fell_back, 3);
         assert_eq!(backend.building_bytes(), 0);
     }
     // Room for one compile: its block's bytes stay counted until the block is installed, so a second compile before
@@ -400,6 +685,9 @@ fn a_compile_with_no_room_in_the_budget_is_the_cpus() {
     {
         let (backend, device) = stand_in(Some(resident + SCRATCH + build));
         let (on_cpu, on_device) = pair(&device, 2, 562);
+        // The build's blocks are on the device now (`pair` made a call): its compiles hold nothing of the budget.
+        assert_eq!(backend.building_bytes(), 0);
+        let base = backend.compile_counts();
         backend.hold_uploads(true);
         for t in [&on_cpu, &on_device] {
             t.write(1, 2, &run_cells(10, 18)).unwrap();
@@ -426,7 +714,11 @@ fn a_compile_with_no_room_in_the_budget_is_the_cpus() {
         assert_eq!(backend.building_bytes(), 0);
         let counts = backend.compile_counts();
         assert_eq!(
-            (counts.compiled, counts.fell_back, counts.installed),
+            (
+                counts.compiled - base.compiled,
+                counts.fell_back - base.fell_back,
+                counts.installed - base.installed
+            ),
             (1, 1, 1),
             "{counts:?}"
         );

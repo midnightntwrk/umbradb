@@ -17,7 +17,8 @@
 //! the requests' words in the layouts their kernels read ([`call`]).
 //!
 //! A column block compiled on a device: a device that compiles ([`Device::compiles`]) is given each block of a table
-//! placed on it that is compiled alone or prepared aside ([`BlockBuild`]: the cells and its shape's constant tables),
+//! placed on it, the blocks of its build (a few at once) and each block compiled alone or prepared aside
+//! ([`BlockBuild`]: the cells and its shape's constant tables),
 //! returns what it read back and its copy of the block on the device ([`Built`]), and installs that copy when the
 //! step that serves the block is copied ([`Device::install`]); the host state is made from what it read back, so the
 //! block's bytes are the CPU's. What a compile holds counts against the memory budget ([`BuildFootprint`]).
@@ -32,7 +33,11 @@ pub mod rns32;
 mod table;
 
 pub use backend::{DeviceAnswerBackend, DeviceBackend, Fault, UploadCounts};
-pub use compile::{BlockBuild, BuildFootprint, Built, CompileCounts};
+pub(crate) use compile::build_compiles_at_once;
+pub use compile::{
+    set_build_compiles_at_once, BlockBuild, BuildFootprint, Built, CompileCounts,
+    BUILD_COMPILES_AT_ONCE, BUILD_POOL_COMPILES_AT_ONCE,
+};
 pub use ops::{
     words, Device, Footprint, Mode, NotOpened, Opened, KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS,
     MAX_BATCH,

@@ -14,8 +14,9 @@
 //! allocation it refuses, a mapping error, while it answers or while it copies a step) fails the call: its table
 //! answers it with the CPU and moves to the CPU for good, each later answer with a warning.
 //!
-//! A device that compiles column blocks ([`Device::compiles`]) is asked to compile each block of a table placed here
-//! that is compiled alone or prepared aside, off rayon's workers and without the table's lock ([`AnswerBackend::compile`]);
+//! A device that compiles column blocks ([`Device::compiles`]) is asked to compile each block of a table placed here,
+//! those of its build and each compiled alone or prepared aside, off rayon's workers and without the table's lock
+//! ([`AnswerBackend::compile`]);
 //! the block's state is made on the host from the parts the device read back, and its copy left on the device is put
 //! in place by the copy of the step that serves the block ([`Device::install`]), under the same lock and with the same
 //! failure handling as a copy from the host. A compile that fails, or has no room in the budget, is the CPU's.
