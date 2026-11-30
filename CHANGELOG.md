@@ -524,6 +524,18 @@ adheres to [Semantic Versioning](https://semver.org/).
   device that compiles with the CPU's code shows a table compiled this way equal to one compiled on the CPU at every
   step. Vendored patch 0007 adds `NativePreprocessed::from_two_mask_parts` to `reinspiring`, which makes a block's
   state from those parts (0.43 ms a block on an M4 Max); the wallet's WebAssembly is unchanged.
+- `native/ipir-sp/core`: the `metal` backend compiles column blocks on the GPU: a block compiled alone or prepared for
+  a table on `metal` (what a chain block changes) is compiled with the IPIR benchmark's Metal block build kernels
+  (`src/metal/shaders/build.metal`, `build32.metal`, the benchmark's files unchanged after their headers), on a GPU
+  queue of its own apart from the answers', its masks and compiled matrix read back, and copied into the table on the
+  GPU when its step is served. Every block equals the CPU's compile word for word (the benchmark's digests, a run of
+  changes beside a table on the CPU). One block's update took 36 ms at 4,096 × 12,288 and 42 ms at 14,336 × 34,816 on
+  an M4 Max, against 96 and 113 ms for the CPU's compile; a chain block's six updates took 111 to 119 ms at 1 million
+  outputs and 130 to 145 ms at 10 million, against 504 to 610 ms compiled on the CPU and copied. A compile holds
+  352 MiB of working buffers and the block's cells, which the memory budget counts; without a budget the working
+  buffers are kept for the next compile of the same table shape. The probe of a device that compiles also compiles its
+  table's block there and compares it with the CPU's compile: a difference leaves every block to the CPU, with a
+  warning. The add-on's exports are unchanged.
 
 ### Changed
 

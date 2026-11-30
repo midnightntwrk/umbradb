@@ -291,6 +291,17 @@ impl<D: Device> DeviceBackend<D> {
         *lock(&self.inner.builds.counts)
     }
 
+    /// Why a device that compiles blocks compiles none in this process: its probe compiled the probe's block on the
+    /// device and the result failed or differed from the CPU's. `None` when it compiles them, or compiles none anyway.
+    pub fn compiles_refused(&self) -> Option<String> {
+        self.inner.builds.refused()
+    }
+
+    /// Every block is compiled on the CPU from now on, for `why` (the probe's check of a compile on the device).
+    pub(crate) fn refuse_compiles(&self, why: String) {
+        *lock(&self.inner.builds.refused) = Some(why);
+    }
+
     /// Bytes the memory budget counts for compiles on the device under way and blocks compiled there and not installed.
     pub fn building_bytes(&self) -> u64 {
         self.inner.builds.bytes()
@@ -358,6 +369,8 @@ pub trait DeviceAnswerBackend: AnswerBackend {
     fn compile_on_cpu(&self, on_cpu: bool);
     /// The compiles on the device since the backend was opened.
     fn compile_counts(&self) -> CompileCounts;
+    /// Why a device that compiles blocks compiles none in this process (its probe's check of a compile), if so.
+    fn compiles_refused(&self) -> Option<String>;
     /// Bytes the memory budget counts for compiles on the device under way and blocks compiled and not installed.
     fn building_bytes(&self) -> u64;
     /// The first pass alone, unrounded. For checks only.
@@ -417,6 +430,10 @@ impl<D: Device> DeviceAnswerBackend for DeviceBackend<D> {
 
     fn compile_counts(&self) -> CompileCounts {
         DeviceBackend::compile_counts(self)
+    }
+
+    fn compiles_refused(&self) -> Option<String> {
+        DeviceBackend::compiles_refused(self)
     }
 
     fn building_bytes(&self) -> u64 {
@@ -1055,11 +1072,12 @@ impl<D: Device> AnswerBackend for DeviceBackend<D> {
         self.inner.device.unattributed()
     }
 
-    /// A device that compiles compiles the blocks of the tables it holds, while the table has not failed here, the
-    /// device works and the tests do not send the compiles to the CPU.
+    /// A device that compiles compiles the blocks of the tables it holds, while its probe did not refuse its compiles,
+    /// the table has not failed here, the device works and the tests do not send the compiles to the CPU.
     fn compiles(&self, table: u64) -> bool {
         let inner = &self.inner;
         inner.device.compiles()
+            && inner.builds.refused().is_none()
             && !inner.builds.on_cpu.load(Ordering::Acquire)
             && inner.device.lost().is_none()
             && inner
@@ -1075,7 +1093,10 @@ impl<D: Device> AnswerBackend for DeviceBackend<D> {
         cells: &Arc<Vec<u16>>,
     ) -> Option<Result<Arc<ServedBlock>, AnswerFailure>> {
         let inner = &self.inner;
-        if !inner.device.compiles() || inner.builds.on_cpu.load(Ordering::Acquire) {
+        if !inner.device.compiles()
+            || inner.builds.refused().is_some()
+            || inner.builds.on_cpu.load(Ordering::Acquire)
+        {
             return None;
         }
         // A table no longer here is compiled by whatever answers it now.

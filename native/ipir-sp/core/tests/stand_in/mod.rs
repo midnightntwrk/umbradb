@@ -7,7 +7,9 @@
 //! CPU's.
 //!
 //! Its switches for the tests: compiles held at their start ([`StandIn::hold`]), every compile failing
-//! ([`StandIn::fail`]), and the device lost (`Device::lose`), which a compile held meanwhile then meets.
+//! ([`StandIn::fail`]), the device lost (`Device::lose`), which a compile held meanwhile then meets, and the probe's
+//! `kernel_fault`, with which every compile gives one word of the matrix off by one (the probe's check then refuses its
+//! compiles).
 #![allow(dead_code)]
 
 use ipir_native_client::wire::{down, encode};
@@ -69,6 +71,8 @@ pub struct StandIn {
     gate_changed: Condvar,
     fail: AtomicBool,
     fail_installs: AtomicBool,
+    /// The probe's `kernel_fault`: one word of every compiled matrix off by one.
+    wrong: bool,
     compiled: AtomicU64,
     installed: AtomicU64,
 }
@@ -179,9 +183,12 @@ impl Device for StandIn {
 
     type Table = Part;
 
-    fn open(_settings: &Settings) -> Result<Opened<Self>, NotOpened> {
+    fn open(settings: &Settings) -> Result<Opened<Self>, NotOpened> {
         Ok(Opened {
-            device: StandIn::default(),
+            device: StandIn {
+                wrong: settings.testing.kernel_fault,
+                ..StandIn::default()
+            },
             adapter: "a stand-in device, the CPU's code".to_string(),
             limits: None,
         })
@@ -332,8 +339,11 @@ impl Device for StandIn {
             .map_err(|e| e.to_string())?;
         let mask = pre.mask().to_vec();
         let other_mask = pre.other_mask().ok_or("one mask")?.to_vec();
-        let matrix = matrix_words(&pre);
+        let mut matrix = matrix_words(&pre);
         assert_eq!(matrix.len(), RING * KEY_WORDS);
+        if self.wrong {
+            matrix[12_345] += 1;
+        }
         let copy = BlockCopy {
             cells: build.cells.to_vec(),
             mask: mask.clone(),
@@ -382,14 +392,18 @@ impl Device for StandIn {
     }
 }
 
-/// The stand-in backend, probed (its answers compared with the CPU's) with `budget`: the backend as its own type,
-/// and as tables are placed on it.
+/// The stand-in backend, probed (its answers and its compile of the probe's block compared with the CPU's) with
+/// `budget`: the backend as its own type, and as tables are placed on it.
 pub fn stand_in(budget: Option<u64>) -> (Arc<DeviceBackend<StandIn>>, Arc<dyn AnswerBackend>) {
-    let settings = Settings {
+    probed(&Settings {
         memory_budget: budget,
         ..Settings::default()
-    };
-    let probed = probe_device::<StandIn>(&settings)
+    })
+}
+
+/// The stand-in backend, probed with `settings`.
+pub fn probed(settings: &Settings) -> (Arc<DeviceBackend<StandIn>>, Arc<dyn AnswerBackend>) {
+    let probed = probe_device::<StandIn>(settings)
         .result
         .unwrap_or_else(|why| panic!("the stand-in did not pass its probe: {why}"));
     (

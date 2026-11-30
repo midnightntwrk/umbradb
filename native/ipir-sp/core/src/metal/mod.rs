@@ -18,15 +18,24 @@
 //! (the profile's own limits). A command buffer that ends in error fails its call (the table moves to the CPU);
 //! one that reports the device removed, or the process's access to it revoked, loses the device for the process.
 //!
+//! The device also compiles column blocks ([`build`]): a block of a table placed here that is compiled alone or
+//! prepared aside is compiled with the benchmark's block build kernels on a queue of the builds, apart from the
+//! answers' queue, its masks and compiled matrix read back for the host's state, and its cells and matrix left on the
+//! device until the step that serves the block copies them into the table there.
+//!
 //! `unsafe` code here is the calls into Metal that take raw pointers or bind buffers, and the host's reads and writes
 //! of shared buffers; each block says why it holds.
 
 #![allow(unsafe_code)]
 
+mod build;
+
+pub use build::{BuildTiming, InstallTiming, MetalBlock};
+
 use crate::device::call::{lay_keys, lay_query, variants, Plan};
 use crate::device::{
-    Device, DeviceBackend, Footprint, Mode, NotOpened, Opened, KEY_WORDS, MATRIX_BYTES,
-    MATRIX_WORDS, MAX_BATCH,
+    BlockBuild, BuildFootprint, Built, Device, DeviceBackend, Footprint, Mode, NotOpened, Opened,
+    KEY_WORDS, MATRIX_BYTES, MATRIX_WORDS, MAX_BATCH,
 };
 use crate::probe::{DeviceLimits, Settings, METAL};
 use crate::{CheckedRequest, MatrixWords, ServedBlock};
@@ -42,8 +51,10 @@ use objc2_metal::{
     MTLResourceOptions, MTLSize,
 };
 use rayon::prelude::*;
+use std::any::Any;
 use std::collections::HashMap;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The kernels' text: the benchmark's `fetch.metal` under a header that states its origin.
@@ -61,6 +72,42 @@ impl DeviceBackend<Metal> {
     /// The device in a few words (`Apple M4 Max, integrated GPU, Metal`).
     pub fn adapter(&self) -> String {
         self.device().gpu.describe.clone()
+    }
+
+    /// Why the device compiles no column block (its block build's kernels did not compile, or its thread groups are too
+    /// small for them), or `None` when it compiles them.
+    pub fn builds_refused(&self) -> Option<String> {
+        self.device().build.as_ref().err().cloned()
+    }
+
+    /// For measurements: where the time of each compile and each install since the last call went (the latest 256 of
+    /// each), taken.
+    #[doc(hidden)]
+    pub fn take_timings(&self) -> (Vec<BuildTiming>, Vec<InstallTiming>) {
+        lock(&self.device().timings).take()
+    }
+
+    /// Bytes of the working buffers kept between compiles for the next compile of the same table shape (only without a
+    /// memory budget; outside the budget's count, as no budget is set).
+    pub fn kept_build_bytes(&self) -> u64 {
+        self.device().kept_bytes()
+    }
+
+    /// For tests only: the next `count` compiles on the device fail once their command buffer has run, as one that
+    /// ends in error does.
+    #[doc(hidden)]
+    pub fn fail_next_builds(&self, count: u32) {
+        self.device()
+            .build_faults
+            .fetch_add(count, Ordering::SeqCst);
+    }
+
+    /// For tests only: compiles one column block on the device as [`Device::compile`] does, and also reads back its
+    /// hint masks (2,048 words a column, column after column).
+    #[doc(hidden)]
+    pub fn compile_with_hints(&self, build: &BlockBuild<'_>) -> Result<(Built, Vec<u64>), String> {
+        let compiled = self.device().compile_block(build, true)?;
+        Ok((compiled.built, compiled.hints.unwrap_or_default()))
     }
 }
 
@@ -122,8 +169,9 @@ struct Kernels {
     packs: HashMap<(u32, u32), Pipeline>,
 }
 
-/// The process's Apple GPU: its default Metal device and one command queue, opened once (a process opens one device),
-/// and its kernels compiled once for each `fault`.
+/// The process's Apple GPU: its default Metal device and one command queue for the answers, opened once (a process
+/// opens one device), its kernels compiled once for each `fault`, its block build's kernels once, and the queues of the
+/// builds.
 struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -131,6 +179,11 @@ struct Gpu {
     max_buffer: u64,
     lost: Mutex<Option<String>>,
     kernels: Mutex<HashMap<bool, Arc<Kernels>>>,
+    /// The block build's kernels once compiled, or why they were not.
+    build: Mutex<Option<Result<Arc<build::BuildKernels>, String>>>,
+    /// Queues of the builds not in use: a compile takes one (or makes one) and gives it back, so compiles under way at
+    /// once each run on a queue of its own, none on the answers'.
+    build_queues: Mutex<Vec<Retained<ProtocolObject<dyn MTLCommandQueue>>>>,
 }
 
 /// The device opened in this process, or why none was.
@@ -164,6 +217,8 @@ impl Gpu {
             queue,
             lost: Mutex::new(None),
             kernels: Mutex::new(HashMap::new()),
+            build: Mutex::new(None),
+            build_queues: Mutex::new(Vec::new()),
         })
     }
 
@@ -374,6 +429,23 @@ fn device_ms(command: &ProtocolObject<dyn MTLCommandBuffer>) -> Option<f64> {
 pub struct Metal {
     gpu: Arc<Gpu>,
     kernels: Arc<Kernels>,
+    /// The block build's kernels, or why the device compiles no block.
+    build: Result<Arc<build::BuildKernels>, String>,
+    /// Where the latest compiles' and installs' time went.
+    timings: Mutex<build::Timings>,
+    /// For tests only: compiles left to fail.
+    build_faults: AtomicU32,
+    /// Without a memory budget, the working buffers of compiles that ended, for the next compile of their shape.
+    kept: build::Kept,
+}
+
+impl Metal {
+    /// Takes one of the compiles the tests asked to fail, if any is left.
+    fn take_build_fault(&self) -> bool {
+        self.build_faults
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+    }
 }
 
 /// A table's part on the device: its cells and its blocks' compiled matrices, allocated for its capacity.
@@ -419,7 +491,8 @@ impl Device for Metal {
     type Table = MetalTable;
 
     /// Opens the system's default Metal device (once a process) and compiles the kernels from source (once a process
-    /// for each `kernel_fault`).
+    /// for each `kernel_fault`), and the block build's kernels (once a process; a device that cannot run them compiles
+    /// no block, and answers all the same).
     fn open(settings: &Settings) -> Result<Opened<Self>, NotOpened> {
         let gpu = Gpu::process().map_err(|why| NotOpened {
             why,
@@ -434,8 +507,19 @@ impl Device for Metal {
                 adapter: Some(adapter.clone()),
                 limits: Some(limits),
             })?;
+        let build = gpu.build_kernels();
         Ok(Opened {
-            device: Metal { gpu, kernels },
+            device: Metal {
+                gpu,
+                kernels,
+                build,
+                timings: Mutex::new(build::Timings::default()),
+                build_faults: AtomicU32::new(0),
+                kept: settings
+                    .memory_budget
+                    .is_none()
+                    .then(|| Mutex::new(Vec::new())),
+            },
             adapter,
             limits: Some(limits),
         })
@@ -654,6 +738,29 @@ impl Device for Metal {
         lock(&self.gpu.lost)
             .get_or_insert_with(|| "the device was lost (a test's switch)".to_string());
         true
+    }
+
+    /// When the block build's kernels compiled and the device's thread groups hold them.
+    fn compiles(&self) -> bool {
+        self.build.is_ok()
+    }
+
+    fn build_footprint(&self, rows: usize) -> Result<BuildFootprint, String> {
+        build::build_footprint(&self.gpu, rows)
+    }
+
+    fn compile(&self, build: &BlockBuild<'_>) -> Result<Built, String> {
+        self.compile_block(build, false)
+            .map(|compiled| compiled.built)
+    }
+
+    fn install(
+        &self,
+        table: &MetalTable,
+        blocks: &[(usize, &(dyn Any + Send + Sync))],
+        _wait: bool,
+    ) -> Result<u64, String> {
+        build::install(self, table, blocks)
     }
 }
 

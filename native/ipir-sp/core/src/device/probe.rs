@@ -1,12 +1,15 @@
 //! The probe of a device backend, the same for every device ([`probe_device`]): the device opened and its kernels
-//! compiled, a call of 32 requests answered on a small table and compared with the CPU's bytes, one buffer of the
+//! compiled, a call of 32 requests answered on a small table and compared with the CPU's bytes, on a device that
+//! compiles column blocks the table's block compiled there and compared with the CPU's compile, one buffer of the
 //! largest size a table allocates taken and freed; a backend that passes is kept by its name ([`Probed`]).
 
 use super::backend::{panic_text, DeviceAnswerBackend, DeviceBackend};
-use super::ops::Device;
+use super::compile::BlockBuild;
+use super::ops::{words, Device};
+use super::prep::BuildPrep;
 use crate::backend::{AnswerBackend, CpuBackend};
 use crate::probe::{DeviceLimits, Settings};
-use crate::Table;
+use crate::{ServedBlock, Table};
 use ipir_sp_client::profile::RING;
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -62,6 +65,9 @@ pub struct ProbeOutcome {
     pub result: Result<Probed, String>,
     /// What to check on the host, when the backend knows a likely cause of the failure.
     pub hint: Option<String>,
+    /// On a device that compiles column blocks and passed: why it compiles none (its compile of the probe's block
+    /// failed or differed from the CPU's), the CPU compiling them instead.
+    pub compiles_refused: Option<String>,
 }
 
 /// Rows and columns of the probe's table.
@@ -72,7 +78,10 @@ const PROBE_REQUESTS: usize = 32;
 /// The probe of the device backend over `D`: opens the device (or fails with the test switch `no_adapter`, as on a
 /// host without a GPU), answers the probe's call on a table of 2,048 × 2,048 and compares its bytes with the CPU's,
 /// then allocates and frees one buffer of the largest size a table allocates there (the smaller of the device's own
-/// and the memory budget). A panic in it fails the backend, as a refusal does: the next one answers.
+/// and the memory budget). A panic in it fails the backend, as a refusal does: the next one answers. On a device that
+/// compiles column blocks, the table's block is also compiled on the device and compared with the CPU's compile (both
+/// masks and every word of the matrix): a failure or a difference leaves the backend answering, every block compiled on
+/// the CPU, and says why ([`ProbeOutcome::compiles_refused`]).
 pub fn probe_device<D: Device>(settings: &Settings) -> ProbeOutcome {
     catch_unwind(AssertUnwindSafe(|| probe::<D>(settings))).unwrap_or_else(|panic| ProbeOutcome {
         adapter: None,
@@ -80,6 +89,7 @@ pub fn probe_device<D: Device>(settings: &Settings) -> ProbeOutcome {
         ms: 0.0,
         result: Err(format!("the probe panicked ({})", panic_text(&*panic))),
         hint: None,
+        compiles_refused: None,
     })
 }
 
@@ -91,6 +101,7 @@ fn probe<D: Device>(settings: &Settings) -> ProbeOutcome {
         ms: start.elapsed().as_secs_f64() * 1e3,
         result: Err(why),
         hint,
+        compiles_refused: None,
     };
     if settings.testing.no_adapter {
         let why = "no GPU adapter: the adapter request returned none (a test's switch)";
@@ -104,10 +115,17 @@ fn probe<D: Device>(settings: &Settings) -> ProbeOutcome {
     let (adapter, limits) = (Some(opened.adapter), opened.limits);
     // The probe's table on a backend of its own, outside the budget: the budget is for the tables of the process.
     let trial = Arc::new(DeviceBackend::new(device.clone(), settings.timing, None));
-    if let Err(why) = check_answers(&trial) {
-        let hint = device.hint(&why);
-        return fail(adapter, limits, why, hint);
-    }
+    let block = match check_answers(&trial) {
+        Ok(block) => block,
+        Err(why) => {
+            let hint = device.hint(&why);
+            return fail(adapter, limits, why, hint);
+        }
+    };
+    let compiles_refused = device
+        .compiles()
+        .then(|| check_compile(&*device, &block).err())
+        .flatten();
     // The largest buffer a table allocates, within the budget.
     let largest = device.largest_buffer();
     let largest = settings
@@ -125,12 +143,16 @@ fn probe<D: Device>(settings: &Settings) -> ProbeOutcome {
         settings.timing,
         settings.memory_budget,
     ));
+    if let Some(why) = &compiles_refused {
+        backend.refuse_compiles(why.clone());
+    }
     ProbeOutcome {
         adapter,
         limits,
         ms: start.elapsed().as_secs_f64() * 1e3,
         result: Ok(Probed::new(backend)),
         hint: None,
+        compiles_refused,
     }
 }
 
@@ -162,8 +184,9 @@ fn probe_call(rows: usize) -> Result<Vec<u8>, String> {
     Ok(call)
 }
 
-/// Builds the probe's table on `trial`, answers the probe's call there and on the CPU, and compares the bytes.
-fn check_answers<D: Device>(trial: &Arc<DeviceBackend<D>>) -> Result<(), String> {
+/// Builds the probe's table on `trial`, answers the probe's call there and on the CPU, and compares the bytes. Gives
+/// the table's block, compiled on the CPU.
+fn check_answers<D: Device>(trial: &Arc<DeviceBackend<D>>) -> Result<Arc<ServedBlock>, String> {
     let rows = PROBE_ROWS;
     let cells: Vec<u16> = (0..rows * RING)
         .map(|i| stream(i as u32, 1) as u16)
@@ -198,5 +221,37 @@ fn check_answers<D: Device>(trial: &Arc<DeviceBackend<D>>) -> Result<(), String>
             "answers differ from the CPU's on the probe's table ({differ} of {PROBE_REQUESTS} answers)"
         ));
     }
-    Ok(())
+    Ok(view.blocks()[0].clone())
+}
+
+/// Compiles `block`'s cells on `device` (outside any budget, as the probe's table) and compares what it read back with
+/// the CPU's compile of the block: both masks and every word of the matrix.
+fn check_compile<D: Device>(device: &D, block: &ServedBlock) -> Result<(), String> {
+    let rows = block.rows();
+    let prep = BuildPrep::for_rows(rows).map_err(|e| e.to_string())?;
+    let build = BlockBuild {
+        index: block.index(),
+        rows,
+        cells: block.cells(),
+        prep: &prep,
+    };
+    let built = catch_unwind(AssertUnwindSafe(|| device.compile(&build)))
+        .unwrap_or_else(|panic| Err(format!("it panicked ({})", panic_text(&*panic))))
+        .map_err(|why| format!("its compile of the probe's block failed ({why})"))?;
+    let pre = block.preprocessed();
+    let differs = if built.mask != pre.mask() {
+        Some("the first mask")
+    } else if Some(built.other_mask.as_slice()) != pre.other_mask() {
+        Some("the second mask")
+    } else if built.matrix != words(block)?.words {
+        Some("the compiled matrix")
+    } else {
+        None
+    };
+    match differs {
+        Some(what) => Err(format!(
+            "its compile of the probe's block differs from the CPU's ({what})"
+        )),
+        None => Ok(()),
+    }
 }
