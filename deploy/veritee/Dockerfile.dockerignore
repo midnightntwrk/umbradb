@@ -1,0 +1,19 @@
+# Build context of deploy/veritee/Dockerfile: only what `npm run build` and `npm pack` read, and the configuration.
+*
+!package.json
+!package-lock.json
+!.npmrc
+!tsconfig.json
+!tsconfig.build.json
+!src
+src/**/*.test.ts
+!vendor/ledger/*/pkg
+!vendor/ledger/*/SHA256SUMS
+!vendor/ledger/*/upstream.json
+!vendor/swagger-ui
+!vendor/asyncapi-react
+!README.md
+!CHANGELOG.md
+!LICENSE
+!NOTICE
+!deploy/veritee/umbradb.config.ts

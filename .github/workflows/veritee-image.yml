@@ -1,0 +1,184 @@
+name: Veritee image
+
+# Builds deploy/veritee/Dockerfile (UmbraDB and PostgreSQL 18 for TEE deployment, deploy/veritee/README.md) as
+# linux/amd64 and publishes it:
+#
+# - always to ghcr.io/<owner>/<repo>, with this run's GITHUB_TOKEN;
+# - also to the repository variable VERITEE_IMAGE when it is set (an image name without a tag, such as
+#   docker.io/<org>/umbradb or ghcr.io/<other-org>/umbradb), logging in with the repository secrets
+#   VERITEE_REGISTRY_USERNAME and VERITEE_REGISTRY_TOKEN. The copy keeps the digest.
+#
+# The summary gives the digest to hand over, and whether each image can be pulled anonymously, as Veritee's Warden
+# must to reproduce the application disk.
+#
+# Run it from the Actions tab or `gh workflow run veritee-image.yml [-f tag=<tag>]` once this file is on main; before
+# that, push a tag named veritee-image/<anything> to run it on the tagged commit.
+#
+# A first push to GHCR creates the package private. Making it public is a package setting (Package settings > Danger
+# Zone > Change visibility) that needs admin on the package, and the organization must allow public packages; no API
+# changes it, so this workflow only reports it. Docker's CLI and skopeo on the runner do the work, with no third-party
+# action, as in supply-chain.yml.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Extra tag for the image (it is always tagged sha-<commit>)"
+        required: false
+        type: string
+  push:
+    tags:
+      - "veritee-image/*"
+
+concurrency:
+  group: veritee-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      MIRROR: ${{ vars.VERITEE_IMAGE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the images
+        id: name
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=("sha-${GITHUB_SHA::12}")
+          if [ -n "$EXTRA_TAG" ]; then
+            # A Docker tag: letters, digits, _, . and -, not starting with . or -, at most 128 characters.
+            [[ $EXTRA_TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::invalid tag: $EXTRA_TAG"; exit 1; }
+            tags+=("$EXTRA_TAG")
+          fi
+          if [ -n "$MIRROR" ]; then
+            # registry host (with a dot or a port) / lowercase path, no tag or digest.
+            [[ $MIRROR =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$ && ${MIRROR%%/*} == *[.:]* ]] \
+              || { echo "::error::VERITEE_IMAGE must be <registry>/<path> without a tag, such as docker.io/org/umbradb"; exit 1; }
+            [ "$MIRROR" != "$image" ] || { echo "::error::VERITEE_IMAGE is the image this workflow always publishes"; exit 1; }
+          fi
+          {
+            echo "image=$image"
+            echo "tags=${tags[*]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push to GHCR
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.name.outputs.tags }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          tag_args=()
+          for tag in $TAGS; do tag_args+=(--tag "$IMAGE:$tag"); done
+          # One plain image manifest (no provenance or SBOM index), so the digest is the image's own.
+          docker buildx build \
+            --file deploy/veritee/Dockerfile \
+            --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tag_args[@]}" \
+            --push \
+            .
+          docker logout ghcr.io
+
+      - name: Read the digest from GHCR
+        id: digest
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.name.outputs.tags }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          command -v skopeo > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # One credentials file per registry login, so a mirror on ghcr.io does not replace this one.
+          echo "$TOKEN" | skopeo login --authfile "$RUNNER_TEMP/ghcr-auth.json" ghcr.io \
+            --username "$GITHUB_ACTOR" --password-stdin
+          # The registry's digest of the pushed manifest: what a pull by digest asks for.
+          read -r first_tag _ <<< "$TAGS"
+          digest=$(skopeo inspect --authfile "$RUNNER_TEMP/ghcr-auth.json" --format '{{.Digest}}' \
+            "docker://$IMAGE:$first_tag")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $IMAGE:$first_tag"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Copy to VERITEE_IMAGE
+        if: env.MIRROR != ''
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.name.outputs.tags }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          MIRROR_USERNAME: ${{ secrets.VERITEE_REGISTRY_USERNAME }}
+          MIRROR_TOKEN: ${{ secrets.VERITEE_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$MIRROR_USERNAME" ] || [ -z "$MIRROR_TOKEN" ]; then
+            echo "::error::VERITEE_IMAGE is set: set the secrets VERITEE_REGISTRY_USERNAME and VERITEE_REGISTRY_TOKEN"
+            exit 1
+          fi
+          echo "$MIRROR_TOKEN" | skopeo login --authfile "$RUNNER_TEMP/mirror-auth.json" "${MIRROR%%/*}" \
+            --username "$MIRROR_USERNAME" --password-stdin
+          for tag in $TAGS; do
+            # --preserve-digests fails rather than rewrite the manifest, so the mirror serves the same digest.
+            skopeo copy --preserve-digests \
+              --src-authfile "$RUNNER_TEMP/ghcr-auth.json" --dest-authfile "$RUNNER_TEMP/mirror-auth.json" \
+              "docker://$IMAGE@$DIGEST" "docker://$MIRROR:$tag"
+          done
+          mirrored=$(skopeo inspect --authfile "$RUNNER_TEMP/mirror-auth.json" --format '{{.Digest}}' \
+            "docker://$MIRROR@$DIGEST")
+          [ "$mirrored" = "$DIGEST" ] || { echo "::error::$MIRROR serves $mirrored, not $DIGEST"; exit 1; }
+
+      - name: Report the digest and the images' visibility
+        if: always() && steps.digest.outputs.digest != ''
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.name.outputs.tags }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          rm -f "$RUNNER_TEMP/ghcr-auth.json" "$RUNNER_TEMP/mirror-auth.json"
+
+          # An anonymous pull of <image>@<digest>, as the Warden would make it: the registry's token challenge, a
+          # token without credentials, then the manifest. Prints the manifest's HTTP status, or why there was none.
+          anonymous_pull() {
+            local host=${1%%/*} repository=${1#*/} api challenge realm service token
+            api=$host; [ "$host" = docker.io ] && api=registry-1.docker.io
+            challenge=$(curl -sS -o /dev/null -D - "https://$api/v2/" | tr -d '\r' | grep -i '^www-authenticate:' || true)
+            realm=$(sed -n 's/.*realm="\([^"]*\)".*/\1/p' <<< "$challenge")
+            service=$(sed -n 's/.*service="\([^"]*\)".*/\1/p' <<< "$challenge")
+            [ -n "$realm" ] || { echo "no token challenge"; return; }
+            token=$(curl -fsS -G "$realm" --data-urlencode "service=$service" \
+              --data-urlencode "scope=repository:$repository:pull" 2> /dev/null | jq -r '.token // .access_token // empty' || true)
+            [ -n "$token" ] || { echo "anonymous token refused"; return; }
+            curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://$api/v2/$repository/manifests/$DIGEST"
+          }
+
+          images=("$IMAGE")
+          [ -z "$MIRROR" ] || images+=("$MIRROR")
+          {
+            echo "## Veritee image"
+            echo
+            echo "Digest \`$DIGEST\`, tagged \`$TAGS\`, built from \`$GITHUB_SHA\`."
+            echo
+            echo "| Image to pin (\`app_container_image\`) | Anonymous pull |"
+            echo "|---|---|"
+            for image in "${images[@]}"; do
+              status=$(anonymous_pull "$image")
+              if [ "$status" = 200 ]; then verdict="public"; else verdict="**not public** ($status)"; fi
+              echo "| \`$image@$DIGEST\` | $verdict |"
+              echo "$image@$DIGEST: anonymous pull $status" >&2
+            done
+            echo
+            echo "A GHCR package that is not public: an admin of the package can change it in the package's settings on" \
+              "GitHub (Package settings > Danger Zone > Change visibility), if the organization allows public packages."
+          } >> "$GITHUB_STEP_SUMMARY"
