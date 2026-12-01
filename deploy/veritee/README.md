@@ -17,9 +17,8 @@ docker build -f deploy/veritee/Dockerfile -t umbradb-veritee .
 
 The workflow `.github/workflows/umbradb-veritee.yml` publishes it for `linux/amd64` to
 `ghcr.io/midnightntwrk/umbradb-veritee`. The name marks it as the Veritee build: PostgreSQL bundled, modules fixed.
-When the repository variable `VERITEE_IMAGE` is set, it also copies it there, keeping the digest, with the secrets
-`VERITEE_REGISTRY_USERNAME` and `VERITEE_REGISTRY_TOKEN`. Run it from the Actions tab, or push a tag named
-`umbradb-veritee/<anything>`. Its summary gives the digest and whether each image can be pulled anonymously.
+The package is public. Run the workflow from the Actions tab, or push a tag named `umbradb-veritee/<anything>`. Its
+summary gives the digest and whether the image can be pulled anonymously.
 
 Hand over the **digest**, not a tag, from an image that is public. The Warden pulls the image by digest to reproduce
 the application disk.
