@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -21,6 +20,7 @@ import {
   treeSize,
 } from "../../../src/private-sync/tables/index.js";
 import type { ProcessHandle } from "../../../src/runner/process.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { RAW } from "../../ledger/adapter-fixtures.js";
 import { addonOrSkip } from "../../private-sync/ipir-sp/helpers.js";
 import { scriptedRandom, wasmBytes } from "../../private-sync/ipir-sp/client/vectors.js";
@@ -57,7 +57,6 @@ const START = 1;
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 const fromHex = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "hex"));
-const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 /** What `core-ledger-state` stored of the chain: the outputs in tree order and the tree after each height. */
 interface Stored {
@@ -199,10 +198,10 @@ describe.skipIf(addon === undefined)(`mod-shielded with its four submodules over
           const size = chainRows.sizes.get(h)!;
           expect(size, `the tree's size at ${h}`).toBeGreaterThan(0);
           // The commitments file: an entry a stored output, as at this height.
-          expect([manifest.names.commitments!.entries, manifest.names.commitments!.etag], `commitments at ${h}`).toEqual([size, sha256(chainRows.entries.subarray(0, 36 * size))]);
+          expect([manifest.names.commitments!.entries, manifest.names.commitments!.etag], `commitments at ${h}`).toEqual([size, etagOf("mod-shielded", manifest, "commitments", chainRows.entries.subarray(0, 36 * size))]);
           // The nullifier file: the spends made by this height, in chain order.
           const spent = chain.spends.filter((s) => s.height <= h).length;
-          expect([manifest.names.nullifiers!.entries, manifest.names.nullifiers!.etag], `nullifiers at ${h}`).toEqual([spent, sha256(nullifiers.subarray(0, 7 * spent))]);
+          expect([manifest.names.nullifiers!.entries, manifest.names.nullifiers!.etag], `nullifiers at ${h}`).toEqual([spent, etagOf("mod-shielded", manifest, "nullifiers", nullifiers.subarray(0, 7 * spent))]);
           // The path tree: its size the commitments file's entries, its root the stored one.
           expect(treeSize(manifest, "paths"), `the path tree's size at ${h}`).toBe(size);
           expect(manifest.names.paths!.root, `the root at ${h}`).toBe(hex(chainRows.roots.get(h)!));

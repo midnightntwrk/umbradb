@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DateMapWriter, decodeDateMap } from "../../../../src/private-sync/tables/files/index.js";
+import { DateMapWriter, decodeDateMap, fileEtag } from "../../../../src/private-sync/tables/files/index.js";
 import { parseManifest, resolveHeight, RouteRefused } from "../../../../src/private-sync/tables/index.js";
 import { readModuleRecord, type SyncModuleCore } from "../../../../src/private-sync/tables/module/index.js";
 import { bytesOf, follow, sha256 } from "./harness.js";
@@ -52,7 +52,9 @@ async function expectEra(core: SyncModuleCore, model: DustModel, era: number, he
   for (const name of FILES) {
     const bytes = await bytesOf(state.file(name));
     expect(Buffer.from(bytes).toString("hex"), `${name} at ${height}`).toBe(Buffer.from(model.fileBytes(name, era, height)).toString("hex"));
-    expect(m.names[name]!.etag).toBe(sha256(bytes));
+    // Of the era: the manifest's eraFirstHeight is in the etag, so a file of another era never has the same.
+    const etag = fileEtag({ genesis: m.genesis, era, module: "mod-dust", name }, sha256(bytes));
+    expect([m.names[name]!.etag, state.file(name)!.etag]).toEqual([etag, etag]);
   }
   const after = model.state(era, height);
   expect(m.names.spends!.entries).toBe(after.spends.length);

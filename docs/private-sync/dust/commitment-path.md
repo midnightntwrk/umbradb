@@ -44,7 +44,7 @@ file or table of single commitments.
   A group record is 8,192 bytes, 4,096 cells: two column blocks of `ipir-sp-1`, stored side by side in one row, slots 0
   to 127 in the record's first block and 128 to 255 in its second. A group table is at most 8 column blocks wide. On
   Mainnet today it is 12,288 × 16,384 and serves 4,096 columns.
-- `etag`: the SHA-256 of `file/paths` at the height.
+- `etag`: the `etag` of `file/paths` at the height ([../common/public-files.md](../common/public-files.md#the-etag)).
 
 ## `file/paths`: the closed roots
 

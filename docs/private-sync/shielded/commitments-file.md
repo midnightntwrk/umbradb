@@ -33,11 +33,11 @@ server which they are: one 36-byte entry per shielded output, in tree order. It 
   ([../common/date-map.md](../common/date-map.md)), takes the first counter of its day's pointer (with the step back a
   wallet draws at each first sync), and reads from entry p, byte 36 p, to the end. The first counter is the tree
   position of the first output of the day's first block.
-- **From what it holds**: a wallet that holds n entries reads from byte 36 n.
-- **In ranges** of at most 8 MiB (233,016 entries a range) with `Range: bytes=<first>-<last>`, each with the
-  manifest's `commitments.etag` as `If-Match`. A file that moved on since that manifest answers `412` with none of its
-  bytes: the wallet reads the latest manifest and goes on with its `etag`. Bytes it read under the earlier `etag` stay
-  valid: the file is append-only, so an earlier state is a prefix of a later one. A wider range is refused `429`.
+- **From what it holds**: a wallet that holds n entries asks `Range: bytes=<36 n>-`, with no `If-Match` and no
+  manifest. The answer is `206` with the bytes to the file's end, at most 8 MiB (233,016 entries) an answer: a longer
+  tail comes in parts, each `Content-Range` giving what was sent, and the wallet asks again from the byte after the last
+  it got. A `416` whose size is 36 n means nothing new. The file is append-only, so the bytes read stay valid when a
+  block lands between two answers ([../common/public-files.md](../common/public-files.md#reading-a-files-tail)).
 - **Kept current**: a connected wallet appends the bytes of `entries.commitments` of each message of
   `mod-shielded.generations` ([generations-topic.md](generations-topic.md)): the entries the height added, whole, as
   hex, empty for a height with no output. A wallet that missed a message reads the file from what it holds.
@@ -53,9 +53,10 @@ server which they are: one 36-byte entry per shielded output, in tree order. It 
   16 bytes; a decoded PIR answer is not authenticated either, so this check is the one that counts. It shows the
   coin was made for the wallet's key, not that it is on chain: the coin can be spent only with a Merkle path, which a
   wallet checks against the manifest's root of `paths`, the server's word.
-- **The `etag` ties the bytes read to one height**: it is the SHA-256 of the whole file, so a wallet holding the whole
-  file can hash it and compare it with the manifest's `etag`; a range alone cannot be checked against it. It does not
-  show that the entries are the chain's.
+- **The `etag` ties the bytes read to one chain and one state of the file**: it hashes the whole file with the
+  genesis, the module and the name ([../common/public-files.md](../common/public-files.md#the-etag)), so a wallet
+  holding the file from entry 0 computes it again over its copy and compares it with the answer's `ETag`; a range
+  alone cannot be checked against it. It does not show that the entries are the chain's.
 - **A wallet cannot detect an entry left out or replaced**: it then misses a coin. Two servers serve the same bytes at
   one height (every server writes the file from the chain alone), so a wallet can compare the `etag`s two servers give
   for one height.
@@ -71,7 +72,7 @@ server which they are: one 36-byte entry per shielded output, in tree order. It 
 |---|---|
 | `entries.json` | Real Preprod outputs with their ciphertexts and entries, the one a contract owns among them with an entry of zeros |
 | `preprod-0-10000.json` | The file of the recorded tape `preprod-0-10000` at height 10,000: 34 outputs, 1,224 bytes, with its SHA-256 |
-| `fixture-chain.json` | The file of a test chain of two wallets after each block, with its `entries`, `etag` and the date map's first counter before the block |
+| `fixture-chain.json` | The genesis of a test chain of two wallets, and its file after each block with its `entries`, `etag` and the date map's first counter before the block |
 | `scan.json` | The scan of that file with each wallet's key ([scan.md](scan.md)) |
 
 `test/private-sync/tables/shielded.test.ts` and `test/features/mod-shielded-commitments/vectors.test.ts` check them.

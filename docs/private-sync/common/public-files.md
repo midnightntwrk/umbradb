@@ -1,7 +1,7 @@
 # Public files
 
-How a wallet reads the public files of the private sync modules: by byte range, each range checked against the
-state its manifest describes. The server's side is `src/private-sync/tables/files/`.
+How a wallet reads the public files of the private sync modules: by byte range, from the bytes it holds to the file's
+end, and how it checks its copy against the file's `ETag`. The server's side is `src/private-sync/tables/files/`.
 
 A public file is served at `GET …/file/<name>` of its module (`mod-shielded`, `mod-dust`). Every file is a binary
 route of UmbraDB's module API: it answers `Range` and `If-Match`, and gives its `ETag`. The manifest of each height
@@ -35,44 +35,102 @@ names, for each file, its `etag` and what its size follows from (`entries`, `fil
 ## Fixed-size entries and byte ranges
 
 A file of fixed-size entries carries no index: entry i is bytes i × `fileBytes` to (i + 1) × `fileBytes` − 1, and the
-file holds `entries` × `fileBytes` bytes. A wallet asks for the entries it lacks: from the count it holds,
+file holds `entries` × `fileBytes` bytes. A wallet holding the first N bytes of an append-only file asks for the bytes
+after them, with no manifest and no `If-Match`:
 
 ```http
 GET /mod-shielded/file/commitments
 Range: bytes=1080000-
-If-Match: "3f0c…"
 ```
 
-and gets `206 Partial Content` with those bytes and `Content-Range: bytes 1080000-1369907/1369908`. A range may be
-cut into parts of any size; the server answers at most its route's limit at once, 8 MiB on the sync modules' file
-routes (`FILE_READ_BYTES`), so a large download is several ranges (asking for more is refused with `429`).
+and gets `206 Partial Content` with those bytes, `Content-Range: bytes 1080000-1369907/1369908` and the file's `ETag`.
 
-`spends` has entries of different sizes, and no manifest gives its length in bytes. A wallet finds chunk k's start s
-in entry k of `spends-chunks`, then reads `spends` from s in ranges of at most the route's limit, each with the same
-`If-Match`: the first `Range: bytes=s-<s + limit − 1>`, each next one from the byte after the last it got, until the
-file's last byte; the file's length is the total of the first answer's `Content-Range`. A range that ends past the
-file is answered up to the file's end. `Range: bytes=<start>-` is answered only while what remains is within the
-limit; past it, it is refused with `429`, never cut.
+## Reading a file's tail
 
-## `ETag`, `If-Match` and `412`
+A tail read is one or more range answers that end at the file's last byte.
 
-- A file's `etag` is the SHA-256 of its bytes at the height, in lower-case hex. The manifest gives it for each file;
-  the server sends it quoted as the answer's `ETag`.
-- The routes serve the newest state of each file. Send `If-Match: "<etag>"`, the manifest's, with every range: the
-  server answers only when the file is still in that state, so every range read with one manifest comes from one state.
-- **`412 Precondition Failed`**: the file has moved on since the manifest (a block was published). Read the manifest
-  again (`GET …/manifest`), then ask again with its `etag`. For an append-only file it only means the file grew: the
-  bytes below the older size are the same.
+- **Read `Content-Range` on every `206`.** `bytes <first>-<last>/<size>` gives what the answer holds and the file's
+  size. The answer reaches the file's end when `<last>` is `<size>` − 1.
+- **A long range is answered in parts.** One answer carries at most the route's limit, 8 MiB on the sync modules' file
+  routes (`FILE_READ_BYTES`). A range past it is answered `206` with its first 8 MiB and the `Content-Range` of what
+  is sent: the wallet asks again from the byte after the last it received, `Range: bytes=<last + 1>-`, until an answer
+  ends at the file's last byte. A request with no `Range` over the limit is refused with `429`: a wallet reads in
+  ranges.
+- **A block between two answers** changes nothing already read of an append-only file: the file only grows, and the
+  next answer's `Content-Range` gives the new size.
+- **`200`** to a range (a server or a cache that ignored it): the whole file; the wallet takes the bytes from N on.
+- **`416 Range Not Satisfiable`** with `Content-Range: bytes */<size>`: no byte from N exists. A size equal to N means
+  nothing new. A size below N means the file is not the one the wallet holds (another chain, a new ledger era, a
+  server behind another): the wallet appends nothing and reads the manifest.
+- **Whole entries.** For a file of fixed-size entries, the bytes a tail read brings, all its answers together, are a
+  whole number of entries; a wallet appends nothing otherwise.
+
+`spends` has entries of different sizes, and its last chunk is rewritten as entries arrive. A wallet holding e entries
+finds chunk ⌊e / 4,096⌋'s start s in entry ⌊e / 4,096⌋ of `spends-chunks` and asks `Range: bytes=s-`, skipping the
+entries of that chunk it holds. If the tail takes more than one answer, each further range names the first answer's
+`ETag` in `If-Match`, since the chunk still filling may be rewritten between two answers: a `412` then means a block
+landed, and the wallet reads again from the first chunk it does not hold whole ([../dust/spend-file.md](../dust/spend-file.md)).
+`generation-paths`, changed in place, is read with the manifest's `etag` in `If-Match`
+([../dust/generation-path.md](../dust/generation-path.md)).
+
+## The `etag`
+
+A file's `etag` hashes its bytes with the file's identity: the chain, the ledger era, the module and the file's name.
+In lower-case hex:
+
+```
+etag = SHA-256( "umbradb-file-etag-1"          19 ASCII bytes
+              ‖ 0x00
+              ‖ genesis                        32 bytes
+              ‖ era                            8 bytes, unsigned, little-endian
+              ‖ length(module) ‖ module        1 byte, then ASCII ("mod-shielded", "mod-dust")
+              ‖ length(name)   ‖ name          1 byte, then ASCII ("commitments", "spends-chunks", …)
+              ‖ SHA-256(file bytes) )          32 bytes
+```
+
+- `genesis` is the manifest's `genesis`, its 32 bytes.
+- `era` is the manifest's `eraFirstHeight` (the first block of the ledger era a `mod-dust` file begins at), and 0 for
+  `mod-shielded`, whose manifest has none: its files never start again at a ledger era.
+- `name` is the name the route serves the file at, `spends-chunks` included.
+- The manifest names each file's `etag`; the file route sends it quoted as the answer's `ETag`, `spends-chunks`'s
+  included, which no manifest names. Two servers at one height give the same `etag` for a file: they write the same
+  bytes from the chain alone.
+- Only the SHA-256 of the file's bytes depends on the file's size: the server keeps it as a running hash, so a block
+  costs a hash of its new bytes, and a wallet hashes its copy once, then about a hundred bytes around that hash.
+
+The vectors give the `etag` of every file name of both modules, with its inputs and the bytes hashed.
+
+## Checking a copy against the `ETag`
+
+A wallet holding a file from its first byte computes the `etag` again over its own copy, with the genesis and era of
+the first manifest it read (and keeps), after the answer that reaches the file's end, or after a `416` whose size is
+the bytes it holds:
+
+- **Equal**: its copy is the server's file, of that chain and that era.
+- **Different**: the wallet appends nothing of that read and keeps what it held. It reads the manifest: another
+  `genesis` or `eraFirstHeight` means a new chain or a new ledger era, which starts its files again; otherwise it reads
+  the file whole again.
+
+The check is recommended to wallets, not required: a wallet may leave it out. `spends` is checked the same way when the
+wallet keeps the file's bytes as it read them from the first entry. A file held from a start date's pointer, not from
+its first byte, cannot be checked. The check shows the copy equals the server's file; it does not show the server
+honest: integrity comes from the roots a Merkle path is checked against, and from TLS.
+
+## `If-Match`, `412` and `416`
+
+- The routes serve the newest state of each file. `If-Match: "<etag>"` asks for that state only: the server answers
+  the range while the file is in it.
+- **`412 Precondition Failed`**: the file has moved on (a block was published); the answer carries the current `ETag`
+  and none of the file's bytes. A wallet sends `If-Match` where bytes may change between two reads: the further ranges
+  of a `spends` tail, and `generation-paths` with the manifest's `etag`. An append-only file read by tail needs none.
 - **`416 Range Not Satisfiable`**: no byte of the range is in the file; `Content-Range: bytes */<size>` gives the
-  file's size.
-- A wallet holding a whole file can check it against its `etag`. Integrity otherwise comes from the roots a Merkle
-  path is checked against, and from TLS.
+  file's size and the answer carries its `ETag`.
 
 ## What a returning wallet downloads
 
 | File | What it asks for |
 |---|---|
-| Append-only files of fixed-size entries | From the count it holds to the manifest's `entries` |
+| Append-only files of fixed-size entries | Its tail, `Range: bytes=<bytes it holds>-`; in a sync, to the manifest's `entries` |
 | `spends` | From the start of the chunk holding its next entry (entry e is in chunk ⌊e / 4,096⌋), read in `spends-chunks`, to the end |
 | `spends-chunks` | From the count of chunks c it holds, `Range: bytes=<8 c>-`, decoded with `spendIndexStarts(bytes, c)`: a chunk's start is fixed once the chunk before it is full |
 | `generation-paths` | The roots of the groups whose column blocks `changed` after the height of its copy, and the new ones at the end |
@@ -83,9 +141,9 @@ a first sync or after a gap.
 
 ## On the server
 
-- Each file keeps a record beside its data, written at each block that changed the file. A block that adds nothing to
-  a file writes nothing to disk: its height still has a state, with the `etag` of the block before, which that
-  height's manifest names.
+- Each file keeps a record beside its data, its size and the SHA-256 of its bytes, written at each block that changed
+  the file. A block that adds nothing to a file writes nothing to disk: its height still has a state, with the `etag`
+  of the block before, which that height's manifest names.
 - At a start, a module opens each file and reads its height: the last block that changed it, which can be below the
   module's own height. The module gives again every block after it; the blocks that added nothing add nothing again.
 - At a new ledger era a module starts its files again from empty in a new directory, one per era: no file starts
@@ -93,5 +151,7 @@ a first sync or after a gap.
 
 ## Vectors
 
-The date map's vectors are in [`test/private-sync/vectors/date-map/`](../../../test/private-sync/vectors/date-map/);
-the server's tests of these files check each `etag` against the SHA-256 of the whole file after every block.
+The `etag` of every file name of both modules is in
+[`test/private-sync/vectors/file-etag/`](../../../test/private-sync/vectors/file-etag/). The date map's vectors are in
+[`test/private-sync/vectors/date-map/`](../../../test/private-sync/vectors/date-map/); the server's tests of these
+files check each `etag` against the whole file after every block.

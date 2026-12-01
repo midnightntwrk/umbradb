@@ -5,6 +5,7 @@ import { MOD_SHIELDED, modShielded } from "../../../src/features/mod-shielded/mo
 import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/index.js";
 import { inMemoryBlock } from "../../../src/runner/in-memory-source.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { addonOrSkip } from "../../private-sync/ipir-sp/helpers.js";
 import { standInRequest } from "../../private-sync/tables/stand-in.js";
 import { expectedDateMap, sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
@@ -89,7 +90,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
         const file = await get(`${origin}/mod-shielded/file/${name}`);
         expect(file.status, name).toBe(200);
         expect(hex(file.bytes), name).toBe(hex(model.fileBytes(name, HEAD)));
-        expect(manifest[name].etag).toBe(sha256(file.bytes));
+        expect([manifest[name].etag, file.headers.get("etag")]).toEqual([etagOf("mod-shielded", manifest, name, file.bytes), `"${manifest[name].etag}"`]);
         served[name] = file.bytes;
       }
       const dateMap = await get(`${origin}/mod-shielded/file/date-map`);

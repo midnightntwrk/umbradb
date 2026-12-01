@@ -6,9 +6,10 @@ import { NULLIFIERS, NullifierBuilder } from "../../../src/features/mod-shielded
 import { DateMapWriter } from "../../../src/private-sync/tables/files/index.js";
 import type { Profile } from "../../../src/private-sync/tables/index.js";
 import { type ReadSource, SubmoduleRegistry, SyncModuleCore } from "../../../src/private-sync/tables/module/index.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { SMALL } from "../../private-sync/tables/follow/chain.js";
 import { StandInEngine } from "../../private-sync/tables/follow/stand-in-engine.js";
-import { bytesOf, follow, sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
+import { bytesOf, follow, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { ChainModel, ModelSubmodule, TEST_CHUNKS, TEST_PROFILE } from "../../private-sync/tables/module/model.js";
 import { StoredRows } from "./stored-rows.js";
 
@@ -89,7 +90,7 @@ describe("mod-shielded-nullifiers in the sync module's core", () => {
     const state = core.published();
     const manifest = state.latest!.manifest;
     expect(Object.keys(manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
-    expect(manifest.names.nullifiers).toMatchObject({ fileBytes: 7, tableBytes: 33, entries: rows.through(80).length, etag: sha256(rows.file(80)) });
+    expect(manifest.names.nullifiers).toMatchObject({ fileBytes: 7, tableBytes: 33, entries: rows.through(80).length, etag: etagOf("mod-shielded", manifest, "nullifiers", rows.file(80)) });
     expect(hex(await bytesOf(state.file(NULLIFIERS)))).toBe(hex(rows.file(80)));
     expect(hex(await bytesOf(state.file("date-map")))).toBe(hex(await expectedDateMap(model, rows, 80)));
     // Each height after the start: the entries it added, whole, in its message.
@@ -169,8 +170,9 @@ describe("mod-shielded-nullifiers in the sync module's core", () => {
     core.head(height + 2, height);
     await core.idle();
     await follow(core, height + 1, height + 2);
-    const entry = core.published().latest!.manifest.names.nullifiers!;
-    expect(entry).toMatchObject({ fileBytes: 7, entries: many.through(height + 2).length, etag: sha256(many.file(height + 2)) });
+    const latest = core.published().latest!.manifest;
+    const entry = latest.names.nullifiers!;
+    expect(entry).toMatchObject({ fileBytes: 7, entries: many.through(height + 2).length, etag: etagOf("mod-shielded", latest, "nullifiers", many.file(height + 2)) });
     expect(entry.tables).toBeUndefined();
     expect(hex(await bytesOf(core.published().file(NULLIFIERS)))).toBe(hex(many.file(height + 2)));
     expect(Object.keys(core.published().latest!.manifest.names)).toEqual([NULLIFIERS]);

@@ -166,6 +166,15 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
     checked: "Every chunk is encoded again by the code and compared byte for byte; the file and the walk are given again by the builder and the walk; the ranges are written again and compared, and each is decoded or refused again",
   },
   {
+    folder: "file-etag",
+    about: "A public file's etag for every file name of both modules: its genesis, era, bytes, content hash, the bytes hashed and the etag, and rows that differ from another in one field",
+    items: [],
+    documents: [`${DOCS}/common/public-files.md#vectors`],
+    readers: ["test/private-sync/tables/files/etag.test.ts"],
+    writers: [{ kind: "write-mode", by: WRITE("test/private-sync/tables/files/etag.test.ts") }],
+    checked: `${SAME}; each row's bytes hashed are also written again field by field, apart from the server's function`,
+  },
+  {
     folder: "first-coins",
     about: "Real first coins and their records, a test era's map and change log at each height with a wallet's matches and change-log range, a record's row, and HTTP exchanges",
     items: [4],

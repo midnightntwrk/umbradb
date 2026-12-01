@@ -28,11 +28,12 @@
  *   depend on it, and h is published without them; the tables keep those names for the window's heights that published
  *   them, then release them); the date map's step. Then the tables' preparation of h, and in one synchronous turn, the
  *   tables serve h and a new frozen state replaces the old one: the window's manifests with their bytes, each present
- *   file's snapshot at h with its `etag`, which the manifest names and the file route sends. A request that took the
- *   state before the turn is answered from it whole, one that took it after from the new one: a file the new state no
- *   longer serves (its submodule dropped, or the module stopping) is closed once the reads that took the old state have
- *   ended. The manifest of a height that left the window is dropped; a manifest's bytes are fixed at its publication.
- *   Then h's message is queued for the `generations` topic and the module's record written.
+ *   file's snapshot at h with its `etag` (`../files/etag.ts`, from the manifest's genesis, era and module), which the
+ *   manifest names and the file route sends. A request that took the state before the turn is answered from it whole,
+ *   one that took it after from the new one: a file the new state no longer serves (its submodule dropped, or the
+ *   module stopping) is closed once the reads that took the old state have ended. The manifest of a height that left
+ *   the window is dropped; a manifest's bytes are fixed at its publication. Then h's message is queued for the
+ *   `generations` topic and the module's record written.
  *   The message goes out in the frame of a later block, whose `on-db-write` takes it ({@link SyncModuleCore.messagesFor}),
  *   and leaves the queue once that frame has committed: a block write that rolls back loses no message.
  * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
@@ -55,7 +56,7 @@ import { join } from "node:path";
 
 import { MAX_CALL_TABLES } from "../call.js";
 import { namedTable } from "../capacity.js";
-import { type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
+import { type FileEtagContext, fileEtag, type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
 import { type BlockChanges, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
 import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, tableOfName, writeManifest } from "../manifest.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
@@ -167,8 +168,16 @@ export interface PublishedManifest {
 
 /** A file as the module serves it: a snapshot of the published height, with the file's `etag`. */
 export interface ServedFile extends FileSnapshot {
-  /** The file's `etag`, its content hash: the manifest's for a name's own file, and the file route's `ETag`. */
+  /** The file's `etag` ({@link fileEtag}): the manifest's for a name's own file, and the file route's `ETag`. */
   readonly etag: string;
+}
+
+/**
+ * The context of the `etag` of the file `name` of a manifest: the manifest's genesis, its `eraFirstHeight` (0 when it
+ * has none) and its module.
+ */
+export function manifestEtagContext(manifest: Pick<Manifest, "module" | "genesis" | "eraFirstHeight">, name: string): FileEtagContext {
+  return { genesis: manifest.genesis, era: manifest.eraFirstHeight ?? 0, module: manifest.module, name };
 }
 
 /** What the module serves at one moment, frozen: a handler takes it once. */
@@ -885,8 +894,9 @@ export class SyncModuleCore {
     const names: Record<string, NameEntry> = {};
     const files = new Map<string, ServedFile>();
     const reads = new StateReads();
-    // Each file's `etag`, once: the manifest names it, the route sends it.
-    const serve = (_name: string, snapshot: FileSnapshot): ServedFile => Object.freeze({ ...reads.counted(snapshot), etag: snapshot.contentHash });
+    // Each file's `etag` from the manifest's own genesis, era and module, once: the manifest names it, the route sends it.
+    const serve = (name: string, snapshot: FileSnapshot): ServedFile =>
+      Object.freeze({ ...reads.counted(snapshot), etag: fileEtag(manifestEtagContext(top, name), snapshot.contentHash) });
     for (const p of presence) {
       if (!p.present) continue;
       const file = this.#fileOf(p.name)!;

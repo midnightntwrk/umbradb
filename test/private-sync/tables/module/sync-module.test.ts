@@ -2,9 +2,17 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { type FileIo, nodeFileIo } from "../../../../src/private-sync/tables/files/index.js";
+import { type FileIo, fileEtag, nodeFileIo } from "../../../../src/private-sync/tables/files/index.js";
 import { HeightLeft, namedTable, parseManifest, placeRecord, queryNames, requestsPerTable, tablesOf } from "../../../../src/private-sync/tables/index.js";
-import { blockTimeText, lastHeights, MODULE_RECORD, MODULE_RECORD_FORMAT, readModuleRecord, writeModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
+import {
+  blockTimeText,
+  lastHeights,
+  manifestEtagContext,
+  MODULE_RECORD,
+  MODULE_RECORD_FORMAT,
+  readModuleRecord,
+  writeModuleRecord,
+} from "../../../../src/private-sync/tables/module/index.js";
 import { deferred } from "../follow/harness.js";
 import { standInRequest } from "../stand-in.js";
 import { bytesOf, ChainModel, expectedDateMap, follow, makeCore, sha256, tempFolder } from "./harness.js";
@@ -123,7 +131,9 @@ async function expectGeneration(core: ReturnType<typeof makeCore>["core"], model
   for (const name of NAMES) {
     const bytes = await bytesOf(state.file(name));
     expect(Buffer.from(bytes).equals(Buffer.from(model.fileBytes(name, height))), `${name}'s file at ${height}`).toBe(true);
-    expect(m.names[name]!.etag).toBe(sha256(bytes));
+    // The manifest's etag and the file's: of the file's bytes, the manifest's genesis, era 0, the module and the name.
+    const etag = fileEtag({ genesis: model.genesis, era: 0, module: "mod-shielded", name }, sha256(bytes));
+    expect([m.names[name]!.etag, state.file(name)!.etag, fileEtag(manifestEtagContext(m, name), sha256(bytes))]).toEqual([etag, etag, etag]);
   }
   expect(m.names.commitments!.entries).toBe(model.outputsBefore(height + 1));
   expect(m.names.nullifiers!.entries).toBe(model.nullifiersBefore(height + 1));

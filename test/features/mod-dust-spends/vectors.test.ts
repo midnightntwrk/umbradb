@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { SpendsBuilder } from "../../../src/features/mod-dust-spends/builder.js";
-import type { RewrittenTailFile } from "../../../src/private-sync/tables/files/index.js";
+import { fileEtag, type RewrittenTailFile } from "../../../src/private-sync/tables/files/index.js";
 import { decodeSpendChunk, spendIndexStarts, spendPrefixOf } from "../../../src/private-sync/tables/index.js";
 import { dustWorld, SpendFile, walkChain, WORLD_HEAD, worldCheck } from "./fixture-world.js";
 import { filesAfter, GeneratedDust, standInRead } from "./stored-spends.js";
@@ -13,7 +13,7 @@ import { filesAfter, GeneratedDust, standInRead } from "./stored-spends.js";
 /**
  * The spend file's vectors, `test/private-sync/vectors/dust-spends/file.json` and `walk.json`
  * (`docs/private-sync/dust/spend-file.md`): the builder over the rows of a generated chain gives, at each height, the
- * file's entries, `etag`, mark, index and chunk ranges, and the date map's counter before the block; a test wallet's
+ * file's entries, content hash and `etag`, mark, index and chunk ranges, and the date map's counter before the block; a test wallet's
  * walk over the fixture world's file gives each chain's steps, the false matches it drops and where each search
  * begins. `UMBRADB_WRITE_VECTORS=1` writes them again; otherwise the builder and the walk must give them exactly.
  */
@@ -33,6 +33,8 @@ afterAll(() => {
 const STREAM = "spend file vector";
 const FIRST = 2;
 const HEAD = 9;
+/** The chain's genesis, which the builder is given and the etag hashes. */
+const GENESIS = "00".repeat(32);
 const SPENDS_AT: readonly (readonly [number, number])[] = [
   [2, 3],
   [4, 4093],
@@ -49,7 +51,7 @@ async function fileVector(): Promise<Record<string, unknown>> {
   folders.push(dir);
   const builder = new SpendsBuilder();
   const read = standInRead(chain);
-  const started = await builder.start({ module: "mod-dust", height: FIRST, first: FIRST, genesis: "00".repeat(32), read, reads: { read: (body) => body(read) }, folder: dir, windowHeights: 4 });
+  const started = await builder.start({ module: "mod-dust", height: FIRST, first: FIRST, genesis: GENESIS, read, reads: { read: (body) => body(read) }, folder: dir, windowHeights: 4 });
   const spends = started.files.spends as RewrittenTailFile;
   const index = started.files["spends-chunks"]!;
   const heights: Record<string, unknown>[] = [];
@@ -65,7 +67,8 @@ async function fileVector(): Promise<Record<string, unknown>> {
       spendsBefore: before,
       entries: filesAfter(chain, h).entries,
       bytes: spends.size,
-      etag: spends.contentHash,
+      contentHash: spends.contentHash,
+      etag: fileEtag({ genesis: GENESIS, era: FIRST, module: "mod-dust", name: "spends" }, spends.contentHash),
       mark: spends.mark,
       index: hex(indexBytes),
       chunks: starts.map((start, k) => {
@@ -78,8 +81,9 @@ async function fileVector(): Promise<Record<string, unknown>> {
   await builder.close();
   return {
     about:
-      "The Dust spend file and its index spends-chunks at each height of a generated chain whose era begins at block 2: two full chunks and one still filling by block 9. Per height: the spends before the block (the date map's first counter), the file's entries, size, etag (SHA-256) and mark (where its full chunks end), the index's bytes, and each chunk's byte range (inclusive, as Range writes it), first entry, count, first height and SHA-256. The spends are the test generator's (test/features/mod-dust-spends/stored-spends.ts, GeneratedDust with this stream and these counts per block). Written by test/features/mod-dust-spends/vectors.test.ts.",
+      "The Dust spend file and its index spends-chunks at each height of a generated chain whose era begins at block 2: two full chunks and one still filling by block 9. Per height: the spends before the block (the date map's first counter), the file's entries, size, content hash (the SHA-256 of its bytes), etag (docs/private-sync/common/public-files.md: of the genesis below, era eraFirstHeight, mod-dust and spends) and mark (where its full chunks end), the index's bytes, and each chunk's byte range (inclusive, as Range writes it), first entry, count, first height and SHA-256. The spends are the test generator's (test/features/mod-dust-spends/stored-spends.ts, GeneratedDust with this stream and these counts per block). Written by test/features/mod-dust-spends/vectors.test.ts.",
     stream: STREAM,
+    genesis: GENESIS,
     eraFirstHeight: FIRST,
     spendsAt: Object.fromEntries(SPENDS_AT.map(([h, n]) => [String(h), n])),
     heights,

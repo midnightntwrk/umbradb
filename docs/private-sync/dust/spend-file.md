@@ -79,14 +79,13 @@ position 20. Its 56 bytes (`worked` of [`chunks.json`](../../../test/private-syn
 - **`file/spends`** is the chunks one after another: the full chunks, which never change, then the chunk still
   filling, if any. A block that adds spends rewrites the file from the start of the chunk still filling to the end; a
   block that fills it adds bytes after it. The manifest's `spends.entries` is the file's entry count and
-  `spends.etag` the SHA-256 of its bytes.
+  `spends.etag` its `etag` ([../common/public-files.md](../common/public-files.md#the-etag)).
 - **`file/spends-chunks`** is 8 bytes a chunk (u64, little-endian): the byte where chunk k starts in `file/spends`.
   It holds ⌈`entries` / 4,096⌉ entries, from 0, and only grows: an entry is written when its chunk opens (its first
-  spend arrives) and never changes. No manifest field holds its tag: the route sends an `ETag` of its current bytes
-  (their SHA-256), which no manifest names, so a wallet reads it with no `If-Match` (`spends.etag` is the other file's,
-  and with it the read is `412`). A wallet checks it holds at least ⌈`entries` / 4,096⌉ entries, takes the first
-  ⌈`entries` / 4,096⌉ for the manifest it holds (a later height can have added one), and reads `file/spends` with that
-  manifest's `If-Match`.
+  spend arrives) and never changes. No manifest field holds its tag: the route sends its own `etag` (of the name
+  `spends-chunks`) as `ETag`, which no manifest names, and a wallet reads its tail with no `If-Match` (`spends.etag` is
+  the other file's, and with it the read is `412`). In a sync, a wallet checks it holds at least ⌈`entries` / 4,096⌉
+  entries and takes the first ⌈`entries` / 4,096⌉ for the manifest it holds (a later height can have added one).
 - **Both files belong to one height**: the server takes the index's state with the spend file's at each publication.
 - On Mainnet's era of 923,157 spends: 226 chunks (225 full, 1,557 entries in the one still filling), an index of
   1,808 bytes and a file of about 8.4 MB.
@@ -95,8 +94,8 @@ position 20. Its 56 bytes (`worked` of [`chunks.json`](../../../test/private-syn
 
 **From entry e** (`spendEntry` of `src/private-sync/tables/derive.ts`): chunk k = ⌊e / 4,096⌋; bytes [8 k, 8 k + 8) of
 `file/spends-chunks` give its start s (`spendIndexStarts(bytes)` decodes the whole index, `spendIndexStarts(bytes, k)`
-the index's bytes read from entry k); the wallet reads `GET /mod-dust/file/spends` from s to its end in ranges of at
-most the route's limit, each with `If-Match` the manifest's `spends.etag` (below), decodes the bytes, in order, as
+the index's bytes read from entry k); the wallet asks `GET /mod-dust/file/spends` with `Range: bytes=s-` and no
+`If-Match`, reads to the file's end as below, decodes the bytes, in order, as
 chunks one after another (each gives its own length) with `decodeSpendChunks(bytes, k)`, and skips the first
 e − 4,096 k entries. Each chunk's first entry continues the one before, and every chunk but the last holds 4,096
 entries; a first chunk whose first entry is not 4,096 k, a chunk of fewer than 4,096 entries followed by another, or
@@ -111,10 +110,11 @@ refuses them.
   filling may have grown, and is read again whole. Nothing when n is `entries`. Holding the starts of chunks 0 to
   c − 1, it reads the index from entry c, `Range: bytes=<8 c>-` of `file/spends-chunks`, and decodes those bytes with
   `spendIndexStarts(bytes, c)`: an entry never changes once written.
-- **`412`**: the file moved on since the manifest (a block added spends, which rewrites the last chunk's bytes). The
-  wallet reads the manifest again, and the index's entries it lacks, and asks again with the new `etag`. The full
-  chunks it read stay valid: they never change. It reads again from the start of the first chunk it does not hold in
-  full, in ranges as below.
+- **`416`** with `Content-Range: bytes */<size>`: no byte from s. Holding a multiple of 4,096 entries with no spend
+  since, s is the file's size: nothing new.
+- **`412`**, on a range after the first of one read: the file moved on between two answers (a block added spends, which
+  rewrites the last chunk's bytes). The full chunks it read stay valid: they never change. It reads the index's entries
+  it lacks and reads again from the start of the first chunk it does not hold in full, as below.
 - **Kept current**: a connected wallet gets each block's spends in the `spends` entry of its `mod-dust.generations`
   message ([generations-topic.md](generations-topic.md)): one chunk in this format holding the block's entries alone,
   its first entry's number the first spend's place in the file and its first height the block's (several chunks one
@@ -126,21 +126,21 @@ refuses them.
   the manifest has no `spends` and no `date-map`, and `GET /mod-dust/file/spends` and `GET /mod-dust/file/spends-chunks`
   answer `404`.
 
-### In ranges of at most 8 MiB
+### In answers of at most 8 MiB
 
 The file route answers at most 8,388,608 bytes at once (`FILE_READ_BYTES`), and no manifest gives the file's length in
-bytes. The server cuts a range's end to the file's last byte, then refuses a range still wider than the limit with
-`429`, code `answer-too-large`, and reads nothing: it never cuts a range to the limit. So `Range: bytes=s-` is
-answered only while at most 8 MiB remain from s, and Mainnet's file (about 8.4 MB at the count above) is already
-longer from entry 0. From s the wallet asks:
+bytes. A range past the limit is answered `206` with its first 8,388,608 bytes and the `Content-Range` of what is
+sent ([../common/public-files.md](../common/public-files.md#reading-a-files-tail)). From s the wallet asks:
 
-1. `Range: bytes=s-<s + 8,388,607>`, with the `If-Match`. The `206` answer's `Content-Range: bytes s-<last>/<size>`
-   gives the file's length in bytes, size; the answer ends at the file's last byte when that comes first.
-2. While the bytes it holds end before byte size − 1: the next range, from the byte after the last it got and at most
-   8,388,608 bytes wide, with the same `If-Match`.
+1. `Range: bytes=s-`, with no `If-Match`. The `206` answer's `Content-Range: bytes s-<last>/<size>` gives the file's
+   length in bytes, size, and its `ETag` the file's state.
+2. While the bytes it holds end before byte size − 1: the next range, `Range: bytes=<last + 1>-`, with `If-Match` the
+   first answer's `ETag`.
 
-The same `If-Match` on every range keeps every byte of one state of the file: a file that moved on between two
-ranges is `412`, as above. From entry 0 on Mainnet that is two ranges at the count above, and more as the era grows.
+The first answer's `ETag` on every later range keeps every byte of one state of the file: a file that moved on between
+two answers is `412`, as above. From entry 0 on Mainnet that is two answers at the count above, and more as the era
+grows. The last answer's `ETag` is the file's: a wallet holding the file from entry 0 computes the `etag` again over
+the bytes it keeps, as read, and compares them.
 
 ## Following a chain through the file
 
@@ -183,14 +183,16 @@ whose first coin's 4 bytes also match another owner's earlier spend, which is dr
   commitment is not at its position: that coin is dropped and nothing derived from it is followed, so a chain goes on
   only through coins that passed ([commitment-path.md](commitment-path.md#the-check-of-a-chains-last-coin)). A decoded
   PIR answer is not authenticated either; the path to the manifest's root is what is.
-- **The `etag` ties the bytes read to one height**: a wallet holding the whole file can hash it and compare it with
-  `spends.etag`. It does not show that the entries are the chain's.
+- **The `etag` ties the bytes read to one state of the file of one chain and era**: a wallet holding the file from its
+  first entry computes it again over the bytes it keeps and compares it with the answer's `ETag`
+  ([../common/public-files.md](../common/public-files.md#checking-a-copy-against-the-etag)). It does not show that the
+  entries are the chain's.
 - **A wallet cannot detect an entry left out**: it then takes a spent coin for its chain's end. The check passes (the
   coin exists), and the ledger refuses its spend. Two servers serve the same bytes at one height (every server writes
   the file from the chain alone), so a wallet can compare the `etag`s two servers give for one height.
-- **No manifest names the tag of `spends-chunks`**: its `ETag` is that of its current bytes, read with no `If-Match`.
-  A wallet checks its length against `spends.entries` and reads `spends` with `If-Match`; a wrong start gives bytes
-  that do not begin with the magic, or whose first entry is not 4,096 k, which `decodeSpendChunks(bytes, k)` refuses.
+- **No manifest names the tag of `spends-chunks`**: its `ETag` is its own `etag`, and it is read with no `If-Match`. A
+  wrong start gives bytes that do not begin with the magic, or whose first entry is not 4,096 k, which
+  `decodeSpendChunks(bytes, k)` refuses.
 
 ## Test vectors
 
@@ -199,7 +201,7 @@ whose first coin's 4 bytes also match another owner's earlier spend, which is dr
 | File | Holds |
 |---|---|
 | `chunks.json` | Chunks with their entries and bytes, from the proof of concept's own encoder: one entry (Mainnet's first spend of its era), the worked chunk above, 200 spends with repeated fees, Preprod's first 144 spends of its era, a block's 5 spends alone as the topic carries them, a full chunk by its generator's stream with its SHA-256, and bytes a decoder refuses |
-| `file.json` | The file and its index at each height of a test chain, to two full chunks and one still filling: its entries, size, `etag`, where its full chunks end, the index's bytes, each chunk's byte range, and the date map's first counter before each block |
+| `file.json` | The file and its index at each height of a test chain, to two full chunks and one still filling, with the chain's genesis and era: its entries, size, content hash, `etag`, where its full chunks end, the index's bytes, each chunk's byte range, and the date map's first counter before each block |
 | `walk.json` | A test wallet's walk through a test world's file: each search's prefix and first entry, the entries kept and the coins they gave, the false matches dropped |
 | `ranges.json` | Bytes of the file read from chunk k's start, with k: the chunks a decoder gives, or why it refuses them (a first entry other than 4,096 k, a chunk of fewer than 4,096 entries followed by another) |
 

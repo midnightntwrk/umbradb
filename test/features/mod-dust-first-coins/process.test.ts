@@ -9,7 +9,7 @@ import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/in
 import { InMemoryBlockSource } from "../../../src/runner/in-memory-source.js";
 import { libraryData } from "../../library/library-fixtures.js";
 import { standInRequest } from "../../private-sync/tables/stand-in.js";
-import { sha256 } from "../../private-sync/tables/module/harness.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { DustModel, DustSubmodule, dustFolder } from "../../private-sync/tables/module/dust-model.js";
 import { PROCESS_BACKENDS } from "../../runner/process-backends.js";
 import { GENESIS_MS, get, hex, manifestReaches, parametersProvider, standInDust, submoduleModule } from "../mod-dust/harness.js";
@@ -99,7 +99,8 @@ describe.each(PROCESS_BACKENDS)("mod-dust-first-coins in the process on $name", 
           const file = await get(`${origin}/mod-dust/file/${name}`);
           expect(file.status, name).toBe(200);
           expect(hex(file.bytes), `${name} at ${height}`).toBe(hex(want));
-          expect(names[name].etag).toBe(sha256(file.bytes));
+          const etag = etagOf("mod-dust", manifest, name, file.bytes);
+          expect([names[name].etag, file.headers.get("etag")]).toEqual([etag, `"${etag}"`]);
         }
         const entry = names["first-coins"];
         const masks = await get(`${origin}/mod-dust/${height}/masks/first-coins/0/0?genesis=${manifest.genesis}`);

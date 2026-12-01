@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { decodeDateMap } from "../../src/private-sync/tables/files/index.js";
+import { decodeDateMap, fileEtag } from "../../src/private-sync/tables/files/index.js";
 import { IPIR_SP_1, type Manifest, masksToDownload, parseManifest, type SyncModule } from "../../src/private-sync/tables/index.js";
 
 /**
@@ -131,7 +131,10 @@ export async function firstContact(base: string, expect: FirstContactExpect, pag
     check(step(5), dateMap !== undefined, "the manifest has no date-map");
     const read = await ask(step(5), "GET", `/${module}/file/date-map`, { "if-match": `"${dateMap!.etag}"` });
     check(step(5), read.status === stated(5).status, `the date map answered ${read.status}`);
-    check(step(5), createHash("sha256").update(read.bytes).digest("hex") === dateMap!.etag, "its SHA-256 is not the manifest's etag");
+    // The etag a wallet computes again over the bytes: of the manifest's genesis and era, the module and the name.
+    const context = { genesis: manifest.genesis, era: manifest.eraFirstHeight ?? 0, module, name: "date-map" };
+    check(step(5), fileEtag(context, createHash("sha256").update(read.bytes).digest("hex")) === dateMap!.etag, "its etag, computed again, is not the manifest's");
+    check(step(5), read.headers.get("etag") === `"${dateMap!.etag}"`, "its ETag is not the manifest's etag");
     check(step(5), decodeDateMap(read.bytes).pointers.length === dateMap!.entries, "its days are not date-map.entries");
 
     const block = masksToDownload(manifest)[0];

@@ -9,6 +9,7 @@ import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { DateMapWriter, decodeDateMap } from "../../../src/private-sync/tables/files/index.js";
 import { IPIR_SP_1, requestsPerTable } from "../../../src/private-sync/tables/index.js";
 import { inMemoryBlock } from "../../../src/runner/in-memory-source.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { standInRequest } from "../../private-sync/tables/stand-in.js";
 import { sha256 } from "../../private-sync/tables/module/harness.js";
 import { ALL_DUST_NAMES, DustModel, DustSubmodule, dustFolder } from "../../private-sync/tables/module/dust-model.js";
@@ -65,9 +66,11 @@ async function expectFiles(origin: string, model: DustModel, era: number, height
     const file = await get(`${origin}/mod-dust/file/${name}`);
     expect(file.status, name).toBe(200);
     expect(hex(file.bytes), `${name} at ${height}`).toBe(hex(model.fileBytes(name, era, height)));
-    // Every file's ETag is the SHA-256 of its bytes; no manifest entry names the tag of spends-chunks.
-    expect(file.headers.get("etag"), name).toBe(`"${sha256(file.bytes)}"`);
-    if (name !== "spends-chunks") expect(manifest[name].etag, name).toBe(sha256(file.bytes));
+    // Every file's ETag is its etag, of its bytes, the manifest's genesis and era, the module and its name; no manifest
+    // entry names the tag of spends-chunks.
+    const etag = etagOf("mod-dust", manifest, name, file.bytes);
+    expect(file.headers.get("etag"), name).toBe(`"${etag}"`);
+    if (name !== "spends-chunks") expect(manifest[name].etag, name).toBe(etag);
     else expect(manifest[name], name).toBeUndefined();
     served[name] = file.bytes;
   }

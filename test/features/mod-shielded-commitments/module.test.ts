@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MOD_SHIELDED_COMMITMENTS } from "../../../src/features/mod-shielded-commitments/mod-shielded-commitments.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { littleEndian, littleEndianBytes } from "../../ledger/evidence-checks.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
 import { PROCESS_BACKENDS, type ProcessDatabase } from "../../runner/process-backends.js";
@@ -20,7 +20,6 @@ import { padZero, scan } from "./scan.js";
  */
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
-const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 let chain: FixtureChain;
 beforeAll(async () => {
@@ -81,7 +80,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded-commitments over the fixture chain
       const file = await run.get("/mod-shielded/file/commitments");
       expect(file.status).toBe(200);
       expect(hex(file.bytes)).toBe(hex(reference));
-      expect(manifest.commitments).toMatchObject({ fileBytes: 36, entries: FIXTURE_COUNTS.outputs, etag: sha256(reference) });
+      expect(manifest.commitments).toMatchObject({ fileBytes: 36, entries: FIXTURE_COUNTS.outputs, etag: etagOf("mod-shielded", manifest, "commitments", reference) });
       served.commitments = file.bytes;
       // Each height of the window: its manifest names the prefix of its height.
       const sizes = new Map((await db.query("SELECT height::int AS h, zswap_first_free::int AS n FROM core_ledger_state.states")).map((r) => [Number(r.h), Number(r.n)]));
@@ -89,7 +88,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded-commitments over the fixture chain
         const at = await run.get(`/mod-shielded/${h}/manifest`);
         expect(at.status, `the manifest of ${h}`).toBe(200);
         const n = sizes.get(h)!;
-        expect([at.json.commitments.entries, at.json.commitments.etag], `the manifest of ${h}`).toEqual([n, sha256(reference.subarray(0, 36 * n))]);
+        expect([at.json.commitments.entries, at.json.commitments.etag], `the manifest of ${h}`).toEqual([n, etagOf("mod-shielded", at.json, "commitments", reference.subarray(0, 36 * n))]);
       }
       // A range, as a wallet reads it from a date mark's pointer.
       const range = await run.get("/mod-shielded/file/commitments", { headers: { Range: "bytes=180-359" } });

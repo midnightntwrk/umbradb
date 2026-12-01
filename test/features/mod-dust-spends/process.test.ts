@@ -4,7 +4,7 @@ import { MOD_DUST_SPENDS } from "../../../src/features/mod-dust-spends/mod-dust-
 import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
 import { decodeSpendChunks, spendIndexStarts } from "../../../src/private-sync/tables/index.js";
 import { InMemoryBlockSource } from "../../../src/runner/in-memory-source.js";
-import { sha256 } from "../../private-sync/tables/module/harness.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { DustModel, DustSubmodule, dustFolder } from "../../private-sync/tables/module/dust-model.js";
 import { PROCESS_BACKENDS, type ProcessDatabase } from "../../runner/process-backends.js";
 import { core, entryOf, startProcess, testBuild } from "../../runner/process-build.js";
@@ -110,9 +110,11 @@ describe.each(PROCESS_BACKENDS)("mod-dust-spends in the process on $name", (back
         const index = await run.get("/mod-dust/file/spends-chunks");
         expect(hex(spends.bytes), `spends at ${h}`).toBe(hex(want.spends));
         expect(hex(index.bytes), `spends-chunks at ${h}`).toBe(hex(want.index));
-        // No manifest field holds the index's tag; its answer carries the SHA-256 of its bytes.
-        expect(index.headers.get("etag"), `spends-chunks' ETag at ${h}`).toBe(`"${sha256(index.bytes)}"`);
-        expect(manifest.spends).toEqual({ chunkEntries: 4096, entries: want.entries, etag: sha256(spends.bytes) });
+        // No manifest field holds the index's tag; its answer carries its etag, of its bytes and its own name.
+        const etag = (name: string, bytes: Uint8Array): string => etagOf("mod-dust", manifest, name, bytes);
+        expect(index.headers.get("etag"), `spends-chunks' ETag at ${h}`).toBe(`"${etag("spends-chunks", index.bytes)}"`);
+        expect(manifest.spends).toEqual({ chunkEntries: 4096, entries: want.entries, etag: etag("spends", spends.bytes) });
+        expect(spends.headers.get("etag")).toBe(`"${manifest.spends.etag}"`);
         // From each chunk's start in the index, the file read as a wallet reads it: ranges within the route's limit.
         const walletGet: WalletGet = (path, headers) => run.get(path, { headers });
         for (const [k, s] of spendIndexStarts(index.bytes).entries()) {

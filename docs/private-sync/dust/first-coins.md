@@ -34,9 +34,9 @@ with `generation-paths` ([generation-path.md](generation-path.md): its tree's si
   `firstCoinMatches(range, keys, first)` gives every match of a range with the key it matched.
 - **Reading it**: from the start; from what it holds (n entries: from byte 4 n); or from a date: the date map's
   second counter of the day's pointer is the index of the day's first first coin ([../common/date-map.md](../common/date-map.md)).
-  In ranges with `Range: bytes=<first>-<last>` and the manifest's `first-coins.etag` as `If-Match`; a file that moved
-  on answers `412` with none of its bytes, and the wallet reads the latest manifest and goes on (bytes read under the
-  earlier `etag` stay valid).
+  From what it holds, its tail: `Range: bytes=<4 n>-`, with no `If-Match`, to the file's end, in answers of at most
+  8 MiB; a `416` whose size is 4 n means nothing new. The map is append-only, so bytes already read stay valid when a
+  block lands between two answers ([../common/public-files.md](../common/public-files.md#reading-a-files-tail)).
 - **Kept current**: a connected wallet appends `entries["first-coins"]` of each message of `mod-dust.generations`
   ([generations-topic.md](generations-topic.md)): the height's new entries, in index order, as hex.
 
@@ -175,7 +175,7 @@ generation tree's. A wallet then reads the manifest without them: their routes a
 | File | Holds |
 |---|---|
 | `records.json` | The real first coins and generation updates of the Dust events vector: each first coin's key, map entry and record, and the nonce, commitment and leaf a wallet computes from the record and the key (equal to the chain's); each update's change entry and leaf; one record before and after its Night is spent |
-| `fixture-world.json` | A test era of two wallets' first coins among others', with a coin whose key shares a wallet's 4 bytes: the map and the change log at each height, their `entries` and `etag`s, the date map's counter, and for a wallet its matches (the false one among them), its records and what the change log's range since its last sync gives it |
+| `fixture-world.json` | A test era of two wallets' first coins among others', with a coin whose key shares a wallet's 4 bytes, and the chain's genesis: the map and the change log at each height, their `entries` and `etag`s, the date map's counter, and for a wallet its matches (the false one among them), its records and what the change log's range since its last sync gives it |
 | `rows.json` | A manifest's `first-coins` entry, an index, its table, row, block and columns, the row's cells as decoded, the record, and the same row one height before its record was rewritten |
 | `map-range.txt`, `changes-range.txt` | HTTP/1.1 exchanges with UmbraDB's listener: a range of each file with `If-Match` its `etag`, `206` |
 | `map-moved-on.txt` | The map read with an earlier height's `etag`: `412`, none of its bytes, the current `etag` |

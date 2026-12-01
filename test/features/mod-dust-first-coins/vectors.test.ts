@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { fileEtag } from "../../../src/private-sync/tables/files/index.js";
 import {
   firstCoinChangesOf,
   firstCoinMatches,
@@ -15,7 +16,7 @@ import {
 import type { StandInTable } from "../../private-sync/tables/follow/stand-in-engine.js";
 import { follow, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { TEST_PROFILE } from "../../private-sync/tables/module/model.js";
-import { fileOnDisk, firstCoinsCore } from "./core.js";
+import { fileOnDisk, firstCoinsCore, firstCoinsGenesis } from "./core.js";
 import { FirstCoinWorld } from "./fixture-world.js";
 import { readVector, type Side, send, writeVector } from "../../private-sync/http-vectors.js";
 import { elementBytes } from "./ledger.js";
@@ -49,6 +50,9 @@ describe("the first-coins vectors", () => {
   it("fixture-world.json: the files at each height, and wallet A's matches, records and change-log range", async () => {
     const world = new FirstCoinWorld();
     const { chain } = world;
+    // Each file's etag: of the core's genesis, the era's first block, mod-dust and the file's name.
+    const genesis = firstCoinsGenesis(chain);
+    const etag = (name: string, bytes: Uint8Array): string => fileEtag({ genesis, era: chain.era, module: "mod-dust", name }, sha256(bytes));
     const heights = Array.from({ length: chain.head - chain.era + 1 }, (_, i) => chain.era + i).map((h) => {
       const map = chain.mapAt(h);
       const log = chain.changesAt(h);
@@ -56,10 +60,10 @@ describe("the first-coins vectors", () => {
         height: h,
         map: hex(map),
         mapEntries: map.length / 4,
-        mapEtag: sha256(map),
+        mapEtag: etag("first-coins", map),
         changes: hex(log),
         changeEntries: log.length / 8,
-        changesEtag: sha256(log),
+        changesEtag: etag("first-coins-changes", log),
         firstCoinsBefore: h === chain.era ? 0 : chain.count(h - 1),
       };
     });
@@ -70,8 +74,9 @@ describe("the first-coins vectors", () => {
     const range = chain.changesAt(head).subarray(held);
     const vector = {
       about:
-        "The first-coins fixture world of docs/private-sync/dust/first-coins.md: a test era beginning at block 2 whose first coins belong to two test wallets (A and B, Dust keys from fixed test seeds) among other owners', with a coin whose key shares A's 4 bytes, and Nights spent. Per height: the map and the change log (hex), their entries and etags (SHA-256 of the bytes), and the date map's second counter (the first coins before the block). For wallet A at the last height: its key (32 bytes little-endian), every matching entry of the map (its own and the false match), its first coins' records, and the change log's range since its last sync at awayFrom with the entries of its own indexes (index, spent time in seconds since 1970). Written by test/features/mod-dust-first-coins/vectors.test.ts.",
+        "The first-coins fixture world of docs/private-sync/dust/first-coins.md: a test era beginning at block 2 whose first coins belong to two test wallets (A and B, Dust keys from fixed test seeds) among other owners', with a coin whose key shares A's 4 bytes, and Nights spent. Per height: the map and the change log (hex), their entries and etags (docs/private-sync/common/public-files.md: of the genesis below, era the era's first block, mod-dust and the file's name), and the date map's second counter (the first coins before the block). For wallet A at the last height: its key (32 bytes little-endian), every matching entry of the map (its own and the false match), its first coins' records, and the change log's range since its last sync at awayFrom with the entries of its own indexes (index, spent time in seconds since 1970). Written by test/features/mod-dust-first-coins/vectors.test.ts.",
       era: chain.era,
+      genesis,
       heights,
       walletA: {
         key: hex(keyA),
@@ -195,7 +200,8 @@ describe("the first-coins vectors", () => {
           "Entries 2 to 4 of the change log at the latest height: bytes 16 to 39, If-Match its etag, 206.",
           request("file/first-coins-changes", ["Range: bytes=16-39", etag("first-coins-changes")]),
         );
-        const earlier = sha256(chain.mapAt(chain.head - 3));
+        const latest = core.published().latest!.manifest;
+        const earlier = fileEtag({ genesis: latest.genesis, era: latest.eraFirstHeight!, module: "mod-dust", name: "first-coins" }, sha256(chain.mapAt(chain.head - 3)));
         await exchange(
           port,
           "map-moved-on.txt",

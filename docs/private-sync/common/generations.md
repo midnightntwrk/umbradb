@@ -18,7 +18,7 @@ one generation, never from parts of two. A file read with the `etag` of a manife
 |---|---|
 | `GET /<module>/manifest` | The latest manifest, its canonical bytes as `application/json`, with their SHA-256 as `ETag` |
 | `GET /<module>/<height>/manifest` | The manifest of a height of the window, its bytes as they were published |
-| `GET /<module>/file/<name>` | A file of the latest manifest, whole or by `Range`, at most 8 MiB an answer, its `ETag` the manifest's `etag`; for `mod-dust` also `spends-chunks`, the spend file's index, served with `spends`: no manifest names its tag, its `ETag` is the SHA-256 of its current bytes, and it is read with no `If-Match` |
+| `GET /<module>/file/<name>` | A file of the latest manifest, whole or by `Range`, at most 8 MiB an answer, its `ETag` the manifest's `etag` ([public-files.md](public-files.md#the-etag)); for `mod-dust` also `spends-chunks`, the spend file's index, served with `spends`: no manifest names its tag, its `ETag` is its own `etag`, and it is read with no `If-Match` |
 | `POST /<module>/<height>/query/<name>` | A call to a name's tables ([calls.md](calls.md)) |
 | `GET /<module>/<height>/masks/<name>/<table>/<block>` | A column block's masks ([masks.md](masks.md)) |
 
@@ -29,8 +29,9 @@ one generation, never from parts of two. A file read with the `etag` of a manife
 - **A height's manifest** is refused as a call at that height is: `height-gone` below the window, `height-ahead`
   above the latest, `chain-changed` when the request's optional `genesis` parameter names another chain (send it once
   the wallet holds files), and for `mod-dust` `era-changed`.
-- **A file** is read in ranges of at most 8 MiB (`FILE_READ_BYTES`): a wider range is refused `429`. Send the
-  manifest's `etag` as `If-Match`: a file that moved on is `412`, and the wallet reads the manifest again.
+- **A file** is answered at most 8 MiB at a time (`FILE_READ_BYTES`): a wider range is answered `206` with its first
+  8 MiB and the `Content-Range` of what is sent. A wallet reads an append-only file's tail with no `If-Match`; with
+  `If-Match`, a file that moved on is `412` ([public-files.md](public-files.md#reading-a-files-tail)).
 - **A name not in the latest manifest** answers `404` in the core's envelope on its file, query and masks routes.
 
 ## Which names a manifest holds
@@ -71,8 +72,8 @@ A manifest's bytes are fixed when it is published: the manifest of an earlier he
 ## What a wallet reads
 
 - **At a first sync**: the latest manifest; the date map, if it knows its date ([date-map.md](date-map.md)); each
-  file it keeps from the start, or from its date's pointer, in ranges with `If-Match`; the masks of the names it
-  queries ([masks.md](masks.md)); then its calls at the manifest's height.
+  file it keeps from the start, or from its date's pointer, by range ([public-files.md](public-files.md)); the masks
+  of the names it queries ([masks.md](masks.md)); then its calls at the manifest's height.
 - **At a return**: the latest manifest, then what changed since its copy (`changesSince`,
   [manifest.md](manifest.md), "What changed since the wallet's copy"): each file from the entries it holds, and the
   masks of the blocks that changed.

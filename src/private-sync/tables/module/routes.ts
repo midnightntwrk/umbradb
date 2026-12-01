@@ -14,8 +14,9 @@
  *   the optional `genesis` parameter, which a wallet sends once it knows its chain), `era-changed` (Dust),
  *   `height-gone`, `height-ahead`.
  * - `GET /<module>/file/<name>`: a present name's file at the latest height, whole or by `Range`, at most
- *   {@link FILE_READ_BYTES} an answer (a wider range is refused 429: a wallet reads in ranges), with its `etag` as
- *   `ETag`, so an `If-Match` of an earlier state is `412`; 404 in the core's envelope for a name not in the manifest,
+ *   {@link FILE_READ_BYTES} an answer (the core's `maxAnswerBytes`: a wallet reads in ranges), with its `etag` as
+ *   `ETag` (`../files/etag.ts`: the content hash with the latest manifest's genesis, era and module, and the file's
+ *   name), so an `If-Match` of an earlier state is `412`; 404 in the core's envelope for a name not in the manifest,
  *   `503 not-ready` before the first publication. A file that comes with a name (`spends-chunks` with `spends`,
  *   `./names.ts`) is served while its name is present, from the same publication.
  *
@@ -126,7 +127,7 @@ function fileNotFound(): RouteRefusal {
 export function fileRoute(source: PublishedSource, toError: ToError): ModuleBinaryRoute<typeof FILE_INPUT> {
   return Object.freeze({
     name: "file",
-    description: `A file of the latest manifest, whole or by Range, at most ${FILE_READ_BYTES} bytes an answer; its ETag is the SHA-256 of the file's current bytes, which for a name's own file is the manifest's etag.`,
+    description: `A file of the latest manifest, whole or by Range, at most ${FILE_READ_BYTES} bytes an answer; its ETag is the file's etag, a SHA-256 of the chain's genesis, the ledger era, the module, the file's name and the SHA-256 of the file's current bytes, which for a name's own file is the manifest's etag.`,
     input: FILE_INPUT,
     http: Object.freeze({ method: "GET", path: "/file/:name" }),
     maxAnswerBytes: FILE_READ_BYTES,

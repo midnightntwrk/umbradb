@@ -584,6 +584,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A private-sync public file's `etag`, in its manifest and as its file route's `ETag` (`spends-chunks`' included), is
+  the SHA-256 of the chain's genesis, the ledger era, the module, the file's name and the SHA-256 of its bytes
+  (`docs/private-sync/common/public-files.md`, vectors in `file-etag/`), so a wallet checks a copy it read by range
+  against it. The files' records name that inner hash `contentHash` and are of format 2; a start on a module folder
+  of format 1 writes its files again from the stored rows.
 - The IPIR+SP add-on checks a call's requests at once instead of one after another: before any is answered, the
   thread that answers the call and the main pool's threads each check the next request (its length, magic and setup
   identifier, its key and query decoded canonically, its SHA-256). The thread that answers never waits for the pool, so

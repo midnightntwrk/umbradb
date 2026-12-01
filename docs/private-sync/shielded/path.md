@@ -44,7 +44,7 @@ first free position after that height's block, and `paths` has no `entries` of i
 - `tables`, `rows`, `cols`: the group table's shape at the height ([../common/table-layout.md](../common/table-layout.md)).
   A group record is 8,192 bytes, 4,096 cells: two column blocks of `ipir-sp-1`, stored side by side in one row, slots 0
   to 127 in the record's first block and 128 to 255 in its second. A group table is at most 8 column blocks wide.
-- `etag`: the SHA-256 of `file/paths` at the height.
+- `etag`: the `etag` of `file/paths` at the height ([../common/public-files.md](../common/public-files.md#the-etag)).
 
 ## `file/paths`: the closed roots
 
