@@ -22,12 +22,12 @@ const lockfile = readJson<Lockfile>("package-lock.json");
 const locked = (name: string) => lockfile.packages[`node_modules/${name}`];
 
 describe("dependency pins", () => {
-  it("pins @electric-sql/pglite 0.5.10 and ws 8.22.0 exactly as runtime dependencies", () => {
+  it("pins @electric-sql/pglite 0.5.10 and ws 8.23.0 exactly as runtime dependencies", () => {
     expect(manifest.dependencies["@electric-sql/pglite"]).toBe("0.5.10");
-    expect(manifest.dependencies["ws"]).toBe("8.22.0");
+    expect(manifest.dependencies["ws"]).toBe("8.23.0");
     expect(locked("@electric-sql/pglite")).toMatchObject({ version: "0.5.10" });
     expect(locked("@electric-sql/pglite")?.dev).toBeUndefined();
-    expect(locked("ws")).toMatchObject({ version: "8.22.0" });
+    expect(locked("ws")).toMatchObject({ version: "8.23.0" });
     expect(locked("ws")?.dev).toBeUndefined();
   });
 
