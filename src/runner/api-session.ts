@@ -134,11 +134,22 @@ export function joinBody(chunks: Uint8Array[], size: number, bytes: boolean): Re
   return text === null ? { refused: BODY_NOT_UTF8 } : { body: text };
 }
 
-/** The request's `Range` and `If-Match`, `get` giving a header by its lowercase name. */
-export function rangeHeaders(get: (name: string) => string | null | undefined): RequestHeaders {
-  const range = get("range");
-  const ifMatch = get("if-match");
-  return { ...(typeof range === "string" ? { range } : {}), ...(typeof ifMatch === "string" ? { ifMatch } : {}) };
+/** The request headers a handler gets, by their lowercase names, and the names a handler reads them by. */
+const PASSED_HEADERS = Object.freeze([
+  ["range", "range"],
+  ["if-match", "ifMatch"],
+  ["if-none-match", "ifNoneMatch"],
+  ["if-range", "ifRange"],
+] as const);
+
+/** The request's `Range`, `If-Match`, `If-None-Match` and `If-Range`, `get` giving a header by its lowercase name. */
+export function requestHeaders(get: (name: string) => string | null | undefined): RequestHeaders {
+  const headers: { -readonly [name in keyof RequestHeaders]: string } = {};
+  for (const [header, name] of PASSED_HEADERS) {
+    const value = get(header);
+    if (typeof value === "string") headers[name] = value;
+  }
+  return headers;
 }
 
 /**
@@ -213,7 +224,7 @@ export function moduleApiFetch(api: ModuleApi, options: { readonly maxBodyBytes?
     const url = new URL(request.url);
     const rule = api.bodyRule(request.method, url.pathname);
     const body = await fetchBody(request, rule.maxRequestBytes ?? max, rule);
-    const answer = "refused" in body ? body.refused : await answerRequest(api, request.method, url, body.body, rangeHeaders((name) => request.headers.get(name)));
+    const answer = "refused" in body ? body.refused : await answerRequest(api, request.method, url, body.body, requestHeaders((name) => request.headers.get(name)));
     return responseOf(answer, options.core);
   };
 }
