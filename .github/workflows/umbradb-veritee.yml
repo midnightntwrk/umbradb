@@ -1,9 +1,10 @@
-name: Veritee image
+name: UmbraDB Veritee image
 
 # Builds deploy/veritee/Dockerfile (UmbraDB and PostgreSQL 18 for TEE deployment, deploy/veritee/README.md) as
 # linux/amd64 and publishes it:
 #
-# - always to ghcr.io/<owner>/<repo>, with this run's GITHUB_TOKEN;
+# - always to ghcr.io/<owner>/umbradb-veritee, with this run's GITHUB_TOKEN (the package links to this repository
+#   through the image's org.opencontainers.image.source label);
 # - also to the repository variable VERITEE_IMAGE when it is set (an image name without a tag, such as
 #   docker.io/<org>/umbradb or ghcr.io/<other-org>/umbradb), logging in with the repository secrets
 #   VERITEE_REGISTRY_USERNAME and VERITEE_REGISTRY_TOKEN. The copy keeps the digest.
@@ -11,8 +12,8 @@ name: Veritee image
 # The summary gives the digest to hand over, and whether each image can be pulled anonymously, as Veritee's Warden
 # must to reproduce the application disk.
 #
-# Run it from the Actions tab or `gh workflow run veritee-image.yml [-f tag=<tag>]` once this file is on main; before
-# that, push a tag named veritee-image/<anything> to run it on the tagged commit.
+# Run it from the Actions tab or `gh workflow run umbradb-veritee.yml [-f tag=<tag>]` once this file is on main; before
+# that, push a tag named umbradb-veritee/<anything> to run it on the tagged commit.
 #
 # A first push to GHCR creates the package private. Making it public is a package setting (Package settings > Danger
 # Zone > Change visibility) that needs admin on the package, and the organization must allow public packages; no API
@@ -31,10 +32,10 @@ on:
         type: string
   push:
     tags:
-      - "veritee-image/*"
+      - "umbradb-veritee/*"
 
 concurrency:
-  group: veritee-image-${{ github.ref }}
+  group: umbradb-veritee-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -56,7 +57,7 @@ jobs:
         env:
           EXTRA_TAG: ${{ inputs.tag }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/umbradb-veritee"
           tags=("sha-${GITHUB_SHA::12}")
           if [ -n "$EXTRA_TAG" ]; then
             # A Docker tag: letters, digits, _, . and -, not starting with . or -, at most 128 characters.
@@ -166,7 +167,7 @@ jobs:
           images=("$IMAGE")
           [ -z "$MIRROR" ] || images+=("$MIRROR")
           {
-            echo "## Veritee image"
+            echo "## UmbraDB Veritee image"
             echo
             echo "Digest \`$DIGEST\`, tagged \`$TAGS\`, built from \`$GITHUB_SHA\`."
             echo
