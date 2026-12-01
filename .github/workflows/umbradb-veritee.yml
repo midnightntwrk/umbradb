@@ -1,0 +1,123 @@
+name: UmbraDB Veritee image
+
+# Builds deploy/veritee/Dockerfile (UmbraDB and PostgreSQL 18 for TEE deployment, deploy/veritee/README.md) as
+# linux/amd64 and publishes it to ghcr.io/<owner>/umbradb-veritee with this run's GITHUB_TOKEN. The package links to
+# this repository through the image's org.opencontainers.image.source label.
+#
+# The summary gives the digest to hand over, and whether the image can be pulled anonymously, as Veritee's Warden must
+# to reproduce the application disk. The package has been public since its first push; should it ever not be, an admin
+# of the package can change that in its settings on GitHub (no API changes it).
+#
+# Run it from the Actions tab or `gh workflow run umbradb-veritee.yml [-f tag=<tag>]` once this file is on main; before
+# that, push a tag named umbradb-veritee/<anything> to run it on the tagged commit. Docker's CLI on the runner does the
+# work, with no third-party action, as in supply-chain.yml.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Extra tag for the image (it is always tagged sha-<commit>)"
+        required: false
+        type: string
+  push:
+    tags:
+      - "umbradb-veritee/*"
+
+concurrency:
+  group: umbradb-veritee-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: name
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/umbradb-veritee"
+          tags=("sha-${GITHUB_SHA::12}")
+          if [ -n "$EXTRA_TAG" ]; then
+            # A Docker tag: letters, digits, _, . and -, not starting with . or -, at most 128 characters.
+            [[ $EXTRA_TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::invalid tag: $EXTRA_TAG"; exit 1; }
+            tags+=("$EXTRA_TAG")
+          fi
+          {
+            echo "image=$image"
+            echo "tags=${tags[*]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push to GHCR
+        id: push
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.name.outputs.tags }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          tag_args=()
+          for tag in $TAGS; do tag_args+=(--tag "$IMAGE:$tag"); done
+          # One plain image manifest (no provenance or SBOM index), so the digest is the image's own.
+          docker buildx build \
+            --file deploy/veritee/Dockerfile \
+            --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tag_args[@]}" \
+            --push \
+            .
+          # The registry's digest of the pushed manifest, which a pull by digest asks for. The build's own metadata can
+          # give the local image's id instead, depending on the runner's image store.
+          read -r first_tag _ <<< "$TAGS"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$first_tag" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $IMAGE:$first_tag"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Report the digest and whether it is public
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.name.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          # An anonymous pull, as the Warden would make it: a token without credentials, then the manifest. GHCR
+          # refuses the token itself (403) for a package that is not public.
+          repository=${IMAGE#ghcr.io/}
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repository:pull" 2> /dev/null | jq -r '.token // empty' || true)
+          status="anonymous token refused"
+          if [ -n "$token" ]; then
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/$repository/manifests/$DIGEST")
+          fi
+          echo "$IMAGE@$DIGEST: anonymous pull $status"
+          {
+            echo "## UmbraDB Veritee image"
+            echo
+            echo "Pin this in the Veritee project's metadata.json (\`app_container_image\`):"
+            echo
+            echo '```'
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Tagged \`$TAGS\`, built from \`$GITHUB_SHA\`."
+            echo
+            if [ "$status" = 200 ]; then
+              echo "**Public:** an anonymous pull of this digest succeeds."
+            else
+              echo "**Not public:** an anonymous pull was refused ($status). An admin of the package can make it public" \
+                "in its settings on GitHub (Package settings > Danger Zone > Change visibility)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
