@@ -7,6 +7,7 @@ import {
   AppendOnlyFile,
   type FileIo,
   type FileSnapshot,
+  fileEtag,
   InPlaceFile,
   type PublicFile,
   RewrittenTailFile,
@@ -15,7 +16,8 @@ import { heldIo, seeded, tempDir } from "./helpers.js";
 
 /**
  * The public files served through the core's binary route (`api.binaryRoute`, the module API without a listener):
- * each class's object, and each snapshot, is a `BinaryFile`; a wallet reads by `Range` with `If-Match`.
+ * each class's object, and each snapshot, is a `BinaryFile` with no `ETag`; a snapshot served with its file's `etag`,
+ * as a sync module serves it, is read by `Range` with `If-Match`.
  */
 
 // Each class, and each snapshot, is accepted where the core's BinaryFile is expected: checked by the type checker.
@@ -45,6 +47,10 @@ function serve(answer: () => BinaryFile) {
 
 const get = (headers: ApiRequest["headers"]): ApiRequest => ({ method: "GET", path: "/m/file", query: [], headers });
 const errorOf = (response: ApiResponse) => [response.status, JSON.parse(response.body as string).error.code];
+
+/** A snapshot as a sync module serves it: with the `etag` of a file `name` of a test chain. */
+const tagged = (name: string, snapshot: FileSnapshot): BinaryFile => ({ ...snapshot, etag: etagOf(name, snapshot.contentHash) });
+const etagOf = (name: string, contentHash: string): string => fileEtag({ genesis: "ab".repeat(32), era: 0, module: "mod-dust", name }, contentHash);
 
 const random = seeded(23);
 const bytesOf = (length: number) => random.bytes(length);
@@ -78,8 +84,8 @@ describe.each(CLASSES)("$title through a binary route", (kind) => {
   it("answers a range with If-Match 206 and the bytes, 412 once the file moved on, 416 past the end", async () => {
     const file = await kind.open(temp.dir);
     const first = bytesOf(100);
-    const { etag } = await kind.first(file, first);
-    const { api, errors } = serve(() => file.snapshot());
+    const etag = etagOf(file.name, (await kind.first(file, first)).contentHash);
+    const { api, errors } = serve(() => tagged(file.name, file.snapshot()));
 
     const part = await api.answer(get({ range: "bytes=55-69", ifMatch: `"${etag}"` }));
     expect([part.status, part.headers.etag, part.headers["content-range"], part.headers["content-type"]]).toEqual([206, `"${etag}"`, "bytes 55-69/100", "application/octet-stream"]);
@@ -88,22 +94,22 @@ describe.each(CLASSES)("$title through a binary route", (kind) => {
     const past = await api.answer(get({ range: "bytes=100-", ifMatch: `"${etag}"` }));
     expect([...errorOf(past), past.headers["content-range"]]).toEqual([416, "range-not-satisfiable", "bytes */100"]);
 
-    const moved = await kind.next(file, bytesOf(50));
+    const moved = etagOf(file.name, (await kind.next(file, bytesOf(50))).contentHash);
     const stale = await api.answer(get({ range: "bytes=0-9", ifMatch: `"${etag}"` }));
-    expect([...errorOf(stale), stale.headers.etag]).toEqual([412, "precondition-failed", `"${moved.etag}"`]);
-    const fresh = await api.answer(get({ range: "bytes=0-9", ifMatch: `"${moved.etag}"` }));
+    expect([...errorOf(stale), stale.headers.etag]).toEqual([412, "precondition-failed", `"${moved}"`]);
+    const fresh = await api.answer(get({ range: "bytes=0-9", ifMatch: `"${moved}"` }));
     expect(fresh.status).toBe(206);
     expect(errors).toEqual([]);
     await file.close();
   });
 
-  it("serves the file object itself, a BinaryFile of its current state", async () => {
+  it("serves the file object itself, a BinaryFile of its current state with no ETag", async () => {
     const file = await kind.open(temp.dir);
     const first = bytesOf(100);
     await kind.first(file, first);
     const { api } = serve(() => file);
-    const whole = await api.answer(get({ ifMatch: `"${file.etag}"` }));
-    expect([whole.status, whole.headers.etag, whole.body]).toEqual([200, `"${file.etag}"`, first]);
+    const whole = await api.answer(get({}));
+    expect([whole.status, whole.headers.etag, whole.body]).toEqual([200, undefined, first]);
     const { read } = file;
     expect(await read(10, 20)).toEqual(first.subarray(10, 20));
     await file.close();
@@ -112,22 +118,22 @@ describe.each(CLASSES)("$title through a binary route", (kind) => {
 
 // The file changed in place reads from memory, so nothing holds its read; a snapshot keeps its bytes instead
 // (`consistency.test.ts`). An append-only file's bytes below a state's size never change, so a read held across an
-// append cannot mix two states; what its snapshot fixes, its size and etag, is checked in `consistency.test.ts`.
+// append cannot mix two states; what its snapshot fixes, its size and content hash, is checked in `consistency.test.ts`.
 describe.each(CLASSES.filter((kind) => kind.held))("$title through a binary route, a block landing during the read", (kind) => {
   it("a block written between the If-Match check and the read: 206 with the bytes and ETag of the state checked", async () => {
     const io = heldIo();
     const file = await kind.open(temp.dir, io);
     const first = bytesOf(100);
-    const { etag } = await kind.first(file, first);
-    const { api } = serve(() => file.snapshot());
+    const etag = etagOf(file.name, (await kind.first(file, first)).contentHash);
+    const { api } = serve(() => tagged(file.name, file.snapshot()));
     io.hold();
     const answering = api.answer(get({ range: "bytes=20-79", ifMatch: `"${etag}"` }));
     for (let turn = 0; io.waiting === 0; turn += 1) {
       if (turn > 1_000) throw new Error("the route's read was not held");
       await new Promise((done) => setImmediate(done));
     }
-    const moved = await kind.next(file, bytesOf(70));
-    expect(moved.etag).not.toBe(etag);
+    const moved = etagOf(file.name, (await kind.next(file, bytesOf(70))).contentHash);
+    expect(moved).not.toBe(etag);
     io.release();
     const answered = await answering;
     expect([answered.status, answered.headers.etag, answered.headers["content-range"]]).toEqual([206, `"${etag}"`, "bytes 20-79/100"]);

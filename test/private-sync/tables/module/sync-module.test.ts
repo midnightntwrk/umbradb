@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { type FileIo, nodeFileIo } from "../../../../src/private-sync/tables/files/index.js";
 import { HeightLeft, namedTable, parseManifest, placeRecord, queryNames, requestsPerTable, tablesOf } from "../../../../src/private-sync/tables/index.js";
-import { blockTimeText, lastHeights, MODULE_RECORD, readModuleRecord, writeModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
+import { blockTimeText, lastHeights, MODULE_RECORD, MODULE_RECORD_FORMAT, readModuleRecord, writeModuleRecord } from "../../../../src/private-sync/tables/module/index.js";
 import { deferred } from "../follow/harness.js";
 import { standInRequest } from "../stand-in.js";
 import { bytesOf, ChainModel, expectedDateMap, follow, makeCore, sha256, tempFolder } from "./harness.js";
@@ -67,6 +67,34 @@ function heldReads(): { readonly io: FileIo; hold<T>(read: () => Promise<T>): Pr
     },
     release: () => held?.resolve(),
   };
+}
+
+/**
+ * Writes the records under `folder` as the build before format 2 wrote them: the module's record of format 1, and each
+ * public file's record of format 1 with its content hash under `etag`, the data files as they are. Gives the records'
+ * paths, relative to `folder`.
+ */
+function asFormat1(folder: string): string[] {
+  const paths: string[] = [];
+  const visit = (relative: string): void => {
+    for (const entry of readdirSync(join(folder, relative), { withFileTypes: true })) {
+      const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
+      if (entry.isDirectory()) visit(path);
+      else if (entry.name.endsWith(".json")) {
+        const record = JSON.parse(readFileSync(join(folder, path), "utf8")) as Record<string, unknown>;
+        expect(record.format).toBe(2);
+        if (path === MODULE_RECORD) {
+          writeFileSync(join(folder, path), JSON.stringify({ ...record, format: 1 }));
+        } else {
+          const old = Object.fromEntries(Object.entries(record).map(([key, value]) => (key === "contentHash" ? ["etag", value] : [key, key === "format" ? 1 : value])));
+          writeFileSync(join(folder, path), `${JSON.stringify(old)}\n`);
+        }
+        paths.push(path);
+      }
+    }
+  };
+  visit("");
+  return paths;
 }
 
 /** A call of one table of `name` at the height `manifest` names: the stand-in's request for `row`, as many as a call holds. */
@@ -578,6 +606,34 @@ describe("the module's record and a restart", () => {
     await second.core.close();
   });
 
+  it("starts on a folder a build of format 1 wrote: empties what it owns, writes every file again from the rows, and keeps the rest", async () => {
+    const model = new ChainModel("format 1");
+    const path = folder();
+    const first = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    first.core.head(50, 10);
+    await first.core.idle();
+    await follow(first.core, 11, 30);
+    await first.core.close();
+    const records = asFormat1(path);
+    expect(records.sort()).toEqual(["all/commitments.json", "all/nullifiers.json", "all/paths.json", "date-map/date-map.json", MODULE_RECORD]);
+    writeFileSync(join(path, "notes.txt"), "the operator's");
+    const second = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
+    second.core.head(50, 34);
+    await second.core.idle();
+    expect(second.logs).toContain(
+      `mod-shielded: the folder ${path} is emptied of what mod-shielded owns: the folder's files are of format 1, and this build writes format 2: they are written again from the stored rows`,
+    );
+    expect(second.core.report().names.every((n) => n.present)).toBe(true);
+    await follow(second.core, 35, 40);
+    await expectGeneration(second.core, model, 40, 34);
+    expect(await readModuleRecord(path)).toMatchObject({ format: 2, module: "mod-shielded", height: 40 });
+    for (const record of records.filter((r) => r !== MODULE_RECORD)) {
+      expect(Object.keys(JSON.parse(readFileSync(join(path, record), "utf8")))).toContain("contentHash");
+    }
+    expect(readFileSync(join(path, "notes.txt"), "utf8")).toBe("the operator's");
+    await second.core.close();
+  });
+
   it("empties what it owns in a folder of another genesis, or one published above the start, and nothing else", async () => {
     const model = new ChainModel("other folder");
     const path = folder();
@@ -586,7 +642,7 @@ describe("the module's record and a restart", () => {
     mkdirSync(join(path, "window"), { recursive: true });
     writeFileSync(join(path, "window", "old.past"), "x");
     writeFileSync(join(path, "notes.txt"), "the operator's");
-    writeFileSync(join(path, MODULE_RECORD), JSON.stringify({ format: 1, module: "mod-shielded", genesis: "ab".repeat(32), first: 0, height: 5, hash: "cd".repeat(32) }));
+    writeFileSync(join(path, MODULE_RECORD), JSON.stringify({ format: MODULE_RECORD_FORMAT, module: "mod-shielded", genesis: "ab".repeat(32), first: 0, height: 5, hash: "cd".repeat(32) }));
     const a = makeCore({ model, submodules: [new ModelSubmodule(model, { id: "all", names: ALL_NAMES })], folder: path });
     a.core.head(20, 10);
     await a.core.idle();

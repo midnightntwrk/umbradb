@@ -1,11 +1,11 @@
 /**
- * A public file's record, `<name>.json` beside its data: the height last written, its size and `etag`, and where the
- * class keeps the rest (the mark, the slot). It is written last at each height, to a temporary file that is synced
- * and renamed over the record, so a crash leaves the old record or the new one. A start trusts the record and checks
- * the data against it.
+ * A public file's record, `<name>.json` beside its data: the height last written, its size and content hash (the
+ * SHA-256 of its bytes), and where the class keeps the rest (the mark, the slot). It is written last at each height, to
+ * a temporary file that is synced and renamed over the record, so a crash leaves the old record or the new one. A
+ * start trusts the record and checks the data against it.
  *
  * ```json
- * {"format":1,"kind":"rewritten-tail","height":3605000,"size":8412113,"etag":"…","mark":8378870,"slot":1}
+ * {"format":2,"kind":"rewritten-tail","height":3605000,"size":8412113,"contentHash":"…","mark":8378870,"slot":1}
  * ```
  */
 
@@ -14,7 +14,7 @@ import { type FileIo, readWhole, writeWhole } from "./io.js";
 import { PublicFileError, type PublicFileKind } from "./public-file.js";
 
 /** The record's format, written in it. */
-export const RECORD_FORMAT = 1;
+export const RECORD_FORMAT = 2;
 
 export interface FileRecord {
   readonly format: typeof RECORD_FORMAT;
@@ -22,20 +22,20 @@ export interface FileRecord {
   /** The height last written; null for a file created and not written yet. */
   readonly height: number | null;
   readonly size: number;
-  readonly etag: string;
+  readonly contentHash: string;
   /** `rewritten-tail` only: where the stable part ends. */
   readonly mark?: number;
   /** `rewritten-tail` and `in-place`: which of the two slot files holds the tail, or the whole file. */
   readonly slot?: 0 | 1;
 }
 
-const ETAG = /^[0-9a-f]{64}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
 
 /** The keys each kind's record has, in the order they are written. */
 const KEYS: Readonly<Record<PublicFileKind, readonly string[]>> = Object.freeze({
-  "append-only": ["format", "kind", "height", "size", "etag"],
-  "rewritten-tail": ["format", "kind", "height", "size", "etag", "mark", "slot"],
-  "in-place": ["format", "kind", "height", "size", "etag", "slot"],
+  "append-only": ["format", "kind", "height", "size", "contentHash"],
+  "rewritten-tail": ["format", "kind", "height", "size", "contentHash", "mark", "slot"],
+  "in-place": ["format", "kind", "height", "size", "contentHash", "slot"],
 });
 
 /** Where the record of `name` is in `dir`. */
@@ -49,12 +49,12 @@ function recordOf(value: unknown, kind: PublicFileKind): FileRecord | string {
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
   const expected = KEYS[kind];
+  if (record.format !== RECORD_FORMAT) return `its format is ${JSON.stringify(record.format)}, not ${RECORD_FORMAT}`;
   if (record.kind !== kind) return `it is not a ${kind} file's record`;
   if (keys.length !== expected.length || !expected.every((key) => keys.includes(key))) return `its keys are not ${expected.join(", ")}`;
-  if (record.format !== RECORD_FORMAT) return `its format is not ${RECORD_FORMAT}`;
   if (record.height !== null && !isWhole(record.height)) return "its height is not a whole number or null";
   if (!isWhole(record.size)) return "its size is not a whole number";
-  if (typeof record.etag !== "string" || !ETAG.test(record.etag)) return "its etag is not a SHA-256 in lower-case hex";
+  if (typeof record.contentHash !== "string" || !SHA256.test(record.contentHash)) return "its contentHash is not a SHA-256 in lower-case hex";
   if (kind === "rewritten-tail" && !(isWhole(record.mark) && record.mark <= record.size)) return "its mark is not a whole number up to its size";
   if (kind !== "append-only" && record.slot !== 0 && record.slot !== 1) return "its slot is not 0 or 1";
   return record as unknown as FileRecord;

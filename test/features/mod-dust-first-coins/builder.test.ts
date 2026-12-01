@@ -158,15 +158,15 @@ describe("a block of the first-coins builder", () => {
     await builder.close();
   });
 
-  it("with neither gives no change to the table, empty messages, and leaves both files' bytes and etags as they were", async () => {
+  it("with neither gives no change to the table, empty messages, and leaves both files' bytes and content hashes as they were", async () => {
     const chain = chainOf();
     const { builder, files } = await startedAt(chain, 43);
-    const etags = [files[FIRST_COINS_NAME]!.etag, files[FIRST_COIN_CHANGES_NAME]!.etag];
+    const contentHashes = [files[FIRST_COINS_NAME]!.contentHash, files[FIRST_COIN_CHANGES_NAME]!.contentHash];
     const sizes = [files[FIRST_COINS_NAME]!.size, files[FIRST_COIN_CHANGES_NAME]!.size];
     const none = await builder.block({ height: 44, read: NO_READ });
     expect(none.changes).toBeUndefined();
     expect([none.message![FIRST_COINS_NAME]!.length, none.message![FIRST_COIN_CHANGES_NAME]!.length]).toEqual([0, 0]);
-    expect([files[FIRST_COINS_NAME]!.etag, files[FIRST_COIN_CHANGES_NAME]!.etag]).toEqual(etags);
+    expect([files[FIRST_COINS_NAME]!.contentHash, files[FIRST_COIN_CHANGES_NAME]!.contentHash]).toEqual(contentHashes);
     expect([files[FIRST_COINS_NAME]!.size, files[FIRST_COIN_CHANGES_NAME]!.size]).toEqual(sizes);
     expect([files[FIRST_COINS_NAME]!.height, files[FIRST_COIN_CHANGES_NAME]!.height]).toEqual([44, 44]);
     await builder.close();
@@ -176,10 +176,10 @@ describe("a block of the first-coins builder", () => {
     const chain = chainOf();
     const { builder, files } = await startedAt(chain, 42);
     const once = await builder.block({ height: 43, read: NO_READ });
-    const etags = [files[FIRST_COINS_NAME]!.etag, files[FIRST_COIN_CHANGES_NAME]!.etag];
+    const contentHashes = [files[FIRST_COINS_NAME]!.contentHash, files[FIRST_COIN_CHANGES_NAME]!.contentHash];
     const twice = await builder.block({ height: 43, read: NO_READ });
     expect(twice).toEqual(once);
-    expect([files[FIRST_COINS_NAME]!.etag, files[FIRST_COIN_CHANGES_NAME]!.etag]).toEqual(etags);
+    expect([files[FIRST_COINS_NAME]!.contentHash, files[FIRST_COIN_CHANGES_NAME]!.contentHash]).toEqual(contentHashes);
     await builder.close();
   });
 

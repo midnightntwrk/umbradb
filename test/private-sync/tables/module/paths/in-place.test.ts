@@ -128,7 +128,7 @@ describe("the in-place path builder: a start", () => {
     await expect(startAt(rows, folder(), rows.head)).rejects.toThrow(new RegExp(`the tree brought to height ${rows.head} has the root ${expectedFields(rows, rows.head).root}, and the stored root is ${hex(valueAt(77))}`));
   });
 
-  it("refuses a file of other roots at its height, whole and hashing to its own etag; and a file one byte of which changed on disk", async () => {
+  it("refuses a file of other roots at its height, whole and hashing to its own content hash; and a file one byte of which changed on disk", async () => {
     const rows = chain(4);
     const at = folder();
     const file = await InPlaceFile.open(at, NAME);
@@ -143,7 +143,7 @@ describe("the in-place path builder: a start", () => {
     const bytes = readFileSync(path);
     bytes[40] = bytes[40]! ^ 1;
     writeFileSync(path, bytes);
-    await expect(startAt(rows, other, rows.head)).rejects.toThrow(/do not hash to its record's etag/);
+    await expect(startAt(rows, other, rows.head)).rejects.toThrow(/do not hash to its record's content hash/);
   });
 
   it("refuses a file holding more roots than the full groups at its height, and one written past the start's height", async () => {

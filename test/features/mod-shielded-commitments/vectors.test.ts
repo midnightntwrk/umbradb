@@ -251,7 +251,7 @@ describe.each(BACKENDS)("the commitments file's vectors from the builder on $nam
         return { builder, started, file: started.files.commitments! };
       };
       const expectAt = async (file: { stateAt(h: number): unknown; read(a: number, b: number): Promise<Uint8Array>; size: number }, h: (typeof fixture.heights)[number]) => {
-        expect(file.stateAt(h.height), `the state of ${h.height}`).toEqual({ height: h.height, size: h.entries * COMMITMENT_ENTRY_BYTES, etag: h.etag });
+        expect(file.stateAt(h.height), `the state of ${h.height}`).toEqual({ height: h.height, size: h.entries * COMMITMENT_ENTRY_BYTES, contentHash: sha256(Buffer.from(h.file, "hex")) });
         expect(hex(await file.read(0, h.entries * COMMITMENT_ENTRY_BYTES)), `the file at ${h.height}`).toBe(h.file);
       };
       // A start at a block without outputs, then every block after it.

@@ -8,24 +8,25 @@
  * | `RewrittenTailFile` | A stable part up to a mark, and a tail replaced whole at each block; the mark only moves forward | `spends` (full chunks stable, the last chunk rewritten) |
  * | `InPlaceFile` | Any range may change at a block | `generation-paths` (a group root changes when a leaf of its group is rewritten) |
  *
- * - **The `etag`** is the SHA-256 of the file's bytes at the height, lower-case hex. Each class keeps a hash state
- *   where the bytes never change and finishes it over the rest, so a block costs a hash of its new bytes only; the
- *   file changed in place is hashed again whole.
- * - **A state** is the file at one published height: its size and `etag`. Each file keeps the states of the last
+ * - **The content hash** is the SHA-256 of the file's bytes at the height, lower-case hex. Each class keeps a hash
+ *   state where the bytes never change and finishes it over the rest, so a block costs a hash of its new bytes only;
+ *   the file changed in place is hashed again whole. The file's `etag` hashes it with the file's identity
+ *   (`./etag.ts`): the sync module computes it where it gives the file out, in its manifest and its file route.
+ * - **A state** is the file at one published height: its size and content hash. Each file keeps the states of the last
  *   {@link WINDOW_HEIGHTS} heights published since it was opened, which the manifests of the window name. The bytes
  *   it serves are the current state's; an append-only file also serves an older state, which is a prefix of it.
- * - **A snapshot** is a state as the core's `BinaryFile`: its `size` and `etag` are fixed and its `read` returns that
- *   state's bytes whatever is written meanwhile, so a range read never mixes two states. A sync module's binary route
- *   answers with `snapshot()`. The file object is itself a `BinaryFile` of the current state, whose `read` takes the
- *   state at the moment it is called.
+ * - **A snapshot** is a state as the core's `BinaryFile` takes it, but for the `ETag`: its `size` and content hash
+ *   are fixed and its `read` returns that state's bytes whatever is written meanwhile, so a range read never mixes two
+ *   states. A sync module's file route answers with a snapshot and the file's `etag`. The file object is itself the
+ *   current state, whose `read` takes the state at the moment it is called.
  * - **On disk** each file is one or more files named after it in a directory the sync module gives, with a record
  *   (`<name>.json`) written last, by rename, at each height that changed the file: the record is what a start
  *   trusts. A block that adds nothing writes nothing to disk; its state joins the window in memory. So a start finds
  *   the height of the last block that changed the file (`height`), which can be below the module's own: the module
  *   gives again every block after it, and those it skipped add nothing again. Data written after
  *   the last record (a crash in a write) is cut back at the next start, once the bytes the record covers hash to its
- *   `etag`; data shorter than the record, or bytes that do not hash to its `etag`, refuse the start and are left as
- *   they are.
+ *   content hash; data shorter than the record, or bytes that do not hash to its content hash, refuse the start and
+ *   are left as they are.
  * - **A new ledger era** starts a module's files again from empty: the module opens them in a new directory, one per
  *   era, since no class starts a file again from empty.
  *
@@ -44,8 +45,8 @@ export const WINDOW_HEIGHTS = 20;
 /** The content type every public file is served with, unless its options give another. */
 export const DEFAULT_CONTENT_TYPE = "application/octet-stream";
 
-/** The SHA-256 of no bytes: the `etag` of an empty file. */
-export const EMPTY_ETAG = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+/** The SHA-256 of no bytes: the content hash of an empty file. */
+export const EMPTY_CONTENT_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /** The three ways a file is written, as its record names them. */
 export const PUBLIC_FILE_KINDS = Object.freeze(["append-only", "rewritten-tail", "in-place"] as const);
@@ -56,21 +57,22 @@ export interface FileState {
   readonly height: number;
   readonly size: number;
   /** SHA-256 of the bytes, lower-case hex. */
-  readonly etag: string;
+  readonly contentHash: string;
 }
 
-/** A state served as the core's `BinaryFile`: fixed `size` and `etag`, and `read` of that state's bytes. */
+/** A state as the core's `BinaryFile` takes it, but for the `ETag`: fixed `size` and content hash, and `read` of its bytes. */
 export interface FileSnapshot {
   readonly contentType: string;
   /** The height the state was published at; undefined for a file that no height has been written to yet. */
   readonly height: number | undefined;
   readonly size: number;
-  readonly etag: string;
+  /** SHA-256 of the bytes, lower-case hex. */
+  readonly contentHash: string;
   /** Bytes `start` to `end` (exclusive) of this state, `0 <= start <= end <= size`. */
   readonly read: (start: number, end: number) => Promise<Uint8Array>;
 }
 
-/** What every public file gives a sync module: a `BinaryFile` of its current state, its window and its snapshots. */
+/** What every public file gives a sync module: its current state, its window and its snapshots. */
 export interface PublicFile {
   readonly name: string;
   readonly kind: PublicFileKind;
@@ -81,7 +83,8 @@ export interface PublicFile {
    */
   readonly height: number | undefined;
   readonly size: number;
-  readonly etag: string;
+  /** SHA-256 of the current state's bytes, lower-case hex. */
+  readonly contentHash: string;
   /** Bytes `start` to `end` of the current state, taken when `read` is called. */
   readonly read: (start: number, end: number) => Promise<Uint8Array>;
   /** The current state, served whatever is written after. */
@@ -91,7 +94,7 @@ export interface PublicFile {
    * ones, and every height of the window of an append-only file (a prefix of it).
    */
   snapshotAt(height: number): FileSnapshot | undefined;
-  /** The size and `etag` published at `height`, if it is in the window. */
+  /** The size and content hash published at `height`, if it is in the window. */
   stateAt(height: number): FileState | undefined;
   /** The window's states, oldest first. */
   readonly states: readonly FileState[];
@@ -140,7 +143,7 @@ export const PUBLIC_FILE_ERROR_CODES = Object.freeze([
   "bad-record",
   /** The data is shorter than the record says. */
   "short",
-  /** The data does not hash to the record's `etag`, or is longer than a file written whole can be. */
+  /** The data does not hash to the record's content hash, or is longer than a file written whole can be. */
   "damaged",
   /** A write failed earlier: the file serves its last state and takes no write until it is opened again. */
   "broken",
@@ -287,7 +290,7 @@ export function snapshotOf(
   contentType: string,
   height: number | undefined,
   size: number,
-  etag: string,
+  contentHash: string,
   guard: WriteGuard,
   read: (start: number, end: number) => Promise<Uint8Array>,
 ): FileSnapshot {
@@ -295,7 +298,7 @@ export function snapshotOf(
     contentType,
     height,
     size,
-    etag,
+    contentHash,
     read: async (start: number, end: number): Promise<Uint8Array> => {
       checkRange(start, end, size);
       guard.checkOpen();

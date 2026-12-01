@@ -12,8 +12,8 @@
  *   appends keep theirs too.
  * - **The file** (`InPlaceFile`): 32 bytes a full group, entry g the root of group g. A block writes one edit for each
  *   group it closed (at the file's end) and each full group whose root changed; a block that changes no byte of the
- *   file (no group closed, no leaf of a full group rewritten) writes nothing to disk. The file's `etag` is hashed again
- *   whole at a block that changed it.
+ *   file (no group closed, no leaf of a full group rewritten) writes nothing to disk. The file's content hash is
+ *   computed again over the whole file at a block that changed it.
  * - **The era's first block.** Positions count from `BuilderStart.first`; no row of an earlier height is read; the file
  *   lives in `BuilderStart.folder`, the era's own.
  * - **A start** at height h opens the file, whose record holds the height H of the last block that changed it (a later

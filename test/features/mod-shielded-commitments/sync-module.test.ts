@@ -134,7 +134,7 @@ describe.each(BACKENDS)("mod-shielded-commitments in mod-shielded's core on $nam
       broken.core.head(HEAD, 12);
       await broken.core.idle();
       expect(Object.keys(broken.core.published().latest!.manifest.names)).toEqual(["nullifiers"]);
-      expect(broken.logs.join("\n")).toMatch(/mod-shielded-commitments is absent: its start failed: .*do not hash to its record's etag/);
+      expect(broken.logs.join("\n")).toMatch(/mod-shielded-commitments is absent: its start failed: .*do not hash to its record's content hash/);
       await broken.core.close();
       // A block whose outputs leave a gap: the submodule is dropped at that height, with the names that depend on it.
       const dropped = core(gapped, folder());

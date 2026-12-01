@@ -22,7 +22,7 @@ import { type FileIo, type OpenFile, readWhole, writeWhole } from "./io.js";
 import {
   checkName,
   checkWhole,
-  EMPTY_ETAG,
+  EMPTY_CONTENT_HASH,
   equalBytes,
   FileWindow,
   type FileSnapshot,
@@ -56,7 +56,7 @@ export class RewrittenTailFile implements PublicFile {
   #mark: number;
   #tail: Uint8Array;
   #slot: 0 | 1;
-  #etag: string;
+  #contentHash: string;
   /** The hash state at the mark. */
   #stableHash: Sha256;
 
@@ -67,7 +67,7 @@ export class RewrittenTailFile implements PublicFile {
     contentType: string,
     stable: OpenFile,
     window: FileWindow,
-    state: { height: number | undefined; mark: number; tail: Uint8Array; slot: 0 | 1; etag: string; stableHash: Sha256 },
+    state: { height: number | undefined; mark: number; tail: Uint8Array; slot: 0 | 1; contentHash: string; stableHash: Sha256 },
   ) {
     this.name = name;
     this.contentType = contentType;
@@ -81,15 +81,15 @@ export class RewrittenTailFile implements PublicFile {
     this.#mark = state.mark;
     this.#tail = state.tail;
     this.#slot = state.slot;
-    this.#etag = state.etag;
+    this.#contentHash = state.contentHash;
     this.#stableHash = state.stableHash;
   }
 
   /**
    * The file `name` in `dir`, created empty when none of its files is there. A stable part longer than the record's
-   * mark (a write that failed before its record) is cut back once the bytes hash to its `etag`; a stable part or a tail
-   * shorter than the record, a tail longer than it, or bytes not hashing to its `etag`, are refused, and nothing is
-   * cut.
+   * mark (a write that failed before its record) is cut back once the bytes hash to its content hash; a stable part or
+   * a tail shorter than the record, a tail longer than it, or bytes not hashing to its content hash, are refused, and
+   * nothing is cut.
    */
   static async open(dir: string, name: string, options: PublicFileOptions = {}): Promise<RewrittenTailFile> {
     checkName(name);
@@ -97,7 +97,7 @@ export class RewrittenTailFile implements PublicFile {
     await io.mkdir(dir);
     const path = join(dir, name);
     const slots = slotPaths(dir, name);
-    const initial = { format: RECORD_FORMAT, kind: "rewritten-tail", height: null, size: 0, etag: EMPTY_ETAG, mark: 0, slot: 0 } as const;
+    const initial = { format: RECORD_FORMAT, kind: "rewritten-tail", height: null, size: 0, contentHash: EMPTY_CONTENT_HASH, mark: 0, slot: 0 } as const;
     const record = await openRecord(io, dir, name, initial, [path, ...slots]);
     const mark = record.mark as number;
     const slot = record.slot as 0 | 1;
@@ -111,15 +111,15 @@ export class RewrittenTailFile implements PublicFile {
     const stable = await io.open(path, "update");
     try {
       const stableHash = await hashFileRange(Sha256.empty(meter), stable, 0, mark);
-      const etag = stableHash.copy().update(tail).hex();
-      if (etag !== record.etag) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's etag`);
+      const contentHash = stableHash.copy().update(tail).hex();
+      if (contentHash !== record.contentHash) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's content hash`);
       if (length > mark) {
         await stable.truncate(mark);
         await stable.sync();
       }
       const window = new FileWindow(windowHeights);
-      if (record.height !== null) window.push({ height: record.height, size: record.size, etag });
-      return new RewrittenTailFile(dir, name, io, contentType, stable, window, { height: record.height ?? undefined, mark, tail, slot, etag, stableHash });
+      if (record.height !== null) window.push({ height: record.height, size: record.size, contentHash });
+      return new RewrittenTailFile(dir, name, io, contentType, stable, window, { height: record.height ?? undefined, mark, tail, slot, contentHash, stableHash });
     } catch (error) {
       await stable.close();
       throw error;
@@ -134,8 +134,8 @@ export class RewrittenTailFile implements PublicFile {
     return this.#mark + this.#tail.byteLength;
   }
 
-  get etag(): string {
-    return this.#etag;
+  get contentHash(): string {
+    return this.#contentHash;
   }
 
   /** Where the stable part ends: the bytes before it never change. */
@@ -167,11 +167,11 @@ export class RewrittenTailFile implements PublicFile {
     const closed = written.subarray(0, moved);
     const tail = written.slice(moved);
     return this.#guard.run(async () => {
-      let { stableHash, etag, slot } = { stableHash: this.#stableHash, etag: this.#etag, slot: this.#slot };
+      let { stableHash, contentHash, slot } = { stableHash: this.#stableHash, contentHash: this.#contentHash, slot: this.#slot };
       const changed = moved > 0 || !equalBytes(tail, this.#tail);
       if (changed) {
         if (moved > 0) stableHash = stableHash.copy().update(closed);
-        etag = stableHash.copy().update(tail).hex();
+        contentHash = stableHash.copy().update(tail).hex();
         if (moved > 0) {
           await this.#stable.write(this.#mark, closed);
           await this.#stable.sync();
@@ -179,14 +179,14 @@ export class RewrittenTailFile implements PublicFile {
         slot = this.#slot === 0 ? 1 : 0;
         await writeWhole(this.#io, this.#slots[slot], tail);
       }
-      const state: FileState = Object.freeze({ height, size: mark + tail.byteLength, etag });
+      const state: FileState = Object.freeze({ height, size: mark + tail.byteLength, contentHash });
       if (changed) await writeRecord(this.#io, this.#dir, this.name, { format: RECORD_FORMAT, kind: this.kind, ...state, mark, slot });
       this.#stableHash = stableHash;
       this.#height = height;
       this.#mark = mark;
       this.#tail = tail;
       this.#slot = slot;
-      this.#etag = etag;
+      this.#contentHash = contentHash;
       this.#window.push(state);
       return state;
     });
@@ -196,9 +196,9 @@ export class RewrittenTailFile implements PublicFile {
     return this.#snapshotAs(this.#height);
   }
 
-  /** Any height of the window whose bytes are the current ones (its `etag` is the current one). */
+  /** Any height of the window whose bytes are the current ones (its content hash is the current one). */
   snapshotAt(height: number): FileSnapshot | undefined {
-    return this.#window.at(height)?.etag === this.#etag ? this.#snapshotAs(height) : undefined;
+    return this.#window.at(height)?.contentHash === this.#contentHash ? this.#snapshotAs(height) : undefined;
   }
 
   async close(): Promise<void> {
@@ -209,7 +209,7 @@ export class RewrittenTailFile implements PublicFile {
   #snapshotAs(height: number | undefined): FileSnapshot {
     const mark = this.#mark;
     const tail = this.#tail;
-    return snapshotOf(this.contentType, height, mark + tail.byteLength, this.#etag, this.#guard, async (start, end) => {
+    return snapshotOf(this.contentType, height, mark + tail.byteLength, this.#contentHash, this.#guard, async (start, end) => {
       if (start >= mark) return tail.slice(start - mark, end - mark);
       const stable = await this.#stable.read(start, Math.min(end, mark) - start);
       if (end <= mark) return stable;

@@ -1,8 +1,9 @@
 /**
- * The `etag` of a public file: SHA-256 of its bytes, lower-case hex. A state of the hash is kept where a file's bytes
- * never change and copied to be finished over the rest (`Hash.copy()`), so a block costs a hash of its new bytes only.
- * Node.js cannot write a hash state out, so after a start the state is rebuilt by hashing the file from disk once,
- * which also checks it against its record.
+ * The content hash of a public file: SHA-256 of its bytes, lower-case hex. A state of the hash is kept where a file's
+ * bytes never change and copied to be finished over the rest (`Hash.copy()`), so a block costs a hash of its new bytes
+ * only. Node.js cannot write a hash state out, so after a start the state is rebuilt by hashing the file from disk
+ * once, which also checks it against its record. The file's `etag` hashes the content hash with the file's identity
+ * (`./etag.ts`).
  */
 
 import { createHash, type Hash } from "node:crypto";

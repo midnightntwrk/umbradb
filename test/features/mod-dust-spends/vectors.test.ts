@@ -65,7 +65,7 @@ async function fileVector(): Promise<Record<string, unknown>> {
       spendsBefore: before,
       entries: filesAfter(chain, h).entries,
       bytes: spends.size,
-      etag: spends.etag,
+      etag: spends.contentHash,
       mark: spends.mark,
       index: hex(indexBytes),
       chunks: starts.map((start, k) => {
