@@ -154,13 +154,18 @@ describe("api.binaryRoute: answers", () => {
     expect(errorOf(await api.answer(get("/m/blob", { ifMatch: "v1" }, { ifMatch: '"v1"' })))).toEqual([400, "invalid-request"]);
   });
 
-  it("refuses an answer over maxAnswerBytes, whole or a range, without reading it", async () => {
+  it("refuses a whole answer over maxAnswerBytes without reading it, and answers a range over it with its first bytes", async () => {
     const { api, reads } = blob({}, 10);
     expect(errorOf(await api.answer(get("/m/blob")))).toEqual([429, "answer-too-large"]);
-    expect(errorOf(await api.answer(get("/m/blob", { range: "0-10" })))).toEqual([429, "answer-too-large"]);
     expect(errorOf(await api.answer(get("/m/blob", { range: "0-1,4-5" })))).toEqual([429, "answer-too-large"]);
-    expect((await api.answer(get("/m/blob", { range: "0-9" }))).status).toBe(206);
-    expect(reads).toEqual([[0, 10]]);
+    const over = await api.answer(get("/m/blob", { range: "0-10" }));
+    expect([over.status, over.headers["content-range"], bytes(over)]).toEqual([206, "bytes 0-9/100", [...BYTES.subarray(0, 10)]]);
+    const open = await api.answer(get("/m/blob", {}, { range: "bytes=95-" }));
+    expect([open.status, open.headers["content-range"], bytes(open)]).toEqual([206, "bytes 95-99/100", [...BYTES.subarray(95)]]);
+    expect(reads).toEqual([
+      [0, 10],
+      [95, 100],
+    ]);
   });
 
   it("answers an empty file without reading it", async () => {
