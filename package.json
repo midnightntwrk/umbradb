@@ -63,7 +63,7 @@
     "@electric-sql/pglite": "0.5.10",
     "postgres": "^3.4.9",
     "typescript": "^5.9.0",
-    "ws": "8.22.0",
+    "ws": "8.23.0",
     "zod": "^4.6.7"
   },
   "peerDependencies": {

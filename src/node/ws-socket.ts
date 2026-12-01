@@ -1,5 +1,5 @@
 /**
- * The node client's WebSocket transport in Node.js, over `ws` (pinned at 8.22.0), and its heartbeat.
+ * The node client's WebSocket transport in Node.js, over `ws` (pinned at 8.23.0), and its heartbeat.
  *
  * **Failures.** A handshake the server answers with an HTTP status instead of 101 is reported with that status (`ws`'s
  * `unexpected-response`), so the client can retry 429 and 5xx and halt on the rest. A connection that could not be
