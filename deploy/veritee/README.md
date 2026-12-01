@@ -9,6 +9,7 @@ the image and its contract.
 |---|---|
 | `Dockerfile`, `Dockerfile.dockerignore` | The image: UmbraDB and PostgreSQL 18, built from the repository root |
 | `umbradb.config.ts` | The configuration baked into the image as `/app/umbradb.config.ts`: fixed modules, settings from the environment |
+| `healthcheck.mjs` | The image's `HEALTHCHECK`: UmbraDB's readiness |
 
 ```sh
 docker build -f deploy/veritee/Dockerfile -t umbradb-veritee .
@@ -31,15 +32,19 @@ the application disk.
   In a TEE they must be set where they are measured (for Veritee, the Compose file), not read from the persistent
   disk. A missing or invalid variable fails `umbradb run` with a message naming it.
 - **One image, two roles.** A Veritee application disk embeds a single application image, so the image also contains
-  PostgreSQL 18 (its base image is the official `postgres:18-bookworm`). The deployment runs it once as the database,
-  with its own command, and once as UmbraDB (the default entrypoint, `umbradb run --config /app/umbradb.config.ts`).
-- **Users.** UmbraDB runs as `umbradb`, uid 10001. PostgreSQL runs as `postgres`, uid 999. Both exist in the image, so
+  PostgreSQL 18. Its base image is the repository's one PostgreSQL pin, `postgres:18-alpine` in
+  `test/postgres-image.ts`. The deployment runs it once as the database, with its own command, and once as UmbraDB
+  (the default entrypoint, `umbradb run --config /app/umbradb.config.ts`).
+- **Users.** UmbraDB runs as `umbradb`, uid 10001. PostgreSQL runs as `postgres`, uid 70. Both exist in the image, so
   PostgreSQL's peer authentication over a shared socket can map uid 10001 to the `umbradb` role.
 - **Database role.** The login needs `CREATEROLE`, because UmbraDB creates its module roles. The database is
   `umbradb_<network>` unless `UMBRADB_DB_NAME` says otherwise.
 - **Ports.** The module API is on 8091 and the admin endpoints are on 8081 (defaults, on 0.0.0.0).
 - **Outbound.** Only the node, over `wss://` on 443.
 - **Stopping.** SIGTERM lets the height in progress finish; allow about 60 seconds.
+- **Health.** The image's `HEALTHCHECK` asks UmbraDB's `/health/ready` on the admin address
+  (`healthcheck.mjs`): a refused or halted process stays live, so readiness is what reports it. A deployment that
+  runs the image as PostgreSQL overrides it (`pg_isready` is in the image).
 - **Startup order.** UmbraDB refuses, and stays refused, when its database is not reachable at startup, so start it
   only once PostgreSQL accepts connections (`pg_isready` is in the image).
 - **Disk.** The preview database was 1.45 GB on 2026-12-01, caught up at height 355,791 on the umbradb host.

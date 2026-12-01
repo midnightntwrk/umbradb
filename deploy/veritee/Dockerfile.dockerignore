@@ -17,3 +17,4 @@ src/**/*.test.ts
 !LICENSE
 !NOTICE
 !deploy/veritee/umbradb.config.ts
+!deploy/veritee/healthcheck.mjs
