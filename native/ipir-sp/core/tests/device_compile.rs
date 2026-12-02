@@ -156,13 +156,9 @@ fn built_on_the_build_pool(
     salt: u32,
 ) -> (Table, Vec<String>) {
     let cells = cells(rows, served * RING, salt);
-    let (sent, received) = mpsc::channel();
-    pools::spawn_build(
-        Pool::Build,
-        move || Table::build_placed(rows, capacity, blocks(rows, &cells), &placement),
-        move |result| sent.send(result).unwrap(),
-    )
-    .unwrap();
+    let received = spawn_started(Pool::Build, move || {
+        Table::build_placed(rows, capacity, blocks(rows, &cells), &placement)
+    });
     let (table, _) = received
         .recv_timeout(Duration::from_secs(120))
         .unwrap()
@@ -171,6 +167,29 @@ fn built_on_the_build_pool(
     assert_eq!(table.info().pool, Pool::Build);
     let warnings = table.build_warnings().to_vec();
     (table, warnings)
+}
+
+/// Spawns `work` on `pool` and returns once it starts, for the build's own time limits to start there: the tests share
+/// the build pool's one thread, so a build can queue behind other tests' builds for minutes on a slow runner.
+fn spawn_started<T: Send + 'static>(
+    pool: Pool,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> mpsc::Receiver<std::thread::Result<T>> {
+    let (started, start) = mpsc::channel();
+    let (sent, received) = mpsc::channel();
+    pools::spawn_build(
+        pool,
+        move || {
+            let _ = started.send(());
+            work()
+        },
+        move |result| sent.send(result).unwrap(),
+    )
+    .unwrap();
+    start
+        .recv_timeout(Duration::from_secs(600))
+        .expect("the build started within ten minutes");
+    received
 }
 
 /// A table on the CPU of the same shape and cells.
@@ -352,13 +371,9 @@ fn a_build_on_the_build_pool_compiles_one_block_at_a_time_and_elsewhere_four_at_
         backend.device().hold(true);
         let cells = cells(ROWS, CAPACITY * RING, salt);
         let placement = vec![device.clone(), cpu()];
-        let (sent, received) = mpsc::channel();
-        pools::spawn_build(
-            pool,
-            move || Table::build_placed(ROWS, CAPACITY, blocks(ROWS, &cells), &placement),
-            move |result| sent.send(result).unwrap(),
-        )
-        .unwrap();
+        let received = spawn_started(pool, move || {
+            Table::build_placed(ROWS, CAPACITY, blocks(ROWS, &cells), &placement)
+        });
         backend.device().wait_for_waiting(at_once);
         // Given the time, no more compiles start than that.
         std::thread::sleep(Duration::from_millis(200));
