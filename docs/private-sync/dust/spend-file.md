@@ -1,9 +1,10 @@
 # The Dust spend file
 
-`GET /mod-dust/file/spends` is the public file a wallet walks to follow its Dust coins without telling the server
-which they are: every Dust spend of the ledger era ([era.md](era.md)) as an entry of about 9 bytes, in chain order, in
-compressed chunks of 4,096 entries. `GET /mod-dust/file/spends-chunks` is its index: where each chunk starts. Both
-are written by the submodule `mod-dust-spends` (`src/features/mod-dust-spends/`) from the stored spends
+`GET /mod-dust/<height>/file/spends` (as of a height of the window) and `GET /mod-dust/file/spends` (the latest) serve
+the public file a wallet walks to follow its Dust coins without telling the server which they are: every Dust spend of
+the ledger era ([era.md](era.md)) as an entry of about 9 bytes, in chain order, in compressed chunks of 4,096 entries.
+`GET /mod-dust/<height>/file/spends-chunks` and `GET /mod-dust/file/spends-chunks` serve its index: where each chunk
+starts. Both are written by the submodule `mod-dust-spends` (`src/features/mod-dust-spends/`) from the stored spends
 ([events.md](events.md), "A spend") and published under the name `spends` of `mod-dust`'s manifest
 ([../common/manifest.md](../common/manifest.md)); the index has no manifest entry of its own.
 

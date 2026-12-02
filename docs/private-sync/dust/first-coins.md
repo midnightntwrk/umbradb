@@ -5,10 +5,11 @@ first Dust coin) and one generation record (its Night record), both at index i, 
 ([era.md](era.md)). `mod-dust` serves them without learning which are a wallet's, under two names of its manifest
 ([../common/manifest.md](../common/manifest.md)), published together or not at all:
 
-- **`first-coins`**: the map, `GET /mod-dust/file/first-coins`, 4 bytes a first coin, which every wallet downloads and
-  scans; and the table of first-coin records, 64 bytes each, which a wallet reads by PIR for its matches.
-- **`first-coins-changes`**: the change log, `GET /mod-dust/file/first-coins-changes`, 8 bytes each time a record's
-  Night is spent.
+- **`first-coins`**: the map, `GET /mod-dust/<height>/file/first-coins` (as of a height) or
+  `GET /mod-dust/file/first-coins`, 4 bytes a first coin, which every wallet downloads and scans; and the table of
+  first-coin records, 64 bytes each, which a wallet reads by PIR for its matches.
+- **`first-coins-changes`**: the change log, `GET /mod-dust/<height>/file/first-coins-changes` or
+  `GET /mod-dust/file/first-coins-changes`, 8 bytes each time a record's Night is spent.
 
 Both are written by the submodule `mod-dust-first-coins` (`src/features/mod-dust-first-coins/`) from the stored rows
 of `core-dust-generations` ([events.md](events.md)); the formats are `src/private-sync/tables/dust-first-coins.ts`,

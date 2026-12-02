@@ -175,7 +175,7 @@ documents.
 | Term | Spelt in the code | What it is | Not used for it |
 |---|---|---|---|
 | name | `commitments`, `paths`, … (`MANIFEST_NAMES`) | A file and its table sharing one index, a key of the manifest | "dataset", "resource" |
-| entry | `file/<name>`; `fileBytes`, `entries` | One element of a public file; entry i of a name belongs with its record of key i | "file record", "blob" |
+| entry | `file/<name>`, `<height>/file/<name>`; `fileBytes`, `entries` | One element of a public file; entry i of a name belongs with its record of key i | "file record", "blob" |
 | record | `query/<name>`; `tableBytes` | One element of a table, read by PIR at its key | "record set" |
 | table | `tables`, `rows`, `cols` | An IPIR+SP table of `rows` × `cols` 16-bit cells; a name has one or more | "sub-table", "shard", "partition" |
 | column block | `ring` columns; `<block>` of the masks route | 2,048 columns of a table, compiled and published as a unit | "column chunk", "column group", "segment" |

@@ -21,7 +21,8 @@ a request whose connection closed before any answer came.
 |---|---|---|
 | `GET /mod-shielded/manifest`, `GET /mod-dust/manifest` | The latest manifest of each module | [common/generations.md](common/generations.md#the-routes) |
 | `GET /<module>/<height>/manifest` | The manifest of a height of the window | [common/window.md](common/window.md) |
-| `GET /<module>/file/<name>` | A public file, whole or by `Range` (its tail with no `If-Match`), with its `ETag` | [common/public-files.md](common/public-files.md) |
+| `GET /<module>/<height>/file/<name>` | A public file as of a height of the window, whole or by `Range` (its tail with no `If-Match`), with that height's `ETag` | [common/public-files.md](common/public-files.md#every-file-at-one-height) |
+| `GET /<module>/file/<name>` | A public file at the latest height, whole or by `Range`, with its `ETag` | [common/public-files.md](common/public-files.md) |
 | `GET /<module>/<height>/masks/<name>/<table>/<block>?genesis=…` | One column block's masks | [common/masks.md](common/masks.md#the-route) |
 | `POST /<module>/<height>/query/<name>?genesis=…` | A call to a name's tables | [common/calls.md](common/calls.md#the-route) |
 | `mod-shielded.generations`, `mod-dust.generations` | The topic of each module, over the module API's WebSocket at the base URL with `wss://` in place of `https://` (`wss://<host>`, any path) | [common/generations-topic.md](common/generations-topic.md#subscribing) |

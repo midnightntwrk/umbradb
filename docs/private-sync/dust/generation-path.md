@@ -59,10 +59,12 @@ Entry g (bytes 32·g to 32·g + 31) is the root of full group g. The file holds 
 It grows by an entry when a group fills, and **any entry may change** at a block that spends a Night of that group. Its
 `etag` hashes the whole file at the height with the chain's genesis, the era, the module and the name.
 
-- **At a first sync** in an era, the whole file, with `If-Match` the manifest's `etag`: about 1.3 KB on Mainnet today.
-- **A `412`** means the file changed since the manifest the wallet read: read the newest manifest and ask again. The
-  file route serves the latest state only; a wallet reading an earlier height of the window uses the roots it read at
-  that height.
+- **At a first sync** in an era, the whole file as of the wallet's height T, `GET /mod-dust/<T>/file/generation-paths`,
+  or the latest with `If-Match` the manifest's `etag`: about 1.3 KB on Mainnet today.
+- **As of a height**, the file is served while its bytes are still that height's: once a block changed a root since,
+  `410 file-changed`, whose body names the latest height, and the wallet reads every file as of a newer height
+  ([../common/public-files.md](../common/public-files.md#every-file-at-one-height)). On the latest route **a `412`**
+  means the file changed since the manifest the wallet read: read the newest manifest and ask again.
 - The roots are not in the `generations` topic's message ([generations-topic.md](generations-topic.md)).
 
 ## What a returning wallet downloads again

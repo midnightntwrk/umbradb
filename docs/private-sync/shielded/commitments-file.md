@@ -1,7 +1,8 @@
 # The commitments file
 
-`GET /mod-shielded/file/commitments` is the public file a wallet scans to find its shielded outputs without telling the
-server which they are: one 36-byte entry per shielded output, in tree order. It is an append-only public file
+`GET /mod-shielded/<height>/file/commitments` (as of a height of the window) and `GET /mod-shielded/file/commitments`
+(the latest) serve the public file a wallet scans to find its shielded outputs without telling the server which they
+are: one 36-byte entry per shielded output, in tree order. It is an append-only public file
 ([../common/public-files.md](../common/public-files.md)), written by the submodule `mod-shielded-commitments`
 (`src/features/mod-shielded-commitments/`), and published under the name `commitments` of `mod-shielded`'s manifest
 ([../common/manifest.md](../common/manifest.md)) once the name's table (the output's record, read by PIR,

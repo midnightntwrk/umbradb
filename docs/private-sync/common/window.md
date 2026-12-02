@@ -37,14 +37,12 @@ wallet may assume of it, is in `../ipir-sp/answer-at-a-height.md`.
 
 ## Files at an earlier height
 
-The window is the tables' and their masks': the file routes serve only the latest state of each public file
-(`public-files.md`). A file read with the `etag` of an earlier height's manifest answers `412` once a
-block has changed it since. So a wallet that reads at an earlier height of the window:
-
-- reads each file with the latest manifest's `etag`. An append-only file's bytes below the earlier height's size are
-  that height's bytes; a file rewritten at its end (`spends`) or changed in place (`generation-paths`) is the latest
-  state, so the wallet uses what it read of it at the earlier height;
-- names the earlier height only in its calls and its masks reads, which the tables answer as they were then.
+Each public file is served as of every height of the window, `GET /<module>/<height>/file/<name>` (`public-files.md`):
+that height's size, bytes and `etag`. An append-only file is served so at every height of the window, its bytes of
+an earlier height being a prefix of it; a file rewritten at its end (`spends`) or changed in place (`generation-paths`)
+only while its bytes are still that height's, and `410 file-changed` after, its body naming the latest height. So a
+wallet that reads at an earlier height of the window reads every file as of it, names it in its calls and its masks
+reads, which the tables answer as they were then, and on `410 file-changed` reads every file as of a newer height.
 
 ## When a rebuild or a split falls inside the window
 

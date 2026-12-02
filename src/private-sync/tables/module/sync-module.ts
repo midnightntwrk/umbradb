@@ -39,8 +39,9 @@
  * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
  *   default): the follower keeps them, its past blocks' files in the folder's `window/` (`../window-folder.ts`). Its
  *   oldest height is each manifest's `oldestHeight`; the manifests of its heights are served, each with the bytes it was
- *   published with; a call or a masks read at one of them is answered as the tables were then. A height that left, or
- *   one from before the start, is `410 height-gone`.
+ *   published with; a call or a masks read at one of them is answered as the tables were then; each file is served as
+ *   of one of them while it still holds that height's bytes ({@link PublishedState.fileAt}: always for an append-only
+ *   file). A height that left, or one from before the start, is `410 height-gone`.
  * - **A failure that is not one submodule's** (the tables, the date map, the manifest's writer) publishes nothing for
  *   the height; it is reported, and the height is tried again at the next committed height told. Files a submodule
  *   wrote for it are not written twice (`./builder.ts`). Tables that stopped after a failure while serving are closed,
@@ -190,7 +191,17 @@ export interface PublishedState {
   manifestAt(height: number): PublishedManifest | undefined;
   /** A present name's file at the newest height, or a file that comes with one (`spends-chunks`). */
   file(name: string): ServedFile | undefined;
+  /**
+   * A file as it was published at `height`, a height of the window: a name of that height's manifest, or a file that
+   * comes with one, with that height's size, bytes and `etag`. `changed` for a file rewritten since (`spends`,
+   * `generation-paths`), whose bytes of that height are not kept; undefined for a name that height's manifest does not
+   * hold, or one the module no longer serves.
+   */
+  fileAt(name: string, height: number): FileAt | undefined;
 }
+
+/** A file as of a height of the window, or that its bytes of that height are not kept. */
+export type FileAt = { readonly file: ServedFile } | { readonly changed: true };
 
 /** What one height cost, in milliseconds: plain numbers, for the measurement to report. */
 export interface HeightTimings {
@@ -248,7 +259,7 @@ export function blockTimeText(seconds: number): string {
 /** The state before the first publication: every route answers `503 not-ready`. */
 function emptyState(module: SyncModule, genesis: string, prefix: string): PublishedState {
   const served = servedState({ module, genesis, prefix, manifests: [] });
-  return Object.freeze({ served, latest: undefined, manifestAt: () => undefined, file: () => undefined });
+  return Object.freeze({ served, latest: undefined, manifestAt: () => undefined, file: () => undefined, fileAt: () => undefined });
 }
 
 /** The core of a sync module (see the module comment). */
@@ -893,6 +904,8 @@ export class SyncModuleCore {
     };
     const names: Record<string, NameEntry> = {};
     const files = new Map<string, ServedFile>();
+    // The file objects of this publication, for a file as of an earlier height of the window.
+    const objects = new Map<string, PublicFile>();
     const reads = new StateReads();
     // Each file's `etag` from the manifest's own genesis, era and module, once: the manifest names it, the route sends it.
     const serve = (name: string, snapshot: FileSnapshot): ServedFile =>
@@ -906,11 +919,14 @@ export class SyncModuleCore {
       const own = serve(p.name, snapshot);
       names[p.name] = this.#entryOf(p, state, own.etag, height);
       files.set(p.name, own);
+      objects.set(p.name, file);
       // The files that come with the name, at the same height (no manifest entry), their reads counted as the name's.
       for (const second of secondFilesOf(this.module, p.name)) {
-        const taken = this.#fileOf(second)?.snapshotAt(height);
-        if (taken === undefined) throw new Error(`${second}'s file holds no state of height ${height}`);
+        const object = this.#fileOf(second);
+        const taken = object?.snapshotAt(height);
+        if (object === undefined || taken === undefined) throw new Error(`${second}'s file holds no state of height ${height}`);
         files.set(second, serve(second, taken));
+        objects.set(second, object);
       }
     }
     const manifest: Manifest = { ...top, names };
@@ -921,12 +937,28 @@ export class SyncModuleCore {
     const manifests = [...this.#manifests.filter((m) => !gone.has(m.manifest.height) && m.manifest.height >= oldest && m.manifest.height < height), published];
     const byHeight = new Map(manifests.map((m) => [m.manifest.height, m]));
     const served = servedState({ module: this.module, genesis: this.genesis, prefix: this.prefix, manifests: manifests.map((m) => m.manifest), maxTables: this.#maxTables });
+    // A file as of a height of the window: its bytes and `etag` of that height, while its file still holds them (an
+    // append-only file always does: that height's bytes are a prefix of it), from that height's manifest's genesis,
+    // era and module. Its reads are counted as this state's.
+    const fileAt = (name: string, h: number): FileAt | undefined => {
+      if (h === height) {
+        const latest = files.get(name);
+        return latest === undefined ? undefined : { file: latest };
+      }
+      const at = byHeight.get(h)?.manifest;
+      const object = objects.get(name);
+      if (at === undefined || object === undefined || at.names[nameOfFile(this.module, name)] === undefined) return undefined;
+      const snapshot = object.snapshotAt(h);
+      if (snapshot === undefined) return { changed: true };
+      return { file: Object.freeze({ ...reads.counted(snapshot), etag: fileEtag(manifestEtagContext(at, name), snapshot.contentHash) }) };
+    };
     this.#manifests = manifests;
     this.#state = Object.freeze({
       served,
       latest: published,
       manifestAt: (h: number) => byHeight.get(h),
       file: (name: string) => files.get(name),
+      fileAt,
     });
     this.#replaceReads(reads);
   }

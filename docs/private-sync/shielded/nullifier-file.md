@@ -16,7 +16,8 @@ coin. It is written by the submodule `mod-shielded-nullifiers`. Its table, which
 
 ## Reading it
 
-- **From the count it holds**: a wallet keeps its copy and asks `GET /mod-shielded/file/nullifiers` with
+- **From the count it holds**: a wallet keeps its copy and asks `GET /mod-shielded/<T>/file/nullifiers`, as of its
+  height T ([../common/public-files.md](../common/public-files.md#every-file-at-one-height)), with
   `Range: bytes=<7 × its count>-` and no `If-Match`. The answer runs to the file's end, at most 8 MiB an answer (the
   route's largest): a longer tail comes in parts, and the wallet asks again from the byte after the last it got. A
   `416` whose size is 7 × its count means nothing new

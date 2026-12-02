@@ -7,10 +7,10 @@
  * - **What it serves**: the current ledger era only (`./era.ts`). A generation at every height once it has started: the
  *   manifest (`GET /mod-dust/manifest`, `GET /mod-dust/<height>/manifest`), with the era's first height
  *   (`eraFirstHeight`), the Dust parameters and `globalTtl` in force; each public file (`GET /mod-dust/file/<name>`,
- *   `spends-chunks` with `spends`); the IPIR+SP calls and masks of each table (`POST /mod-dust/<height>/query/<name>`,
- *   `GET /mod-dust/<height>/masks/…`) at every height of its window; and the topic `mod-dust.generations`. A height
- *   below the era is `410 era-changed`. The client documents are `docs/private-sync/common/` and
- *   `docs/private-sync/dust/`.
+ *   `spends-chunks` with `spends`), and as of each height of its window (`GET /mod-dust/<height>/file/<name>`); the
+ *   IPIR+SP calls and masks of each table (`POST /mod-dust/<height>/query/<name>`, `GET /mod-dust/<height>/masks/…`) at
+ *   every height of its window; and the topic `mod-dust.generations`. A height below the era is `410 era-changed`. The
+ *   client documents are `docs/private-sync/common/` and `docs/private-sync/dust/`.
  * - **Before ledger 9** it serves nothing: every route answers `503 not-ready`, no file is written and no submodule's
  *   builder is called. Its first generation is the era's first block, or the height it starts at.
  * - **No submodule, no name.** The names come from its submodules, which require its `process` item
@@ -50,6 +50,7 @@ import {
   fileRoute,
   GENERATIONS_MESSAGE,
   GENERATIONS_TOPIC,
+  heightFileRoute,
   heightManifestRoute,
   logBackends,
   manifestRoute,
@@ -189,13 +190,14 @@ export function modDust(engine: (options: EngineOptions) => TableEngine, options
       },
       async "on-start-api"(p, api) {
         const { core } = heldOf(p);
-        // Every route of the module API answers inside a database read it is handed, and these five read nothing: the
+        // Every route of the module API answers inside a database read it is handed, and these six read nothing: the
         // state they answer from is the module's, in memory. Each request still holds one of the read pool's sessions
         // for its whole time (10, with no setting today), so calls in progress are bounded by that pool. A larger pool,
         // or a route that declares it needs no read, would lift it; neither exists in the core yet.
         api.binaryRoute(manifestRoute(core, toError));
         api.binaryRoute(heightManifestRoute(core, toError));
         api.binaryRoute(fileRoute(core, toError));
+        api.binaryRoute(heightFileRoute(core, toError));
         api.binaryQueryRoute(queryRoute(core.served, core.answerer, toError));
         api.binaryRoute(masksRoute(core.served, core.masks, toError));
       },

@@ -588,7 +588,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   the SHA-256 of the chain's genesis, the ledger era, the module, the file's name and the SHA-256 of its bytes
   (`docs/private-sync/common/public-files.md`, vectors in `file-etag/`), so a wallet checks a copy it read by range
   against it. The files' records name that inner hash `contentHash` and are of format 2; a start on a module folder
-  of format 1 writes its files again from the stored rows.
+  of format 1 writes its files again from the stored rows. Each file is also served as of a height of the window,
+  `GET /<module>/<height>/file/<name>`, with that height's size and etag (`410 file-changed` for `spends` or
+  `generation-paths` rewritten since), so a wallet reads every file as of one height.
 - The IPIR+SP add-on checks a call's requests at once instead of one after another: before any is answered, the
   thread that answers the call and the main pool's threads each check the next request (its length, magic and setup
   identifier, its key and query decoded canonically, its SHA-256). The thread that answers never waits for the pool, so

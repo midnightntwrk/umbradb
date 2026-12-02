@@ -91,6 +91,9 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
         expect(file.status, name).toBe(200);
         expect(hex(file.bytes), name).toBe(hex(model.fileBytes(name, HEAD)));
         expect([manifest[name].etag, file.headers.get("etag")]).toEqual([etagOf("mod-shielded", manifest, name, file.bytes), `"${manifest[name].etag}"`]);
+        // The same file as of the manifest's height, by the module's own route.
+        const atHeight = await get(`${origin}/mod-shielded/${manifest.height}/file/${name}`);
+        expect([atHeight.status, hex(atHeight.bytes), atHeight.headers.get("etag")], `${name} as of ${manifest.height}`).toEqual([200, hex(file.bytes), `"${manifest[name].etag}"`]);
         served[name] = file.bytes;
       }
       const dateMap = await get(`${origin}/mod-shielded/file/date-map`);

@@ -72,6 +72,9 @@ async function expectFiles(origin: string, model: DustModel, era: number, height
     expect(file.headers.get("etag"), name).toBe(`"${etag}"`);
     if (name !== "spends-chunks") expect(manifest[name].etag, name).toBe(etag);
     else expect(manifest[name], name).toBeUndefined();
+    // The same file as of the manifest's height, by the module's own route.
+    const atHeight = await get(`${origin}/mod-dust/${manifest.height}/file/${name}`);
+    expect([atHeight.status, hex(atHeight.bytes), atHeight.headers.get("etag")], `${name} as of ${manifest.height}`).toEqual([200, hex(file.bytes), `"${etag}"`]);
     served[name] = file.bytes;
   }
   const dateMap = await get(`${origin}/mod-dust/file/date-map`);
