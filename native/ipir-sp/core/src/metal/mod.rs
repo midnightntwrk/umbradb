@@ -55,7 +55,8 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The kernels' text: the benchmark's `fetch.metal` under a header that states its origin.
 const SOURCE: &str = include_str!("shaders/fetch.metal");
@@ -100,6 +101,34 @@ impl DeviceBackend<Metal> {
         self.device()
             .build_faults
             .fetch_add(count, Ordering::SeqCst);
+    }
+
+    /// For tests only: while `held`, compiles on the device wait at their start, before any work on the GPU.
+    #[doc(hidden)]
+    pub fn hold_compiles(&self, held: bool) {
+        let gate = &self.device().gate;
+        lock(&gate.state).held = held;
+        gate.changed.notify_all();
+    }
+
+    /// For tests only: waits until `count` compiles wait at their start; false if they have not after `limit`.
+    #[doc(hidden)]
+    pub fn wait_for_held_compiles(&self, count: usize, limit: Duration) -> bool {
+        let gate = &self.device().gate;
+        let deadline = Instant::now() + limit;
+        let mut state = lock(&gate.state);
+        while state.waiting < count {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = gate
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        true
     }
 
     /// For tests only: compiles one column block on the device as [`Device::compile`] does, and also reads back its
@@ -435,8 +464,42 @@ pub struct Metal {
     timings: Mutex<build::Timings>,
     /// For tests only: compiles left to fail.
     build_faults: AtomicU32,
+    /// For tests only: holds compiles at their start.
+    gate: Gate,
     /// Without a memory budget, the working buffers of compiles that ended, for the next compile of their shape.
     kept: build::Kept,
+}
+
+/// For tests only: while held, compiles wait at their start, counted.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    held: bool,
+    waiting: usize,
+}
+
+impl Gate {
+    /// Waits while held.
+    fn pass(&self) {
+        let mut state = lock(&self.state);
+        if !state.held {
+            return;
+        }
+        state.waiting += 1;
+        self.changed.notify_all();
+        while state.held {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        state.waiting -= 1;
+    }
 }
 
 impl Metal {
@@ -515,6 +578,7 @@ impl Device for Metal {
                 build,
                 timings: Mutex::new(build::Timings::default()),
                 build_faults: AtomicU32::new(0),
+                gate: Gate::default(),
                 kept: settings
                     .memory_budget
                     .is_none()
@@ -750,6 +814,7 @@ impl Device for Metal {
     }
 
     fn compile(&self, build: &BlockBuild<'_>) -> Result<Built, String> {
+        self.gate.pass();
         self.compile_block(build, false)
             .map(|compiled| compiled.built)
     }
