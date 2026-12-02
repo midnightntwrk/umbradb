@@ -159,7 +159,7 @@ export function unreadableAnswer(code: string | undefined, configHash?: string):
   return answerHead(status, { Connection: "close", ...Object.fromEntries(coreHeaders(configHash)) });
 }
 
-/** `ws`'s message (8.22.0) when the request's WebSocket version is none it speaks; its refusal names those it does. */
+/** `ws`'s message (8.23.0) when the request's WebSocket version is none it speaks; its refusal names those it does. */
 const VERSION_REFUSED = "Missing or invalid Sec-WebSocket-Version header";
 
 /**

@@ -1,0 +1,56 @@
+# UmbraDB's container image for TEE deployment
+
+This builds the container image that runs UmbraDB in a [Veritee](https://github.com/input-output-hk/veritee-vm)
+confidential VM. The Veritee team does the TEE packaging, deployment and registration from their repository: the
+preview project is `projects/umbradb-preview`, documented in `docs/umbradb-preview.md` there. This repository provides
+the image and its contract.
+
+| Path | What it is |
+|---|---|
+| `Dockerfile`, `Dockerfile.dockerignore` | The image: UmbraDB and PostgreSQL 18, built from the repository root |
+| `umbradb.config.ts` | The configuration baked into the image as `/app/umbradb.config.ts`: fixed modules, settings from the environment |
+| `healthcheck.mjs` | The image's `HEALTHCHECK`: UmbraDB's readiness |
+
+```sh
+docker build -f deploy/veritee/Dockerfile -t umbradb-veritee .
+```
+
+The workflow `.github/workflows/umbradb-veritee.yml` publishes it for `linux/amd64` to
+`ghcr.io/midnightntwrk/umbradb-veritee`. The name marks it as the Veritee build: PostgreSQL bundled, modules fixed.
+The package is public. Run the workflow from the Actions tab, or push a tag named `umbradb-veritee/<anything>`. Its
+summary gives the digest and whether the image can be pulled anonymously.
+
+Hand over the **digest**, not a tag, from an image that is public. The Warden pulls the image by digest to reproduce
+the application disk.
+
+## The contract
+
+- **Configuration.** The modules are fixed in `umbradb.config.ts` (the same set as the umbradb host's
+  `deploy/umbradb.config.ts`), so what is stored is fixed by the image digest. Everything about where it runs comes
+  from `UMBRADB_*` variables, listed at the top of that file. `UMBRADB_NETWORK` and `UMBRADB_NODE_URL` are required.
+  In a TEE they must be set where they are measured (for Veritee, the Compose file), not read from the persistent
+  disk. A missing or invalid variable fails `umbradb run` with a message naming it.
+- **One image, two roles.** A Veritee application disk embeds a single application image, so the image also contains
+  PostgreSQL 18. Its base image is the repository's one PostgreSQL pin, `postgres:18-alpine` in
+  `test/postgres-image.ts`. The deployment runs it once as the database, with its own command, and once as UmbraDB
+  (the default entrypoint, `umbradb run --config /app/umbradb.config.ts`).
+- **Users.** UmbraDB runs as `umbradb`, uid 10001. PostgreSQL runs as `postgres`, uid 70. Both exist in the image, so
+  PostgreSQL's peer authentication over a shared socket can map uid 10001 to the `umbradb` role.
+- **Database role.** The login needs `CREATEROLE`, because UmbraDB creates its module roles. The database is
+  `umbradb_<network>` unless `UMBRADB_DB_NAME` says otherwise.
+- **Ports.** The module API is on 8091 and the admin endpoints are on 8081 (defaults, on 0.0.0.0).
+- **Outbound.** Only the node, over `wss://` on 443.
+- **Stopping.** SIGTERM lets the height in progress finish; allow about 60 seconds.
+- **Health.** The image's `HEALTHCHECK` asks UmbraDB's `/health/ready` on the admin address
+  (`healthcheck.mjs`): a refused or halted process stays live, so readiness is what reports it. A deployment that
+  runs the image as PostgreSQL overrides it (`pg_isready` is in the image).
+- **Startup order.** UmbraDB refuses, and stays refused, when its database is not reachable at startup, so start it
+  only once PostgreSQL accepts connections (`pg_isready` is in the image).
+- **Disk.** The preview database was 1.45 GB on 2026-12-01, caught up at height 355,791 on the umbradb host.
+
+`umbradb config check /app/umbradb.config.ts`, given the variables, type-checks and validates the configuration
+inside the image. The build runs it with sample settings.
+
+## Not included
+
+The image does not build the IPIR+SP add-on (`npm run build:native`), so it cannot run `mod-dust` or `mod-shielded`.
