@@ -648,14 +648,21 @@ counts and queue (after a restart, for one).
   - **`contentType`** (optional) is the media type the route's files have (`image/png`), shown in the API's
     documentation; without it the documentation says any type. It describes the route and is not checked: each answer
     is sent with its `BinaryFile`'s own `contentType`.
-  - **`maxAnswerBytes`** (1 MiB by default) caps one answer. A request for more, whole file or range, is refused 429
-    `answer-too-large`, so clients read a large file in ranges.
-  - **`etag`** is sent as the `ETag`: give one that changes whenever the bytes do (a content hash). A request whose
-    `If-Match` header or `ifMatch` parameter does not name it is refused 412 `precondition-failed`, so a client reading
-    in ranges never mixes two versions. The parameter takes the header's form (`*`, `"9f2c…", "41ab…"`) or one
-    tag bare (`9f2c…`; quote a tag that holds a comma).
+  - **`maxAnswerBytes`** (1 MiB by default) caps one answer. A range of more is answered 206 with its first
+    `maxAnswerBytes` bytes, its `Content-Range` naming them, and the client reads on from the byte after the last. The
+    whole file over the limit, asked without a range (or with several), is refused 429 `answer-too-large`.
+  - **`etag`** is sent as the `ETag`: give one that changes whenever the bytes do (a content hash). UmbraDB answers the
+    preconditions with it, as RFC 9110 orders them:
+    - a request whose `If-Match` header or `ifMatch` parameter does not name it is refused 412
+      `precondition-failed`, so a client reading in ranges never mixes two versions. The parameter takes the header's
+      form (`*`, `"9f2c…", "41ab…"`) or one tag bare (`9f2c…`; quote a tag that holds a comma);
+    - a request whose `If-None-Match` names it (compared weakly) is answered 304 with no body;
+    - a range sent with an `If-Range` that is not it is ignored: the whole file is the answer.
+
+    A request that without them would be 416 or 429 gets that answer: its preconditions are not evaluated. A file
+    without an `etag` passes only `If-Match: *`, and matches only `If-None-Match: *`.
   - Your input may not declare `range` or `ifMatch`: UmbraDB reads them itself, so a transport without headers can
-    send them.
+    send them. `If-None-Match` and `If-Range` are read from their headers only.
 
   For keyset pages, `pageCursor(schema)` gives `encode(value)` and `decode(text)`: the opaque `nextCursor` of a page
   and its check (400 `invalid-request` for text that is not a value of `schema`). A cursor is a position, not a
@@ -692,24 +699,25 @@ counts and queue (after a restart, for one).
     limit is held in memory, once, while the request runs, so set the limit at the largest query you answer, not above
     it. Only a binary query route takes `maxRequestBytes`: on a route or a binary route it is refused at startup.
   - **The answer** is your `BinaryFile`, sent whole (200) with its `Content-Type`, `Content-Length` and `ETag` if it
-    has one. `Range` and `If-Match` are not read on a `POST`. `maxAnswerBytes` (up to 64 MiB; 1 MiB by default) caps
+    has one. `Range` and the preconditions are not read on a `POST`. `maxAnswerBytes` (up to 64 MiB; 1 MiB by default) caps
     it as a binary route's (429 `answer-too-large`). A limit above 16 MiB of body or 64 MiB of answer is refused at
     startup, naming the route. Errors, the height and the context are a route's; a `GET` to the route is 405.
 - **Raw HTTP handlers**, for what is HTTP by nature (a GraphQL endpoint, a file). No other transport serves them, and
   the path, the status and the headers are yours. `api.http(method, path, handler)` takes `GET` or `POST` and a path of `/` and segments, each a literal
   (letters, digits and ``-._~!$&'()*+,;=@``) or a parameter `:name`; a literal wins over a parameter. The handler gets
-  `{ params, body, headers }` and a read handle (`headers` holds the request's `range` and `ifMatch` only): `params` holds the query's and the path's parameters (the path's win), and a
+  `{ params, body, headers }` and a read handle (`headers` holds the request's `range`, `ifMatch`, `ifNoneMatch` and `ifRange` only): `params` holds the query's and the path's parameters (the path's win), and a
   `POST`'s `body` is its parsed JSON (integers beyond 2^53 as `bigint`). Two registrations of one method and path, by
   you or another module, refuse startup with `duplicate-api-route`, even when the two modules run at different heights.
 - **Answers.** Return `{ status, headers?, body }`, the status from 200 to 599. The body is sent as JSON unless you set
-  a `Content-Type` and give a string or bytes; UmbraDB changes no body. It adds two headers to every answer:
+  a `Content-Type` and give a string or bytes; UmbraDB changes no body, but sends a 204, 205 or 304 with none and
+  adds no `Content-Type` to it. It adds two headers to every answer:
   `X-Umbra-Version` (the build) and `X-Umbra-Config-Hash` (it changes when the process restarts with other
   configuration data). Name your own headers without `X-Umbra-`. Where the operator sets `apiCorsOrigins`, the
   listener also adds `Vary: Origin` (merged into yours) and, for an allowed origin, `Access-Control-Allow-Origin` and
   `Access-Control-Expose-Headers` (replacing yours). A page on that origin can then read `ETag`, `Content-Range`,
   `Accept-Ranges`, `Allow`, `Retry-After` and the `X-Umbra-*` headers besides those every browser shows, and send
-  `Content-Type`, `If-Match` and `Range`; any other header of your answer stays hidden from it
-  ([operator guide](operator-guide.md#web-pages-on-another-origin-apicorsorigins)). A handler that throws is answered
+  `Content-Type`, `If-Match`, `If-None-Match`, `If-Range` and `Range`; any other header of your answer stays hidden
+  from it ([operator guide](operator-guide.md#web-pages-on-another-origin-apicorsorigins)). A handler that throws is answered
   500 `internal-error` with a fixed message, its error going to the log. On PostgreSQL a request's read is bounded by
   the core entry's `apiReadTimeoutMs` (504 `query-timeout`).
 - **Stating the height you read.** `answerChainData(read, answer)` as in §2.4. For other shapes:

@@ -210,7 +210,10 @@ export interface BinaryFile {
   readonly contentType: string;
   /** The file's length in bytes. */
   readonly size: number;
-  /** A strong validator, sent quoted as the `ETag` and checked against `If-Match`: equal only for equal bytes. Visible ASCII but `"`. */
+  /**
+   * A strong validator, sent quoted as the `ETag` and compared with `If-Match`, `If-None-Match` and `If-Range`: equal
+   * only for equal bytes. Visible ASCII but `"`.
+   */
   readonly etag?: string;
   /** Bytes `start` to `end` (exclusive), `0 <= start < end <= size`. */
   readonly read: (start: number, end: number) => Promise<Uint8Array>;
@@ -228,7 +231,10 @@ export interface BinaryRoute<I extends z.ZodType = z.ZodType> {
   readonly http?: RouteHttp & { readonly method: "GET" };
   /** The media type its files have, for the API's description (`image/png`); not checked against an answer's. */
   readonly contentType?: string;
-  /** The most bytes one answer carries; a request for more is refused, so a client asks for ranges. 1 MiB by default. */
+  /**
+   * The most bytes one answer carries. One range of more is answered with its first `maxAnswerBytes` bytes; the whole
+   * file over it is refused, so a client asks for a range. 1 MiB by default.
+   */
   readonly maxAnswerBytes?: number;
   readonly handle: (input: z.output<I>, context: RouteContext) => Promise<BinaryFile>;
 }
@@ -252,8 +258,8 @@ export const defineBinaryRoute = <I extends z.ZodType>(route: BinaryRoute<I>): B
  *   of body and 64 MiB of answer (`maxAnswerBytes`); more is refused at registration. A body above the limit is
  *   refused 413 `request-too-large` without calling the handler, the moment the bytes that arrive pass it. A body of
  *   that size is held in memory, once, while its request runs.
- * - **The answer** is sent whole, with its `Content-Type` and `Content-Length`; a `Range` or `If-Match` is not read on a
- *   `POST`. One over `maxAnswerBytes` is refused as a binary route's (429 `answer-too-large`).
+ * - **The answer** is sent whole, with its `Content-Type` and `Content-Length`; neither a `Range` nor a precondition is
+ *   read on a `POST`. One over `maxAnswerBytes` is refused as a binary route's whole file is (429 `answer-too-large`).
  */
 export interface BinaryQueryRoute<I extends z.ZodType = z.ZodType> {
   readonly name: string;

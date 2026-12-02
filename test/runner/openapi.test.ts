@@ -99,15 +99,19 @@ describe("GET /openapi.json", () => {
     expect(schemas.either.anyOf.map((member: { type: string }) => member.type)).toEqual(["string", "integer"]);
   });
 
-  it("gives a binary route its range and ifMatch parameters, naming their headers, and a partial answer of any type", async () => {
+  it("gives a binary route its range and ifMatch parameters, naming their headers, If-None-Match and If-Range as headers, and a partial answer of any type", async () => {
     const blob = (await documentOf(apiOf(routesOf))).paths["/m/blob"].get;
-    const parameters = blob.parameters.map((p: { name: string; in: string; description: string }) => [p.name, p.in, p.description.includes("header instead")]);
+    const parameters = blob.parameters.map((p: { name: string; in: string; required: boolean; description: string }) => [p.name, p.in, p.required, p.description.includes("header instead")]);
     expect(parameters).toEqual([
-      ["range", "query", true],
-      ["ifMatch", "query", true],
+      ["range", "query", false, true],
+      ["ifMatch", "query", false, true],
+      ["If-None-Match", "header", false, false],
+      ["If-Range", "header", false, false],
     ]);
-    expect(Object.keys(blob.responses)).toEqual(expect.arrayContaining(["200", "206"]));
+    expect(Object.keys(blob.responses)).toEqual(["200", "206", "304", "default"]);
     expect(Object.keys(blob.responses["200"].content)).toEqual(["*/*"]);
+    // A 304 has no body, and the ETag a 200 has.
+    expect([blob.responses["304"].content, Object.keys(blob.responses["304"].headers)]).toEqual([undefined, expect.arrayContaining(["ETag", "X-Umbra-Height"])]);
   });
 
   it("gives a binary route's declared contentType as its answers' media type", async () => {

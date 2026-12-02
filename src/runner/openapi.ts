@@ -34,6 +34,24 @@ const headerRefs = (...names: string[]): Json => Object.fromEntries(names.map((n
 const CHAIN_HEADERS = headerRefs(VERSION_HEADER, CHAIN_DATA_HEADERS.view, CHAIN_DATA_HEADERS.height, CHAIN_DATA_HEADERS.hash);
 const ERROR_RESPONSE = { $ref: "#/components/responses/error" };
 
+/** The preconditions a binary route reads from headers only: no parameter carries them. */
+const PRECONDITION_HEADERS: readonly Json[] = Object.freeze([
+  {
+    name: "If-None-Match",
+    in: "header",
+    required: false,
+    description: 'Answer 304, with no body, if the file\'s ETag is one of these, compared weakly (W/"9f2c…" matches "9f2c…"), or for *.',
+    schema: { type: "string" },
+  },
+  {
+    name: "If-Range",
+    in: "header",
+    required: false,
+    description: 'With a range: serve the range only if the file\'s ETag is this strong tag ("9f2c…"); otherwise the whole file.',
+    schema: { type: "string" },
+  },
+]);
+
 const componentName = (name: string): string => name.replace(/[^A-Za-z0-9.\-_]/g, "_");
 
 /**
@@ -113,13 +131,15 @@ function operationOf(entry: RouteEntry, schemas: Json): Json {
 
   if (entry.kind === "binary") {
     const content = { [entry.contentType ?? "*/*"]: {} };
+    operation.parameters = [...(operation.parameters as Json[]), ...PRECONDITION_HEADERS];
     operation.responses = {
       "200": { description: "The whole file.", headers: { ...CHAIN_HEADERS, ETag: { schema: { type: "string" } } }, content },
       "206": {
-        description: "The byte range asked for.",
+        description: "The byte range asked for, or its first bytes up to the route's answer limit: Content-Range names the bytes sent.",
         headers: { ...CHAIN_HEADERS, ETag: { schema: { type: "string" } }, "Content-Range": { schema: { type: "string" } } },
         content,
       },
+      "304": { description: "Not modified: the file's ETag is one If-None-Match names. No body.", headers: { ...CHAIN_HEADERS, ETag: { schema: { type: "string" } } } },
       default: ERROR_RESPONSE,
     };
   } else if (entry.kind === "binary-query") {

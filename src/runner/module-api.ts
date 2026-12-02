@@ -9,7 +9,7 @@
  * gives a raw HTTP handler, for what is HTTP by nature (a GraphQL endpoint, a file): the module owns its path, its
  * status and its headers. `registry.binaryRoute(route)` gives a route that answers bytes, and
  * `registry.binaryQueryRoute(route)` one whose body is bytes too (`./route-binary.ts`). All end as HTTP routes here,
- * matched and answered alike. A handler gets the request's `Range` and `If-Match` only.
+ * matched and answered alike. A handler gets the request's `Range`, `If-Match`, `If-None-Match` and `If-Range` only.
  *
  * **Registration.** {@link registerModuleApis} runs `on-start-api` once, at startup, after the process contexts are
  * sealed. It runs for the parts this process may run: those active in a range of the graph's `ranges`, the cursor's
@@ -52,7 +52,8 @@
  *
  * **Bodies.** An answer's body is written as JSON, with `Content-Type: application/json; charset=utf-8`: a `bigint` as
  * decimal text and bytes as `0x`-prefixed lowercase hex, as the envelope writes heights and hashes. If the handler gave
- * a `Content-Type` and its body is text or bytes, the body is sent as it is. An `undefined` body is empty.
+ * a `Content-Type` and its body is text or bytes, the body is sent as it is. An `undefined` body is empty, and so is
+ * the body of a 204, 205 or 304, whatever the handler gave, with no `Content-Type` added.
  *
  * **Errors** are `{ "error": { "code", "message" } }` with the status of {@link API_ERROR_STATUS}; no message repeats the
  * request's path, method or body:
@@ -168,7 +169,7 @@ export interface ApiRequest {
   readonly query?: Iterable<readonly [string, string]>;
   /** The body, a POST's only: text, or bytes. A binary query route takes text as its UTF-8 bytes; any other route reads bytes as UTF-8 (400 when they are none). */
   readonly body?: string | Uint8Array;
-  /** `Range` and `If-Match`, passed to the handler. */
+  /** `Range`, `If-Match`, `If-None-Match` and `If-Range`, passed to the handler. */
   readonly headers?: RequestHeaders;
 }
 
@@ -200,6 +201,10 @@ const PARAMETER = /^:([A-Za-z_][A-Za-z0-9_]*)$/;
 /** A header's name (RFC 9110 §5.1, a token) and value (tabs, visible ASCII and obs-text), as Node.js checks them. */
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+/** The statuses whose answer has no body (RFC 9110 §15.3.5, §15.3.6, §15.4.5): sent with none, and no `Content-Type`. */
+const NO_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
+/** The request headers a handler gets (see the module comment). */
+const HANDLER_HEADERS: readonly (keyof RequestHeaders)[] = Object.freeze(["range", "ifMatch", "ifNoneMatch", "ifRange"]);
 const PATH_RULE =
   `"/" or "/" and segments, each of letters, digits and -._~!$&'()*+,;=@, or :name for a parameter`;
 
@@ -462,9 +467,11 @@ export class ModuleApi {
     route.segments.forEach((segment, index) => {
       if ("param" in segment) params[segment.param] = segments[index] as string;
     });
-    const headers: { range?: string; ifMatch?: string } = {};
-    if (request.headers?.range !== undefined) headers.range = request.headers.range;
-    if (request.headers?.ifMatch !== undefined) headers.ifMatch = request.headers.ifMatch;
+    const headers: { -readonly [name in keyof RequestHeaders]: string } = {};
+    for (const name of HANDLER_HEADERS) {
+      const value = request.headers?.[name];
+      if (value !== undefined) headers[name] = value;
+    }
     const req = Object.freeze({ params: Object.freeze(params), body, headers: Object.freeze(headers) });
     try {
       const answered = await this.#options.db.read((read) => this.handle(route, req, read), {
@@ -525,6 +532,7 @@ export class ModuleApi {
     const headers: Record<string, string> = { ...answered.headers };
     const typed = Object.keys(headers).some((name) => name.toLowerCase() === "content-type");
     const { status, body } = answered;
+    if (NO_BODY_STATUSES.has(status)) return { status, headers, body: "" };
     if (typed && (typeof body === "string" || body instanceof Uint8Array)) return { status, headers, body };
     const text = encodeJson(body);
     if (text === undefined) return { status, headers, body: "" };

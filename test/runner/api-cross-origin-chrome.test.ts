@@ -12,10 +12,11 @@ import { type ChromeBrowser, type ChromeTab, chromeVersion, launchChrome } from 
 
 /**
  * A web page in headless Chrome, served from one origin, calls the module API's listener on another: a file by range
- * with `If-Match` (a preflighted request), a `POST` of JSON (preflighted for its `Content-Type`), and a binary query, a
- * `POST` of bytes labelled `application/octet-stream`, answered with bytes or refused with `Retry-After`. With the
- * page's origin allowed (`apiCorsOrigins`) it reads the answers, the exposed headers among them; with another origin
- * listed, or without the setting, the browser blocks them.
+ * with `If-Match` (a preflighted request), the file with `If-None-Match` its `ETag` (a `304`) and by range with an
+ * `If-Range` of another version (the whole file), a `POST` of JSON (preflighted for its `Content-Type`), and a binary
+ * query, a `POST` of bytes labelled `application/octet-stream`, answered with bytes or refused with `Retry-After`. With
+ * the page's origin allowed (`apiCorsOrigins`) it reads the answers, the exposed headers among them; with another
+ * origin listed, or without the setting, the browser blocks them.
  */
 
 const BYTES = Uint8Array.from({ length: 100 }, (_, index) => index);
@@ -54,6 +55,8 @@ function moduleApi(): ModuleApi {
 type Reading =
   | {
       readonly file: Record<string, unknown>;
+      readonly unchanged: Record<string, unknown>;
+      readonly replaced: Record<string, unknown>;
       readonly posted: Record<string, unknown>;
       readonly queried: Record<string, unknown>;
       readonly refused: Record<string, unknown>;
@@ -61,8 +64,8 @@ type Reading =
   | { readonly blocked: string };
 
 /**
- * Has the page in `tab` fetch the file by range with `If-Match`, then `POST` JSON, then `POST` bytes to the binary query
- * route, and then none, from the listener at `origin`.
+ * Has the page in `tab` fetch the file by range with `If-Match`, with `If-None-Match` and by range with `If-Range`, then
+ * `POST` JSON, then `POST` bytes to the binary query route, and then none, from the listener at `origin`.
  */
 function read(tab: ChromeTab, origin: string): Promise<Reading> {
   return tab.evaluate<Reading>(`(async () => {
@@ -70,6 +73,10 @@ function read(tab: ChromeTab, origin: string): Promise<Reading> {
       const file = await fetch(${JSON.stringify(`${origin}/m/blob`)}, { headers: { Range: "bytes=10-19", "If-Match": '"v1"' } });
       const headers = (answer, names) => Object.fromEntries(names.map((name) => [name, answer.headers.get(name)]));
       const bytes = [...new Uint8Array(await file.arrayBuffer())];
+      const unchanged = await fetch(${JSON.stringify(`${origin}/m/blob`)}, { headers: { "If-None-Match": '"v1"' } });
+      const unchangedBytes = (await unchanged.arrayBuffer()).byteLength;
+      const replaced = await fetch(${JSON.stringify(`${origin}/m/blob`)}, { headers: { Range: "bytes=10-19", "If-Range": '"v0"' } });
+      const replacedBytes = (await replaced.arrayBuffer()).byteLength;
       const posted = await fetch(${JSON.stringify(`${origin}/q`)}, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -84,6 +91,8 @@ function read(tab: ChromeTab, origin: string): Promise<Reading> {
       const refusal = await refused.json();
       return {
         file: { status: file.status, bytes, ...headers(file, ["etag", "content-range", "accept-ranges", "x-umbra-height", "x-umbra-version", "x-content-type-options"]) },
+        unchanged: { status: unchanged.status, bytes: unchangedBytes, ...headers(unchanged, ["etag", "x-umbra-height"]) },
+        replaced: { status: replaced.status, bytes: replacedBytes, ...headers(replaced, ["etag", "content-range"]) },
         posted: { status: posted.status, body: postedBody, version: posted.headers.get("x-umbra-version") },
         queried: { status: queried.status, bytes: answer, ...headers(queried, ["content-type", "etag", "x-umbra-height", "x-umbra-version", "x-content-type-options"]) },
         refused: { status: refused.status, code: refusal.error.code, ...headers(refused, ["retry-after", "x-umbra-version"]) },
@@ -120,7 +129,7 @@ describe("a web page on another origin, in Chrome", () => {
     return `http://127.0.0.1:${server.port}`;
   };
 
-  it("reads a file by range with If-Match, a POST's answer and a binary query's where its origin is allowed; is blocked otherwise", async () => {
+  it("reads a file by range with If-Match, If-None-Match and If-Range, a POST's answer and a binary query's where its origin is allowed; is blocked otherwise", async () => {
     const tab = await browser.open(`${pageOrigin}/`);
     // The page is loaded once its origin is the page server's.
     for (let tries = 0; ; tries += 1) {
@@ -141,6 +150,8 @@ describe("a web page on another origin, in Chrome", () => {
         // Not exposed: hidden from the page.
         "x-content-type-options": null,
       },
+      unchanged: { status: 304, bytes: 0, etag: '"v1"', "x-umbra-height": "7" },
+      replaced: { status: 200, bytes: 100, etag: '"v1"', "content-range": null },
       posted: { status: 200, body: { got: { a: 1 } }, version: UMBRADB_VERSION },
       queried: {
         status: 200,

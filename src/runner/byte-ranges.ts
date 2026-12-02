@@ -1,6 +1,7 @@
 /**
- * Byte ranges as RFC 9110 §14 writes them (`0-499`, `500-`, `-500`, comma-separated), and `If-Match`. Shared by the
- * `Range` header and a binary route's `range` parameter, so both mean the same.
+ * Byte ranges as RFC 9110 §14 writes them (`0-499`, `500-`, `-500`, comma-separated), shared by the `Range` header and
+ * a binary route's `range` parameter, so both mean the same; and the preconditions of a binary route (§13.1): `If-Match`
+ * (header or parameter), `If-None-Match` and `If-Range` (headers only).
  */
 
 /** One range-spec: `first`-`last` inclusive (`last` open when undefined), or the last `suffix` bytes. */
@@ -64,8 +65,25 @@ export function resolveByteRanges(specs: readonly ByteRangeSpec[], size: number)
 
 /** One entity-tag of a list, weak or strong, and the comma after it (RFC 9110 §8.8.3). */
 const ENTITY_TAG = /^[ \t]*(W\/)?"([\x21\x23-\x7e]*)"[ \t]*(,|$)/;
+/** One strong entity-tag alone, spaces around it aside. */
+const STRONG_TAG = /^[ \t]*"([\x21\x23-\x7e]*)"[ \t]*$/;
 /** A bare tag's characters: an entity-tag's, without `"` or `,`, so a list is never read as one tag. */
 const BARE_TAG = /^[\x21\x23-\x2b\x2d-\x7e]+$/;
+
+/** The entity-tags of a list (§8.8.3), each its opaque tag and whether it is weak; undefined when `text` is no list. */
+function entityTags(text: string): { readonly tag: string; readonly weak: boolean }[] | undefined {
+  const tags: { tag: string; weak: boolean }[] = [];
+  let rest = text;
+  for (;;) {
+    // A list's empty elements are allowed (§5.6.1).
+    rest = rest.replace(/^[ \t,]+/, "");
+    if (rest === "") return tags.length === 0 ? undefined : tags;
+    const match = ENTITY_TAG.exec(rest);
+    if (match === null) return undefined;
+    tags.push({ tag: match[2] as string, weak: match[1] !== undefined });
+    rest = rest.slice(match[0].length);
+  }
+}
 
 /** An `If-Match`: any entity-tag (`*`), or the strong ones it names; a weak one never matches, so it is dropped. */
 export type IfMatch = "*" | readonly string[];
@@ -78,20 +96,38 @@ export function parseIfMatch(text: string, quotes: "required" | "optional"): IfM
   const trimmed = text.trim();
   if (trimmed === "*") return "*";
   if (quotes === "optional" && BARE_TAG.test(trimmed)) return [trimmed];
-  const strong: string[] = [];
-  let rest = text;
-  let elements = 0;
-  for (;;) {
-    // A list's empty elements are allowed (§5.6.1).
-    rest = rest.replace(/^[ \t,]+/, "");
-    if (rest === "") return elements === 0 ? undefined : strong;
-    const tag = ENTITY_TAG.exec(rest);
-    if (tag === null) return undefined;
-    elements += 1;
-    if (tag[1] === undefined) strong.push(tag[2] as string);
-    rest = rest.slice(tag[0].length);
-  }
+  return entityTags(text)
+    ?.filter(({ weak }) => !weak)
+    .map(({ tag }) => tag);
 }
 
 /** Whether `ifMatch` passes for a file whose entity-tag is `etag`, compared strongly. */
 export const ifMatchPasses = (ifMatch: IfMatch, etag: string | undefined): boolean => ifMatch === "*" || (etag !== undefined && ifMatch.includes(etag));
+
+/** An `If-None-Match`: any entity-tag (`*`), or the opaque tags it names, weak and strong alike. */
+export type IfNoneMatch = "*" | readonly string[];
+
+/**
+ * The `If-None-Match` of `text` (§13.1.2), or undefined when it is none. It is compared weakly, so a weak tag
+ * (`W/"9f2c…"`) names the same tag as the strong one (`"9f2c…"`).
+ */
+export function parseIfNoneMatch(text: string): IfNoneMatch | undefined {
+  if (text.trim() === "*") return "*";
+  return entityTags(text)?.map(({ tag }) => tag);
+}
+
+/** Whether `ifNoneMatch` matches a file whose entity-tag is `etag`, compared weakly; `*` matches any file. */
+export const ifNoneMatchMatches = (ifNoneMatch: IfNoneMatch, etag: string | undefined): boolean =>
+  ifNoneMatch === "*" || (etag !== undefined && ifNoneMatch.includes(etag));
+
+/**
+ * The tag of an `If-Range` (§13.1.5): the opaque tag of one strong entity-tag, or undefined for anything else. A date
+ * (a binary route sends no `Last-Modified` to compare it with), a weak tag (which a client must not send), a list and
+ * text that is no entity-tag never match.
+ */
+export function parseIfRange(text: string): string | undefined {
+  return STRONG_TAG.exec(text)?.[1];
+}
+
+/** Whether a range sent with the `If-Range` `ifRange` is served for a file whose entity-tag is `etag`: compared strongly. */
+export const ifRangePasses = (ifRange: string | undefined, etag: string | undefined): boolean => ifRange !== undefined && ifRange === etag;
