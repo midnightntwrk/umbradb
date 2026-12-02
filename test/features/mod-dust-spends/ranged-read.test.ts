@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ReadHandle } from "../../../src/db/api.js";
 import { RouteError } from "../../../src/modules/route.js";
 import { decodeSpendChunks, encodeSpendChunk, type RouteRefusal, SPEND_CHUNK_ENTRIES, type SpendFileEntry, spendIndexEntry, spendIndexStarts } from "../../../src/private-sync/tables/index.js";
+import { fileEtag } from "../../../src/private-sync/tables/files/index.js";
 import { FILE_READ_BYTES, fileRoute, type PublishedState } from "../../../src/private-sync/tables/module/index.js";
 import { listenModuleApi, type ModuleApiServer } from "../../../src/runner/api-socket.js";
 import { ApiRoutes, ModuleApi } from "../../../src/runner/module-api.js";
@@ -42,9 +43,15 @@ function spendFile(bytes: number, seed: number): { file: Uint8Array; index: Uint
   return { file, index: Uint8Array.from(starts.flatMap((s) => [...spendIndexEntry(s)])) };
 }
 
-/** A file as the module's state gives it: its bytes and their SHA-256 as its tag. */
-const snapshot = (bytes: Uint8Array) =>
-  Object.freeze({ contentType: "application/octet-stream", height: 9, size: bytes.byteLength, etag: sha256(bytes), read: async (start: number, end: number) => bytes.slice(start, end) });
+/** The chain the stand-in state serves: its genesis and the era its Dust files begin at. */
+const CHAIN = { genesis: "ab".repeat(32), eraFirstHeight: 1 };
+
+/** A file's etag on that chain: of its bytes, the genesis, the era, mod-dust and its name. */
+const etagOf = (name: string, bytes: Uint8Array): string => fileEtag({ genesis: CHAIN.genesis, era: CHAIN.eraFirstHeight, module: "mod-dust", name }, sha256(bytes));
+
+/** A file as the module's state gives it: its bytes and its etag. */
+const snapshot = (name: string, bytes: Uint8Array) =>
+  Object.freeze({ contentType: "application/octet-stream", height: 9, size: bytes.byteLength, etag: etagOf(name, bytes), read: async (start: number, end: number) => bytes.slice(start, end) });
 
 describe("a Dust spend file longer than the file route's limit", () => {
   const first = spendFile(FILE_READ_BYTES + 3 * 1024 * 1024, 7);
@@ -62,7 +69,7 @@ describe("a Dust spend file longer than the file route's limit", () => {
           served: { module: "mod-dust" },
           latest: {},
           manifestAt: () => undefined,
-          file: (name: string) => (name === "spends" ? snapshot(served.file) : name === "spends-chunks" ? snapshot(served.index) : undefined),
+          file: (name: string) => (name === "spends" ? snapshot(name, served.file) : name === "spends-chunks" ? snapshot(name, served.index) : undefined),
         }) as unknown as PublishedState,
     };
     const routes = new ApiRoutes();
@@ -85,7 +92,7 @@ describe("a Dust spend file longer than the file route's limit", () => {
 
   it("is longer than the limit, and one range from a chunk's start to the end is refused 429, never cut", async () => {
     expect(first.file.byteLength).toBeGreaterThan(FILE_READ_BYTES);
-    const etag = sha256(first.file);
+    const etag = etagOf("spends", first.file);
     for (const range of ["bytes=0-", `bytes=0-${first.file.byteLength - 1}`, `bytes=0-${FILE_READ_BYTES}`]) {
       const refused = await get("/mod-dust/file/spends", { range, "if-match": `"${etag}"` });
       expect([refused.status, refused.headers.get("content-range")], range).toEqual([429, null]);
@@ -97,7 +104,7 @@ describe("a Dust spend file longer than the file route's limit", () => {
   });
 
   it("reads whole in ranges of at most the limit with one If-Match, from the file's start and from a returning wallet's chunk", async () => {
-    const etag = sha256(first.file);
+    const etag = etagOf("spends", first.file);
     const starts = spendIndexStarts((await get("/mod-dust/file/spends-chunks", {})).bytes);
     // A first sync: from chunk 0, two ranges, the file's length from the first answer.
     const all = await readToEnd(get, "/mod-dust/file/spends", 0, etag);
@@ -106,7 +113,7 @@ describe("a Dust spend file longer than the file route's limit", () => {
       [FILE_READ_BYTES, first.file.byteLength - 1],
     ]);
     expect(all.size).toBe(first.file.byteLength);
-    expect(sha256(all.bytes)).toBe(etag);
+    expect(etagOf("spends", all.bytes)).toBe(etag);
     expect(decodeSpendChunks(all.bytes, 0)).toHaveLength(starts.length);
     // A returning wallet: the index from the count of chunks it holds, then the file from its chunk's start.
     for (const k of [1, starts.length - 3]) {
@@ -120,7 +127,7 @@ describe("a Dust spend file longer than the file route's limit", () => {
   });
 
   it("stops at 412 when the file moves on between two ranges", async () => {
-    const etag = sha256(first.file);
+    const etag = etagOf("spends", first.file);
     const asked: string[] = [];
     const movesOn: WalletGet = async (path, headers) => {
       const got = await get(path, headers);

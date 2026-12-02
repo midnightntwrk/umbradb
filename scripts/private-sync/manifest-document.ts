@@ -379,6 +379,7 @@ function vectorsSection(): string {
       ["`derived.json`", "Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, spend-file entries, date-map pointers, nullifier entries and records and what a record read at a position says, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier entries' and records' bytes, written by hand"],
       ["`changes.json`", "What changed since a copy: pairs of manifests and what a wallet reads again. Recorded from the library; each case is also checked against a fresh wallet's masks at the new height"],
       ["`refusals.json`", "Manifests a client refuses, each with the field at fault"],
+      ["`etags.json`", "What each `etag` of these manifests stands for: per manifest and name, the label the file's bytes are, their SHA-256 and the etag, with the manifest's genesis, era and module; written with the `etag`s by `write-etags.ts` beside it"],
     ],
   );
 }
@@ -400,7 +401,7 @@ export function manifestDocument(): string {
     "",
     "## The two manifests on Mainnet",
     "",
-    `At height ${n(s.height)}, about 18 days into the Dust era. Hashes are shortened here; the vector files hold them whole (SHA-256 of labels, for illustration), and the date map's and the change log's counts are illustrative too. The Dust parameters are ledger 9's initial ones.`,
+    `At height ${n(s.height)}, about 18 days into the Dust era. Hashes are shortened here; the vector files hold them whole. No file lies behind these examples: the genesis, the block hash and the roots are SHA-256 of labels, and each \`etag\` is the etag of a file whose bytes are a label (\`etags.json\` gives each, [public-files.md](public-files.md#the-etag) the etag), so anyone computes it again. The date map's and the change log's counts are illustrative too. The Dust parameters are ledger 9's initial ones.`,
     "",
     pretty(s),
     "",

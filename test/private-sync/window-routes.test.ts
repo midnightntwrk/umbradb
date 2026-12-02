@@ -24,6 +24,7 @@ import {
   tablesOf,
 } from "../../src/private-sync/tables/index.js";
 import { windowFolder } from "../../src/private-sync/tables/window-folder.js";
+import { labelEtagOf } from "./file-etag.js";
 import { type NameSpec, SMALL, TestChain } from "./tables/follow/chain.js";
 import { follow, manifestOf, SHIELDED_NAMES, startFollower } from "./tables/follow/harness.js";
 import { StandInEngine } from "./tables/follow/stand-in-engine.js";
@@ -208,7 +209,7 @@ describe("a name that stops following inside the window through the routes", () 
         globalTtl: 3600,
         profile: { name: SPLIT.name, ring: SPLIT.ring, cellBytes: SPLIT.cellBytes, maxRows: SPLIT.maxRows, maxCells: SPLIT.maxCells, callRequests: SPLIT.callRequests },
         // A name with no table is left out.
-        ...(v.tables === 0 ? {} : { commitments: { fileBytes: 36, tableBytes: 98, entries: v.count, tables: v.tables, rows: v.rows, cols: v.cols, etag: hex("c1") } }),
+        ...(v.tables === 0 ? {} : { commitments: { fileBytes: 36, tableBytes: 98, entries: v.count, tables: v.tables, rows: v.rows, cols: v.cols, etag: labelEtagOf("mod-shielded", { genesis: hex("9b") }, "commitments", `mod-shielded commitments at ${follower.height}`) } }),
       };
       return parseManifest("mod-shielded", JSON.stringify(json), [SPLIT]);
     };
@@ -262,7 +263,7 @@ describe("a split inside the window through the routes", () => {
         oldestHeight: follower.oldest,
         globalTtl: 3600,
         profile: { name: SPLIT.name, ring: SPLIT.ring, cellBytes: SPLIT.cellBytes, maxRows: SPLIT.maxRows, maxCells: SPLIT.maxCells, callRequests: SPLIT.callRequests },
-        commitments: { fileBytes: 36, tableBytes: 98, entries: v.count, tables: v.tables, rows: v.rows, cols: v.cols, etag: hex("c1") },
+        commitments: { fileBytes: 36, tableBytes: 98, entries: v.count, tables: v.tables, rows: v.rows, cols: v.cols, etag: labelEtagOf("mod-shielded", { genesis: hex("9b") }, "commitments", `mod-shielded commitments at ${follower.height}`) },
       };
       return parseManifest("mod-shielded", JSON.stringify(json), [SPLIT]);
     };

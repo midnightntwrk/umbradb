@@ -17,10 +17,18 @@ import {
   tableOfName,
   writeManifest,
 } from "../../../src/private-sync/tables/index.js";
+import { labelEtagOf } from "../file-etag.js";
 
 const VECTORS = new URL("../vectors/manifest/", import.meta.url);
 const vector = (name: string): string => readFileSync(new URL(name, VECTORS), "utf8");
 const h = (label: string): string => createHash("sha256").update(label).digest("hex");
+/** The examples' chain: the genesis of every vector manifest. */
+const GENESIS = { genesis: h("mainnet genesis") };
+/** The Dust examples' ledger era. */
+const DUST_ERA = { ...GENESIS, eraFirstHeight: 3346139 };
+/** The `etag` an example manifest of `module` names for `name`: of a file whose bytes are the label "<module> <name> etag". */
+const tag = (module: "mod-shielded" | "mod-dust", name: string): string =>
+  labelEtagOf(module, module === "mod-dust" ? DUST_ERA : GENESIS, name, `${module} ${name} etag`);
 
 /** The design's shielded example as it is printed, its "…" filled with the vector's values. */
 const PRINTED_SHIELDED = `{
@@ -32,11 +40,11 @@ const PRINTED_SHIELDED = `{
   "oldestHeight": 3604981,
   "globalTtl": 3600,
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
-  "commitments": { "fileBytes": 36, "tableBytes": 98,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${h("mod-shielded commitments etag")}" },
-  "nullifiers":  { "fileBytes": 7,  "tableBytes": 33,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${h("mod-shielded nullifiers etag")}" },
+  "commitments": { "fileBytes": 36, "tableBytes": 98,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${tag("mod-shielded", "commitments")}" },
+  "nullifiers":  { "fileBytes": 7,  "tableBytes": 33,   "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "${tag("mod-shielded", "nullifiers")}" },
   "paths":       { "fileBytes": 32, "tableBytes": 8192,                   "tables": 1, "rows": 2048, "cols": 4096,
-                   "root": "${h("mod-shielded paths root")}", "openRoot": "${h("mod-shielded paths openRoot")}", "etag": "${h("mod-shielded paths etag")}" },
-  "date-map":    { "entries": 250, "etag": "${h("mod-shielded date-map etag")}" }
+                   "root": "${h("mod-shielded paths root")}", "openRoot": "${h("mod-shielded paths openRoot")}", "etag": "${tag("mod-shielded", "paths")}" },
+  "date-map":    { "entries": 250, "etag": "${tag("mod-shielded", "date-map")}" }
 }
 `;
 
@@ -55,15 +63,15 @@ const PRINTED_DUST = `{
   "eraFirstHeight": 3346139,
   "parameters": { "nightDustRatio": "5000000000", "generationDecayRate": "8267", "dustGracePeriodSeconds": "10800" },
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
-  "spends":           { "chunkEntries": 4096,                "entries": 923157, "etag": "${h("mod-dust spends etag")}" },
+  "spends":           { "chunkEntries": 4096,                "entries": 923157, "etag": "${tag("mod-dust", "spends")}" },
   "paths":            { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567,  "tables": 1, "rows": 6144, "cols": 28672,
-                        "root": "${h("mod-dust paths root")}", "openRoot": "${h("mod-dust paths openRoot")}", "etag": "${h("mod-dust paths etag")}" },
+                        "root": "${h("mod-dust paths root")}", "openRoot": "${h("mod-dust paths openRoot")}", "etag": "${tag("mod-dust", "paths")}" },
   "first-coins":      { "fileBytes": 4,  "tableBytes": 64,  "entries": 10410,  "tables": 1, "rows": 2048, "cols": 2048,
-                        "changed": [[3604998]], "etag": "${h("mod-dust first-coins etag")}" },
-  "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "${h("mod-dust first-coins-changes etag")}" },
+                        "changed": [[3604998]], "etag": "${tag("mod-dust", "first-coins")}" },
+  "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "${tag("mod-dust", "first-coins-changes")}" },
   "generation-paths": { "fileBytes": 32, "tableBytes": 8192,                   "tables": 1, "rows": 2048, "cols": 4096,
-                        "root": "${h("mod-dust generation-paths root")}", "openRoot": "${h("mod-dust generation-paths openRoot")}", "changed": [[3604998, 3604998]], "etag": "${h("mod-dust generation-paths etag")}" },
-  "date-map":         { "entries": 19, "etag": "${h("mod-dust date-map etag")}" }
+                        "root": "${h("mod-dust generation-paths root")}", "openRoot": "${h("mod-dust generation-paths openRoot")}", "changed": [[3604998, 3604998]], "etag": "${tag("mod-dust", "generation-paths")}" },
+  "date-map":         { "entries": 19, "etag": "${tag("mod-dust", "date-map")}" }
 }`;
 
 const json = (name: string): Record<string, any> => JSON.parse(vector(name));
@@ -147,7 +155,7 @@ describe("the design's two examples", () => {
     expect(m.module).toBe("mod-shielded");
     expect(m.profile).toBe(IPIR_SP_1);
     expect(Object.keys(m.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
-    expect(m.names.nullifiers).toEqual({ fileBytes: 7, tableBytes: 33, entries: 38053, tables: 1, rows: 2048, cols: 2048, etag: h("mod-shielded nullifiers etag") });
+    expect(m.names.nullifiers).toEqual({ fileBytes: 7, tableBytes: 33, entries: 38053, tables: 1, rows: 2048, cols: 2048, etag: tag("mod-shielded", "nullifiers") });
     expect(m.names.paths).toEqual({
       fileBytes: 32,
       tableBytes: 8192,
@@ -156,7 +164,7 @@ describe("the design's two examples", () => {
       cols: 4096,
       root: h("mod-shielded paths root"),
       openRoot: h("mod-shielded paths openRoot"),
-      etag: h("mod-shielded paths etag"),
+      etag: tag("mod-shielded", "paths"),
     });
     expect(writeManifest(m)).toBe(vector("shielded-mainnet.json"));
   });
@@ -256,7 +264,7 @@ describe("the parser's refusals", () => {
     refused("mod-shielded", { ...json("shielded-mainnet.json"), eraFirstHeight: 1 }, /Unrecognized key: "eraFirstHeight"/);
     refused("mod-shielded", { ...json("shielded-mainnet.json"), spends: json("dust-mainnet.json").spends }, /Unrecognized key: "spends"/);
     // The nullifier file is one part: a second one is no name of the format.
-    refused("mod-shielded", { ...json("shielded-mainnet.json"), "nullifiers-next": { fileBytes: 3, etag: h("next") } }, /Unrecognized key: "nullifiers-next"/);
+    refused("mod-shielded", { ...json("shielded-mainnet.json"), "nullifiers-next": { fileBytes: 3, etag: tag("mod-shielded", "nullifiers-next") } }, /Unrecognized key: "nullifiers-next"/);
   });
 
   it("refuses a missing field", () => {
@@ -461,7 +469,7 @@ describe("the parser's refusals", () => {
   it("the writer refuses what the parser refuses, so a server never writes it", () => {
     const m = parseManifest("mod-shielded", vector("shielded-mainnet.json"));
     expect(() => writeManifest({ ...m, oldestHeight: m.height + 1 })).toThrow(ManifestError);
-    expect(() => writeManifest({ ...m, names: { ...m.names, spends: { chunkEntries: 4096, entries: 1, etag: h("x") } } })).toThrow(
+    expect(() => writeManifest({ ...m, names: { ...m.names, spends: { chunkEntries: 4096, entries: 1, etag: tag("mod-dust", "spends") } } })).toThrow(
       /Unrecognized key: "spends"/,
     );
     expect(() => writeManifest({ ...m, names: { ...m.names, paths: { ...m.names.paths!, entries: 1 } } })).toThrow(/Unrecognized key: "entries"/);

@@ -16,6 +16,7 @@ import {
   requestBytes,
   type SyncModule,
 } from "../../../../src/private-sync/tables/index.js";
+import { labelEtagOf } from "../../file-etag.js";
 import { standInRequest } from "../stand-in.js";
 import type { NameSpec, TestChain } from "./chain.js";
 import { StandInEngine, type StandInTable } from "./stand-in-engine.js";
@@ -188,16 +189,19 @@ const hex = (byte: string): string => byte.repeat(32);
 export function manifestOf(module: SyncModule, profile: Profile, follower: ModuleFollower, oldest: number): Manifest {
   const v = (name: string): NameView => follower.view(name);
   const shape = (view: NameView) => ({ tables: view.tables, rows: view.rows, cols: view.cols });
+  const chain = { genesis: hex("9b"), ...(module === "mod-dust" ? { eraFirstHeight: 1 } : {}) };
+  // An example file's etag: of a file whose bytes are the label "<module> <name> at <height>", on this chain.
+  const tag = (name: string): string => labelEtagOf(module, chain, name, `${module} ${name} at ${follower.height}`);
   const names: Record<string, unknown> =
     module === "mod-shielded"
       ? {
-          commitments: { fileBytes: 36, tableBytes: 98, entries: v("commitments").count, ...shape(v("commitments")), etag: hex("c1") },
-          nullifiers: { fileBytes: 7, tableBytes: 33, entries: v("nullifiers").count, ...shape(v("nullifiers")), etag: hex("c3") },
-          paths: { fileBytes: 32, tableBytes: 8192, ...shape(v("paths")), root: hex("a1"), openRoot: hex("a2"), etag: hex("c2") },
+          commitments: { fileBytes: 36, tableBytes: 98, entries: v("commitments").count, ...shape(v("commitments")), etag: tag("commitments") },
+          nullifiers: { fileBytes: 7, tableBytes: 33, entries: v("nullifiers").count, ...shape(v("nullifiers")), etag: tag("nullifiers") },
+          paths: { fileBytes: 32, tableBytes: 8192, ...shape(v("paths")), root: hex("a1"), openRoot: hex("a2"), etag: tag("paths") },
         }
       : {
-          paths: { fileBytes: 32, tableBytes: 8192, leaves: v("paths").count, ...shape(v("paths")), root: hex("b1"), openRoot: hex("b2"), etag: hex("d1") },
-          "first-coins": { fileBytes: 4, tableBytes: 64, entries: v("first-coins").count, ...shape(v("first-coins")), changed: v("first-coins").changed, etag: hex("d2") },
+          paths: { fileBytes: 32, tableBytes: 8192, leaves: v("paths").count, ...shape(v("paths")), root: hex("b1"), openRoot: hex("b2"), etag: tag("paths") },
+          "first-coins": { fileBytes: 4, tableBytes: 64, entries: v("first-coins").count, ...shape(v("first-coins")), changed: v("first-coins").changed, etag: tag("first-coins") },
           "generation-paths": {
             fileBytes: 32,
             tableBytes: 8192,
@@ -205,18 +209,18 @@ export function manifestOf(module: SyncModule, profile: Profile, follower: Modul
             root: hex("b3"),
             openRoot: hex("b4"),
             changed: v("generation-paths").changed,
-            etag: hex("d3"),
+            etag: tag("generation-paths"),
           },
         };
   const json = {
     format: 1,
-    genesis: hex("9b"),
+    genesis: chain.genesis,
     height: follower.height,
     blockHash: hex("b5"),
     blockTime: "2026-11-26T12:00:00Z",
     oldestHeight: oldest,
     globalTtl: 3600,
-    ...(module === "mod-dust" ? { eraFirstHeight: 1, parameters: { nightDustRatio: "5000000000", generationDecayRate: "8267", dustGracePeriodSeconds: "10800" } } : {}),
+    ...(module === "mod-dust" ? { eraFirstHeight: chain.eraFirstHeight, parameters: { nightDustRatio: "5000000000", generationDecayRate: "8267", dustGracePeriodSeconds: "10800" } } : {}),
     profile: { name: profile.name, ring: profile.ring, cellBytes: profile.cellBytes, maxRows: profile.maxRows, maxCells: profile.maxCells, callRequests: profile.callRequests },
     ...names,
   };

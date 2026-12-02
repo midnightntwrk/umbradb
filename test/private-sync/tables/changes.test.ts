@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { changesSince, type Manifest, type MaskPart, masksToDownload, nullifierReadMasks, tablesFor } from "../../../src/private-sync/tables/index.js";
+import { labelEtagOf } from "../file-etag.js";
 import { dustMainnet, type Patch, patched, shielded50Million, shieldedMainnet } from "./manifests.js";
 
 const h = (label: string): string => createHash("sha256").update(label).digest("hex");
+/** The `etag` a manifest like `m` names for an example file `name` whose bytes are `label`'s: of `m`'s genesis and era. */
+const tag = (m: Pick<Manifest, "module" | "genesis" | "eraFirstHeight">, name: string, label: string): string => labelEtagOf(m.module, m, name, label);
 
 /** `manifest` at `height`, its window and block hash following, with `names` patched. */
 function at(manifest: Manifest, height: number, names: Patch["names"] = {}, top: Patch["top"] = {}): Manifest {
@@ -39,15 +42,15 @@ describe("what changed since the wallet's copy", () => {
   it("appended entries within a block: the new entries, the one block, and the open group's half", () => {
     const s = shieldedMainnet();
     const now = at(s, H + 1, {
-      commitments: { entries: 38060, etag: h("c1") },
-      nullifiers: { entries: 38060, etag: h("n1") },
+      commitments: { entries: 38060, etag: tag(s, "commitments", "c1") },
+      nullifiers: { entries: 38060, etag: tag(s, "nullifiers", "n1") },
     });
     expect(changesSince(s, now)).toEqual({
       dropped: [],
       names: [
-        { name: "commitments", why: "updated", file: { ...entries(36, [38053, 38060]), ifMatch: h("c1") }, masks: masks(H + 1, "commitments/0/0") },
+        { name: "commitments", why: "updated", file: { ...entries(36, [38053, 38060]), ifMatch: tag(s, "commitments", "c1") }, masks: masks(H + 1, "commitments/0/0") },
         // The nullifier file's new entries, 7 bytes each; no masks of the nullifier table at a sync.
-        { name: "nullifiers", why: "updated", file: { ...entries(7, [38053, 38060]), ifMatch: h("n1") }, masks: [] },
+        { name: "nullifiers", why: "updated", file: { ...entries(7, [38053, 38060]), ifMatch: tag(s, "nullifiers", "n1") }, masks: [] },
         // No new full group (148 still), but group 148, open in the copy, gained leaves 165 to 171: its second half.
         { name: "paths", why: "updated", masks: masks(H + 1, "paths/0/1") },
       ],
@@ -211,14 +214,14 @@ describe("what changed since the wallet's copy", () => {
       "generation-paths": { changed: [[H - 10, H - 10]] },
     });
     const now = at(copy, H + 2, {
-      "first-coins": { changed: [[H + 2, H - 10]], etag: h("f1") },
-      "first-coins-changes": { entries: 1241, etag: h("fc1") },
+      "first-coins": { changed: [[H + 2, H - 10]], etag: tag(copy, "first-coins", "f1") },
+      "first-coins-changes": { entries: 1241, etag: tag(copy, "first-coins-changes", "fc1") },
     });
     expect(changesSince(copy, now)).toEqual({
       dropped: [],
       names: [
         { name: "first-coins", why: "updated", masks: masks(H + 2, "first-coins/0/0") },
-        { name: "first-coins-changes", why: "updated", file: { ...entries(8, [1240, 1241]), ifMatch: h("fc1") }, masks: [] },
+        { name: "first-coins-changes", why: "updated", file: { ...entries(8, [1240, 1241]), ifMatch: tag(copy, "first-coins-changes", "fc1") }, masks: [] },
       ],
     });
   });
@@ -242,13 +245,13 @@ describe("what changed since the wallet's copy", () => {
 
   it("a changed generation unit: its masks and its group roots again, cut at the full groups", () => {
     const copy = at(dustMainnet(), H, { "generation-paths": { changed: [[H - 10, H - 10]] } });
-    const now = at(copy, H + 2, { "generation-paths": { changed: [[H + 2, H + 2]], etag: h("g1") } });
+    const now = at(copy, H + 2, { "generation-paths": { changed: [[H + 2, H + 2]], etag: tag(copy, "generation-paths", "g1") } });
     // 10,410 generation records: 40 full groups; unit 0 holds groups 0 to 2,047, so roots 0 to 39 again.
     expect(changesSince(copy, now).names).toEqual([
       {
         name: "generation-paths",
         why: "updated",
-        file: { ...entries(32, [0, 40]), ifMatch: h("g1") },
+        file: { ...entries(32, [0, 40]), ifMatch: tag(copy, "generation-paths", "g1") },
         masks: masks(H + 2, "generation-paths/0/0", "generation-paths/0/1"),
       },
     ]);
@@ -264,14 +267,14 @@ describe("what changed since the wallet's copy", () => {
       "generation-paths": { tables: 2, rows: 2048, cols: 8192, changed: [Array(4).fill(H - 10), Array(4).fill(H - 10)] },
     });
     const now = at(copy, H + 2, {
-      "generation-paths": { changed: [Array(4).fill(H - 10), [H - 10, H - 10, H + 2, H + 2]], etag: h("g2") },
+      "generation-paths": { changed: [Array(4).fill(H - 10), [H - 10, H - 10, H + 2, H + 2]], etag: tag(copy, "generation-paths", "g2") },
     });
     // Unit 1 of every table is keys 1 × 2,048 × 2 = 4,096 to 8,191; the file holds 7,812 full groups.
     expect(changesSince(copy, now).names).toEqual([
       {
         name: "generation-paths",
         why: "updated",
-        file: { ...entries(32, [4096, 7812]), ifMatch: h("g2") },
+        file: { ...entries(32, [4096, 7812]), ifMatch: tag(copy, "generation-paths", "g2") },
         masks: masks(H + 2, "generation-paths/1/2", "generation-paths/1/3"),
       },
     ]);
@@ -289,17 +292,17 @@ describe("what changed since the wallet's copy", () => {
     // 10,410 → 10,500 first coins: group 40 becomes full (root 40 joins the file) and unit 0 changed.
     const now = at(copy, H + 2, {
       "first-coins": { entries: 10500, changed: [[H + 2]] },
-      "generation-paths": { changed: [[H + 2, H + 2]], etag: h("g3") },
+      "generation-paths": { changed: [[H + 2, H + 2]], etag: tag(copy, "generation-paths", "g3") },
     });
-    expect(changesSince(copy, now).names.find((n) => n.name === "generation-paths")!.file).toEqual({ ...entries(32, [0, 41]), ifMatch: h("g3") });
+    expect(changesSince(copy, now).names.find((n) => n.name === "generation-paths")!.file).toEqual({ ...entries(32, [0, 41]), ifMatch: tag(copy, "generation-paths", "g3") });
   });
 
   it("new nullifiers: the file's new entries, and no masks of the nullifier table at a sync", () => {
     const copy = shielded50Million();
-    const now = at(copy, copy.height + 1, { nullifiers: { entries: 50_000_003, etag: h("n2") } });
+    const now = at(copy, copy.height + 1, { nullifiers: { entries: 50_000_003, etag: tag(copy, "nullifiers", "n2") } });
     expect(changesSince(copy, now)).toEqual({
       dropped: [],
-      names: [{ name: "nullifiers", why: "updated", file: { ...entries(7, [50_000_000, 50_000_003]), ifMatch: h("n2") }, masks: [] }],
+      names: [{ name: "nullifiers", why: "updated", file: { ...entries(7, [50_000_000, 50_000_003]), ifMatch: tag(copy, "nullifiers", "n2") }, masks: [] }],
     });
   });
 
@@ -371,31 +374,45 @@ describe("what changed since the wallet's copy", () => {
 
   it("a new ledger era: every Dust file and mask from the start, the copy dropped", () => {
     const copy = dustMainnet();
+    // The new era's files: every etag of its own era.
+    const era = { ...copy, eraFirstHeight: H + 1 };
     const now = at(copy, H + 10, {
-      spends: { entries: 10, etag: h("s3") },
-      paths: { leaves: 12, rows: 2048, cols: 4096 },
-      "first-coins": { entries: 3, changed: [[H + 10]] },
-      "first-coins-changes": { entries: 0 },
-      "generation-paths": { changed: [[H + 10, H + 10]] },
-      "date-map": { entries: 1, etag: h("d3") },
-    }, { eraFirstHeight: H + 1 });
+      spends: { entries: 10, etag: tag(era, "spends", "s3") },
+      paths: { leaves: 12, rows: 2048, cols: 4096, etag: tag(era, "paths", "p3") },
+      "first-coins": { entries: 3, changed: [[H + 10]], etag: tag(era, "first-coins", "f3") },
+      "first-coins-changes": { entries: 0, etag: tag(era, "first-coins-changes", "fc3") },
+      "generation-paths": { changed: [[H + 10, H + 10]], etag: tag(era, "generation-paths", "g4") },
+      "date-map": { entries: 1, etag: tag(era, "date-map", "d3") },
+    }, { eraFirstHeight: era.eraFirstHeight });
     expect(changesSince(copy, now)).toEqual({
       restart: "era",
       dropped: ["spends", "paths", "first-coins", "first-coins-changes", "generation-paths", "date-map"],
       names: [
-        { name: "spends", why: "new", file: { kind: "chunks", from: 0, chunk: 0, indexBytes: [0, 8], skip: 0, ifMatch: h("s3") }, masks: [] },
+        { name: "spends", why: "new", file: { kind: "chunks", from: 0, chunk: 0, indexBytes: [0, 8], skip: 0, ifMatch: tag(era, "spends", "s3") }, masks: [] },
         { name: "paths", why: "new", masks: masks(H + 10, "paths/0/0", "paths/0/1") },
         { name: "first-coins", why: "new", file: { ...entries(4, [0, 3]), ifMatch: now.names["first-coins"]!.etag }, masks: masks(H + 10, "first-coins/0/0") },
         { name: "first-coins-changes", why: "new", masks: [] },
         { name: "generation-paths", why: "new", masks: masks(H + 10, "generation-paths/0/0", "generation-paths/0/1") },
-        { name: "date-map", why: "new", file: { kind: "whole", ifMatch: h("d3") }, masks: [] },
+        { name: "date-map", why: "new", file: { kind: "whole", ifMatch: tag(era, "date-map", "d3") }, masks: [] },
       ],
     });
   });
 
   it("a new genesis: everything from the start, though its heights start again", () => {
     const copy = shieldedMainnet();
-    const now = at(copy, 30, { commitments: { entries: 5 }, nullifiers: { entries: 2 } }, { genesis: h("another chain") });
+    // Another chain's files: every etag of its own genesis.
+    const other = { ...copy, genesis: h("another chain") };
+    const now = at(
+      copy,
+      30,
+      {
+        commitments: { entries: 5, etag: tag(other, "commitments", "another chain commitments") },
+        nullifiers: { entries: 2, etag: tag(other, "nullifiers", "another chain nullifiers") },
+        paths: { etag: tag(other, "paths", "another chain paths") },
+        "date-map": { etag: tag(other, "date-map", "another chain date-map") },
+      },
+      { genesis: other.genesis },
+    );
     const c = changesSince(copy, now);
     expect(c.restart).toBe("genesis");
     expect(c.dropped).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
@@ -425,10 +442,10 @@ describe("what changed since the wallet's copy", () => {
 
   it("the spend file from the chunk holding the wallet's next entry; the date map whole when it changed", () => {
     const d = dustMainnet();
-    const now = at(d, H + 1, { spends: { entries: 923_160, etag: h("s1") }, "date-map": { entries: 20, etag: h("d1") } });
+    const now = at(d, H + 1, { spends: { entries: 923_160, etag: tag(d, "spends", "s1") }, "date-map": { entries: 20, etag: tag(d, "date-map", "d1") } });
     expect(changesSince(d, now).names).toEqual([
-      { name: "spends", why: "updated", file: { kind: "chunks", from: 923_157, chunk: 225, indexBytes: [1800, 1808], skip: 1557, ifMatch: h("s1") }, masks: [] },
-      { name: "date-map", why: "updated", file: { kind: "whole", ifMatch: h("d1") }, masks: [] },
+      { name: "spends", why: "updated", file: { kind: "chunks", from: 923_157, chunk: 225, indexBytes: [1800, 1808], skip: 1557, ifMatch: tag(d, "spends", "s1") }, masks: [] },
+      { name: "date-map", why: "updated", file: { kind: "whole", ifMatch: tag(d, "date-map", "d1") }, masks: [] },
     ]);
     const aligned = at(d, H, { spends: { entries: 921_600 } });
     expect(changesSince(aligned, now).names[0]!.file).toMatchObject({ from: 921_600, chunk: 225, skip: 0 });

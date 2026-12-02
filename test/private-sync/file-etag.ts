@@ -12,3 +12,9 @@ export function etagOf(module: string, manifest: object, name: string, bytes: Ui
   const contentHash = createHash("sha256").update(bytes).digest("hex");
   return fileEtag({ genesis, era: eraFirstHeight ?? 0, module, name }, contentHash);
 }
+
+/**
+ * The `etag` of an example file of `module` named `name` whose bytes are `label`'s ASCII bytes, at a height of
+ * `manifest`: what a test's or a vector's example manifest names for a file that does not exist.
+ */
+export const labelEtagOf = (module: string, manifest: object, name: string, label: string): string => etagOf(module, manifest, name, Buffer.from(label, "ascii"));

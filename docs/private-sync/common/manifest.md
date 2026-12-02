@@ -6,7 +6,7 @@ This document is written by `scripts/private-sync/manifest-document.ts` from the
 
 ## The two manifests on Mainnet
 
-At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here; the vector files hold them whole (SHA-256 of labels, for illustration), and the date map's and the change log's counts are illustrative too. The Dust parameters are ledger 9's initial ones.
+At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here; the vector files hold them whole. No file lies behind these examples: the genesis, the block hash and the roots are SHA-256 of labels, and each `etag` is the etag of a file whose bytes are a label (`etags.json` gives each, [public-files.md](public-files.md#the-etag) the etag), so anyone computes it again. The date map's and the change log's counts are illustrative too. The Dust parameters are ledger 9's initial ones.
 
 ```jsonc
 // GET manifest of mod-shielded
@@ -19,10 +19,10 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
   "oldestHeight": 3604981,
   "globalTtl": 3600,
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
-  "commitments": { "fileBytes": 36, "tableBytes": 98, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "37a1f600…" },
-  "nullifiers": { "fileBytes": 7, "tableBytes": 33, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "9ec4a7bc…" },
-  "paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "b0397771…", "openRoot": "2d574b78…", "etag": "b018697f…" },
-  "date-map": { "entries": 250, "etag": "19e9d9c5…" }
+  "commitments": { "fileBytes": 36, "tableBytes": 98, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "10d999f8…" },
+  "nullifiers": { "fileBytes": 7, "tableBytes": 33, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "84e7e6b4…" },
+  "paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "b0397771…", "openRoot": "2d574b78…", "etag": "383c4c7e…" },
+  "date-map": { "entries": 250, "etag": "03194916…" }
 }
 ```
 
@@ -39,12 +39,12 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
   "eraFirstHeight": 3346139,
   "parameters": { "nightDustRatio": "5000000000", "generationDecayRate": "8267", "dustGracePeriodSeconds": "10800" },
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
-  "spends": { "chunkEntries": 4096, "entries": 923157, "etag": "90fdb7c8…" },
-  "paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 12288, "cols": 4096, "root": "4257ee9c…", "openRoot": "3c36b85b…", "etag": "ccf269da…" },
-  "first-coins": { "fileBytes": 4, "tableBytes": 64, "entries": 10410, "tables": 1, "rows": 2048, "cols": 2048, "changed": [[3604998]], "etag": "a60f4bd4…" },
-  "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "8dd25f2b…" },
-  "generation-paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "38da37cf…", "openRoot": "a121d062…", "changed": [[3604998, 3604998]], "etag": "7951ad23…" },
-  "date-map": { "entries": 19, "etag": "5b45f574…" }
+  "spends": { "chunkEntries": 4096, "entries": 923157, "etag": "335bbfe7…" },
+  "paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 12288, "cols": 4096, "root": "4257ee9c…", "openRoot": "3c36b85b…", "etag": "490e8aa8…" },
+  "first-coins": { "fileBytes": 4, "tableBytes": 64, "entries": 10410, "tables": 1, "rows": 2048, "cols": 2048, "changed": [[3604998]], "etag": "25b2fd87…" },
+  "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "ac7cf74a…" },
+  "generation-paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "38da37cf…", "openRoot": "a121d062…", "changed": [[3604998, 3604998]], "etag": "e0c873fe…" },
+  "date-map": { "entries": 19, "etag": "be20e7de…" }
 }
 ```
 
@@ -282,3 +282,4 @@ In `test/private-sync/vectors/manifest/`; `test/private-sync/tables/manifest-vec
 | `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, spend-file entries, date-map pointers, nullifier entries and records and what a record read at a position says, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier entries' and records' bytes, written by hand |
 | `changes.json` | What changed since a copy: pairs of manifests and what a wallet reads again. Recorded from the library; each case is also checked against a fresh wallet's masks at the new height |
 | `refusals.json` | Manifests a client refuses, each with the field at fault |
+| `etags.json` | What each `etag` of these manifests stands for: per manifest and name, the label the file's bytes are, their SHA-256 and the etag, with the manifest's genesis, era and module; written with the `etag`s by `write-etags.ts` beside it |
