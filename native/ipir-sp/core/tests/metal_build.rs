@@ -439,6 +439,10 @@ fn a_build_that_fails_is_compiled_on_the_cpu_with_a_warning() {
     let device = placed_on(&backends);
     let twins = twin_tables(&device, ROWS, 4, 2, 941);
     let [on_cpu, on_device] = &twins;
+    // A call installs the build's blocks, which the upload thread may not have yet: otherwise the next step can replace
+    // block 0 first, and its copy on the GPU is dropped uninstalled.
+    same(&twins, 939);
+    assert_eq!(metal.compile_counts().installed, 2);
     // A fault of the shared layer: the device refuses the compile's buffers before it starts.
     metal.inject(Fault::Compile);
     for t in &twins {
