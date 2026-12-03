@@ -222,7 +222,7 @@ each v9 package also pins an older `midnight-circuits` (6.2.1 at rc.3, 6.3.0 at 
 2.2.0); that one is left as it is.
 
 A zswap output's preimage evidence (`v8/patches/0007-…`, `v9-rc3/patches/0008-…`, `v9-rc5/patches/0009-…`,
-`v9/patches/0009-…`, the same lines in each, last). The published packages describe a `zswapOutput` event by its
+`v9/patches/0009-…`, the same lines in each). The published packages describe a `zswapOutput` event by its
 commitment, contract and tree index only, though the event holds the output's `ZswapPreimageEvidence`
 (`ledger/src/events.rs`): its coin encrypted to the recipient, its coin and recipient in the clear (outputs the
 shielded treasury payment makes, a system transaction disabled in all four releases), or nothing (outputs whose sender

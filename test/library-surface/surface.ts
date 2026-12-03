@@ -24,7 +24,7 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
   values: Object.freeze([
     "CORE_BLOCK_PARSED", "CORE_CHAIN_EVENTS", "CORE_CONTRACT_LOGS_FAST", "CORE_CONTRACT_LOGS_FULL",
     "CORE_CONTRACT_STATES", "CORE_DUST_GENERATIONS", "CORE_DUST_SPENDS", "CORE_LEDGER_PARAMETERS",
-    "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "InMemoryBlockSource", "MOD_DUST", "MOD_DUST_FIRST_COINS",
+    "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "ContractStateReader", "InMemoryBlockSource", "MOD_DUST", "MOD_DUST_FIRST_COINS",
     "MOD_DUST_GENERATION_PATHS", "MOD_DUST_PATHS", "MOD_DUST_SPENDS", "MOD_SHIELDED", "MOD_SHIELDED_COMMITMENTS",
     "MOD_SHIELDED_NULLIFIERS", "MOD_SHIELDED_OUTPUTS", "MOD_SHIELDED_PATHS", "POINTS", "RouteError",
     "TOKEN_METADATA", "TOKEN_METADATA_API", "TokenMetadataRevisionGap", "TokenMetadataStartAfterDatabase",
@@ -32,12 +32,12 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "contractLogsItemOf", "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute", "defineConfig",
     "defineModule", "defineRoute", "defineTopic", "dustGenerationsItemOf", "dustSpendsItemOf", "encodeCanonical",
     "encodeRow", "finalizedHeight", "heightVersionedTable", "hexBytes", "invalidRequest", "ledgerParameterReaderOf",
-    "ledgerParametersItemOf", "messagePortChannel", "pageCursor", "readChainDataView", "retainedStatesOf",
+    "ledgerParametersItemOf", "messagePortChannel", "pageCursor", "readChainDataView", "readContractState", "retainedStatesOf",
     "startUmbraDB", "uintText", "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
   ]),
   types: Object.freeze([
     "Address", "ApiRegistry", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef",
-    "BlockRun", "BlockWriteHandle", "ContractLog", "CoreVersion", "DustEventFields", "DustFirstCoin",
+    "BlockRun", "BlockWriteHandle", "ContractLog", "ContractStateAt", "ContractStateReaderOptions", "CoreVersion", "DustEventFields", "DustFirstCoin",
     "DustFirstCoinRow", "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustParameterValues",
     "DustRow", "DustSpend", "DustSpendRow", "Entry", "ErrorCode", "FeePriceValues", "FieldKind", "FieldSchema",
     "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage", "LedgerParameterReader", "LedgerParametersAt",

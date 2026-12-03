@@ -24,7 +24,7 @@ function packageOf(ledger: LedgerName): Promise<LedgerPackage> {
   return loaded;
 }
 
-const hex = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 
 port.on("message", async (request: StateRequest) => {
   let answer: StateAnswer;
@@ -48,12 +48,9 @@ port.on("message", async (request: StateRequest) => {
     }
     answer = { id: request.id, bytes };
   } catch (error) {
-    answer = { id: request.id, error: error instanceof Error ? error.message : String(error) };
-    // A trap leaves the WebAssembly instance unusable: end the thread so the reader starts a new one.
-    if (error instanceof WebAssembly.RuntimeError) {
-      port.postMessage(answer);
-      process.exit(1);
-    }
+    // A trap leaves the WebAssembly instance unusable, so the reader ends the thread and starts another.
+    const fatal = error instanceof WebAssembly.RuntimeError;
+    answer = { id: request.id, error: error instanceof Error ? error.message : String(error), fatal };
   }
   port.postMessage(answer);
 });

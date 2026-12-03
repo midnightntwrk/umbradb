@@ -38,7 +38,9 @@ export interface StateRequest {
 }
 
 /** The worker thread's answer. */
-export type StateAnswer = { readonly id: number; readonly bytes: Uint8Array } | { readonly id: number; readonly error: string };
+export type StateAnswer =
+  | { readonly id: number; readonly bytes: Uint8Array }
+  | { readonly id: number; readonly error: string; readonly fatal: boolean };
 
 const STATE_SQL = `SELECT s.height, s.state_key, b.ledger_version FROM ${STATES_TABLE} s
   JOIN core_block_commit.blocks b ON b.height = s.height
@@ -47,7 +49,7 @@ const NODES_SQL = "SELECT node_key, data, children FROM core_ledger_state.nodes 
 
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 
-const hex = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex");
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 
 /** A copy that owns its buffer, so posting it to the thread does not copy the buffer a driver may have sliced it from. */
 const own = (bytes: unknown): Uint8Array => new Uint8Array(bytes as Uint8Array);
@@ -143,8 +145,12 @@ export class ContractStateReader {
       const pending = this.#pending.get(answer.id);
       if (pending === undefined) return;
       this.#pending.delete(answer.id);
-      if ("bytes" in answer) pending.resolve(answer.bytes);
-      else pending.reject(new Error(`reading a contract state failed: ${answer.error}`));
+      if ("bytes" in answer) {
+        pending.resolve(answer.bytes);
+        return;
+      }
+      pending.reject(new Error(`reading a contract state failed: ${answer.error}`));
+      if (answer.fatal) void worker.terminate();
     });
     const end = (error: Error): void => {
       if (this.#worker === worker) this.#worker = null;
