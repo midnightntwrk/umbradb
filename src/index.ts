@@ -13,7 +13,7 @@
  *   `retainedStatesOf`.
  * - **Public modules**: {@link TOKEN_METADATA}, MIP-0018 token metadata in its tables, and the errors its refused
  *   starts carry ({@link TokenMetadataStartAfterDatabase}, {@link TokenMetadataRevisionGap}); {@link TOKEN_METADATA_API},
- *   the route over them; {@link MOD_SHIELDED}, private shielded sync, and {@link MOD_DUST}, private Dust sync (their
+ *   the route over them; {@link CONFIDENTIAL_TOKEN_RPC}, a confidential token's balances for MetaMask; {@link MOD_SHIELDED}, private shielded sync, and {@link MOD_DUST}, private Dust sync (their
  *   submodules give their names: {@link MOD_SHIELDED_NULLIFIERS}, `mod-shielded`'s nullifier file and table,
  *   {@link MOD_DUST_SPENDS}, the Dust spend file, and {@link MOD_DUST_FIRST_COINS}, `mod-dust`'s first coins).
  * - **Contract logs**: {@link contractLogsItemOf} and {@link unresolvedLogSitesOf}, a module's reads of the
@@ -63,6 +63,7 @@ export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
 export type { CoreVersion } from "./config/build.js";
 export { TOKEN_METADATA, TokenMetadataRevisionGap, TokenMetadataStartAfterDatabase } from "./features/token-metadata/token-metadata.js";
 export { TOKEN_METADATA_API } from "./features/token-metadata-api/token-metadata-api.js";
+export { CONFIDENTIAL_TOKEN_RPC } from "./features/confidential-token-rpc/confidential-token-rpc.js";
 export { MOD_SHIELDED } from "./features/mod-shielded/mod-shielded.js";
 export { MOD_SHIELDED_COMMITMENTS } from "./features/mod-shielded-commitments/mod-shielded-commitments.js";
 export { MOD_SHIELDED_OUTPUTS } from "./features/mod-shielded-outputs/mod-shielded-outputs.js";

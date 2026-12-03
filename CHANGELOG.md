@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- `confidential-token-rpc` (`CONFIDENTIAL_TOKEN_RPC`): registers a holder's key for each of several confidential
+  token contracts (in memory) and serves MetaMask's JSON-RPC for them, each token as an ERC-20 on one custom network.
+  Each contract names a kind that reads it; the only one, `oz-cft-v0.4`, answers balances of 0 for now. `tools/confidential-token-register/` registers a holder through Veritee's attested proxy. The Veritee
+  image runs it for the preview contract (`UMBRADB_PUBLIC_URL`, `UMBRADB_CFT_*`).
 - `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR
   Apache-2.0`; one file holds code of YPIR, MIT, named in `NOTICE` with its licence), copied unchanged into
   `vendor/ipir-sp/` with `vendor/ORIGIN.md`, the licence texts, `vendor/check-copy.sh`, which compares every path of

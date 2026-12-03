@@ -1261,7 +1261,7 @@ command ignores it. `/config` shows the addresses as bound and, in `network`, ea
   to 64 MiB, the reads confined, one channel per instance id. `messagePortChannel(port)` adapts a browser or
   `worker_threads` `MessagePort`.
 
-## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded` and `mod-dust`
+## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded`, `mod-dust` and `confidential-token-rpc`
 
 UmbraDB's package carries two public modules that are not core modules, for the token metadata of
 [MIP-0018](https://github.com/midnightntwrk/midnight-improvement-proposals/blob/eb94bc182221cd937a84ed66a5f903b060f165ab/mips/mip-0018-on-chain-token-metadata.md):
@@ -1456,6 +1456,20 @@ builder's file is an `InPlaceFile` edited for each group a block closed or whose
 follower appended leaves and rewrites; its start restores the tree at the file's height and gives it the blocks since.
 It requires `mod-dust-registry`, `ledger-state` and `dust-generations`; its tree's size is `first-coins.entries`, so its
 name is published only beside `mod-dust-first-coins`.
+
+### `confidential-token-rpc`: confidential token balances in MetaMask
+
+`confidential-token-rpc` (`src/features/confidential-token-rpc/`) shows a holder's balances in confidential token
+contracts to MetaMask, each as an ERC-20 token on one custom network. `POST /confidential-token-rpc/v1/registrations`
+takes the holder's EVM address and a key per contract (`keys: [{contract, key}]`) and answers a network URL with a
+fresh access token; `POST /confidential-token-rpc/v1/rpc/:token` (a raw handler) answers MetaMask's JSON-RPC for that
+registration. Registrations are held in memory only, so a restart forgets them. Keys are secrets: in a TEE, expose
+the registration route only through an attested channel. Confidential tokens have no standard, so each contract names
+a kind (`TokenKind`, `reader.ts`) that parses its keys and reads its balances; the only one shipped, `oz-cft-v0.4`
+(OpenZeppelin's ConfidentialFungibleToken, a key being `ElGamal.secretToScalar(ek)`), answers 0 until its state is
+decoded. Its settings (all operational): `contracts` (each `contract`, `kind` and `tokenAddress`, by default the
+contract address's first 20 bytes), `chainId`, `publicUrl` and `maxRegistrations`. `tools/confidential-token-register/`
+registers a holder, through Veritee's attested proxy or directly.
 
 ## Appendix A. Reference
 

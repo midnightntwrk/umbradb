@@ -25,8 +25,8 @@ the application disk.
 
 ## The contract
 
-- **Configuration.** The modules are fixed in `umbradb.config.ts` (the same set as the umbradb host's
-  `deploy/umbradb.config.ts`), so what is stored is fixed by the image digest. Everything about where it runs comes
+- **Configuration.** The modules are fixed in `umbradb.config.ts` (the umbradb host's set from
+  `deploy/umbradb.config.ts`, plus `confidential-token-rpc`), so what is stored is fixed by the image digest. Everything about where it runs comes
   from `UMBRADB_*` variables, listed at the top of that file. `UMBRADB_NETWORK` and `UMBRADB_NODE_URL` are required.
   In a TEE they must be set where they are measured (for Veritee, the Compose file), not read from the persistent
   disk. A missing or invalid variable fails `umbradb run` with a message naming it.
@@ -39,6 +39,12 @@ the application disk.
 - **Database role.** The login needs `CREATEROLE`, because UmbraDB creates its module roles. The database is
   `umbradb_<network>` unless `UMBRADB_DB_NAME` says otherwise.
 - **Ports.** The module API is on 8091 and the admin endpoints are on 8081 (defaults, on 0.0.0.0).
+- **`confidential-token-rpc`.** It serves the contracts in `UMBRADB_CFT_CONTRACTS` to MetaMask (on preview,
+  by default, the ConfidentialFungibleToken contract `aa546c28…0985`). `POST /confidential-token-rpc/v1/registrations`
+  carries a holder's secret keys: expose it only through
+  the attested proxy, never on the public site. Registrations live in memory, so a restart drops them. Set
+  `UMBRADB_PUBLIC_URL` to the API's public base URL so registrations answer whole MetaMask URLs. On a database already
+  past height 0, set `UMBRADB_CFT_START` above its cursor (and keep it), or UmbraDB refuses the new entry.
 - **Outbound.** Only the node, over `wss://` on 443.
 - **Stopping.** SIGTERM lets the height in progress finish; allow about 60 seconds.
 - **Health.** The image's `HEALTHCHECK` asks UmbraDB's `/health/ready` on the admin address
