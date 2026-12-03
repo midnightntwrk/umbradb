@@ -154,7 +154,7 @@ export class RecordKey {
   }
 
   seal(aad: Uint8Array, plaintext: Uint8Array): Buffer {
-    const cipher = createCipheriv("aes-256-gcm", this.key, this.#nextNonce()).setAAD(aad);
+    const cipher = createCipheriv("aes-256-gcm", this.key, this.#nextNonce(), { authTagLength: 16 }).setAAD(aad);
     return Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
   }
 
@@ -162,7 +162,7 @@ export class RecordKey {
     const nonce = this.#nextNonce();
     if (ciphertext.length < 16) throw new ProtocolError("record authentication failed");
     try {
-      const decipher = createDecipheriv("aes-256-gcm", this.key, nonce).setAAD(aad);
+      const decipher = createDecipheriv("aes-256-gcm", this.key, nonce, { authTagLength: 16 }).setAAD(aad);
       decipher.setAuthTag(ciphertext.subarray(-16));
       return Buffer.concat([decipher.update(ciphertext.subarray(0, -16)), decipher.final()]);
     } catch {

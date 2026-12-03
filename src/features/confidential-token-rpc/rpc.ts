@@ -57,7 +57,7 @@ export type RpcResponse =
   | { readonly jsonrpc: "2.0"; readonly id: Id; readonly result: unknown }
   | { readonly jsonrpc: "2.0"; readonly id: Id; readonly error: RpcError };
 
-class Refusal extends Error {
+class RpcRefusal extends Error {
   constructor(
     readonly code: number,
     message: string,
@@ -92,8 +92,8 @@ function abiString(text: string): string {
   return `0x${word(32n)}${word(BigInt(bytes.length))}${padded.toString("hex")}`;
 }
 
-const invalidParams = (message: string) => new Refusal(RPC_ERRORS.invalidParams, message);
-const reverted = (message: string) => new Refusal(RPC_ERRORS.reverted, `execution reverted: ${message}`, "0x");
+const invalidParams = (message: string) => new RpcRefusal(RPC_ERRORS.invalidParams, message);
+const reverted = (message: string) => new RpcRefusal(RPC_ERRORS.reverted, `execution reverted: ${message}`, "0x");
 
 function paramsOf(request: Record<string, unknown>): readonly unknown[] {
   const { params } = request;
@@ -109,7 +109,7 @@ function addressParam(value: unknown, what: string): Uint8Array {
 
 /** The height a block tag or number names, or null for one above the committed height. */
 async function heightOf(tag: unknown, context: RpcContext): Promise<bigint | null> {
-  if (context.height === null) throw new Refusal(RPC_ERRORS.server, "no block has been committed yet");
+  if (context.height === null) throw new RpcRefusal(RPC_ERRORS.server, "no block has been committed yet");
   if (tag === undefined || tag === "latest" || tag === "safe" || tag === "finalized" || tag === "pending") {
     return context.height;
   }
@@ -199,9 +199,9 @@ async function resultOf(method: string, params: readonly unknown[], context: Rpc
     case "eth_estimateGas":
     case "eth_sendRawTransaction":
     case "eth_sendTransaction":
-      throw new Refusal(RPC_ERRORS.server, "this network is read-only");
+      throw new RpcRefusal(RPC_ERRORS.server, "this network is read-only");
     default:
-      throw new Refusal(RPC_ERRORS.methodNotFound, "the method is not supported");
+      throw new RpcRefusal(RPC_ERRORS.methodNotFound, "the method is not supported");
   }
 }
 
@@ -222,7 +222,7 @@ async function answerOne(request: unknown, context: RpcContext): Promise<RpcResp
     const result = await resultOf(fields.method, paramsOf(fields), context);
     return fields.id === undefined ? null : { jsonrpc: "2.0", id, result };
   } catch (error) {
-    if (!(error instanceof Refusal)) throw error;
+    if (!(error instanceof RpcRefusal)) throw error;
     if (fields.id === undefined) return null;
     const rpcError = error.data === undefined
       ? { code: error.code, message: error.message }
