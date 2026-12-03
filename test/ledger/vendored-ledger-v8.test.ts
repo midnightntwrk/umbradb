@@ -25,4 +25,5 @@ describeNodeStoreExports("vendored ledger v8", {
     free(zswap);
     return bytes;
   },
+  loadsContractStates: false,
 });
