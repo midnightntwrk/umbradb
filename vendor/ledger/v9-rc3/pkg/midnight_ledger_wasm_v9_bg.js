@@ -8867,6 +8867,22 @@ export function leafHash(value) {
 }
 
 /**
+ * The tagged serialization of the contract state whose node has key `stateKey` (a key
+ * `contractStateKey` gave), reading nodes from `store` as `loadState` does: the bytes
+ * `ContractState.serialize` gives and `ContractState.deserialize` reads.
+ * @param {Uint8Array} state_key
+ * @param {any} store
+ * @returns {Uint8Array}
+ */
+export function loadContractState(state_key, store) {
+    const ret = wasm.loadContractState(state_key, store);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
  * Loads the ledger state whose root node has key `stateKey`, reading nodes from `store`
  * synchronously as they are needed. The store stays installed for later reads.
  *

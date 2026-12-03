@@ -39,6 +39,12 @@ export { CORE_CONTRACT_LOGS_FAST } from "./backbone/core-contract-logs-fast/core
 export { CORE_CONTRACT_LOGS_FULL } from "./backbone/core-contract-logs-full/core-contract-logs-full.js";
 export { CORE_CONTRACT_STATES } from "./backbone/core-contract-states/core-contract-states.js";
 export {
+  type ContractStateAt,
+  ContractStateReader,
+  type ContractStateReaderOptions,
+  readContractState,
+} from "./backbone/core-contract-states/read.js";
+export {
   CORE_DUST_GENERATIONS,
   type DustFirstCoinRow,
   type DustGenerations,

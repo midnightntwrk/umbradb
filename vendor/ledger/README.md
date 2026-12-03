@@ -239,6 +239,12 @@ details, declared in the package's `.d.ts`:
 `test/ledger/zswap-output-evidence.test.ts` checks, in each package, that the 224 bytes are the ciphertext the
 transaction itself holds for the output, read from the package's `Transaction` (`test/ledger/evidence-checks.ts`).
 
+A contract's state by its key (`v9/patches/0010-…`, `v9-rc5/patches/0010-…`, `v9-rc3/patches/0009-…`, the same
+lines in each). `loadContractState(stateKey, store)` loads the contract state stored under a key `contractStateKey`
+gave, reading nodes from `store` as `loadState` does, and returns its tagged serialization: the bytes the published
+`ContractState.serialize` gives. `readContractState` (`src/backbone/core-contract-states/read.ts`) serves them at
+request time. The v8 package does not have it, so contract states stored below the v8 → v9 fork are not served.
+
 The v8 package has no `decodeLogItem`: v8 contract logs are not MIP-0002 events, and the v8 adapter returns null for
 them. The owner proposes these patches upstream, as a few pull requests, once `midnight-ledger`
 is stable; each is dropped once upstream releases it.
