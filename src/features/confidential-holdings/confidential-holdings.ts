@@ -17,7 +17,7 @@ import { HoldingsHub } from "./hub.js";
 export const CONFIDENTIAL_HOLDINGS_ID = "confidential-holdings";
 
 /** The `process` item: the module's {@link HoldingsHub}. */
-export const CONFIDENTIAL_HOLDINGS_ITEM = "confidential-holdings";
+export const CONFIDENTIAL_HOLDINGS_ITEM = "holdings-hub";
 
 const OPERATIONAL = { kind: "operational" } as const;
 
