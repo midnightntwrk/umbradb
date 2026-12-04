@@ -1474,7 +1474,7 @@ registers a holder, through Veritee's attested proxy or directly.
 ### Confidential holdings: `confidential-holdings`, `holdings-oz-cft` and `holdings-rest-api`
 
 `confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
-`confidential-holdings`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
+`holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
 frontend modules call at request time. A client opens a session with a credential per source; the session keeps what
 each source opened for it, in memory only, until it is closed or unused for `idleSeconds`. Its settings (all
 operational): `maxSessions`, `idleSeconds` and `maxCredentials`.
