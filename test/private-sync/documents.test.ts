@@ -656,7 +656,7 @@ const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: s
   ["common/manifest.md", 239, "group roots of a changed unit read again: the same list for every wallet with that copy"],
   ["common/manifest.md", 283, "the vectors of what a returning wallet reads again"],
   ["common/merkle-path.md", 116, "a group's record read again must equal the one held: a check of what a read gave"],
-  ["common/public-files.md", 150, "a public file read whole again when its etag differs: a public route, the same for every wallet"],
+  ["common/public-files.md", 153, "a public file read whole again when its etag differs: a public route, the same for every wallet"],
   ["dust/commitment-path.md", 134, "at once: the chains a call holds together"],
   ["dust/first-coins.md", 154, "a candidate read again only inside the next sync's own calls"],
   ["dust/first-coins.md", 160, "the generation group the next sync reads, as every sync does"],

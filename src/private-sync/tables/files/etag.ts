@@ -9,15 +9,18 @@
  *                    ‖ 0x00
  *                    ‖ genesis                    32 bytes
  *                    ‖ era                        8 bytes, unsigned, little-endian
- *                    ‖ length(module) ‖ module    1 byte, then ASCII
- *                    ‖ length(name)   ‖ name      1 byte, then ASCII
+ *                    ‖ length(module) ‖ module    unsigned LEB128, then ASCII
+ *                    ‖ length(name)   ‖ name      unsigned LEB128, then ASCII
  *                    ‖ content hash ) )           32 bytes
  * ```
  *
- * `era` is the manifest's `eraFirstHeight`, and 0 for a module whose manifest has none (`mod-shielded`).
+ * `era` is the manifest's `eraFirstHeight`, and 0 for a module whose manifest has none (`mod-shielded`). A length is
+ * unsigned LEB128 (`./leb128.ts`), so the format bounds no name. A name is at most 64 characters, and a length under
+ * 128 is one byte holding it, so each length is one byte; from 128 on a length takes more.
  */
 
 import { createHash } from "node:crypto";
+import { encodeLeb128 } from "./leb128.js";
 
 /** The bytes the hash begins with, before a zero byte. */
 export const FILE_ETAG_DOMAIN = "umbradb-file-etag-1";
@@ -53,9 +56,9 @@ export function fileEtag(context: FileEtagContext, contentHash: string): string 
     .update(Uint8Array.of(0))
     .update(Buffer.from(genesis, "hex"))
     .update(eraBytes)
-    .update(Uint8Array.of(module.length))
+    .update(encodeLeb128(module.length))
     .update(module, "ascii")
-    .update(Uint8Array.of(name.length))
+    .update(encodeLeb128(name.length))
     .update(name, "ascii")
     .update(Buffer.from(contentHash, "hex"))
     .digest("hex");

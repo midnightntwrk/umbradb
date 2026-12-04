@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { FILE_ETAG_DOMAIN, type FileEtagContext, fileEtag } from "../../../../src/private-sync/tables/files/index.js";
+import { encodeLeb128, FILE_ETAG_DOMAIN, type FileEtagContext, fileEtag } from "../../../../src/private-sync/tables/files/index.js";
 import { manifestNames, type SyncModule } from "../../../../src/private-sync/tables/manifest.js";
 import { SECOND_FILES } from "../../../../src/private-sync/tables/module/names.js";
 import { seeded } from "./helpers.js";
@@ -22,6 +22,9 @@ const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 const fromHex = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, "hex"));
 
+/** A length as the document gives it, unsigned LEB128: 7 bits a byte, low bits first, the high bit set on every byte but the last. */
+const lengthBytes = (length: number): number[] => (length < 128 ? [length] : [128 + (length % 128), ...lengthBytes(Math.floor(length / 128))]);
+
 /** The bytes the tag hashes, written field by field as the document gives them. */
 function hashedBytes(context: FileEtagContext, contentHash: string): Uint8Array {
   const era = new Uint8Array(8);
@@ -36,9 +39,9 @@ function hashedBytes(context: FileEtagContext, contentHash: string): Uint8Array 
     0,
     ...fromHex(context.genesis),
     ...era,
-    context.module.length,
+    ...lengthBytes(context.module.length),
     ...ascii(context.module),
-    context.name.length,
+    ...lengthBytes(context.name.length),
     ...ascii(context.name),
     ...fromHex(contentHash),
   ]);
@@ -129,7 +132,7 @@ function vector(): Record<string, unknown> {
   );
   return {
     about:
-      "The etag of a public file (docs/private-sync/common/public-files.md): SHA-256 of the domain's 19 ASCII bytes, a zero byte, the genesis (32 bytes), the era (8 bytes, unsigned, little-endian), the module's length (1 byte) and ASCII, the name's length (1 byte) and ASCII, and the content hash, the SHA-256 of the file's bytes (32 bytes). Per row: the module, the name, the genesis, the era (the manifest's eraFirstHeight, 0 for mod-shielded, whose manifest has none), the file's bytes, their content hash, the bytes hashed and the etag. A row with differsFrom is that row but for the field differsIn; the row 'mod-dust first-coins-changes, empty' is a file of no bytes. The genesis and the bytes are drawn from a seeded generator (test/private-sync/tables/files/helpers.ts, seeded(0x5eed)); mod-dust's era is Mainnet's ledger 9 era. Written by test/private-sync/tables/files/etag.test.ts.",
+      "The etag of a public file (docs/private-sync/common/public-files.md): SHA-256 of the domain's 19 ASCII bytes, a zero byte, the genesis (32 bytes), the era (8 bytes, unsigned, little-endian), the module's length (unsigned LEB128, one byte for a length under 128) and ASCII, the name's length (the same) and ASCII, and the content hash, the SHA-256 of the file's bytes (32 bytes). Per row: the module, the name, the genesis, the era (the manifest's eraFirstHeight, 0 for mod-shielded, whose manifest has none), the file's bytes, their content hash, the bytes hashed and the etag. A row with differsFrom is that row but for the field differsIn; the row 'mod-dust first-coins-changes, empty' is a file of no bytes. The genesis and the bytes are drawn from a seeded generator (test/private-sync/tables/files/helpers.ts, seeded(0x5eed)); mod-dust's era is Mainnet's ledger 9 era. Written by test/private-sync/tables/files/etag.test.ts.",
     domain: FILE_ETAG_DOMAIN,
     rows,
   };
@@ -206,6 +209,23 @@ describe("fileEtag", () => {
     expect(hashed.length).toBe(19 + 1 + 32 + 8 + 1 + 8 + 1 + 6 + 32);
     expect(hex(hashed.subarray(52, 60))).toBe("db0e330000000000");
     expect(fileEtag(context, contentHash)).toBe(sha256(hashed));
+  });
+
+  it("writes each length as one byte holding it, for a name of every length there is (1 to 64)", () => {
+    for (let length = 1; length <= 64; length++) {
+      const named = { ...context, module: "m".repeat(length), name: "n".repeat(length) };
+      const hashed = hashedBytes(named, contentHash);
+      const whole = 19 + 1 + 32 + 8 + 1 + length + 1 + length + 32;
+      expect([hashed.length, hashed[60], hashed[61 + length]], `${length} characters`).toEqual([whole, length, length]);
+      expect(fileEtag(named, contentHash), `${length} characters`).toBe(sha256(hashed));
+    }
+  });
+
+  it("a length is unsigned LEB128, which bounds no name: 127 is 7f, 128 is 80 01", () => {
+    const lengths = [1, 64, 127, 128, 255, 256, 300, 16_384];
+    const known = ["01", "40", "7f", "8001", "ff01", "8002", "ac02", "808001"];
+    expect(lengths.map((length) => hex(Uint8Array.from(lengthBytes(length))))).toEqual(known);
+    expect(lengths.map((length) => hex(encodeLeb128(length)))).toEqual(known);
   });
 
   it.each<[string, Partial<FileEtagContext>, string?]>([

@@ -123,8 +123,8 @@ etag = SHA-256( "umbradb-file-etag-1"          19 ASCII bytes
               ‖ 0x00
               ‖ genesis                        32 bytes
               ‖ era                            8 bytes, unsigned, little-endian
-              ‖ length(module) ‖ module        1 byte, then ASCII ("mod-shielded", "mod-dust")
-              ‖ length(name)   ‖ name          1 byte, then ASCII ("commitments", "spends-chunks", …)
+              ‖ length(module) ‖ module        unsigned LEB128, then ASCII ("mod-shielded", "mod-dust")
+              ‖ length(name)   ‖ name          unsigned LEB128, then ASCII ("commitments", "spends-chunks", …)
               ‖ SHA-256(file bytes) )          32 bytes
 ```
 
@@ -132,6 +132,9 @@ etag = SHA-256( "umbradb-file-etag-1"          19 ASCII bytes
 - `era` is the manifest's `eraFirstHeight` (the first block of the ledger era a `mod-dust` file begins at), and 0 for
   `mod-shielded`, whose manifest has none: its files never start again at a ledger era.
 - `name` is the name the route serves the file at, `spends-chunks` included.
+- A length is an unsigned LEB128 integer, as the date map's counters ([date-map.md](date-map.md#format)), so the
+  format bounds no name. A name is at most 64 characters (lower-case letters, digits and dashes), and a length under
+  128 is one byte holding it, so each length is one byte; from 128 on a length takes more (128 is `80 01`).
 - The manifest names each file's `etag`; the file route sends it quoted as the answer's `ETag`, `spends-chunks`'s
   included, which no manifest names. Two servers at one height give the same `etag` for a file: they write the same
   bytes from the chain alone.
