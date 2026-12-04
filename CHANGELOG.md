@@ -18,6 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- Confidential holdings, a hub with pluggable sources and frontends: `confidential-holdings` (`CONFIDENTIAL_HOLDINGS`)
+  holds sessions in memory, opened with a credential per source; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads
+  OpenZeppelin's ConfidentialFungibleToken v0.4 balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`)
+  serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
+  with no ledger package, for wallets to reuse.
 - `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR
   Apache-2.0`; one file holds code of YPIR, MIT, named in `NOTICE` with its licence), copied unchanged into
   `vendor/ipir-sp/` with `vendor/ORIGIN.md`, the licence texts, `vendor/check-copy.sh`, which compares every path of

@@ -1,0 +1,186 @@
+/**
+ * The `holdings-oz-cft` module: OpenZeppelin's ConfidentialFungibleToken (v0.4) as a source of `confidential-holdings`.
+ * It registers the source from its `on-start-api`; the reading is the library's (`src/standards/oz-cft/`).
+ *
+ * - **A credential** is `{ contract, key }`: one of the configured contracts, and the holder's
+ *   `ElGamal.secretToScalar(ek)` as 32 bytes of little-endian `0x`-prefixed lowercase hex. Opening it finds the holder's
+ *   account, the one whose stored encryption key the key derives; a key no account registered is refused.
+ * - **A holding** is the account's spendable, pending and escrowed amounts. A balance takes a discrete-log search up to
+ *   2^`searchBits`, so the amounts last read are kept in the session and tried first; an amount past the search leaves
+ *   the holding a lower bound.
+ * - **The state** is read with `readContractState` and deserialized on this thread with the vendored package of the
+ *   block's ledger, loaded once.
+ */
+
+import { z } from "zod";
+import { CONTRACT_STATES_ITEM } from "../../backbone/core-contract-states/core-contract-states.js";
+import { readContractState } from "../../backbone/core-contract-states/read.js";
+import { LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
+import { UMBRADB_VERSION } from "../../config/build.js";
+import type { ReadHandle } from "../../db/api.js";
+import { loadLedgerPackage } from "../../ledger/load.js";
+import { LEDGER_RELEASES } from "../../ledger/releases.js";
+import type { LedgerName } from "../../ledger/types.js";
+import { defineModule } from "../../modules/declaration.js";
+import {
+  type CftState,
+  holdingsOf,
+  readCftState,
+  scalarFromBytes,
+  type StateValueLike,
+} from "../../standards/oz-cft/index.js";
+import { CONFIDENTIAL_HOLDINGS_ITEM, holdingsHubOf } from "../confidential-holdings/confidential-holdings.js";
+import { defineHoldingsSource, type Holding, HoldingsRefusal } from "../confidential-holdings/source.js";
+
+export const HOLDINGS_OZ_CFT_ID = "holdings-oz-cft";
+
+/** The source's name, which a session request's credentials name. */
+export const OZ_CFT_SOURCE = "oz-cft";
+
+const OPERATIONAL = { kind: "operational" } as const;
+const BYTES32 = /^0x[0-9a-f]{64}$/;
+
+const settingsSchema = z.object({
+  /** The token contracts a credential may name. */
+  contracts: z
+    .array(
+      z.object({
+        contract: z.string().regex(BYTES32, { error: "expected a 32-byte contract address as 0x-prefixed lowercase hex" }),
+        /** Where the token's fields start among the contract's; found by their shape when null. */
+        fieldOffset: z.number().int().min(0).nullable().default(null),
+      }),
+    )
+    .min(1)
+    .max(256)
+    .meta(OPERATIONAL),
+  /** A balance's discrete-log search covers [0, 2^searchBits). */
+  searchBits: z.number().int().min(16).max(40).default(32).meta(OPERATIONAL),
+});
+
+const credentialSchema = z.strictObject({ contract: z.string().regex(BYTES32), key: z.string().regex(BYTES32) });
+
+interface Account {
+  readonly contract: string;
+  readonly fieldOffset: number | undefined;
+  readonly scalar: bigint;
+  /** The amounts last read, tried first at the next read. */
+  spendable: bigint | null;
+  pending: bigint | null;
+}
+
+/** A contract's token state at a height, or null when no block at or below it touched the contract. */
+type StateReader = (read: ReadHandle, contract: string, fieldOffset: number | undefined, height: bigint) => Promise<CftState | null>;
+
+/** The part of a ledger package read here. */
+interface ContractStatePackage {
+  readonly ContractState: { deserialize(bytes: Uint8Array): { data: { state: StateValueLike }; free?(): void } };
+}
+
+const packages = new Map<LedgerName, Promise<ContractStatePackage>>();
+
+function rawPackage(ledger: LedgerName): Promise<ContractStatePackage> {
+  let loaded = packages.get(ledger);
+  if (loaded === undefined) {
+    loaded = loadLedgerPackage(ledger, { networkId: "undeployed" }).then((adapter) => {
+      const release = (LEDGER_RELEASES as Readonly<Record<string, { readonly packages: readonly [{ readonly name: string }] } | undefined>>)[ledger];
+      const raw = release === undefined ? undefined : adapter.rawPackages()[release.packages[0].name];
+      if (raw === undefined) throw new Error(`the ${ledger} ledger adapter holds no package of its release`);
+      return raw as ContractStatePackage;
+    });
+    packages.set(ledger, loaded);
+    loaded.catch(() => packages.delete(ledger));
+  }
+  return loaded;
+}
+
+/** Reads through `readContractState`, keeping each contract's last decoded state for the sessions that read it. */
+function contractStates(): StateReader {
+  const last = new Map<string, { height: bigint; state: CftState }>();
+  return async (read, contract, fieldOffset, height) => {
+    const at = await readContractState(read, Buffer.from(contract.slice(2), "hex"), height);
+    if (at === null) return null;
+    const cached = last.get(contract);
+    if (cached?.height === at.height) return cached.state;
+    const decoded = (await rawPackage(at.ledger)).ContractState.deserialize(at.bytes);
+    try {
+      const state = readCftState(decoded.data.state, fieldOffset);
+      last.set(contract, { height: at.height, state });
+      return state;
+    } finally {
+      decoded.free?.();
+    }
+  };
+}
+
+const known = (parts: Record<string, bigint | null>): Record<string, bigint> =>
+  Object.fromEntries(Object.entries(parts).filter((entry): entry is [string, bigint] => entry[1] !== null));
+
+/** The source over `settings`' contracts, reading states with `states`. */
+export function ozCftSource(settings: z.output<typeof settingsSchema>, states: StateReader = contractStates()) {
+  const offsets = new Map(settings.contracts.map((c) => [c.contract, c.fieldOffset ?? undefined]));
+  const searchBound = 1n << BigInt(settings.searchBits);
+  const stateOf = async (read: ReadHandle, account: { contract: string; fieldOffset: number | undefined }, height: bigint) => {
+    const state = await states(read, account.contract, account.fieldOffset, height);
+    if (state === null) throw new HoldingsRefusal("not-found", "no-contract-state", `contract ${account.contract} has no state yet`);
+    return state;
+  };
+  return defineHoldingsSource<{ contract: string; scalar: bigint }, Account>({
+    name: OZ_CFT_SOURCE,
+    parseCredential(credential) {
+      const parsed = credentialSchema.safeParse(credential);
+      if (!parsed.success || !offsets.has(parsed.data.contract)) return null;
+      try {
+        return { contract: parsed.data.contract, scalar: scalarFromBytes(Buffer.from(parsed.data.key.slice(2), "hex")) };
+      } catch {
+        return null;
+      }
+    },
+    async open({ contract, scalar }, read, height) {
+      const account: Account = { contract, fieldOffset: offsets.get(contract), scalar, spendable: null, pending: null };
+      const holdings = holdingsOf(await stateOf(read, account, height), scalar, { searchBound });
+      if (holdings === null) throw new HoldingsRefusal("not-found", "unregistered-key", `the key is not registered with contract ${contract}`);
+      account.spendable = holdings.spendable;
+      account.pending = holdings.pending;
+      return account;
+    },
+    async holdings(account, read, height): Promise<Holding[]> {
+      const state = await stateOf(read, account, height);
+      const hints = (value: bigint | null) => (value === null ? [] : [value]);
+      const holdings = holdingsOf(state, account.scalar, {
+        searchBound,
+        spendableHints: hints(account.spendable),
+        pendingHints: hints(account.pending),
+      });
+      if (holdings === null) return [];
+      account.spendable = holdings.spendable ?? account.spendable;
+      account.pending = holdings.pending ?? account.pending;
+      return [
+        {
+          asset: `${OZ_CFT_SOURCE}:${account.contract}`,
+          contract: account.contract,
+          kind: "confidential",
+          amount: holdings.total,
+          confidence: holdings.exact ? "exact" : "lower-bound",
+          parts: known({ spendable: holdings.spendable, pending: holdings.pending, escrowed: holdings.escrowed }),
+          metadata: { name: state.name, symbol: state.symbol, decimals: state.decimals },
+        },
+      ];
+    },
+  });
+}
+
+export const HOLDINGS_OZ_CFT = defineModule({
+  id: HOLDINGS_OZ_CFT_ID,
+  version: UMBRADB_VERSION,
+  side: "public",
+  requires: [CONFIDENTIAL_HOLDINGS_ITEM, CONTRACT_STATES_ITEM, LEDGER_STATE_ITEM, "blocks"],
+  provides: [],
+  startsMidChain: true,
+  configSchema: settingsSchema,
+  migrations: [],
+  points: {
+    async "on-start-api"(p) {
+      holdingsHubOf(p).register(ozCftSource(settingsSchema.parse(p.revisions.at(-1)?.settings)));
+    },
+  },
+});
