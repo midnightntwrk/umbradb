@@ -1261,7 +1261,7 @@ command ignores it. `/config` shows the addresses as bound and, in `network`, ea
   to 64 MiB, the reads confined, one channel per instance id. `messagePortChannel(port)` adapts a browser or
   `worker_threads` `MessagePort`.
 
-## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded`, `mod-dust` and `confidential-token-rpc`
+## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded`, `mod-dust`, `confidential-token-rpc` and the confidential holdings modules
 
 UmbraDB's package carries two public modules that are not core modules, for the token metadata of
 [MIP-0018](https://github.com/midnightntwrk/midnight-improvement-proposals/blob/eb94bc182221cd937a84ed66a5f903b060f165ab/mips/mip-0018-on-chain-token-metadata.md):
@@ -1470,6 +1470,25 @@ a kind (`TokenKind`, `reader.ts`) that parses its keys and reads its balances; t
 decoded. Its settings (all operational): `contracts` (each `contract`, `kind` and `tokenAddress`, by default the
 contract address's first 20 bytes), `chainId`, `publicUrl` and `maxRegistrations`. `tools/confidential-token-register/`
 registers a holder, through Veritee's attested proxy or directly.
+
+### Confidential holdings: `confidential-holdings`, `holdings-oz-cft` and `holdings-rest-api`
+
+`confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
+`confidential-holdings`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
+frontend modules call at request time. A client opens a session with a credential per source; the session keeps what
+each source opened for it, in memory only, until it is closed or unused for `idleSeconds`. Its settings (all
+operational): `maxSessions`, `idleSeconds` and `maxCredentials`.
+
+`holdings-oz-cft` is the source `oz-cft`: OpenZeppelin's ConfidentialFungibleToken v0.4, a credential being
+`{ contract, key }` with `key` = `ElGamal.secretToScalar(ek)`. It reads the contract's state with `readContractState`
+and decrypts with `src/standards/oz-cft/`, which needs no ledger package. A balance is exponential ElGamal, so it takes
+a discrete-log search up to 2^`searchBits`; past it the holding is a lower bound. Settings: `contracts` (each
+`contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
+
+`holdings-rest-api` serves the hub: `GET /holdings-rest-api/v1/sources`, `POST …/v1/sessions/open`
+(`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and
+`POST …/v1/sessions/close`. Tokens travel in bodies, never in paths. Credentials are secrets: in a TEE, expose it only
+through an attested channel.
 
 ## Appendix A. Reference
 

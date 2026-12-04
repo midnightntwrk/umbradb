@@ -18,6 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- Confidential holdings, a hub with pluggable sources and frontends: `confidential-holdings` (`CONFIDENTIAL_HOLDINGS`)
+  holds sessions in memory, opened with a credential per source; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads
+  OpenZeppelin's ConfidentialFungibleToken v0.4 balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`)
+  serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
+  with no ledger package, for wallets to reuse.
 - `confidential-token-rpc` (`CONFIDENTIAL_TOKEN_RPC`): registers a holder's key for each of several confidential
   token contracts (in memory) and serves MetaMask's JSON-RPC for them, each token as an ERC-20 on one custom network.
   Each contract names a kind that reads it; the only one, `oz-cft-v0.4`, answers balances of 0 for now. `tools/confidential-token-register/` registers a holder through Veritee's attested proxy. The Veritee
