@@ -26,20 +26,22 @@
  * - **A height h**. In a read of the module's own: block h's hash and time and `globalTtl`; every running submodule's
  *   `block` in registration order (one that throws, or gives what it does not own, is dropped with the names that
  *   depend on it, and h is published without them; the tables keep those names for the window's heights that published
- *   them, then release them); the date map's step. Then the tables' preparation of h, and in one
- *   synchronous turn,
- *   the tables serve h and a new frozen state replaces the old one: the window's manifests with their bytes, each
- *   present file's snapshot at h. A request that took the state before the turn is answered from it whole, one that
- *   took it after from the new one: a file the new state no longer serves (its submodule dropped, or the module
- *   stopping) is closed once the reads that took the old state have ended. The manifest of a height that left the window is dropped; a manifest's bytes are
- *   fixed at its publication. Then h's message is queued for the `generations` topic and the module's record written.
+ *   them, then release them); the date map's step. Then the tables' preparation of h, and in one synchronous turn, the
+ *   tables serve h and a new frozen state replaces the old one: the window's manifests with their bytes, each present
+ *   file's snapshot at h with its `etag` (`../files/etag.ts`, from the manifest's genesis, era and module), which the
+ *   manifest names and the file route sends. A request that took the state before the turn is answered from it whole,
+ *   one that took it after from the new one: a file the new state no longer serves (its submodule dropped, or the
+ *   module stopping) is closed once the reads that took the old state have ended. The manifest of a height that left
+ *   the window is dropped; a manifest's bytes are fixed at its publication. Then h's message is queued for the
+ *   `generations` topic and the module's record written.
  *   The message goes out in the frame of a later block, whose `on-db-write` takes it ({@link SyncModuleCore.messagesFor}),
  *   and leaves the queue once that frame has committed: a block write that rolls back loses no message.
  * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
  *   default): the follower keeps them, its past blocks' files in the folder's `window/` (`../window-folder.ts`). Its
  *   oldest height is each manifest's `oldestHeight`; the manifests of its heights are served, each with the bytes it was
- *   published with; a call or a masks read at one of them is answered as the tables were then. A height that left, or
- *   one from before the start, is `410 height-gone`.
+ *   published with; a call or a masks read at one of them is answered as the tables were then; each file is served as
+ *   of one of them while it still holds that height's bytes ({@link PublishedState.fileAt}: always for an append-only
+ *   file). A height that left, or one from before the start, is `410 height-gone`.
  * - **A failure that is not one submodule's** (the tables, the date map, the manifest's writer) publishes nothing for
  *   the height; it is reported, and the height is tried again at the next committed height told. Files a submodule
  *   wrote for it are not written twice (`./builder.ts`). Tables that stopped after a failure while serving are closed,
@@ -55,7 +57,7 @@ import { join } from "node:path";
 
 import { MAX_CALL_TABLES } from "../call.js";
 import { namedTable } from "../capacity.js";
-import { type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
+import { type FileEtagContext, fileEtag, type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
 import { type BlockChanges, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
 import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, tableOfName, writeManifest } from "../manifest.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
@@ -165,6 +167,20 @@ export interface PublishedManifest {
   readonly etag: string;
 }
 
+/** A file as the module serves it: a snapshot of the published height, with the file's `etag`. */
+export interface ServedFile extends FileSnapshot {
+  /** The file's `etag` ({@link fileEtag}): the manifest's for a name's own file, and the file route's `ETag`. */
+  readonly etag: string;
+}
+
+/**
+ * The context of the `etag` of the file `name` of a manifest: the manifest's genesis, its `eraFirstHeight` (0 when it
+ * has none) and its module.
+ */
+export function manifestEtagContext(manifest: Pick<Manifest, "module" | "genesis" | "eraFirstHeight">, name: string): FileEtagContext {
+  return { genesis: manifest.genesis, era: manifest.eraFirstHeight ?? 0, module: manifest.module, name };
+}
+
 /** What the module serves at one moment, frozen: a handler takes it once. */
 export interface PublishedState {
   /** For the query and masks routes, and every height's refusals. */
@@ -173,9 +189,19 @@ export interface PublishedState {
   readonly latest: PublishedManifest | undefined;
   /** A manifest of the window. */
   manifestAt(height: number): PublishedManifest | undefined;
-  /** A present name's file at the newest height. */
-  file(name: string): FileSnapshot | undefined;
+  /** A present name's file at the newest height, or a file that comes with one (`spends-chunks`). */
+  file(name: string): ServedFile | undefined;
+  /**
+   * A file as it was published at `height`, a height of the window: a name of that height's manifest, or a file that
+   * comes with one, with that height's size, bytes and `etag`. `changed` for a file rewritten since (`spends`,
+   * `generation-paths`), whose bytes of that height are not kept; undefined for a name that height's manifest does not
+   * hold, or one the module no longer serves.
+   */
+  fileAt(name: string, height: number): FileAt | undefined;
 }
+
+/** A file as of a height of the window, or that its bytes of that height are not kept. */
+export type FileAt = { readonly file: ServedFile } | { readonly changed: true };
 
 /** What one height cost, in milliseconds: plain numbers, for the measurement to report. */
 export interface HeightTimings {
@@ -233,7 +259,7 @@ export function blockTimeText(seconds: number): string {
 /** The state before the first publication: every route answers `503 not-ready`. */
 function emptyState(module: SyncModule, genesis: string, prefix: string): PublishedState {
   const served = servedState({ module, genesis, prefix, manifests: [] });
-  return Object.freeze({ served, latest: undefined, manifestAt: () => undefined, file: () => undefined });
+  return Object.freeze({ served, latest: undefined, manifestAt: () => undefined, file: () => undefined, fileAt: () => undefined });
 }
 
 /** The core of a sync module (see the module comment). */
@@ -864,25 +890,7 @@ export class SyncModuleCore {
     if (!Number.isSafeInteger(asked) || asked < this.#first! || asked > height) throw new RangeError(`the window's oldest height ${asked} is outside ${this.#first} to ${height}`);
     // A manifest never names a height the tables no longer answer.
     const oldest = Math.max(asked, follower.oldest);
-    const names: Record<string, NameEntry> = {};
-    const files = new Map<string, FileSnapshot>();
-    const reads = new StateReads();
-    for (const p of presence) {
-      if (!p.present) continue;
-      const file = this.#fileOf(p.name)!;
-      const state = file.stateAt(height);
-      const snapshot = file.snapshotAt(height);
-      if (state === undefined || snapshot === undefined) throw new Error(`${p.name}'s file holds no state of height ${height}`);
-      names[p.name] = this.#entryOf(p, state, height);
-      files.set(p.name, reads.counted(snapshot));
-      // The files that come with the name, at the same height (no manifest entry), their reads counted as the name's.
-      for (const second of secondFilesOf(this.module, p.name)) {
-        const taken = this.#fileOf(second)?.snapshotAt(height);
-        if (taken === undefined) throw new Error(`${second}'s file holds no state of height ${height}`);
-        files.set(second, reads.counted(taken));
-      }
-    }
-    const manifest: Manifest = {
+    const top = {
       module: this.module,
       format: MANIFEST_FORMAT,
       genesis: this.genesis,
@@ -893,8 +901,35 @@ export class SyncModuleCore {
       globalTtl: extra.globalTtl,
       ...(extra.dust === undefined ? {} : { eraFirstHeight: extra.dust.eraFirstHeight, parameters: extra.dust.parameters }),
       profile: this.profile,
-      names,
     };
+    const names: Record<string, NameEntry> = {};
+    const files = new Map<string, ServedFile>();
+    // The file objects of this publication, for a file as of an earlier height of the window.
+    const objects = new Map<string, PublicFile>();
+    const reads = new StateReads();
+    // Each file's `etag` from the manifest's own genesis, era and module, once: the manifest names it, the route sends it.
+    const serve = (name: string, snapshot: FileSnapshot): ServedFile =>
+      Object.freeze({ ...reads.counted(snapshot), etag: fileEtag(manifestEtagContext(top, name), snapshot.contentHash) });
+    for (const p of presence) {
+      if (!p.present) continue;
+      const file = this.#fileOf(p.name)!;
+      const state = file.stateAt(height);
+      const snapshot = file.snapshotAt(height);
+      if (state === undefined || snapshot === undefined) throw new Error(`${p.name}'s file holds no state of height ${height}`);
+      const own = serve(p.name, snapshot);
+      names[p.name] = this.#entryOf(p, state, own.etag, height);
+      files.set(p.name, own);
+      objects.set(p.name, file);
+      // The files that come with the name, at the same height (no manifest entry), their reads counted as the name's.
+      for (const second of secondFilesOf(this.module, p.name)) {
+        const object = this.#fileOf(second);
+        const taken = object?.snapshotAt(height);
+        if (object === undefined || taken === undefined) throw new Error(`${second}'s file holds no state of height ${height}`);
+        files.set(second, serve(second, taken));
+        objects.set(second, object);
+      }
+    }
+    const manifest: Manifest = { ...top, names };
     const text = writeManifest(manifest, [this.profile]);
     const bytes = new TextEncoder().encode(text);
     const published: PublishedManifest = Object.freeze({ manifest, bytes, etag: sha256(bytes) });
@@ -902,12 +937,28 @@ export class SyncModuleCore {
     const manifests = [...this.#manifests.filter((m) => !gone.has(m.manifest.height) && m.manifest.height >= oldest && m.manifest.height < height), published];
     const byHeight = new Map(manifests.map((m) => [m.manifest.height, m]));
     const served = servedState({ module: this.module, genesis: this.genesis, prefix: this.prefix, manifests: manifests.map((m) => m.manifest), maxTables: this.#maxTables });
+    // A file as of a height of the window: its bytes and `etag` of that height, while its file still holds them (an
+    // append-only file always does: that height's bytes are a prefix of it), from that height's manifest's genesis,
+    // era and module. Its reads are counted as this state's.
+    const fileAt = (name: string, h: number): FileAt | undefined => {
+      if (h === height) {
+        const latest = files.get(name);
+        return latest === undefined ? undefined : { file: latest };
+      }
+      const at = byHeight.get(h)?.manifest;
+      const object = objects.get(name);
+      if (at === undefined || object === undefined || at.names[nameOfFile(this.module, name)] === undefined) return undefined;
+      const snapshot = object.snapshotAt(h);
+      if (snapshot === undefined) return { changed: true };
+      return { file: Object.freeze({ ...reads.counted(snapshot), etag: fileEtag(manifestEtagContext(at, name), snapshot.contentHash) }) };
+    };
     this.#manifests = manifests;
     this.#state = Object.freeze({
       served,
       latest: published,
       manifestAt: (h: number) => byHeight.get(h),
       file: (name: string) => files.get(name),
+      fileAt,
     });
     this.#replaceReads(reads);
   }
@@ -928,7 +979,7 @@ export class SyncModuleCore {
     await Promise.all(this.#earlierReads.map((r) => r.ended()));
   }
 
-  #entryOf(p: NamePresence, state: FileState, height: number): NameEntry {
+  #entryOf(p: NamePresence, state: FileState, etag: string, height: number): NameEntry {
     const description = describeName(this.module, p.name);
     const fields = this.#fields.get(p.name) ?? {};
     const entry: Record<string, unknown> = {};
@@ -964,7 +1015,7 @@ export class SyncModuleCore {
           entry[field] = fields[field];
           break;
         case "etag":
-          entry.etag = state.etag;
+          entry.etag = etag;
           break;
       }
     }

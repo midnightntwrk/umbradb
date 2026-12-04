@@ -116,7 +116,7 @@ const SCENARIOS: readonly Scenario[] = [
 ];
 
 async function expectState(file: PublicFile, height: number, bytes: Uint8Array): Promise<void> {
-  expect([file.height, file.size, file.etag]).toEqual([height, bytes.byteLength, sha256(bytes)]);
+  expect([file.height, file.size, file.contentHash]).toEqual([height, bytes.byteLength, sha256(bytes)]);
   expect(await file.read(0, file.size)).toEqual(bytes);
 }
 
@@ -161,7 +161,7 @@ describe.each(RUNS)("a start after a crash at each step of a block's write: $tit
       const renamed = io.failed === "directory sync";
       await expectState(again, renamed ? cut : 2, renamed ? scenario.new : scenario.old);
       const state = await scenario.after(again, cut + 1);
-      expect(state.etag).toBe(sha256(await again.read(0, again.size)));
+      expect(state.contentHash).toBe(sha256(await again.read(0, again.size)));
       await again.close();
     }
     expect(failed.at(-1)).toBe("directory sync");

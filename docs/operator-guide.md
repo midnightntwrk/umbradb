@@ -941,8 +941,9 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
 
     The module loads the add-on with no build-thread count; this version has no configuration setting for it.
 - **A start** (at the first committed height within the distance, or after a restart once the node announced the
-  head): its folder is checked against the chain (its record `module.json`: another genesis, a height above the
-  database's, or another block's hash at that height empty what the module owns there), each submodule brings its files from their records to
+  head): its folder is checked against the chain (its record `module.json`: another format, written by a build
+  that writes its files otherwise, another genesis, a height above the database's, or another block's hash at that
+  height empty what the module owns there, and its files are written again from the database), each submodule brings its files from their records to
   the height, the date map is brought to it, and every table is built from the database, on the main pool. The
   window then holds one height and grows to `windowHeights`; a restart starts it again, and a height from before it
   answers `410 height-gone`. A restart continues the files from their records and builds every table again; the

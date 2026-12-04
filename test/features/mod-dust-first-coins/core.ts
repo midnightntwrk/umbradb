@@ -44,9 +44,15 @@ export interface FirstCoinsCore {
   readonly logs: string[];
 }
 
+/** The model of the chain's spends and blocks, whose genesis the core serves. */
+const modelOf = (chain: FirstCoinChain): DustModel => new DustModel(`${chain.stream} spends`, { eras: [chain.era] });
+
+/** The genesis the core of `chain` serves: its manifests' `genesis`, which each file's `etag` hashes. */
+export const firstCoinsGenesis = (chain: FirstCoinChain): string => modelOf(chain).genesis;
+
 export function firstCoinsCore(setup: FirstCoinsCoreSetup): FirstCoinsCore {
   const { chain } = setup;
-  const model = new DustModel(`${chain.stream} spends`, { eras: [chain.era] });
+  const model = modelOf(chain);
   const registry = new SubmoduleRegistry("mod-dust");
   if (setup.withoutFirstCoins !== true) {
     registry.register({

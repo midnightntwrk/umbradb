@@ -56,7 +56,7 @@ describe("the nullifier file of mod-shielded-nullifiers", () => {
     const started: BuilderStarted = await builder.start(startOf(rows, dir, 120));
     const file = started.files[NULLIFIERS]!;
     expect(hex(await bytes(file))).toBe(hex(rows.file(120)));
-    expect(file.stateAt(120)).toMatchObject({ height: 120, size: rows.through(120).length * 7, etag: sha256(rows.file(120)) });
+    expect(file.stateAt(120)).toMatchObject({ height: 120, size: rows.through(120).length * 7, contentHash: sha256(rows.file(120)) });
     expect(Object.keys(started.files)).toEqual([NULLIFIERS]);
     // The catch-up read the rows in pages of chain order, and nothing else.
     expect(rows.taken()).toEqual({ height: 0, after: Math.ceil((rows.through(120).length + 1) / PAGE_ROWS), counts: 0 });
@@ -75,7 +75,7 @@ describe("the nullifier file of mod-shielded-nullifiers", () => {
     let empties = 0;
     let fulls = 0;
     for (let h = 51; h <= 90; h++) {
-      const before = { size: file.snapshot().size, etag: file.snapshot().etag, record: record() };
+      const before = { size: file.snapshot().size, contentHash: file.snapshot().contentHash, record: record() };
       const result = await builder.block({ height: h, read: rows.read(h) });
       const added = rows.rows.filter((r) => r.height === h);
       expect(hex(result.message![NULLIFIERS]!), `message ${h}`).toBe(hex(Buffer.concat(added.map((r) => r.nullifier.subarray(0, 7)))));
@@ -86,7 +86,7 @@ describe("the nullifier file of mod-shielded-nullifiers", () => {
       expect(file.stateAt(h), `state ${h}`).toMatchObject({ size: before.size + 7 * added.length });
       if (added.length === 0) {
         empties++;
-        expect([file.snapshot().etag, record()], `block ${h} without nullifiers`).toEqual([before.etag, before.record]);
+        expect([file.snapshot().contentHash, record()], `block ${h} without nullifiers`).toEqual([before.contentHash, before.record]);
       } else fulls++;
       // Given again: nothing appended, the same message.
       const again = await builder.block({ height: h, read: rows.read(h) });

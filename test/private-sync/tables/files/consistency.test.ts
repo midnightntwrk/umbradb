@@ -3,7 +3,7 @@ import { AppendOnlyFile, InPlaceFile, RewrittenTailFile } from "../../../../src/
 import { heldIo, seeded, sha256, tempDir } from "./helpers.js";
 
 /**
- * A read running while a block's write lands gives the bytes of the state whose size and etag it was given, never a
+ * A read running while a block's write lands gives the bytes of the state whose size and content hash it was given, never a
  * mix: the disk read is held until the next block is written, then let go.
  */
 
@@ -27,15 +27,15 @@ const random = seeded(11);
 const bytes = (length: number) => random.bytes(length);
 
 describe("a read while a block lands", () => {
-  it("append-only: a snapshot keeps its state's size and etag across an append, and refuses a read past its size", async () => {
-    // The bytes below a state's size never change, so what a snapshot fixes is its size and etag.
+  it("append-only: a snapshot keeps its state's size and content hash across an append, and refuses a read past its size", async () => {
+    // The bytes below a state's size never change, so what a snapshot fixes is its size and content hash.
     const file = await AppendOnlyFile.open(temp.dir, "commitments");
     const first = bytes(72);
     await file.append(1, first);
     const snapshot = file.snapshot();
     const added = bytes(36);
     await file.append(2, added);
-    expect([snapshot.height, snapshot.size, snapshot.etag]).toEqual([1, 72, sha256(first)]);
+    expect([snapshot.height, snapshot.size, snapshot.contentHash]).toEqual([1, 72, sha256(first)]);
     expect(await snapshot.read(0, 72)).toEqual(first);
     await expect(snapshot.read(0, 108)).rejects.toThrow(RangeError);
     await expect(snapshot.read(72, 73)).rejects.toThrow(RangeError);
@@ -58,7 +58,7 @@ describe("a read while a block lands", () => {
     io.release();
     expect(await across).toEqual(first.subarray(10, 50));
     expect(await fromObject).toEqual(first);
-    expect(sha256(await snapshot.read(0, 50))).toBe(snapshot.etag);
+    expect(sha256(await snapshot.read(0, 50))).toBe(snapshot.contentHash);
     await file.close();
   });
 
@@ -79,7 +79,7 @@ describe("a read while a block lands", () => {
     const snapshot = file.snapshot();
     await file.write(2, [{ offset: 0, bytes: bytes(64) }]);
     const read = await snapshot.read(0, 64);
-    expect([read, sha256(read)]).toEqual([first, snapshot.etag]);
+    expect([read, sha256(read)]).toEqual([first, snapshot.contentHash]);
     read[0] = (read[0] as number) ^ 1;
     expect(await snapshot.read(0, 64)).toEqual(first);
     await file.close();

@@ -102,11 +102,11 @@ describe.each(CLASSES)("blocks that add nothing: $title", (kind) => {
     const before = { ...io.count };
     for (let height = 2; height <= 501; height += 1) await kind.nothing(file, height);
     expect(io.count).toEqual(before);
-    expect([file.height, file.stateAt(501)?.etag, file.stateAt(482)?.etag]).toEqual([501, file.etag, file.etag]);
+    expect([file.height, file.stateAt(501)?.contentHash, file.stateAt(482)?.contentHash]).toEqual([501, file.contentHash, file.contentHash]);
     await file.close();
   });
 
-  it("each joins the window: a height that added nothing has the etag of the block before it", async () => {
+  it("each joins the window: a height that added nothing has the content hash of the block before it", async () => {
     const file = await kind.open(temp.dir);
     const states: FileState[] = [await kind.change(file, 1, A)];
     for (let height = 2; height <= 5; height += 1) states.push(await kind.nothing(file, height));
@@ -114,12 +114,12 @@ describe.each(CLASSES)("blocks that add nothing: $title", (kind) => {
     states.push(await kind.nothing(file, 7));
     expect(file.states).toEqual(states);
     expect(states.map((state) => state.height)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    const etags = states.map((state) => state.etag);
-    expect(new Set(etags.slice(0, 5)).size).toBe(1);
-    expect(etags[5]).not.toBe(etags[0]);
-    expect(etags[6]).toBe(etags[5]);
+    const contentHashes = states.map((state) => state.contentHash);
+    expect(new Set(contentHashes.slice(0, 5)).size).toBe(1);
+    expect(contentHashes[5]).not.toBe(contentHashes[0]);
+    expect(contentHashes[6]).toBe(contentHashes[5]);
     for (let height = 1; height <= 7; height += 1) expect(file.stateAt(height)).toEqual(states[height - 1]);
-    expect(sha256(await file.read(0, file.size))).toBe(etags[6]);
+    expect(sha256(await file.read(0, file.size))).toBe(contentHashes[6]);
     await file.close();
   });
 
@@ -128,14 +128,14 @@ describe.each(CLASSES)("blocks that add nothing: $title", (kind) => {
     await kind.change(file, 1, A);
     await kind.change(file, 2, B);
     for (let height = 3; height <= 6; height += 1) await kind.nothing(file, height);
-    const ended = { height: file.height, size: file.size, etag: file.etag, bytes: await file.read(0, file.size) };
+    const ended = { height: file.height, size: file.size, contentHash: file.contentHash, bytes: await file.read(0, file.size) };
     await file.close();
 
     const again = await kind.open(temp.dir);
-    expect([again.height, again.size, again.etag]).toEqual([2, ended.size, ended.etag]);
-    expect(again.states).toEqual([{ height: 2, size: ended.size, etag: ended.etag }]);
+    expect([again.height, again.size, again.contentHash]).toEqual([2, ended.size, ended.contentHash]);
+    expect(again.states).toEqual([{ height: 2, size: ended.size, contentHash: ended.contentHash }]);
     for (let height = 3; height <= 6; height += 1) await kind.nothing(again, height);
-    expect([again.height, again.size, again.etag]).toEqual([ended.height, ended.size, ended.etag]);
+    expect([again.height, again.size, again.contentHash]).toEqual([ended.height, ended.size, ended.contentHash]);
     expect(await again.read(0, again.size)).toEqual(ended.bytes);
     expect(again.states.map((state) => state.height)).toEqual([2, 3, 4, 5, 6]);
     await again.close();

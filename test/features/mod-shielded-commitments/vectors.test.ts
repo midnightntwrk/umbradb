@@ -10,6 +10,7 @@ import type { RowRead } from "../../../src/private-sync/tables/module/index.js";
 import { BACKENDS } from "../../db/backends.js";
 import { RAW } from "../../ledger/adapter-fixtures.js";
 import { littleEndian, littleEndianBytes } from "../../ledger/evidence-checks.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
 import { PROCESS_BACKENDS, type ProcessBackend } from "../../runner/process-backends.js";
 import { standInShielded } from "../mod-shielded/harness.js";
@@ -21,8 +22,8 @@ import { LEDGER_TABLES_SQL, readsOf, type StoredOutputRow, writeBlock } from "./
 /**
  * The vectors of `docs/private-sync/shielded/commitments-file.md` and `scan.md`, from one run of the fixture chain
  * (its outputs' nonces and points are drawn at each build, so the vectors keep the run that wrote them):
- * - `fixture-chain.json`: `file/commitments` after each block, its `entries` and `etag`, and the date map's first
- *   counter before each block;
+ * - `fixture-chain.json`: the chain's genesis, and `file/commitments` after each block, its `entries` and `etag`, and
+ *   the date map's first counter before each block;
  * - `scan.json`: each wallet's encryption secret as the scalar the scan takes (and the 32-byte stream its keys were made
  *   from, and the bytes its secret key serializes to, which decode to the scalar), pad 0 of each entry under it, the
  *   positions that match, and a file of candidates: the wallet's own entry, an entry forged with another output's point
@@ -44,6 +45,7 @@ const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
 
 interface FixtureVector {
   readonly about: string;
+  readonly genesis: string;
   readonly heights: readonly { readonly height: number; readonly entriesBefore: number; readonly entries: number; readonly etag: string; readonly file: string }[];
 }
 
@@ -75,7 +77,7 @@ async function made(): Promise<{ fixture: FixtureVector; scanned: ScanVector }> 
       "mod-shielded": { folder: folder.path, chunks: { commitments: 2000 } },
     });
     try {
-      await manifestAt(run, FIXTURE_HEAD);
+      const { genesis } = await manifestAt(run, FIXTURE_HEAD);
       const served = (await run.get("/mod-shielded/file/commitments")).bytes;
       const rows = await db.query(
         `SELECT height::int AS height, commitment, ciphertext FROM core_ledger_state.events WHERE kind = 'zswap-output' ORDER BY height, tx_index, event_index`,
@@ -88,7 +90,7 @@ async function made(): Promise<{ fixture: FixtureVector; scanned: ScanVector }> 
         const entries = rows.filter((r) => Number(r.height) <= h).length;
         const entriesBefore = rows.filter((r) => Number(r.height) < h).length;
         const prefix = file.subarray(0, 36 * entries);
-        heights.push({ height: h, entriesBefore, entries, etag: sha256(prefix), file: hex(prefix) });
+        heights.push({ height: h, entriesBefore, entries, etag: etagOf("mod-shielded", { genesis }, "commitments", prefix), file: hex(prefix) });
       }
       const element0 = rows.map((r) => (r.ciphertext === null ? null : hex(Uint8Array.from(r.ciphertext as Uint8Array).subarray(32, 64))));
       const wallets = (["A", "B"] as const).map((name) => {
@@ -110,7 +112,8 @@ async function made(): Promise<{ fixture: FixtureVector; scanned: ScanVector }> 
       return {
         fixture: {
           about:
-            "file/commitments of the fixture chain (test/features/mod-shielded/fixture-chain.ts) after each block, from one run (its outputs' nonces and points are drawn at each build): the file's bytes, its entries and etag, and the date map's first counter before the block (the entries of the blocks before it). Position 5 or 6, the output the contract owns, has no ciphertext: its entry is zeros.",
+            "file/commitments of the fixture chain (test/features/mod-shielded/fixture-chain.ts) after each block, from one run (its outputs' nonces and points are drawn at each build): the chain's genesis, and per height the file's bytes, its entries and etag (docs/private-sync/common/public-files.md: of this genesis, era 0, mod-shielded and commitments), and the date map's first counter before the block (the entries of the blocks before it). Position 5 or 6, the output the contract owns, has no ciphertext: its entry is zeros.",
+          genesis,
           heights,
         },
         scanned: {
@@ -142,14 +145,14 @@ describe("the commitments file's fixture and scan vectors", () => {
     }
     const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as FixtureVector;
     const scanned = JSON.parse(readFileSync(scanPath, "utf8")) as ScanVector;
-    // The fixture: each height's file grows by whole entries; its counters and etag follow from its bytes.
+    // The fixture: each height's file grows by whole entries; its counters and etag follow from its bytes and genesis.
     let before = "";
     for (const h of fixture.heights) {
       const bytes = fromHex(h.file);
       expect([bytes.length % COMMITMENT_ENTRY_BYTES, h.entries, h.etag, h.file.startsWith(before)], `height ${h.height}`).toEqual([
         0,
         bytes.length / COMMITMENT_ENTRY_BYTES,
-        sha256(bytes),
+        etagOf("mod-shielded", fixture, "commitments", bytes),
         true,
       ]);
       expect(h.entriesBefore, `height ${h.height}`).toBe(before.length / (2 * COMMITMENT_ENTRY_BYTES));
@@ -251,7 +254,7 @@ describe.each(BACKENDS)("the commitments file's vectors from the builder on $nam
         return { builder, started, file: started.files.commitments! };
       };
       const expectAt = async (file: { stateAt(h: number): unknown; read(a: number, b: number): Promise<Uint8Array>; size: number }, h: (typeof fixture.heights)[number]) => {
-        expect(file.stateAt(h.height), `the state of ${h.height}`).toEqual({ height: h.height, size: h.entries * COMMITMENT_ENTRY_BYTES, etag: h.etag });
+        expect(file.stateAt(h.height), `the state of ${h.height}`).toEqual({ height: h.height, size: h.entries * COMMITMENT_ENTRY_BYTES, contentHash: sha256(Buffer.from(h.file, "hex")) });
         expect(hex(await file.read(0, h.entries * COMMITMENT_ENTRY_BYTES)), `the file at ${h.height}`).toBe(h.file);
       };
       // A start at a block without outputs, then every block after it.

@@ -364,7 +364,7 @@ const WORKED: readonly (readonly [page: string, pattern: RegExp, truth: () => re
   ],
   [
     "shielded/commitments-file.md",
-    /In ranges\*\* of at most (\d+) MiB \(([\d,]+) entries a range\)/,
+    /at most (\d+) MiB \(([\d,]+) entries\) an answer/,
     () => [FILE_READ_BYTES / 2 ** 20, Math.floor(FILE_READ_BYTES / COMMITMENT_ENTRY_BYTES)],
   ],
 ];
@@ -649,25 +649,22 @@ const AFTER_FAILURE = /\bfail(?:s|ed|ing|ure)?\b|\brefus(?:e|es|ed)\b|\bwrong\b/
 const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
   ["README.md", 184, "at once: the requests of one call, together"],
   ["common/binary-routes.md", 66, "at once: one answer's bytes"],
-  ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
-  ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
+  ["common/generations.md", 81, "the latest manifest read again after an interruption: a public route"],
   ["common/manifest.md", 103, "a block's masks read again by `changed`: the same list for every wallet with that copy"],
   ["common/manifest.md", 199, "the nullifier table's masks downloaded again at the next read's own height"],
   ["common/manifest.md", 238, "the halves of a group read again by a returning wallet: the same list for every wallet with that copy"],
   ["common/manifest.md", 239, "group roots of a changed unit read again: the same list for every wallet with that copy"],
   ["common/manifest.md", 283, "the vectors of what a returning wallet reads again"],
   ["common/merkle-path.md", 116, "a group's record read again must equal the one held: a check of what a read gave"],
-  ["common/public-files.md", 46, "at once: one answer's bytes"],
-  ["common/public-files.md", 63, "the manifest read again after a 412: a public route"],
+  ["common/public-files.md", 153, "a public file read whole again when its etag differs: a public route, the same for every wallet"],
   ["dust/commitment-path.md", 134, "at once: the chains a call holds together"],
-  ["dust/first-coins.md", 153, "a candidate read again only inside the next sync's own calls"],
-  ["dust/first-coins.md", 159, "the generation group the next sync reads, as every sync does"],
+  ["dust/first-coins.md", 154, "a candidate read again only inside the next sync's own calls"],
+  ["dust/first-coins.md", 160, "the generation group the next sync reads, as every sync does"],
   ["dust/spend-file.md", 110, "the spend file's last chunk read again whole: a public file"],
-  ["dust/spend-file.md", 114, "the manifest read again after a 412: a public route"],
   ["ipir-sp/wasm-client.md", 160, "says what a retry shows the server"],
   ["shielded/read-record.md", 128, "a position read again only inside the next sync's own calls"],
   ["../../test/private-sync/vectors/README.md", 36, "the vectors of what a returning wallet reads again"],
-  ["../../test/private-sync/vectors/README.md", 51, "the vectors of a refresh's reads"],
+  ["../../test/private-sync/vectors/README.md", 52, "the vectors of a refresh's reads"],
 ];
 
 /** Where a client page uses a phrase of `CALL_PHRASES` outside a sentence that forbids it, as `page:line: phrase`. */

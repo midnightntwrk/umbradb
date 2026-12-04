@@ -5,10 +5,11 @@
  * entry of their own.
  *
  * - **What it serves**: a generation at every height once it has started: the manifest (`GET /mod-shielded/manifest`,
- *   `GET /mod-shielded/<height>/manifest`), each public file (`GET /mod-shielded/file/<name>`), the IPIR+SP calls and
- *   masks of each table (`POST /mod-shielded/<height>/query/<name>`, `GET /mod-shielded/<height>/masks/…`) at every
- *   height of its window (the last `windowHeights` published since its start), and the topic
- *   `mod-shielded.generations`. The client documents are `docs/private-sync/common/` and `docs/private-sync/shielded/`.
+ *   `GET /mod-shielded/<height>/manifest`), each public file (`GET /mod-shielded/file/<name>`, and as of a height,
+ *   `GET /mod-shielded/<height>/file/<name>`), the IPIR+SP calls and masks of each table
+ *   (`POST /mod-shielded/<height>/query/<name>`, `GET /mod-shielded/<height>/masks/…`) at every height of its window
+ *   (the last `windowHeights` published since its start), and the topic `mod-shielded.generations`. The client
+ *   documents are `docs/private-sync/common/` and `docs/private-sync/shielded/`.
  * - **No submodule, no name.** The names come from its submodules, which require its `process` item
  *   `mod-shielded-registry` and register with it from their `on-start-api`. With none it publishes a manifest with no
  *   name at every height.
@@ -45,6 +46,7 @@ import {
   fileRoute,
   GENERATIONS_MESSAGE,
   GENERATIONS_TOPIC,
+  heightFileRoute,
   heightManifestRoute,
   logBackends,
   manifestRoute,
@@ -176,13 +178,14 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
       },
       async "on-start-api"(p, api) {
         const core = coreOf(p);
-        // Every route of the module API answers inside a database read it is handed, and these five read nothing: the
+        // Every route of the module API answers inside a database read it is handed, and these six read nothing: the
         // state they answer from is the module's, in memory. Each request still holds one of the read pool's sessions
         // for its whole time (10, with no setting today), so calls in progress are bounded by that pool. A larger pool,
         // or a route that declares it needs no read, would lift it; neither exists in the core yet.
         api.binaryRoute(manifestRoute(core, toError));
         api.binaryRoute(heightManifestRoute(core, toError));
         api.binaryRoute(fileRoute(core, toError));
+        api.binaryRoute(heightFileRoute(core, toError));
         api.binaryQueryRoute(queryRoute(core.served, core.answerer, toError));
         api.binaryRoute(masksRoute(core.served, core.masks, toError));
       },

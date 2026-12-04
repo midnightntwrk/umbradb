@@ -4,15 +4,18 @@
  * renamed over it, so a crash leaves the old record or the new one.
  *
  * ```json
- * {"format":1,"module":"mod-dust","genesis":"…","first":3346139,"height":3605000,"hash":"…"}
+ * {"format":2,"module":"mod-dust","genesis":"…","first":3346139,"height":3605000,"hash":"…"}
  * ```
+ *
+ * Its format is that of everything the module writes in the folder, its public files' records among them: a build that
+ * writes them otherwise writes another format.
  *
  * The folder is the module's own, but a module removes only what it owns in it ({@link ownedEntries}): its record, the
  * window's folder, the folders of the names it writes itself and each registered submodule's folder. At a start at
  * height c whose files begin at block f ({@link checkFolder}):
  *
- * - what it owns is emptied when its record is of another genesis, begins at another block than f, names a height
- *   above c (a database restored from an earlier backup), or a hash that is not the stored block's at its height
+ * - what it owns is emptied when its record is of another format (files a build of another format wrote, written
+ *   again from the stored rows), of another genesis, begins at another block than f, names a height above c (a database restored from an earlier backup), or a hash that is not the stored block's at its height
  *   (another chain), or when the folder holds no record that can be read and nothing but what the module owns (a first
  *   start cut short);
  * - the start is refused, and nothing is removed, when the folder holds another module's record, or no record that
@@ -44,8 +47,8 @@ export function ownedEntries(own: Iterable<string>, submodules: Iterable<string>
   return new Set([MODULE_RECORD, RECORD_TEMPORARY, WINDOW_FOLDER, ...own, ...submodules]);
 }
 
-/** The record's format, written in it. */
-export const MODULE_RECORD_FORMAT = 1;
+/** The record's format, written in it: 2 since the public files' records name their content hash (`contentHash`). */
+export const MODULE_RECORD_FORMAT = 2;
 
 /** What the record holds. */
 export interface ModuleRecord {
@@ -62,8 +65,17 @@ export interface ModuleRecord {
 
 const HEX = /^[0-9a-f]{64}$/;
 
-/** The record in `folder`, or undefined when there is none or it cannot be read as one. */
+/** The record in `folder`, or undefined when there is none or it cannot be read as one of this format. */
 export async function readModuleRecord(folder: string): Promise<ModuleRecord | undefined> {
+  const found = await findModuleRecord(folder);
+  return found === undefined || "otherFormat" in found ? undefined : found;
+}
+
+/**
+ * The record in `folder`; the module and format of a record of another format, which this build does not read; or
+ * undefined when there is none or it cannot be read as either.
+ */
+async function findModuleRecord(folder: string): Promise<ModuleRecord | { readonly module: SyncModule; readonly otherFormat: number } | undefined> {
   let text: string;
   try {
     text = await readFile(join(folder, MODULE_RECORD), "utf8");
@@ -73,9 +85,11 @@ export async function readModuleRecord(folder: string): Promise<ModuleRecord | u
   }
   try {
     const value = JSON.parse(text) as Record<string, unknown>;
+    const module = value.module;
+    if (module !== "mod-shielded" && module !== "mod-dust") return undefined;
+    if (Number.isSafeInteger(value.format) && value.format !== MODULE_RECORD_FORMAT) return { module, otherFormat: value.format as number };
     const fine =
       value.format === MODULE_RECORD_FORMAT &&
-      (value.module === "mod-shielded" || value.module === "mod-dust") &&
       typeof value.genesis === "string" &&
       HEX.test(value.genesis) &&
       Number.isSafeInteger(value.first) &&
@@ -144,7 +158,7 @@ export async function checkFolder(
     throw error;
   }
   if (names.length === 0) return { kind: "keep" };
-  const record = await readModuleRecord(folder);
+  const record = await findModuleRecord(folder);
   if (record === undefined) {
     const others = names.filter((name) => !owned.has(name)).sort();
     if (others.length === 0) return { kind: "empty", why: `the folder holds no record of ${module} that can be read` };
@@ -152,6 +166,9 @@ export async function checkFolder(
     return { kind: "refuse", why: `it holds no record of ${module} that can be read, and holds what ${module} does not own: ${listed}` };
   }
   if (record.module !== module) return { kind: "refuse", why: `it holds ${record.module}'s record: each sync module needs a folder of its own` };
+  if ("otherFormat" in record) {
+    return { kind: "empty", why: `the folder's files are of format ${record.otherFormat}, and this build writes format ${MODULE_RECORD_FORMAT}: they are written again from the stored rows` };
+  }
   if (record.genesis !== genesis) return { kind: "empty", why: "the folder's files are of another genesis" };
   if (record.first !== first) return { kind: "empty", why: `the folder's files begin at block ${record.first}, not ${first}` };
   if (record.height > height) return { kind: "empty", why: `the folder's files were published at height ${record.height}, above the start at ${height}` };

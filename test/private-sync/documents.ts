@@ -181,8 +181,9 @@ export function sentences(text: string): { readonly line: number; readonly text:
 /** What of the earlier nullifier design a text holds: the second file, buckets, a short entry or a long record. */
 export function nullifierLeftovers(file: string, body: string): string[] {
   const out: string[] = [];
-  // The manifests a client refuses hold one with the old second name, and the manifest's page says it is refused.
-  const refused = file === `${VECTORS}/manifest/refusals.json`;
+  // The manifests a client refuses hold one with the old second name, and so does the record of their etags; the
+  // manifest's page says it is refused.
+  const refused = file === `${VECTORS}/manifest/refusals.json` || file === `${VECTORS}/manifest/etags.json`;
   body.split("\n").forEach((line, i) => {
     const at = `${file}:${i + 1}`;
     if (/nullifiers-next/.test(line) && !refused && !/no longer has/.test(line)) out.push(`${at}: nullifiers-next`);

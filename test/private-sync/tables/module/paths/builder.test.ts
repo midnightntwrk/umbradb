@@ -165,7 +165,7 @@ describe("the builder of paths: a start", () => {
     const bytes = readFileSync(data);
     bytes[33] = bytes[33]! ^ 1;
     writeFileSync(data, bytes);
-    await expect(startAt(rows, at, head)).rejects.toThrow(/do not hash to its record's etag/);
+    await expect(startAt(rows, at, head)).rejects.toThrow(/do not hash to its record's content hash/);
 
     const ahead = folder();
     const file = await AppendOnlyFile.open(ahead, "paths");
@@ -212,7 +212,7 @@ describe("the builder of paths: a block", () => {
       { height: 5, appended: 10, fileBytes: 32 },
       { height: 6, appended: 600, fileBytes: 96 },
     ]);
-    expect(file.stateAt(3)!.etag).toBe(file.stateAt(2)!.etag);
+    expect(file.stateAt(3)!.contentHash).toBe(file.stateAt(2)!.contentHash);
     await builder.close();
   });
 

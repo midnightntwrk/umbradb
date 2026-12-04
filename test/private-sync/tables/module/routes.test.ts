@@ -5,6 +5,7 @@ import { RouteError } from "../../../../src/modules/route.js";
 import type { AnyBinaryRoute, BinaryRoute } from "../../../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../../../src/runner/api-socket.js";
 import { ApiRoutes, ModuleApi } from "../../../../src/runner/module-api.js";
+import { fileEtag } from "../../../../src/private-sync/tables/files/index.js";
 import { masksRoute, queryRoute, type RouteRefusal, requestsPerTable } from "../../../../src/private-sync/tables/index.js";
 import {
   FILE_INPUT,
@@ -126,8 +127,8 @@ describe("a sync module's routes through the core's listener", () => {
     const whole = await request(`${base}/file/commitments`);
     expect(whole.status).toBe(200);
     expect(Buffer.from(whole.bytes).equals(Buffer.from(model.fileBytes("commitments", 20)))).toBe(true);
-    // The route's description: the SHA-256 of the file's current bytes, which for a name's own file is the manifest's etag.
-    expect(whole.headers.get("etag")).toBe(`"${sha256(whole.bytes)}"`);
+    // The route's description: the file's etag, of its current bytes, the manifest's genesis, era 0, the module and its name.
+    expect(whole.headers.get("etag")).toBe(`"${fileEtag({ genesis: model.genesis, era: 0, module: "mod-shielded", name: "commitments" }, sha256(whole.bytes))}"`);
     expect(whole.headers.get("etag")).toBe(`"${manifest.names.commitments!.etag}"`);
     const part = await request(`${base}/file/commitments`, { headers: { range: "bytes=36-107", "if-match": `"${manifest.names.commitments!.etag}"` } });
     expect(part.status).toBe(206);
@@ -195,5 +196,19 @@ describe("a sync module's routes through the core's listener", () => {
     const got = await request(`${base}/file/date-map`);
     expect(got.status).toBe(200);
     expect(Buffer.from(got.bytes).equals(Buffer.from(await bytesOf(core.published().file("date-map"))))).toBe(true);
+  });
+
+  it("at every block, each file's ETag is the manifest's etag and the etag of its bytes read whole", async () => {
+    const from = core.published().latest!.manifest.height + 1;
+    await follow(core, from, from + 12, async (h) => {
+      const manifest = (await request(`${base}/manifest`)).json;
+      expect(manifest.height).toBe(h);
+      expect(Object.keys(manifest).filter((k) => ["commitments", "nullifiers", "date-map"].includes(k))).toEqual(["commitments", "nullifiers", "date-map"]);
+      for (const name of ["commitments", "nullifiers", "date-map"]) {
+        const file = await request(`${base}/file/${name}`);
+        const etag = fileEtag({ genesis: model.genesis, era: 0, module: "mod-shielded", name }, sha256(file.bytes));
+        expect([file.status, file.headers.get("etag"), manifest[name].etag], `${name} at ${h}`).toEqual([200, `"${etag}"`, etag]);
+      }
+    });
   });
 });

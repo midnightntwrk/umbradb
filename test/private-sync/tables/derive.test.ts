@@ -46,6 +46,7 @@ import {
   treeSize,
   writeManifest,
 } from "../../../src/private-sync/tables/index.js";
+import { labelEtagOf } from "../file-etag.js";
 import { dustMainnet, patched, shielded50Million, shieldedMainnet, vectorJson, vectorManifest } from "./manifests.js";
 import { seeded } from "./random.js";
 
@@ -277,7 +278,7 @@ describe("records, blocks and masks of each name", () => {
         Object.entries(m.names).map(([name, e]) => [
           name,
           {
-            etag: h(`another ${name}`),
+            etag: labelEtagOf(m.module, m, name, `another ${name}`),
             ...(e.root === undefined ? {} : { root: h(`another root ${name}`), openRoot: h(`another open root ${name}`) }),
             ...(name === "date-map" || name === "first-coins-changes" || name === "spends" || name === "nullifiers" ? { entries: e.entries! + 7 } : {}),
           },

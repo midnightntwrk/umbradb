@@ -6,7 +6,7 @@ import {
   checkRange,
   checkWhole,
   DEFAULT_CONTENT_TYPE,
-  EMPTY_ETAG,
+  EMPTY_CONTENT_HASH,
   equalBytes,
   FileWindow,
   type FileRecord,
@@ -90,10 +90,10 @@ describe("the window: the states of the last heights", () => {
   it("keeps the last WINDOW_HEIGHTS states, oldest first, and finds a height in it", () => {
     const window = new FileWindow(WINDOW_HEIGHTS);
     expect(window.current).toBeUndefined();
-    for (let height = 1; height <= 25; height += 1) window.push({ height, size: height * 10, etag: `e${height}` });
+    for (let height = 1; height <= 25; height += 1) window.push({ height, size: height * 10, contentHash: `e${height}` });
     expect(window.states.map((state) => state.height)).toEqual(Array.from({ length: 20 }, (_, index) => index + 6));
-    expect(window.current).toEqual({ height: 25, size: 250, etag: "e25" });
-    expect(window.at(6)).toEqual({ height: 6, size: 60, etag: "e6" });
+    expect(window.current).toEqual({ height: 25, size: 250, contentHash: "e25" });
+    expect(window.at(6)).toEqual({ height: 6, size: 60, contentHash: "e6" });
     expect(window.at(5)).toBeUndefined();
     expect(Object.isFrozen(window.at(6))).toBe(true);
     expect(() => new FileWindow(0)).toThrow(RangeError);
@@ -159,8 +159,8 @@ describe("the hash", () => {
   it("is SHA-256 in lower-case hex, continued after a digest, copied independently, metered", () => {
     const meter = countingMeter();
     const state = Sha256.empty(meter);
-    expect(state.hex()).toBe(EMPTY_ETAG);
-    expect(EMPTY_ETAG).toBe(sha256(new Uint8Array(0)));
+    expect(state.hex()).toBe(EMPTY_CONTENT_HASH);
+    expect(EMPTY_CONTENT_HASH).toBe(sha256(new Uint8Array(0)));
     state.update(Uint8Array.of(1, 2, 3));
     const copy = state.copy();
     copy.update(Uint8Array.of(4));
@@ -180,7 +180,7 @@ describe("the hash", () => {
     const file = await nodeFileIo.open(path, "read");
     try {
       expect((await hashFileRange(Sha256.empty(), file, 1, bytes.byteLength)).hex()).toBe(sha256(bytes.subarray(1)));
-      expect((await hashFileRange(Sha256.empty(), file, 5, 5)).hex()).toBe(EMPTY_ETAG);
+      expect((await hashFileRange(Sha256.empty(), file, 5, 5)).hex()).toBe(EMPTY_CONTENT_HASH);
     } finally {
       await file.close();
     }
@@ -226,9 +226,9 @@ describe("Node.js's file operations", () => {
 
 describe("the record", () => {
   const records: FileRecord[] = [
-    { format: 1, kind: "append-only", height: 7, size: 36, etag: EMPTY_ETAG },
-    { format: 1, kind: "rewritten-tail", height: null, size: 10, etag: EMPTY_ETAG, mark: 4, slot: 1 },
-    { format: 1, kind: "in-place", height: 0, size: 0, etag: EMPTY_ETAG, slot: 0 },
+    { format: 2, kind: "append-only", height: 7, size: 36, contentHash: EMPTY_CONTENT_HASH },
+    { format: 2, kind: "rewritten-tail", height: null, size: 10, contentHash: EMPTY_CONTENT_HASH, mark: 4, slot: 1 },
+    { format: 2, kind: "in-place", height: 0, size: 0, contentHash: EMPTY_CONTENT_HASH, slot: 0 },
   ];
 
   it("is written by rename, its keys in order, and read back as written", async () => {
@@ -237,26 +237,28 @@ describe("the record", () => {
       expect(await readRecord(nodeFileIo, temp.dir, "f", record.kind)).toEqual(record);
       expect(await nodeFileIo.size(`${recordPath(temp.dir, "f")}.tmp`)).toBeUndefined();
     }
-    await writeRecord(nodeFileIo, temp.dir, "g", { slot: 1, mark: 2, etag: EMPTY_ETAG, size: 3, height: 4, kind: "rewritten-tail", format: 1 });
+    await writeRecord(nodeFileIo, temp.dir, "g", { slot: 1, mark: 2, contentHash: EMPTY_CONTENT_HASH, size: 3, height: 4, kind: "rewritten-tail", format: 2 });
     const recordSize = (await nodeFileIo.size(recordPath(temp.dir, "g"))) as number;
     expect(new TextDecoder().decode(await readWhole(nodeFileIo, recordPath(temp.dir, "g"), recordSize))).toBe(
-      `{"format":1,"kind":"rewritten-tail","height":4,"size":3,"etag":"${EMPTY_ETAG}","mark":2,"slot":1}\n`,
+      `{"format":2,"kind":"rewritten-tail","height":4,"size":3,"contentHash":"${EMPTY_CONTENT_HASH}","mark":2,"slot":1}\n`,
     );
     expect(await readRecord(nodeFileIo, temp.dir, "none", "append-only")).toBeUndefined();
   });
 
-  it("refuses a record that is not JSON, of another kind, or with a field missing, extra or out of range", async () => {
-    const good = { format: 1, kind: "rewritten-tail", height: 1, size: 10, etag: EMPTY_ETAG, mark: 4, slot: 0 };
+  it("refuses a record that is not JSON, of another format or kind, or with a field missing, extra or out of range", async () => {
+    const good = { format: 2, kind: "rewritten-tail", height: 1, size: 10, contentHash: EMPTY_CONTENT_HASH, mark: 4, slot: 0 };
     const bad: [string, string][] = [
       ["{", "it is not JSON"],
       ["[]", "it is not a JSON object"],
       [JSON.stringify({ ...good, kind: "in-place" }), "not a rewritten-tail file's record"],
       [JSON.stringify({ ...good, extra: 1 }), "its keys are not"],
       [JSON.stringify({ ...good, slot: undefined }), "its keys are not"],
-      [JSON.stringify({ ...good, format: 2 }), "its format is not 1"],
+      [JSON.stringify({ ...good, format: 1 }), "its format is 1, not 2"],
+      // The record of the build before the content hash was named so: refused for its format, before its keys.
+      [JSON.stringify({ format: 1, kind: "rewritten-tail", height: 1, size: 10, etag: EMPTY_CONTENT_HASH, mark: 4, slot: 0 }), "its format is 1, not 2"],
       [JSON.stringify({ ...good, height: -1 }), "its height"],
       [JSON.stringify({ ...good, size: 1.5 }), "its size"],
-      [JSON.stringify({ ...good, etag: EMPTY_ETAG.toUpperCase() }), "its etag"],
+      [JSON.stringify({ ...good, contentHash: EMPTY_CONTENT_HASH.toUpperCase() }), "its contentHash"],
       [JSON.stringify({ ...good, mark: 11 }), "its mark"],
       [JSON.stringify({ ...good, slot: 2 }), "its slot"],
     ];
@@ -264,12 +266,12 @@ describe("the record", () => {
       await writeFile(recordPath(temp.dir, "f"), text);
       await expect(readRecord(nodeFileIo, temp.dir, "f", "rewritten-tail")).rejects.toMatchObject({ code: "bad-record", message: expect.stringContaining(why) });
     }
-    await writeFile(recordPath(temp.dir, "f"), JSON.stringify({ format: 1, kind: "in-place", height: 1, size: 1, etag: EMPTY_ETAG, slot: 3 }));
+    await writeFile(recordPath(temp.dir, "f"), JSON.stringify({ format: 2, kind: "in-place", height: 1, size: 1, contentHash: EMPTY_CONTENT_HASH, slot: 3 }));
     await expect(readRecord(nodeFileIo, temp.dir, "f", "in-place")).rejects.toMatchObject({ code: "bad-record" });
   });
 
   it("is created when there is no record and no data, and refused when data is there without one", async () => {
-    const initial: FileRecord = { format: 1, kind: "append-only", height: null, size: 0, etag: EMPTY_ETAG };
+    const initial: FileRecord = { format: 2, kind: "append-only", height: null, size: 0, contentHash: EMPTY_CONTENT_HASH };
     expect(await openRecord(nodeFileIo, temp.dir, "f", initial, [join(temp.dir, "f")])).toEqual(initial);
     expect(await readRecord(nodeFileIo, temp.dir, "f", "append-only")).toEqual(initial);
     await writeFile(join(temp.dir, "g"), "");

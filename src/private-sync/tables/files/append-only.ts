@@ -14,7 +14,7 @@ import { hashFileRange, Sha256 } from "./hash.js";
 import type { FileIo, OpenFile } from "./io.js";
 import {
   checkName,
-  EMPTY_ETAG,
+  EMPTY_CONTENT_HASH,
   FileWindow,
   type FileSnapshot,
   type FileState,
@@ -41,7 +41,7 @@ export class AppendOnlyFile implements PublicFile {
   readonly #window: FileWindow;
   #height: number | undefined;
   #size: number;
-  #etag: string;
+  #contentHash: string;
   /** The hash state at the file's end. */
   #hash: Sha256;
 
@@ -52,7 +52,7 @@ export class AppendOnlyFile implements PublicFile {
     contentType: string,
     data: OpenFile,
     window: FileWindow,
-    state: { height: number | undefined; size: number; etag: string; hash: Sha256 },
+    state: { height: number | undefined; size: number; contentHash: string; hash: Sha256 },
   ) {
     this.name = name;
     this.contentType = contentType;
@@ -63,34 +63,34 @@ export class AppendOnlyFile implements PublicFile {
     this.#window = window;
     this.#height = state.height;
     this.#size = state.size;
-    this.#etag = state.etag;
+    this.#contentHash = state.contentHash;
     this.#hash = state.hash;
   }
 
   /**
    * The file `name` in `dir`, created empty when neither it nor its record is there. Data past the record's size (a
-   * write that failed before its record) is cut back once the bytes up to it hash to its `etag`; data shorter than the
-   * record, or not hashing to its `etag`, is refused, and nothing is cut.
+   * write that failed before its record) is cut back once the bytes up to it hash to its content hash; data shorter
+   * than the record, or not hashing to its content hash, is refused, and nothing is cut.
    */
   static async open(dir: string, name: string, options: PublicFileOptions = {}): Promise<AppendOnlyFile> {
     checkName(name);
     const { io, contentType, meter, windowHeights } = resolveOptions(options);
     await io.mkdir(dir);
     const path = join(dir, name);
-    const record = await openRecord(io, dir, name, { format: RECORD_FORMAT, kind: "append-only", height: null, size: 0, etag: EMPTY_ETAG }, [path]);
+    const record = await openRecord(io, dir, name, { format: RECORD_FORMAT, kind: "append-only", height: null, size: 0, contentHash: EMPTY_CONTENT_HASH }, [path]);
     const length = (await io.size(path)) ?? 0;
     if (length < record.size) throw new PublicFileError("short", `the public file ${name} has ${length} bytes, fewer than the ${record.size} of its record`);
     const data = await io.open(path, "update");
     try {
       const hash = await hashFileRange(Sha256.empty(meter), data, 0, record.size);
-      if (hash.hex() !== record.etag) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's etag`);
+      if (hash.hex() !== record.contentHash) throw new PublicFileError("damaged", `the public file ${name}'s bytes do not hash to its record's content hash`);
       if (length > record.size) {
         await data.truncate(record.size);
         await data.sync();
       }
       const window = new FileWindow(windowHeights);
-      if (record.height !== null) window.push({ height: record.height, size: record.size, etag: record.etag });
-      return new AppendOnlyFile(dir, name, io, contentType, data, window, { height: record.height ?? undefined, size: record.size, etag: record.etag, hash });
+      if (record.height !== null) window.push({ height: record.height, size: record.size, contentHash: record.contentHash });
+      return new AppendOnlyFile(dir, name, io, contentType, data, window, { height: record.height ?? undefined, size: record.size, contentHash: record.contentHash, hash });
     } catch (error) {
       await data.close();
       throw error;
@@ -105,8 +105,8 @@ export class AppendOnlyFile implements PublicFile {
     return this.#size;
   }
 
-  get etag(): string {
-    return this.#etag;
+  get contentHash(): string {
+    return this.#contentHash;
   }
 
   get states(): readonly FileState[] {
@@ -119,19 +119,19 @@ export class AppendOnlyFile implements PublicFile {
 
   /**
    * Appends `bytes` and publishes the file at `height`. A block that adds nothing (no bytes) publishes the same size
-   * and `etag` at `height` and writes nothing to disk.
+   * and content hash at `height` and writes nothing to disk.
    */
   async append(height: number, bytes: Uint8Array): Promise<FileState> {
     this.#guard.check(height, this.#height);
     const added = ownBytes(bytes, "an append");
     return this.#guard.run(async () => {
       let hash = this.#hash;
-      let etag = this.#etag;
+      let contentHash = this.#contentHash;
       if (added.byteLength > 0) {
         hash = hash.copy().update(added);
-        etag = hash.hex();
+        contentHash = hash.hex();
       }
-      const state: FileState = Object.freeze({ height, size: this.#size + added.byteLength, etag });
+      const state: FileState = Object.freeze({ height, size: this.#size + added.byteLength, contentHash });
       if (added.byteLength > 0) {
         await this.#data.write(this.#size, added);
         await this.#data.sync();
@@ -140,27 +140,27 @@ export class AppendOnlyFile implements PublicFile {
       this.#hash = hash;
       this.#height = height;
       this.#size = state.size;
-      this.#etag = state.etag;
+      this.#contentHash = state.contentHash;
       this.#window.push(state);
       return state;
     });
   }
 
   snapshot(): FileSnapshot {
-    return this.#snapshotOf(this.#height, this.#size, this.#etag);
+    return this.#snapshotOf(this.#height, this.#size, this.#contentHash);
   }
 
   /** Any height of the window: its state is a prefix of the file. */
   snapshotAt(height: number): FileSnapshot | undefined {
     const state = this.#window.at(height);
-    return state === undefined ? undefined : this.#snapshotOf(state.height, state.size, state.etag);
+    return state === undefined ? undefined : this.#snapshotOf(state.height, state.size, state.contentHash);
   }
 
   async close(): Promise<void> {
     if (await this.#guard.close()) await this.#data.close();
   }
 
-  #snapshotOf(height: number | undefined, size: number, etag: string): FileSnapshot {
-    return snapshotOf(this.contentType, height, size, etag, this.#guard, (start, end) => this.#data.read(start, end - start));
+  #snapshotOf(height: number | undefined, size: number, contentHash: string): FileSnapshot {
+    return snapshotOf(this.contentType, height, size, contentHash, this.#guard, (start, end) => this.#data.read(start, end - start));
   }
 }

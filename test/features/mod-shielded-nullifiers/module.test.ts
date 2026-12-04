@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { NULLIFIERS, NullifierBuilder } from "../../../src/features/mod-shielded-nullifiers/builder.js";
 import { MOD_SHIELDED_NULLIFIERS } from "../../../src/features/mod-shielded-nullifiers/mod-shielded-nullifiers.js";
 import { IPIR_SP_1, nullifierMatches, requestsPerTable } from "../../../src/private-sync/tables/index.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { RAW } from "../../ledger/adapter-fixtures.js";
 import { committed, ingest } from "../../backbone/ingest-harness.js";
 import { LEDGER_CORE } from "../../backbone/ledger-restart.js";
@@ -76,7 +76,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded-nullifiers in the process on $name
       expect(Object.keys(manifest).slice(8)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
       file = new Uint8Array(await (await fetch(`${origin}/mod-shielded/file/nullifiers`)).arrayBuffer());
       expect(hex(file)).toBe(hex(expected));
-      expect(manifest.nullifiers).toMatchObject({ fileBytes: 7, tableBytes: 33, entries: 3, tables: 1, etag: createHash("sha256").update(file).digest("hex") });
+      expect(manifest.nullifiers).toMatchObject({ fileBytes: 7, tableBytes: 33, entries: 3, tables: 1, etag: etagOf("mod-shielded", manifest, "nullifiers", file) });
       // One read through the table: a call of stand-in requests, and a block's masks.
       const genesis = manifest.genesis as string;
       const call = Buffer.concat(Array.from({ length: requestsPerTable(IPIR_SP_1, 1) }, () => standInRequest(IPIR_SP_1, manifest.nullifiers.rows as number, 0)));

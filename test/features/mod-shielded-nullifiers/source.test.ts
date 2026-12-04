@@ -26,7 +26,7 @@ const LATEST = 300;
 function runOf(options: { readonly window?: number; readonly spacing?: number; readonly marks?: readonly [number, number][] } = {}): NullifierRun {
   const window = options.window ?? 0;
   const states = new Map<number, FileState>();
-  for (let h = LATEST - window + 1; h <= LATEST; h++) states.set(h, { height: h, size: 7 * rows.before(h + 1), etag: "" });
+  for (let h = LATEST - window + 1; h <= LATEST; h++) states.set(h, { height: h, size: 7 * rows.before(h + 1), contentHash: "" });
   const marks = new NullifierMarks(options.spacing ?? 256);
   for (const [h, b] of options.marks ?? []) marks.add(h, b);
   return { file: { stateAt: (h: number) => states.get(h) }, marks, at: LATEST, tip: { height: LATEST + 1, before: rows.before(LATEST + 1) } };

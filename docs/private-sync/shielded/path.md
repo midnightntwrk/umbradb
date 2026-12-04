@@ -44,7 +44,7 @@ first free position after that height's block, and `paths` has no `entries` of i
 - `tables`, `rows`, `cols`: the group table's shape at the height ([../common/table-layout.md](../common/table-layout.md)).
   A group record is 8,192 bytes, 4,096 cells: two column blocks of `ipir-sp-1`, stored side by side in one row, slots 0
   to 127 in the record's first block and 128 to 255 in its second. A group table is at most 8 column blocks wide.
-- `etag`: the SHA-256 of `file/paths` at the height.
+- `etag`: the `etag` of `file/paths` at the height ([../common/public-files.md](../common/public-files.md#the-etag)).
 
 ## `file/paths`: the closed roots
 
@@ -53,7 +53,8 @@ Entry g of `file/paths` (bytes 32·g to 32·g + 31) is the root of full group g.
 
 - **At a first sync**, the whole file: about 1.25 MB at 10 million outputs (148 entries, 4.7 KB, on Mainnet at 38,053).
 - **After that**, from the count it holds: `Range: bytes=<32 × held>-<32 × full − 1>`, where `full` comes from the
-  newer manifest. The file route answers the current state; a range below a height's size is that height's bytes too.
+  newer manifest, as of that manifest's height (`GET /mod-shielded/<height>/file/paths`, that height's size and
+  `ETag`); on the latest route a range below a height's size is that height's bytes too.
 - The new entries are not in the `generations` topic's message: a wallet reads them by range when it reads a newer
   manifest, as it does every public file (`changesSince` lists them), whether or not it reads the table then.
 

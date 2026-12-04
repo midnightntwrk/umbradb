@@ -6,7 +6,7 @@ This document is written by `scripts/private-sync/manifest-document.ts` from the
 
 ## The two manifests on Mainnet
 
-At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here; the vector files hold them whole (SHA-256 of labels, for illustration), and the date map's and the change log's counts are illustrative too. The Dust parameters are ledger 9's initial ones.
+At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here; the vector files hold them whole. No file lies behind these examples: the genesis, the block hash and the roots are SHA-256 of labels, and each `etag` is the etag of a file whose bytes are a label (`etags.json` gives each, [public-files.md](public-files.md#the-etag) the etag), so anyone computes it again. The date map's and the change log's counts are illustrative too. The Dust parameters are ledger 9's initial ones.
 
 ```jsonc
 // GET manifest of mod-shielded
@@ -19,10 +19,10 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
   "oldestHeight": 3604981,
   "globalTtl": 3600,
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
-  "commitments": { "fileBytes": 36, "tableBytes": 98, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "37a1f600…" },
-  "nullifiers": { "fileBytes": 7, "tableBytes": 33, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "9ec4a7bc…" },
-  "paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "b0397771…", "openRoot": "2d574b78…", "etag": "b018697f…" },
-  "date-map": { "entries": 250, "etag": "19e9d9c5…" }
+  "commitments": { "fileBytes": 36, "tableBytes": 98, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "10d999f8…" },
+  "nullifiers": { "fileBytes": 7, "tableBytes": 33, "entries": 38053, "tables": 1, "rows": 2048, "cols": 2048, "etag": "84e7e6b4…" },
+  "paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "b0397771…", "openRoot": "2d574b78…", "etag": "383c4c7e…" },
+  "date-map": { "entries": 250, "etag": "03194916…" }
 }
 ```
 
@@ -39,12 +39,12 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
   "eraFirstHeight": 3346139,
   "parameters": { "nightDustRatio": "5000000000", "generationDecayRate": "8267", "dustGracePeriodSeconds": "10800" },
   "profile": { "name": "ipir-sp-1", "ring": 2048, "cellBytes": 2, "maxRows": 32768, "maxCells": 1073741824, "callRequests": 32 },
-  "spends": { "chunkEntries": 4096, "entries": 923157, "etag": "90fdb7c8…" },
-  "paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 12288, "cols": 4096, "root": "4257ee9c…", "openRoot": "3c36b85b…", "etag": "ccf269da…" },
-  "first-coins": { "fileBytes": 4, "tableBytes": 64, "entries": 10410, "tables": 1, "rows": 2048, "cols": 2048, "changed": [[3604998]], "etag": "a60f4bd4…" },
-  "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "8dd25f2b…" },
-  "generation-paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "38da37cf…", "openRoot": "a121d062…", "changed": [[3604998, 3604998]], "etag": "7951ad23…" },
-  "date-map": { "entries": 19, "etag": "5b45f574…" }
+  "spends": { "chunkEntries": 4096, "entries": 923157, "etag": "335bbfe7…" },
+  "paths": { "fileBytes": 32, "tableBytes": 8192, "leaves": 933567, "tables": 1, "rows": 12288, "cols": 4096, "root": "4257ee9c…", "openRoot": "3c36b85b…", "etag": "490e8aa8…" },
+  "first-coins": { "fileBytes": 4, "tableBytes": 64, "entries": 10410, "tables": 1, "rows": 2048, "cols": 2048, "changed": [[3604998]], "etag": "25b2fd87…" },
+  "first-coins-changes": { "fileBytes": 8, "entries": 1240, "etag": "ac7cf74a…" },
+  "generation-paths": { "fileBytes": 32, "tableBytes": 8192, "tables": 1, "rows": 2048, "cols": 4096, "root": "38da37cf…", "openRoot": "a121d062…", "changed": [[3604998, 3604998]], "etag": "e0c873fe…" },
+  "date-map": { "entries": 19, "etag": "be20e7de…" }
 }
 ```
 
@@ -72,7 +72,7 @@ At height 3,605,000, about 18 days into the Dust era. Hashes are shortened here;
 | `<name>.rows`, `<name>.cols` | The shape every table of the name serves at the height: the rows of its build, and the columns of the blocks holding records in its fullest table, table 0, which every table serves (a block another table's records have not reached holds zeros). Each server's own: its shapes follow its build history. A group table is at most 8 column blocks wide (16,384 columns, 4 groups a row) |
 | `<name>.root`, `<name>.openRoot` | For a group table: the tree's root, and the root of the group still filling |
 | `<name>.changed` | For a table whose records change in place: per table, per served column block, the last height at which any cell of the block changed, a record appended to it or one changed in place; a block no record has written yet carries the height its unit was first served |
-| `<name>.etag` | The SHA-256 of the file's bytes at the height, in hex: its `ETag`, for `If-Match` |
+| `<name>.etag` | The file's `etag` at the height, in hex: the SHA-256 of the chain's genesis, the ledger era (`eraFirstHeight`, 0 when absent), the module, the name and the SHA-256 of the file's bytes (`public-files.md`). The file route sends it as `ETag` |
 
 The profile `ipir-sp-1` fixes `ring` 2,048, `cellBytes` 2, `maxRows` 32,768, `maxCells` 1,073,741,824 and `callRequests` 32 (`table-layout.md`).
 
@@ -103,7 +103,7 @@ Each name is a file and its table sharing one index: entry i of `file/<name>` an
 - Names carrying `changed`: `mod-dust` `first-coins` and `mod-dust` `generation-paths`, whose records change in place. Every other table only appends records. `changed` counts an appended record as a change of its block, so a block that only gained records has the height of the last one, and a wallet reads it again by `changed` alone.
 - `nullifiers` holds each nullifier's first 7 bytes, one entry per nullifier in chain order. A wallet compares them with each of its coins' nullifiers and collects every entry that matches, never only the first (two nullifiers can share their first 7 bytes): a match is taken as a spend, with no PIR read (`nullifierMatches`). It reads the file from the count it holds (or its date's pointer) to the end, never single entries.
 - The nullifier table says where a coin was spent (its height and transaction), for a wallet that shows its history or must be certain: record i belongs to entry i of the file, so it is a table of records by key, the key being the entry's position. It is not queried at a sync, and the server requires no read of it: recommended, a wallet completes its sync first and reads it on demand, after downloading the masks of every block the route serves of its tables at that height. A call to it shows the server that the wallet holds a coin the file shows spent. It reads the records at all the positions its coin's nullifier matched, cuts each from its row as its 17 cells, 34 bytes (not at `tableBytes`, 33), and keeps the one that completes the nullifier (`settleNullifier`). Cells that are no record (their byte 34 not zero, which only a wrong answer gives: a stale or mixed answer, or masks of another height) count as a record that does not complete the nullifier, and `settleNullifier` gives their position back (`unread`); the wallet sends no call because of it, and its next read of the table, made when it reads anyway, reads every matching position again. It shows the coin unspent only after two reads at different heights in which no record completes the nullifier and none is given back, since one wrong answer can pass for other nullifiers' records; until then the coin stays as the file shows it, spent.
-- `spends-chunks` has no entry: its length is ⌈`spends.entries` / 4,096⌉ × 8 bytes at the manifest's height, and the bytes written to it never change, so no field holds its tag. The file route sends an `ETag` of its current bytes, which no manifest names: a wallet reads it with no `If-Match`, checks its length against `spends.entries`, and the `If-Match` on the `spends` read catches a new era.
+- `spends-chunks` has no entry: its length is ⌈`spends.entries` / 4,096⌉ × 8 bytes at the manifest's height, and the bytes written to it never change, so no field holds its tag. The file route sends its `etag` as `ETag` all the same (`public-files.md`), which no manifest names: a wallet reads its tail with no `If-Match` and checks its length against `spends.entries`; after a new era its `etag` is another, as every file's is.
 - A name whose submodule did not start is not in the manifest, and its routes answer 404. A group table needs the name that gives its tree's size: a manifest with `paths` and no `commitments`, or `generation-paths` and no `first-coins`, is refused.
 - A name whose table the server stopped serving keeps its file: its entry holds its file's fields only, and `tableBytes`, `tables`, `rows`, `cols`, `changed` are absent together (a manifest with some of them and not the others is refused). Its file is served as before; its query and masks routes answer 404, and a wallet lists no mask of it. A server stops serving a table when no layout of the tables a call takes holds its records (`table-layout.md`); a wallet keeps reading the file, and reads the table again when a later manifest holds its fields, downloading its masks then as for a table it never had.
 
@@ -282,3 +282,4 @@ In `test/private-sync/vectors/manifest/`; `test/private-sync/tables/manifest-vec
 | `derived.json` | Per manifest and name: file entries and bytes, tables, records and blocks per table, the call, the setup inputs, groups, the masks to download at a sync and for a nullifier read; single entries' bytes, spend-file entries, date-map pointers, nullifier entries and records and what a record read at a position says, the block of a leaf and the blocks new leaves change. Recorded from the library, but the date pointers and the nullifier entries' and records' bytes, written by hand |
 | `changes.json` | What changed since a copy: pairs of manifests and what a wallet reads again. Recorded from the library; each case is also checked against a fresh wallet's masks at the new height |
 | `refusals.json` | Manifests a client refuses, each with the field at fault |
+| `etags.json` | What each `etag` of these manifests stands for: per manifest and name, the label the file's bytes are, their SHA-256 and the etag, with the manifest's genesis, era and module; written with the `etag`s by `write-etags.ts` beside it |

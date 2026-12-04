@@ -6,7 +6,8 @@ them are written by scripts from the code ([the index](../README.md#generated-pa
 1. [binary-routes.md](binary-routes.md): how a client reads a file route by byte range with `If-Match`, and sends a
    query route's body; the headers every answer carries, UmbraDB's own errors, and the exchange format of the vectors.
 2. [public-files.md](public-files.md): the public files of both modules, how each is written (append-only, its last
-   chunk rewritten, changed in place), their `ETag`, and what a returning wallet downloads of each.
+   chunk rewritten, changed in place), how a wallet reads a file's tail, the `etag` and how a wallet checks its copy
+   against it, and what a returning wallet downloads of each.
 3. [manifest.md](manifest.md) (generated): the manifest of each module, its fields and names, the canonical form,
    what a client refuses, every derivation rule, the worked examples, what changed since a wallet's copy, and the
    section that says once that every match of a prefix file is a candidate.

@@ -10,16 +10,18 @@ coin. It is written by the submodule `mod-shielded-nullifiers`. Its table, which
   order: blocks by height, and in a block its transactions and their inputs in the order the ledger applied them.
   Inputs a contract owns are among them; a Dust spend is not.
 - **Entry i** is bytes [7i, 7i + 7). The manifest's `nullifiers.entries` is the file's size over 7, and its `etag` the
-  SHA-256 of the whole file at that height ([../common/manifest.md](../common/manifest.md)).
+  file's at that height: the SHA-256 of its bytes hashed with the chain's genesis, the module and the name
+  ([../common/public-files.md](../common/public-files.md#the-etag)).
 - The file only grows: a height that spent no shielded nullifier adds nothing.
 
 ## Reading it
 
-- **From the count it holds**: a wallet keeps its copy and reads bytes [7 × its count, 7 × `entries`) of
-  `GET /mod-shielded/file/nullifiers`, in ranges of at most 8 MiB (the route's largest answer), each with `If-Match`
-  of the manifest's `etag`. A `412` means the file moved on: the wallet reads the latest manifest and goes on from the
-  count it holds ([../common/generations.md](../common/generations.md),
-  [../common/public-files.md](../common/public-files.md)).
+- **From the count it holds**: a wallet keeps its copy and asks `GET /mod-shielded/<T>/file/nullifiers`, as of its
+  height T ([../common/public-files.md](../common/public-files.md#every-file-at-one-height)), with
+  `Range: bytes=<7 × its count>-` and no `If-Match`. The answer runs to the file's end, at most 8 MiB an answer (the
+  route's largest): a longer tail comes in parts, and the wallet asks again from the byte after the last it got. A
+  `416` whose size is 7 × its count means nothing new
+  ([../common/public-files.md](../common/public-files.md#reading-a-files-tail)).
 - **From a date**: a wallet with no copy starts at its date's pointer in the date map, whose second position is this
   file's entries before that day ([../common/date-map.md](../common/date-map.md)), with the step back the date map's
   document gives. It never reads single entries.
@@ -57,8 +59,8 @@ third coin matches no entry.
 
 ## What a wallet can rely on
 
-- Nothing in the file proves an entry is the chain's. The `etag` ties the bytes read to one manifest, and two servers
-  serve the same bytes at one height, so a wallet can compare `etag`s between servers.
+- Nothing in the file proves an entry is the chain's. The `etag` ties the bytes read to one state of the file of one
+  chain, and two servers serve the same bytes at one height, so a wallet can compare `etag`s between servers.
 - A wallet cannot detect an entry left out: it then holds a spent coin as unspent, and the ledger refuses a spend of
   it.
 - An entry that is not the chain's makes a coin look spent; reading its record, or the file of another server, settles

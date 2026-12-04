@@ -157,7 +157,7 @@ describe("mod-dust-spends' builder: a start", () => {
     const bytes = readFileSync(path);
     bytes[100] = bytes[100]! ^ 1;
     writeFileSync(path, bytes);
-    await expect(new SpendsBuilder().start(startOf(chain, dir, 10))).rejects.toThrow(/do not hash to its record's etag/);
+    await expect(new SpendsBuilder().start(startOf(chain, dir, 10))).rejects.toThrow(/do not hash to its record's content hash/);
     expect(readFileSync(path).equals(bytes)).toBe(true);
   });
 });
@@ -172,7 +172,7 @@ describe("mod-dust-spends' builder: a block", () => {
     const index = started.files["spends-chunks"]!;
     let before = 0;
     for (let h = FIRST + 1; h <= 16; h++) {
-      const etags = [spends.etag, index.etag];
+      const contentHashes = [spends.contentHash, index.contentHash];
       const disk = recordHeights(dir);
       const result = await builder.block({ height: h, read: standInRead(chain) });
       await expectFiles(started, chain, h);
@@ -183,7 +183,7 @@ describe("mod-dust-spends' builder: a block", () => {
       const message = result.message!.spends!;
       if (rows.length === 0) {
         expect(message.length, `message at ${h}`).toBe(0);
-        expect([spends.etag, index.etag]).toEqual(etags);
+        expect([spends.contentHash, index.contentHash]).toEqual(contentHashes);
         expect(recordHeights(dir), `nothing written at ${h}`).toEqual(disk);
       } else {
         const chunks = decodeSpendChunks(message);
@@ -210,11 +210,11 @@ describe("mod-dust-spends' builder: a block", () => {
     const builder = new SpendsBuilder();
     const started = await builder.start(startOf(chain, dir, 10));
     const first = await builder.block({ height: 11, read: standInRead(chain) });
-    const etag = started.files.spends!.etag;
+    const contentHash = started.files.spends!.contentHash;
     const again = await builder.block({ height: 11, read: standInRead(chain) });
     expect(hex(again.message!.spends!)).toBe(hex(first.message!.spends!));
     expect(again.fields).toEqual(first.fields);
-    expect(started.files.spends!.etag).toBe(etag);
+    expect(started.files.spends!.contentHash).toBe(contentHash);
     await builder.close();
   });
 
@@ -226,9 +226,9 @@ describe("mod-dust-spends' builder: a block", () => {
     const dir = folder();
     const builder = new SpendsBuilder();
     const started = await builder.start(startOf(chain, dir, 11));
-    const etag = started.files.spends!.etag;
+    const contentHash = started.files.spends!.contentHash;
     await expect(builder.block({ height: 12, read: standInRead(damaged(chain, damage)) })).rejects.toThrow(reason);
-    expect(started.files.spends!.etag).toBe(etag);
+    expect(started.files.spends!.contentHash).toBe(contentHash);
     await builder.close();
   });
 

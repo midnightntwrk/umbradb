@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { MOD_SHIELDED_COMMITMENTS } from "../../../src/features/mod-shielded-commitments/mod-shielded-commitments.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { cappedAt } from "../../backbone/ledger-restart.js";
 import { tempFolder } from "../../private-sync/tables/module/harness.js";
 import { PROCESS_BACKENDS, type ProcessBackend } from "../../runner/process-backends.js";
@@ -49,13 +50,13 @@ describe("file/commitments of a recorded tape (UMBRADB_TAPES)", () => {
         "mod-shielded": { folder: folder.path, startWithin: to + 1, chunks: { commitments: 2000 } },
       }, { stop: to, settings: { network: found.tape.network } });
       const file = Buffer.from(VECTOR.file, "hex");
-      const seen = new Map<number, { entries: number; etag: string }>();
+      const seen = new Map<number, { entries: number; etag: string; genesis: string }>();
       try {
         // The manifests seen while the module follows the tape, then the last one.
         const watching = (async () => {
           for (;;) {
             const got = await run.get("/mod-shielded/manifest");
-            if (got.status === 200) seen.set(got.json.height, { entries: got.json.commitments?.entries, etag: got.json.commitments?.etag });
+            if (got.status === 200) seen.set(got.json.height, { entries: got.json.commitments?.entries, etag: got.json.commitments?.etag, genesis: got.json.genesis });
             if (got.json?.height === to) return;
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
@@ -68,7 +69,7 @@ describe("file/commitments of a recorded tape (UMBRADB_TAPES)", () => {
         expect(Buffer.from(served.bytes).equals(file)).toBe(true);
         for (const [height, at] of seen) {
           const entries = VECTOR.outputs.filter((o) => o.height <= height).length;
-          expect(at, `the manifest of ${height}`).toEqual({ entries, etag: sha256(file.subarray(0, 36 * entries)) });
+          expect(at, `the manifest of ${height}`).toEqual({ entries, etag: etagOf("mod-shielded", at, "commitments", file.subarray(0, 36 * entries)), genesis: at.genesis });
         }
         console.log(`preprod-0-10000: ${seen.size} manifests seen during the replay`);
         expect(seen.size).toBeGreaterThan(1);

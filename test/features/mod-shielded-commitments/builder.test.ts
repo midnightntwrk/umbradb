@@ -107,7 +107,7 @@ describe.each(BACKENDS)("mod-shielded-commitments' builder on $name", (backend) 
       const before = { record: record(dir), modified: statSync(join(dir, "mod-shielded-commitments", "commitments.json")).mtimeMs };
       const third = await started(database, dir, HEAD);
       const file = third.got.files.commitments!;
-      expect([file.etag, file.height, file.stateAt(HEAD)?.etag]).toEqual([sha256(continued), HEAD, sha256(continued)]);
+      expect([file.contentHash, file.height, file.stateAt(HEAD)?.contentHash]).toEqual([sha256(continued), HEAD, sha256(continued)]);
       expect({ record: record(dir), modified: statSync(join(dir, "mod-shielded-commitments", "commitments.json")).mtimeMs }).toEqual(before);
       await third.builder.close();
       // A start after a block that added nothing gives the file the start's height with no write.
@@ -135,7 +135,7 @@ describe.each(BACKENDS)("mod-shielded-commitments' builder on $name", (backend) 
         expect(Object.keys(result)).toEqual(["message"]);
         expect(hex(result.message!.commitments!), `block ${h}`).toBe(hex(chain.added(h)));
         expect(hex((await file.read(sizeBefore, file.size))), `block ${h}`).toBe(hex(chain.added(h)));
-        expect(file.stateAt(h), `block ${h}`).toEqual({ height: h, size: chain.fileAfter(h).length, etag: sha256(chain.fileAfter(h)) });
+        expect(file.stateAt(h), `block ${h}`).toEqual({ height: h, size: chain.fileAfter(h).length, contentHash: sha256(chain.fileAfter(h)) });
         if (chain.added(h).length === 0) {
           quietSeen = true;
           expect(record(dir), `block ${h} adds nothing: its record is not written`).toBe(recordBefore);
@@ -145,7 +145,7 @@ describe.each(BACKENDS)("mod-shielded-commitments' builder on $name", (backend) 
       }
       expect(quietSeen).toBe(true);
       const again = await blockOf(database, builder, HEAD + 10);
-      expect([hex(again.message!.commitments!), file.size, file.etag]).toEqual([
+      expect([hex(again.message!.commitments!), file.size, file.contentHash]).toEqual([
         hex(chain.added(HEAD + 10)),
         chain.fileAfter(HEAD + 10).length,
         sha256(chain.fileAfter(HEAD + 10)),
@@ -188,11 +188,11 @@ describe.each(BACKENDS)("mod-shielded-commitments' builder on $name", (backend) 
       expect(hex(readFileSync(join(sub, "commitments")))).toBe(hex(kept));
       // Its height above the start's.
       await expect(started(database, dir, at - 1)).rejects.toThrow(new RegExp(`holds height ${at}, above the start's height ${at - 1}`));
-      // Bytes that do not hash to its record's etag (the file library refuses it).
+      // Bytes that do not hash to its record's content hash (the file library refuses it).
       const flipped = Buffer.from(kept);
       flipped[0] = flipped[0]! ^ 1;
       writeFileSync(join(sub, "commitments"), flipped);
-      await expect(started(database, dir, HEAD)).rejects.toThrow(/do not hash to its record's etag/);
+      await expect(started(database, dir, HEAD)).rejects.toThrow(/do not hash to its record's content hash/);
       writeFileSync(join(sub, "commitments"), kept);
       // Bytes past its record (a write cut short before its record) are cut back, and the start goes on.
       appendFileSync(join(sub, "commitments"), Buffer.alloc(36, 7));

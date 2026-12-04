@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AppendOnlyFile, EMPTY_ETAG, type FileIo, nodeFileIo, WINDOW_HEIGHTS } from "../../../../src/private-sync/tables/files/index.js";
+import { AppendOnlyFile, EMPTY_CONTENT_HASH, type FileIo, nodeFileIo, WINDOW_HEIGHTS } from "../../../../src/private-sync/tables/files/index.js";
 import { countingMeter, join2, seeded, sha256, tempDir } from "./helpers.js";
 
 /** The append-only file: `commitments`, `nullifiers`, the group roots, `first-coins`, `spends-chunks`, `date-map`. */
@@ -15,23 +15,23 @@ afterEach(async () => {
 });
 
 describe("AppendOnlyFile", () => {
-  it("starts empty at no height, its etag the SHA-256 of no bytes", async () => {
+  it("starts empty at no height, its content hash the SHA-256 of no bytes", async () => {
     const file = await AppendOnlyFile.open(temp.dir, "commitments");
-    expect([file.name, file.kind, file.contentType, file.height, file.size, file.etag, file.states]).toEqual([
+    expect([file.name, file.kind, file.contentType, file.height, file.size, file.contentHash, file.states]).toEqual([
       "commitments",
       "append-only",
       "application/octet-stream",
       undefined,
       0,
-      EMPTY_ETAG,
+      EMPTY_CONTENT_HASH,
       [],
     ]);
-    expect(file.snapshot()).toMatchObject({ height: undefined, size: 0, etag: EMPTY_ETAG });
+    expect(file.snapshot()).toMatchObject({ height: undefined, size: 0, contentHash: EMPTY_CONTENT_HASH });
     expect([...(await file.read(0, 0))]).toEqual([]);
     await file.close();
   });
 
-  it("after each of many appends of random sizes, empty ones among them, the etag is SHA-256 of the whole file, the size the sum, and any range reads back", async () => {
+  it("after each of many appends of random sizes, empty ones among them, the content hash is SHA-256 of the whole file, the size the sum, and any range reads back", async () => {
     const random = seeded(17);
     const file = await AppendOnlyFile.open(temp.dir, "commitments");
     let all: Uint8Array = new Uint8Array(0);
@@ -39,8 +39,8 @@ describe("AppendOnlyFile", () => {
       const added = random.bytes(random.next() < 0.2 ? 0 : random.int(1, 200));
       const state = await file.append(height, added);
       all = join2(all, added);
-      expect(state).toEqual({ height, size: all.byteLength, etag: sha256(all) });
-      expect([file.height, file.size, file.etag]).toEqual([height, all.byteLength, sha256(all)]);
+      expect(state).toEqual({ height, size: all.byteLength, contentHash: sha256(all) });
+      expect([file.height, file.size, file.contentHash]).toEqual([height, all.byteLength, sha256(all)]);
       expect(new Uint8Array(await readFile(join(temp.dir, "commitments")))).toEqual(all);
       for (let check = 0; check < 5; check += 1) {
         const start = random.int(0, all.byteLength);
@@ -51,7 +51,7 @@ describe("AppendOnlyFile", () => {
     await file.close();
   });
 
-  it("keeps the size and etag of the last 20 heights and drops older ones; a prefix at an older height is that height's bytes", async () => {
+  it("keeps the size and content hash of the last 20 heights and drops older ones; a prefix at an older height is that height's bytes", async () => {
     const random = seeded(3);
     const file = await AppendOnlyFile.open(temp.dir, "nullifiers");
     const prefixes = new Map<number, Uint8Array>();
@@ -67,12 +67,12 @@ describe("AppendOnlyFile", () => {
     expect(file.snapshotAt(10)).toBeUndefined();
     for (let height = 11; height <= 30; height += 1) {
       const bytes = prefixes.get(height) as Uint8Array;
-      expect(file.stateAt(height)).toEqual({ height, size: bytes.byteLength, etag: sha256(bytes) });
+      expect(file.stateAt(height)).toEqual({ height, size: bytes.byteLength, contentHash: sha256(bytes) });
       const snapshot = file.snapshotAt(height);
-      expect(snapshot).toMatchObject({ height, size: bytes.byteLength, etag: sha256(bytes) });
+      expect(snapshot).toMatchObject({ height, size: bytes.byteLength, contentHash: sha256(bytes) });
       const read = await snapshot?.read(0, bytes.byteLength);
       expect(read).toEqual(bytes);
-      expect(sha256(read as Uint8Array)).toBe(snapshot?.etag);
+      expect(sha256(read as Uint8Array)).toBe(snapshot?.contentHash);
     }
     await file.close();
   });
@@ -89,16 +89,16 @@ describe("AppendOnlyFile", () => {
     await file.close();
   });
 
-  it("opens what it wrote: the same height, size, etag and bytes, its window that one height", async () => {
+  it("opens what it wrote: the same height, size, content hash and bytes, its window that one height", async () => {
     const first = await AppendOnlyFile.open(temp.dir, "first-coins", { contentType: "application/x-test" });
     await first.append(5, Uint8Array.of(1, 2, 3, 4));
     await first.append(6, Uint8Array.of(5, 6, 7, 8));
     await first.close();
     const meter = countingMeter();
     const again = await AppendOnlyFile.open(temp.dir, "first-coins", { meter, windowHeights: 3 });
-    expect([again.contentType, again.height, again.size, again.etag]).toEqual(["application/octet-stream", 6, 8, sha256(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8))]);
+    expect([again.contentType, again.height, again.size, again.contentHash]).toEqual(["application/octet-stream", 6, 8, sha256(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8))]);
     expect(meter.bytes).toBe(8);
-    expect(again.states).toEqual([{ height: 6, size: 8, etag: again.etag }]);
+    expect(again.states).toEqual([{ height: 6, size: 8, contentHash: again.contentHash }]);
     expect([...(await again.read(2, 6))]).toEqual([3, 4, 5, 6]);
     for (let height = 7; height <= 10; height += 1) await again.append(height, Uint8Array.of(height));
     expect(again.states.map((state) => state.height)).toEqual([8, 9, 10]);
@@ -152,7 +152,7 @@ describe("AppendOnlyFile", () => {
     await expect(file.append(2, Uint8Array.of(4))).rejects.toMatchObject({ code: "closed" });
     gate = undefined;
     release();
-    expect(await appending).toEqual({ height: 1, size: 3, etag: sha256(Uint8Array.of(1, 2, 3)) });
+    expect(await appending).toEqual({ height: 1, size: 3, contentHash: sha256(Uint8Array.of(1, 2, 3)) });
     await closing;
     const again = await AppendOnlyFile.open(temp.dir, "commitments");
     expect([again.height, [...(await again.read(0, 3))]]).toEqual([1, [1, 2, 3]]);

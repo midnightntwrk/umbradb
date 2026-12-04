@@ -166,6 +166,15 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
     checked: "Every chunk is encoded again by the code and compared byte for byte; the file and the walk are given again by the builder and the walk; the ranges are written again and compared, and each is decoded or refused again",
   },
   {
+    folder: "file-etag",
+    about: "A public file's etag for every file name of both modules: its genesis, era, bytes, content hash, the bytes hashed and the etag, and rows that differ from another in one field",
+    items: [],
+    documents: [`${DOCS}/common/public-files.md#vectors`],
+    readers: ["test/private-sync/tables/files/etag.test.ts"],
+    writers: [{ kind: "write-mode", by: WRITE("test/private-sync/tables/files/etag.test.ts") }],
+    checked: `${SAME}; each row's bytes hashed are also written again field by field, apart from the server's function`,
+  },
+  {
     folder: "first-coins",
     about: "Real first coins and their records, a test era's map and change log at each height with a wallet's matches and change-log range, a record's row, and HTTP exchanges",
     items: [4],
@@ -207,12 +216,15 @@ export const VECTOR_SETS: readonly VectorSet[] = Object.freeze([
   {
     folder: "manifest",
     about:
-      "The two Mainnet manifests, one at 50 million outputs and one whose first table holds a block of records more than the others, their derived values, the worked examples, what changed since a copy, and manifests a client refuses",
+      "The two Mainnet manifests, one at 50 million outputs and one whose first table holds a block of records more than the others, their derived values, the worked examples, what changed since a copy, manifests a client refuses, and the label each etag is of",
     items: [1],
     documents: [`${DOCS}/common/manifest.md#test-vectors`],
-    readers: ["test/private-sync/tables/manifest-vectors.test.ts", "test/private-sync/tables/manifests.ts", "test/private-sync/tables/derive.test.ts"],
-    writers: [{ kind: "recorded", by: "Values the table layer gives, recorded with the design's worked examples; the date pointers and the nullifier entries' and records' bytes written by hand" }],
-    checked: "Every value the library can give is computed again by it and compared; the manifests are parsed and written again in the canonical form",
+    readers: ["test/private-sync/tables/manifest-vectors.test.ts", "test/private-sync/tables/manifest-etags.test.ts", "test/private-sync/tables/manifests.ts", "test/private-sync/tables/derive.test.ts"],
+    writers: [
+      { kind: "recorded", by: "Values the table layer gives, recorded with the design's worked examples; the date pointers and the nullifier entries' and records' bytes written by hand" },
+      { kind: "script", by: "npx tsx test/private-sync/vectors/manifest/write-etags.ts (every etag of the manifests, from the labels of etags.json)" },
+    ],
+    checked: "Every value the library can give is computed again by it and compared; the manifests are parsed and written again in the canonical form; every etag is computed again from the label etags.json gives it, and the script must write what is committed",
   },
   {
     folder: "merkle-path",

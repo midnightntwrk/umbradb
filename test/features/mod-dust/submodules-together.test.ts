@@ -14,7 +14,7 @@ import type { StoredOutput, StoredTree, TreeRows } from "../../../src/private-sy
 import { InMemoryBlockSource } from "../../../src/runner/in-memory-source.js";
 import type { ProcessHandle } from "../../../src/runner/process.js";
 import * as ledger from "../../../vendor/ledger/v9/pkg/midnight_ledger_wasm_v9_fs.js";
-import { sha256 } from "../../private-sync/tables/module/harness.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { dustFolder } from "../../private-sync/tables/module/dust-model.js";
 import { PROCESS_BACKENDS, type ProcessDatabase } from "../../runner/process-backends.js";
 import { core, entryOf, startProcess, testBuild } from "../../runner/process-build.js";
@@ -255,11 +255,13 @@ describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on
         expect(manifest.eraFirstHeight).toBe(WORLD_FIRST);
 
         const want = filesAfter(world, h);
+        // Each file's etag: of its bytes, the manifest's genesis and era, mod-dust and its name.
+        const etag = (name: string, bytes: Uint8Array): string => etagOf("mod-dust", manifest, name, bytes);
         const spends = await run.get("/mod-dust/file/spends");
         const index = await run.get("/mod-dust/file/spends-chunks");
         expect(hex(spends.bytes), `spends at ${h}`).toBe(hex(want.spends));
         expect(hex(index.bytes), `spends-chunks at ${h}`).toBe(hex(want.index));
-        expect(manifest.spends).toEqual({ chunkEntries: 4096, entries: want.entries, etag: sha256(spends.bytes) });
+        expect(manifest.spends).toEqual({ chunkEntries: 4096, entries: want.entries, etag: etag("spends", spends.bytes) });
 
         for (const [name, bytes] of [
           ["first-coins", chain.mapAt(h)],
@@ -268,7 +270,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on
           const file = await run.get(`/mod-dust/file/${name}`);
           expect(file.status, name).toBe(200);
           expect(hex(file.bytes), `${name} at ${h}`).toBe(hex(bytes));
-          expect(manifest[name].etag, `${name} at ${h}`).toBe(sha256(file.bytes));
+          expect(manifest[name].etag, `${name} at ${h}`).toBe(etag(name, file.bytes));
         }
         expect([manifest["first-coins"].entries, manifest["first-coins-changes"].entries]).toEqual([chain.count(h), chain.changesAt(h).length / 8]);
         expect(manifest["first-coins"].entries, `the first coins at ${h} are the world's generation tree`).toBe(world.countsAt(h)!.generationFirstFree);
@@ -288,7 +290,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on
         ] as const) {
           const file = await run.get(`/mod-dust/file/${name}`);
           expect([file.status, file.bytes.length], `file/${name} at ${h}`).toEqual([200, entries * NODE_BYTES]);
-          expect(manifest[name].etag).toBe(sha256(file.bytes));
+          expect(manifest[name].etag).toBe(etag(name, file.bytes));
         }
 
         const dateMap = await run.get("/mod-dust/file/date-map");
@@ -297,7 +299,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust with its spend file and first coins on
         const pointers = expectedPointers(chain, h);
         expect(decoded.t0).toBe(seconds(WORLD_FIRST));
         expect(decoded.pointers, `the date map at ${h}`).toEqual(pointers);
-        expect(manifest["date-map"]).toMatchObject({ entries: pointers.length, etag: sha256(dateMap.bytes) });
+        expect(manifest["date-map"]).toMatchObject({ entries: pointers.length, etag: etag("date-map", dateMap.bytes) });
       }
       // At the head: four days, both columns moving from one day to the next.
       expect(expectedPointers(chain, WORLD_HEAD)).toEqual([

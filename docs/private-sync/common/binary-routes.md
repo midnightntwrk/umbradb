@@ -39,10 +39,10 @@ A file route is a `GET`. Its path names the file; it takes no body.
     `range-not-satisfiable`, with `Content-Range: bytes */72` giving the size.
     ([file-past-end])
 - **One version of the file**: `If-Match: "<etag>"`, the file's `ETag` as the module gave it to you (for the sync
-  modules: the manifest's `etag` of the file). The read is answered only while the file is that version; otherwise
-  `412 Precondition Failed`, code `precondition-failed`, carrying the file's current `ETag` and none of its bytes. A
-  client that reads a file in several ranges sends the same `If-Match` with each, so it never mixes two versions; on
-  a `412` it reads the manifest again.
+  modules: the manifest's `etag` of the file at that height, [public-files.md](public-files.md#the-etag)). The read is answered
+  only while the file is that version; otherwise `412 Precondition Failed`, code `precondition-failed`, carrying the
+  file's current `ETag` and none of its bytes. A client that reads a file in several ranges sends the same `If-Match`
+  with each, so it never mixes two versions; on a `412` it reads the manifest again.
   ([file-moved-on])
   - `If-Match: *` passes for any version; `If-Match: "a…", "b…"` for either. The comparison is strong: a weak tag
     (`W/"a…"`) never passes, and neither does an `If-Match` header UmbraDB cannot read.

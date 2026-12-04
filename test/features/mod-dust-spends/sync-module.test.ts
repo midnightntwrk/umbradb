@@ -8,7 +8,8 @@ import { DateMapWriter, type FileSnapshot, RewrittenTailFile } from "../../../sr
 import { decodeSpendChunk, decodeSpendChunks, SPEND_CHUNK_ENTRIES, spendChunkEnd, spendChunkEntry, spendEntry, spendIndexStarts } from "../../../src/private-sync/tables/index.js";
 import type { SyncModuleCore } from "../../../src/private-sync/tables/module/index.js";
 import { BACKENDS, type TestDatabase } from "../../db/backends.js";
-import { bytesOf, follow, sha256 } from "../../private-sync/tables/module/harness.js";
+import { etagOf } from "../../private-sync/file-etag.js";
+import { bytesOf, follow } from "../../private-sync/tables/module/harness.js";
 import { DustModel, DustSubmodule, makeDustCore } from "../../private-sync/tables/module/dust-model.js";
 import { blockTime, type Damage, damaged, DUST_SPENDS_TABLES_SQL, entryOfRow, filesAfter, GeneratedDust, readsOf, type StoredDust, writeStored } from "./stored-spends.js";
 
@@ -112,7 +113,7 @@ describe.each(BACKENDS)("mod-dust-spends in mod-dust's core on $name", (backend)
         const spends = await fileOf(c, "spends");
         expect(hex(spends), `spends at ${h}`).toBe(hex(want.spends));
         expect(hex(await fileOf(c, "spends-chunks")), `spends-chunks at ${h}`).toBe(hex(want.index));
-        expect(manifest.names.spends, `the manifest at ${h}`).toEqual({ chunkEntries: SPEND_CHUNK_ENTRIES, entries: want.entries, etag: sha256(spends) });
+        expect(manifest.names.spends, `the manifest at ${h}`).toEqual({ chunkEntries: SPEND_CHUNK_ENTRIES, entries: want.entries, etag: etagOf("mod-dust", manifest, "spends", spends) });
         expect(Object.keys(manifest.names)).toEqual(["spends", "first-coins", "first-coins-changes", "date-map"]);
       });
       polling = false;

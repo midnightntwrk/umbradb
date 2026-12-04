@@ -4,8 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CommitmentsBuilder } from "../../../src/features/mod-shielded-commitments/builder.js";
 import type { SyncModuleCore } from "../../../src/private-sync/tables/module/index.js";
+import { etagOf } from "../../private-sync/file-etag.js";
 import { BACKENDS, type TestDatabase } from "../../db/backends.js";
-import { bytesOf, expectedDateMap, follow, makeCore, sha256, tempFolder } from "../../private-sync/tables/module/harness.js";
+import { bytesOf, expectedDateMap, follow, makeCore, tempFolder } from "../../private-sync/tables/module/harness.js";
 import { ChainModel, ModelSubmodule } from "../../private-sync/tables/module/model.js";
 import { type Damage, LEDGER_TABLES_SQL, readsOf, StoredChain } from "./stored-rows.js";
 
@@ -62,7 +63,7 @@ describe.each(BACKENDS)("mod-shielded-commitments in mod-shielded's core on $nam
         const manifest = c.published().latest!.manifest;
         const file = await fileAt(c);
         expect(hex(file), `height ${h}`).toBe(hex(chain.fileAfter(h)));
-        expect(manifest.names.commitments, `height ${h}`).toMatchObject({ fileBytes: 36, entries: file.length / 36, etag: sha256(file) });
+        expect(manifest.names.commitments, `height ${h}`).toMatchObject({ fileBytes: 36, entries: file.length / 36, etag: etagOf("mod-shielded", manifest, "commitments", file) });
       });
       expect(Object.keys(c.published().latest!.manifest.names)).toEqual(["commitments", "nullifiers", "paths", "date-map"]);
       const messages = c.messagesFor(HEAD + 1);
@@ -134,7 +135,7 @@ describe.each(BACKENDS)("mod-shielded-commitments in mod-shielded's core on $nam
       broken.core.head(HEAD, 12);
       await broken.core.idle();
       expect(Object.keys(broken.core.published().latest!.manifest.names)).toEqual(["nullifiers"]);
-      expect(broken.logs.join("\n")).toMatch(/mod-shielded-commitments is absent: its start failed: .*do not hash to its record's etag/);
+      expect(broken.logs.join("\n")).toMatch(/mod-shielded-commitments is absent: its start failed: .*do not hash to its record's content hash/);
       await broken.core.close();
       // A block whose outputs leave a gap: the submodule is dropped at that height, with the names that depend on it.
       const dropped = core(gapped, folder());
