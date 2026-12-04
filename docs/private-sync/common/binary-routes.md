@@ -39,26 +39,40 @@ A file route is a `GET`. Its path names the file; it takes no body.
     `range-not-satisfiable`, with `Content-Range: bytes */72` giving the size.
     ([file-past-end])
 - **One version of the file**: `If-Match: "<etag>"`, the file's `ETag` as the module gave it to you (for the sync
-  modules: the manifest's `etag` of the file, the SHA-256 of its bytes at that height, in hex). The read is answered
-  only while the file is that version; otherwise `412 Precondition Failed`, code `precondition-failed`, carrying the
-  file's current `ETag` and none of its bytes. A client that reads a file in several ranges sends the same `If-Match`
-  with each, so it never mixes two versions; on a `412` it reads the manifest again.
+  modules: the manifest's `etag` of the file). The read is answered only while the file is that version; otherwise
+  `412 Precondition Failed`, code `precondition-failed`, carrying the file's current `ETag` and none of its bytes. A
+  client that reads a file in several ranges sends the same `If-Match` with each, so it never mixes two versions; on
+  a `412` it reads the manifest again.
   ([file-moved-on])
   - `If-Match: *` passes for any version; `If-Match: "a…", "b…"` for either. The comparison is strong: a weak tag
     (`W/"a…"`) never passes, and neither does an `If-Match` header UmbraDB cannot read.
-  - `If-Match` is checked before the range: a stale version is `412` even when the range is past the end.
-  - `If-Range` is not served.
+- **Only if the file changed**: `If-None-Match: "<etag>"`. While the file is that version the answer is
+  `304 Not Modified`: no body, with the file's `ETag`, `Cache-Control` and the height headers a `200` carries.
+  Otherwise the file, or the range, is answered as without the header.
+  - `If-None-Match: "a…", "b…"` names either; `If-None-Match: *` matches any file. The comparison is weak:
+    `W/"a…"` matches the `ETag` `"a…"`. An `If-None-Match` header UmbraDB cannot read matches nothing.
+- **A range only of that version**: `If-Range: "<etag>"` with a `Range`. While the file is that version the range is
+  answered; otherwise the range is ignored and the whole file is the answer, `200` (or `429` when the whole file is
+  over the route's answer limit). Without a `Range`, `If-Range` is ignored. Only one strong tag can pass: a weak tag,
+  a date, a list and a header UmbraDB cannot read never do.
+- **The order** is RFC 9110's: the range and the answer limit first, then `If-Match`, then `If-None-Match`, then
+  `If-Range`. A request that would be `416` or `429` without its preconditions gets that answer whatever they say: a
+  range past the end is `416` even with a stale `If-Match`.
 - **Without headers** (a client that cannot set them): the query parameters `range` and `ifMatch` take the headers'
   values, with `bytes=` and the quotes optional: `?range=36-&ifMatch=107d…5b`. A request sends the header or the
   parameter, never both (`400`, code `invalid-request`). A parameter UmbraDB cannot read is `400` too, where the
-  same header would have been ignored or failed.
+  same header would have been ignored or failed. `If-None-Match` and `If-Range` have no parameter.
   ([file-range-parameters])
 - **The route's answer limit.** Each file route answers at most a number of bytes at once (1 MiB unless the route
-  says more). A read of more, the whole file or a range, is `429 Too Many Requests`, code `answer-too-large`, and
-  nothing is read: ask for ranges below the limit.
+  says more). A range of more is answered `206` with its first bytes up to the limit, and its `Content-Range` names
+  the bytes sent: ask again from the byte after the last. The whole file over the limit, asked without a range or with
+  several, is `429 Too Many Requests`, code `answer-too-large`, and nothing is read: ask for a range.
 
 A file of fixed-size entries is addressed by position: entry `i` of size `s` is bytes `i × s` to `(i + 1) × s − 1`.
-A client that holds the first `n` entries asks for `bytes=<n × s>-` with the manifest's `If-Match`.
+A client that holds the first `n` entries asks for `bytes=<n × s>-`. Each `206` holds the bytes from there to the
+file's end or to the route's limit, as its `Content-Range` says; the client asks again from the byte after the last
+until an answer ends at the file's size. A `416` whose `Content-Range` gives the size `n × s` means the file has no
+more entries.
 
 ## Sending a query route
 
@@ -105,7 +119,7 @@ UmbraDB's own codes, in `{ "error": { "code", "message" } }`:
 | 412 | `precondition-failed` | A file route's `If-Match` does not name the file's version |
 | 413 | `request-too-large` | A body over the route's limit; the connection is closed |
 | 416 | `range-not-satisfiable` | No byte of the range is in the file |
-| 429 | `answer-too-large` | An answer over the route's answer limit |
+| 429 | `answer-too-large` | A whole answer over the route's answer limit: a file asked without a range or with several, a query's answer |
 | 500 | `internal-error` | A failure of the server, never the request's (one that could not hold a body within the limit included) |
 | 503 | `no-committed-height` | No block has committed yet |
 | 504 | `query-timeout` | The database took too long to read |

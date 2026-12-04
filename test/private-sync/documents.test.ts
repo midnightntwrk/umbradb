@@ -648,7 +648,7 @@ const AFTER_FAILURE = /\bfail(?:s|ed|ing|ure)?\b|\brefus(?:e|es|ed)\b|\bwrong\b/
 /** The sentences that use a phrase of `CALL_PHRASES` and are not such a call, by page and line, with why. */
 const CALL_PHRASE_EXEMPT: readonly (readonly [page: string, line: number, why: string])[] = [
   ["README.md", 184, "at once: the requests of one call, together"],
-  ["common/binary-routes.md", 56, "at once: one answer's bytes"],
+  ["common/binary-routes.md", 66, "at once: one answer's bytes"],
   ["common/generations.md", 32, "the manifest read again after a 412: a public route, the same for every wallet"],
   ["common/generations.md", 79, "the latest manifest read again after an interruption: a public route"],
   ["common/manifest.md", 103, "a block's masks read again by `changed`: the same list for every wallet with that copy"],

@@ -71,8 +71,8 @@ import {
   joinBody,
   type ModuleApiLimits,
   parseAddress,
-  rangeHeaders,
   type ReadBody,
+  requestHeaders,
   type ServedConnection,
   SubscriptionConnection,
 } from "./api-session.js";
@@ -282,8 +282,9 @@ async function serve(
     if (corsOrigins !== undefined && isPreflight(corsOrigins, method, origin, requestMethod)) {
       answer = await preflightAnswer(api, url);
     } else {
-      // Node.js gives `Range` as text; it joins repeated `If-Match` lines with commas, as the header's list allows.
-      answer = await answerRequest(api, method, url, body.body, rangeHeaders((name) => request.headers[name] as string | undefined));
+      // Node.js gives each header as text; it joins repeated lines with commas, as an `If-Match` or `If-None-Match` list
+      // allows (two `If-Range` lines so joined name no one tag, and never match).
+      answer = await answerRequest(api, method, url, body.body, requestHeaders((name) => request.headers[name] as string | undefined));
     }
   }
   try {

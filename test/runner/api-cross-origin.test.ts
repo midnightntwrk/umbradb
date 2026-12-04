@@ -23,8 +23,8 @@ import { startProcess } from "./process-build.js";
  *   answer but the date.
  * - **With the setting** (`apiCorsOrigins`: a list of origins, or `"*"`), a request from an allowed origin:
  *   - a preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) on a served path gets 204 with the
- *     methods the path answers, the request headers the routes read (`Content-Type`, `If-Match`, `Range`) and
- *     `Access-Control-Max-Age: 7200`; on a path nothing serves, what a GET there gets;
+ *     methods the path answers, the request headers the routes read (`Content-Type`, `If-Match`, `If-None-Match`,
+ *     `If-Range`, `Range`) and `Access-Control-Max-Age: 7200`; on a path nothing serves, what a GET there gets;
  *   - every answer, errors and refusals included, carries `Access-Control-Allow-Origin` (the origin, or `*` for `"*"`)
  *     and `Access-Control-Expose-Headers` naming the answer headers a page reads, a handler's own of either name
  *     replaced;
@@ -200,7 +200,7 @@ function answerToAllowed(name: string, allowOrigin: string): string {
     case "preflight on a served path":
       return answerText("204 No Content", [
         "Access-Control-Allow-Methods: GET",
-        "Access-Control-Allow-Headers: Content-Type, If-Match, Range",
+        "Access-Control-Allow-Headers: Content-Type, If-Match, If-None-Match, If-Range, Range",
         "Access-Control-Max-Age: 7200",
         ...CORE,
         ...allowed,
@@ -366,7 +366,7 @@ describe("the module API listener's cross-origin answers", () => {
       server.port,
       requestText("OPTIONS /m/query HTTP/1.1", [origin, "Access-Control-Request-Method: POST", "Access-Control-Request-Headers: content-type"]),
     );
-    expect(preflight).toMatch(/^HTTP\/1\.1 204 No Content\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: Content-Type, If-Match, Range\r\n/);
+    expect(preflight).toMatch(/^HTTP\/1\.1 204 No Content\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: Content-Type, If-Match, If-None-Match, If-Range, Range\r\n/);
 
     // Its answer: the bytes, and the headers a page reads, each one exposed.
     const head = Buffer.from(requestText("POST /m/query HTTP/1.1", [origin, "Content-Type: application/octet-stream", "Content-Length: 3"]));

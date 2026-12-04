@@ -3,8 +3,8 @@ import { FILE_READ_BYTES } from "../../../src/private-sync/tables/module/index.j
 /**
  * A wallet's read of a file from a byte to its end, as `docs/private-sync/dust/spend-file.md` ("In ranges of at most
  * 8 MiB") gives it for `file/spends`: ranges of at most the route's limit, each with the same `If-Match`, the file's
- * length taken from the first answer's `Content-Range`, until the bytes reach it. A wider range would be refused `429`,
- * never cut, so the read never asks one.
+ * length taken from the first answer's `Content-Range`, until the bytes reach it. A wider range would be answered with
+ * its first 8 MiB only; the read asks none.
  */
 
 /** One request of the wallet: a path and its headers, answered with the status, the bytes and the headers. */

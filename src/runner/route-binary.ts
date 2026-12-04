@@ -1,28 +1,55 @@
 /**
  * Binary routes over HTTP (`../modules/route.ts`): a `GET` whose handler gives a `BinaryFile`, answered whole (200) or
  * as the one byte range asked for (206, `Content-Range`). The range comes from the `Range` header or the `range`
- * parameter (`0-499`, `500-`, `-500`; `bytes=` optional), and the precondition from `If-Match` or the `ifMatch`
- * parameter (`*`, `"9f2c…", "41ab…"`, or one tag bare: `9f2c…`); each from a header or its parameter, never both, so a
- * transport without headers can send them. Input, errors and the one height are a JSON route's (`./route-http.ts`).
+ * parameter (`0-499`, `500-`, `-500`; `bytes=` optional), and `If-Match` from its header or the `ifMatch` parameter
+ * (`*`, `"9f2c…", "41ab…"`, or one tag bare: `9f2c…`); each from a header or its parameter, never both, so a transport
+ * without headers can send them. `If-None-Match` and `If-Range` come from their headers only. Input, errors and the one
+ * height are a JSON route's (`./route-http.ts`).
  *
- * - An unreadable or non-`bytes` `Range` header is ignored, as RFC 9110 §14.2 allows; an unreadable `If-Match` header
- *   never passes. An unreadable parameter is 400 `invalid-request`, as any input.
+ * - An unreadable or non-`bytes` `Range` header is ignored, as RFC 9110 §14.2 allows. An unreadable `If-Match` header
+ *   never passes (412), an unreadable `If-None-Match` never matches (the file is sent) and an unreadable `If-Range`
+ *   never passes (the whole file is sent): none gives a client part of a version it did not name. An unreadable
+ *   parameter is 400 `invalid-request`, as any input.
  * - Several ranges are answered whole (no `multipart/byteranges`), unless none is satisfiable.
  * - A range none of whose bytes exist is 416 `range-not-satisfiable`, its `Content-Range` giving the size.
- * - An `If-Match` the file's `ETag` fails is 412 `precondition-failed`, so a client reading in parts never mixes two
- *   versions. `If-Range` is not served: a client that wants the new version asks for it.
- * - An answer over the route's `maxAnswerBytes` is refused `resource-exhausted` (429): the client asks for less.
+ * - One range of more than the route's `maxAnswerBytes` is answered 206 with its first `maxAnswerBytes` bytes, its
+ *   `Content-Range` naming the bytes sent (RFC 9110 §15.3.7): the client asks again from the byte after the last. A
+ *   whole answer over the limit (no range, or several) is refused `resource-exhausted` (429): the client asks for a
+ *   range.
+ *
+ * **Preconditions**, in RFC 9110 §13.2.2's order:
+ * 1. The answer without them comes first: one that is not 2xx (a 416, a refusal for size, the handler's error) is
+ *    sent as it is, and no precondition is evaluated (§13.2.1).
+ * 2. An `If-Match` the file's `ETag` fails, compared strongly, is 412 `precondition-failed`, so a client reading in
+ *    parts never mixes two versions.
+ * 3. An `If-None-Match` naming the file's `ETag`, compared weakly, or `*`, is 304 Not Modified: no body, with the
+ *    `ETag`, `Cache-Control` and the chain-data headers a 200 would carry.
+ * 4. A range sent with an `If-Range` that is not the file's `ETag` (a strong tag; a date or a weak tag never is) is
+ *    ignored: the answer is the whole file, 200, refused for size as any whole answer over the limit.
+ * 5. Otherwise the range, or the whole file.
  *
  * **Binary query routes** ({@link bindBinaryQueryRoute}): a `POST` whose body is bytes, answered with a `BinaryFile`
  * whole (200, its `Content-Type` and `Content-Length`; its `ETag` when it has one). The input is the path's and the
  * query's parameters, read as a `GET`'s. The module API gives the handler the body as a `Uint8Array`, the route's
- * `maxRequestBytes` being the limit the transports read it to (`./module-api.ts`). `Range` and `If-Match` are not read:
- * a `POST` has no range, and its answer is made for its body. An answer over `maxAnswerBytes` is refused as above. A
- * route may declare at most {@link REQUEST_BYTES_CEILING} and {@link ANSWER_BYTES_CEILING}.
+ * `maxRequestBytes` being the limit the transports read it to (`./module-api.ts`). `Range` and the preconditions are
+ * not read: a `POST` has no range, and its answer is made for its body. An answer over `maxAnswerBytes` is refused
+ * 429. A route may declare at most {@link REQUEST_BYTES_CEILING} and {@link ANSWER_BYTES_CEILING}.
  */
 
 import { type AnyBinaryQueryRoute, type AnyBinaryRoute, type BinaryFile, invalidRequest, RouteError } from "../modules/route.js";
-import { type ByteRangeSpec, type IfMatch, ifMatchPasses, parseByteRanges, parseIfMatch, type ResolvedRange, resolveByteRanges } from "./byte-ranges.js";
+import {
+  type ByteRangeSpec,
+  type IfMatch,
+  ifMatchPasses,
+  ifNoneMatchMatches,
+  ifRangePasses,
+  parseByteRanges,
+  parseIfMatch,
+  parseIfNoneMatch,
+  parseIfRange,
+  type ResolvedRange,
+  resolveByteRanges,
+} from "./byte-ranges.js";
 import {
   type Answer,
   answer,
@@ -70,6 +97,9 @@ const MEDIA_TYPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+(\s
 
 /** An entity-tag's characters, `"` aside (RFC 9110 §8.8.3). */
 const ETAG = /^[\x21\x23-\x7e]+$/;
+
+/** A request for the whole file. */
+const WHOLE: ResolvedRange = Object.freeze({ kind: "whole" });
 
 /** The headers of every answer of a binary route but its content type. */
 const { "content-type": _json, ...BINARY_HEADERS } = JSON_HEADERS;
@@ -162,25 +192,37 @@ export function bindBinaryRoute(module: string, route: AnyBinaryRoute): BoundRou
     route,
   });
 
+  /** The refusal of a whole answer over the limit, `why` ending its message. */
+  const tooLarge = (why = "ask for a range") => new RouteError("resource-exhausted", "answer-too-large", `this route answers at most ${max} bytes at once: ${why}`);
+
   const handler: BoundRoute["handler"] = (request, read) =>
     answerAtView(read, async (context, chainHeaders) => {
       const { [RANGE_PARAMETER]: rangeParameter, [IF_MATCH_PARAMETER]: ifMatchParameter, ...params } = request.params;
       const specs = requestedRanges(rangeParameter, request.headers?.range);
       const ifMatch = requestedIfMatch(ifMatchParameter, request.headers?.ifMatch);
+      const { ifNoneMatch, ifRange } = request.headers ?? {};
       const file = checkFile(id, await handle.call(route, inputOf({ params, body: request.body }), context));
       const headers: Record<string, string> = { ...BINARY_HEADERS, ...chainHeaders, "accept-ranges": "bytes" };
       if (file.etag !== undefined) headers.etag = `"${file.etag}"`;
+
+      // 1. The answer without preconditions: a 416 or a refusal for size is sent, and no precondition evaluated.
+      const asked: ResolvedRange = specs === undefined ? WHOLE : resolveByteRanges(specs, file.size);
+      if (asked.kind === "unsatisfiable") {
+        return answer(416, { error: { code: "range-not-satisfiable", message: "no byte of the range is in the file" } }, { ...headers, "content-range": `bytes */${file.size}` });
+      }
+      if (asked.kind === "whole" && file.size > max) throw tooLarge();
+      // 2. If-Match, compared strongly.
       if (ifMatch !== undefined && !ifMatchPasses(ifMatch, file.etag)) {
         return answer(412, { error: { code: "precondition-failed", message: "the file's ETag is not one If-Match names" } }, headers);
       }
-      const range: ResolvedRange = specs === undefined ? { kind: "whole" } : resolveByteRanges(specs, file.size);
-      if (range.kind === "unsatisfiable") {
-        return answer(416, { error: { code: "range-not-satisfiable", message: "no byte of the range is in the file" } }, { ...headers, "content-range": `bytes */${file.size}` });
-      }
-      const [start, end] = range.kind === "part" ? [range.start, range.end] : [0, file.size];
-      if (end - start > max) {
-        throw new RouteError("resource-exhausted", "answer-too-large", `this route answers at most ${max} bytes at once: ask for a range`);
-      }
+      // 3. If-None-Match, compared weakly: an unreadable one matches nothing.
+      const notModified = ifNoneMatch === undefined ? undefined : parseIfNoneMatch(ifNoneMatch);
+      if (notModified !== undefined && ifNoneMatchMatches(notModified, file.etag)) return { status: 304, headers, body: new Uint8Array(0) } satisfies Answer;
+      // 4. If-Range, on a range only: a range of another version is not served, the whole file is.
+      const range = asked.kind === "part" && ifRange !== undefined && !ifRangePasses(parseIfRange(ifRange), file.etag) ? WHOLE : asked;
+      if (range !== asked && file.size > max) throw tooLarge("If-Range is not the file's ETag, so the range is not served");
+      // 5. The range, its first `max` bytes at most, or the whole file.
+      const [start, end] = range.kind === "part" ? [range.start, Math.min(range.end, range.start + max)] : [0, file.size];
       const body = start === end ? new Uint8Array(0) : await file.read(start, end);
       if (!(body instanceof Uint8Array) || body.byteLength !== end - start) {
         throw new Error(`the binary route ${id}'s read(${start}, ${end}) gave ${body instanceof Uint8Array ? `${body.byteLength} bytes` : "no Uint8Array"}, not ${end - start} bytes`);

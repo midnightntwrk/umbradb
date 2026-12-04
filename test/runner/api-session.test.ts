@@ -68,6 +68,7 @@ function api(bus: TopicBus = feed().bus): ModuleApi {
   const registry: ApiRegistry = registration.registry;
   registry.http("GET", "/none", async () => ({ status: 204, body: "" }));
   registry.http("GET", "/named", async () => ({ status: 200, headers: { "x-umbra-version": "a module's own", "X-Kept": "yes" }, body: { a: 1 } }));
+  registry.http("GET", "/headers", async (req) => ({ status: 200, body: req.headers }));
   registration.close();
   routes.check();
   return new ModuleApi(routes, { db, timeoutMs: 1_000, topics: bus });
@@ -162,6 +163,22 @@ describe("the module API's session logic", () => {
     expect(bare.headers.get("x-umbra-version")).toBe("a module's own");
     // A URL the transport could not read.
     expect((await answerRequest(api(), "GET", undefined, "")).status).toBe(400);
+  });
+
+  it("a handler gets the request's Range, If-Match, If-None-Match and If-Range, from a fetch Request and over the listener, and no other header", async () => {
+    const sent = { Range: "bytes=0-9", "If-Match": '"a"', "If-None-Match": 'W/"b", "c"', "If-Range": '"d"', "If-Modified-Since": "Wed, 21 Oct 2015 07:28:00 GMT", Accept: "*/*" };
+    const passed = { range: "bytes=0-9", ifMatch: '"a"', ifNoneMatch: 'W/"b", "c"', ifRange: '"d"' };
+    const fetched = await moduleApiFetch(api(), { core: null })(new Request("http://module-api/headers", { headers: sent }));
+    expect(await fetched.json()).toEqual(passed);
+    const server = await listenModuleApi(api(), "127.0.0.1:0");
+    try {
+      const listened = await fetch(`http://127.0.0.1:${server.port}/headers`, { headers: sent });
+      expect(await listened.json()).toEqual(passed);
+      // None sent: none passed.
+      expect(await (await fetch(`http://127.0.0.1:${server.port}/headers`)).json()).toEqual({});
+    } finally {
+      await server.close();
+    }
   });
 
   it("the lifecycle's answers: a 503 Response with the core's headers; a channel told and closed, also one that throws", async () => {

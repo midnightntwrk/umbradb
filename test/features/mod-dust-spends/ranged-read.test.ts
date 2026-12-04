@@ -12,8 +12,9 @@ import { RangedReadStopped, readToEnd, type WalletGet } from "./ranged-read.js";
 /**
  * A Dust spend file longer than the file route's limit (8 MiB), served by `mod-dust`'s file route through UmbraDB's own
  * listener, read as `docs/private-sync/dust/spend-file.md` has a wallet read it: one range from a chunk's start to the
- * end is refused `429` and nothing is read; ranges of at most the limit with one `If-Match` read the whole file, the
- * length from the first `Content-Range`; a file that moves on between two ranges is `412`.
+ * end is answered `206` with its first 8 MiB, its `Content-Range` naming them, and the whole file asked without a range
+ * is refused `429`; ranges of at most the limit with one `If-Match` read the whole file, the length from the first
+ * `Content-Range`; a file that moves on between two ranges is `412`.
  */
 
 const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
@@ -83,17 +84,17 @@ describe("a Dust spend file longer than the file route's limit", () => {
     await server?.close();
   });
 
-  it("is longer than the limit, and one range from a chunk's start to the end is refused 429, never cut", async () => {
+  it("is longer than the limit: one range from a chunk's start to the end is answered with its first 8 MiB, the whole file refused 429", async () => {
     expect(first.file.byteLength).toBeGreaterThan(FILE_READ_BYTES);
     const etag = sha256(first.file);
-    for (const range of ["bytes=0-", `bytes=0-${first.file.byteLength - 1}`, `bytes=0-${FILE_READ_BYTES}`]) {
-      const refused = await get("/mod-dust/file/spends", { range, "if-match": `"${etag}"` });
-      expect([refused.status, refused.headers.get("content-range")], range).toEqual([429, null]);
-      expect(JSON.parse(Buffer.from(refused.bytes).toString("utf8")), range).toMatchObject({ error: { code: "answer-too-large" } });
+    for (const range of ["bytes=0-", `bytes=0-${first.file.byteLength - 1}`, `bytes=0-${FILE_READ_BYTES}`, `bytes=0-${FILE_READ_BYTES - 1}`]) {
+      const cut = await get("/mod-dust/file/spends", { range, "if-match": `"${etag}"` });
+      expect([cut.status, cut.headers.get("content-range")], range).toEqual([206, `bytes 0-${FILE_READ_BYTES - 1}/${first.file.byteLength}`]);
+      expect(Buffer.from(cut.bytes).equals(Buffer.from(first.file.subarray(0, FILE_READ_BYTES))), range).toBe(true);
     }
-    // The widest range the route answers: the limit exactly.
-    const widest = await get("/mod-dust/file/spends", { range: `bytes=0-${FILE_READ_BYTES - 1}`, "if-match": `"${etag}"` });
-    expect([widest.status, widest.bytes.byteLength]).toEqual([206, FILE_READ_BYTES]);
+    const whole = await get("/mod-dust/file/spends", { "if-match": `"${etag}"` });
+    expect([whole.status, whole.headers.get("content-range")]).toEqual([429, null]);
+    expect(JSON.parse(Buffer.from(whole.bytes).toString("utf8"))).toMatchObject({ error: { code: "answer-too-large" } });
   });
 
   it("reads whole in ranges of at most the limit with one If-Match, from the file's start and from a returning wallet's chunk", async () => {

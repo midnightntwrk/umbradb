@@ -323,14 +323,14 @@ apiCorsOrigins: ["https://wallet.example", "http://localhost:5173"], // or "*" f
 - **`"*"`**: any web page can make its visitors' browsers call the server and read its answers. The data is public and
   no credential is involved: the module API has no cookies and no logins, and its answers never allow credentials. What
   `"*"` adds is load: a page anywhere can send its visitors' requests to you. A list keeps other pages from using the
-  server: the browser does not send their preflighted requests (`If-Match`, a body labelled `application/json`) and
-  hides the answers to the rest from them.
+  server: the browser does not send their preflighted requests (`If-Match`, `If-None-Match`, `If-Range`, a body
+  labelled `application/json`) and hides the answers to the rest from them.
 - **It is no access control.** A program that is not a browser ignores these headers and reads every route, with the
   setting or without.
 - **What a page gets.** A preflight from an allowed origin on a path a route serves is answered 204 with the methods
-  the path answers, the request headers the routes read (`Content-Type`, `If-Match`, `Range`) and
-  `Access-Control-Max-Age: 7200`; on a path nothing serves it gets the 404 a GET gets. Every answer to an allowed
-  origin, errors included, carries `Access-Control-Allow-Origin` (the origin, or `*`) and
+  the path answers, the request headers the routes read (`Content-Type`, `If-Match`, `If-None-Match`, `If-Range`,
+  `Range`) and `Access-Control-Max-Age: 7200`; on a path nothing serves it gets the 404 a GET gets. Every answer to an
+  allowed origin, errors included, carries `Access-Control-Allow-Origin` (the origin, or `*`) and
   `Access-Control-Expose-Headers`, which lets the page read `ETag`, `Content-Range`, `Accept-Ranges`, `Allow`,
   `Retry-After` and the `X-Umbra-*` headers. While the setting is on, every answer also carries `Vary: Origin`, so a
   cache in front of the server keeps the answers to each origin apart. A request from an origin not allowed is answered
@@ -345,7 +345,7 @@ $ curl -i -X OPTIONS -H "Origin: https://wallet.example" -H "Access-Control-Requ
        http://127.0.0.1:8080/token-metadata-api/v1/tokens
 HTTP/1.1 204 No Content
 Access-Control-Allow-Methods: GET
-Access-Control-Allow-Headers: Content-Type, If-Match, Range
+Access-Control-Allow-Headers: Content-Type, If-Match, If-None-Match, If-Range, Range
 Access-Control-Max-Age: 7200
 X-Umbra-Version: 0.10.0
 X-Umbra-Config-Hash: 0xbe1cfe852fbf5c1ca04b855da86b697bf9d5bba861330d83f9e1834d7a7d12f7

@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { ifMatchPasses, parseByteRanges, parseIfMatch, resolveByteRanges } from "../../src/runner/byte-ranges.js";
+import {
+  ifMatchPasses,
+  ifNoneMatchMatches,
+  ifRangePasses,
+  parseByteRanges,
+  parseIfMatch,
+  parseIfNoneMatch,
+  parseIfRange,
+  resolveByteRanges,
+} from "../../src/runner/byte-ranges.js";
 
-/** Byte ranges (`src/runner/byte-ranges.ts`): the forms RFC 9110 §14.1.2 writes, resolved against a size. */
+/**
+ * Byte ranges (`src/runner/byte-ranges.ts`): the forms RFC 9110 §14.1.2 writes, resolved against a size; and the
+ * preconditions `If-Match`, `If-None-Match` and `If-Range` (§13.1), read and compared with a file's entity-tag.
+ */
 
 const resolve = (text: string, size: number) => {
   const specs = parseByteRanges(text, "optional");
@@ -79,5 +91,50 @@ describe("ifMatchPasses", () => {
     expect(ifMatchPasses(["x", "abc"], "abc")).toBe(true);
     expect(ifMatchPasses(["abd"], "abc")).toBe(false);
     expect(ifMatchPasses(["abc"], undefined)).toBe(false);
+  });
+});
+
+describe("parseIfNoneMatch", () => {
+  it("reads *, and a list's tags, weak and strong alike", () => {
+    expect(parseIfNoneMatch(" * ")).toBe("*");
+    expect(parseIfNoneMatch(' "x", ,W/"y","a,b" ')).toEqual(["x", "y", "a,b"]);
+    expect(parseIfNoneMatch('W/"y"')).toEqual(["y"]);
+  });
+
+  it("refuses what is no list, a bare tag and * in a list among them", () => {
+    for (const text of ["", " , ", "v1", '"abc" x', '"abc', 'a"b', '*, "x"', "Wed, 21 Oct 2015 07:28:00 GMT"]) expect(parseIfNoneMatch(text), text).toBeUndefined();
+  });
+});
+
+describe("ifNoneMatchMatches", () => {
+  it("matches * for any file, and a list naming the etag weakly; never a file without one", () => {
+    expect(ifNoneMatchMatches("*", undefined)).toBe(true);
+    expect(ifNoneMatchMatches("*", "abc")).toBe(true);
+    expect(ifNoneMatchMatches(parseIfNoneMatch('W/"abc"') as string[], "abc")).toBe(true);
+    expect(ifNoneMatchMatches(parseIfNoneMatch('"x", "abc"') as string[], "abc")).toBe(true);
+    expect(ifNoneMatchMatches(["abd"], "abc")).toBe(false);
+    expect(ifNoneMatchMatches(["abc"], undefined)).toBe(false);
+  });
+});
+
+describe("parseIfRange", () => {
+  it("reads one strong entity-tag, spaces around it aside", () => {
+    expect(parseIfRange('"abc"')).toBe("abc");
+    expect(parseIfRange(' \t"a,b" ')).toBe("a,b");
+  });
+
+  it("reads no tag from a weak tag, a date, a list, * or text that is no entity-tag", () => {
+    for (const text of ['W/"abc"', "Wed, 21 Oct 2015 07:28:00 GMT", '"a", "b"', '"a",', "*", "abc", '"abc', ""]) expect(parseIfRange(text), text).toBeUndefined();
+  });
+});
+
+describe("ifRangePasses", () => {
+  it("passes only the file's etag, compared strongly; never no tag or a file without one", () => {
+    expect(ifRangePasses(parseIfRange('"abc"'), "abc")).toBe(true);
+    expect(ifRangePasses(parseIfRange('"abd"'), "abc")).toBe(false);
+    expect(ifRangePasses(parseIfRange('W/"abc"'), "abc")).toBe(false);
+    expect(ifRangePasses(parseIfRange("Wed, 21 Oct 2015 07:28:00 GMT"), "abc")).toBe(false);
+    expect(ifRangePasses("abc", undefined)).toBe(false);
+    expect(ifRangePasses(undefined, undefined)).toBe(false);
   });
 });

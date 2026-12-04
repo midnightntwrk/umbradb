@@ -414,7 +414,11 @@ adheres to [Semantic Versioning](https://semver.org/).
   AsyncAPI pages at `/docs` and `/docs/events` (`"ui"`). Off by default. Binary routes may declare a `contentType`, and
   topics a `description`, for the documents.
 - Binary routes (`defineBinaryRoute`, `api.binaryRoute`): API endpoints that serve all or part of a file, with byte
-  ranges, `ETag`/`If-Match` and a per-route answer size limit.
+  ranges, an `ETag`, and a per-route answer size limit. They answer RFC 9110's conditional requests in its order:
+  the answer without them first (a `416`, or a `429` for a whole file over the limit, is sent as it is), then
+  `If-Match` (`412`), `If-None-Match` (`304`, no body) and `If-Range` (a range of another version is ignored, and the
+  whole file sent). One range over the limit is answered `206` with its first bytes up to the limit, its
+  `Content-Range` naming them, so a client reads a large file from any byte to its end with `bytes=<n>-`.
 - Binary query routes (`defineBinaryQueryRoute`, `api.binaryQueryRoute`): API endpoints that take a body of bytes by
   `POST` and answer bytes, with path and query parameters checked as a `GET`'s and a per-route body limit,
   `maxRequestBytes`, that may be above the 1 MiB default, up to 16 MiB (64 MiB for `maxAnswerBytes`; a declaration
@@ -432,11 +436,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Cross-origin answers on the module API's listener, off by default: the core entry's operational setting
   `apiCorsOrigins`, `"*"` or a list of origins as a browser sends them (`["https://wallet.example"]`), lets web pages of
   those origins call the server from a browser. A preflight from an allowed origin on a served path is answered 204
-  with the path's methods, the request headers the routes read (`Content-Type`, `If-Match`, `Range`) and
-  `Access-Control-Max-Age: 7200`; every answer to an allowed origin carries `Access-Control-Allow-Origin` and
-  `Access-Control-Expose-Headers`, and every answer carries `Vary: Origin`. Without the setting no answer changes. The
-  WebSocket's upgrade, the mounted handlers and the admin listener are unchanged (operator guide, "Web pages on another
-  origin").
+  with the path's methods, the request headers the routes read (`Content-Type`, `If-Match`, `If-None-Match`,
+  `If-Range`, `Range`) and `Access-Control-Max-Age: 7200`; every answer to an allowed origin carries
+  `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers`, and every answer carries `Vary: Origin`. Without
+  the setting no answer changes. The WebSocket's upgrade, the mounted handlers and the admin listener are unchanged
+  (operator guide, "Web pages on another origin").
 - Recorded history files: a configuration's `history: "<file>"` supplies every revision the database ran up to the
   file's height, so the configuration lists only what it runs now. `umbradb restore` writes the backup's history there
   once it commits, refusing with `backup-history-mismatch` when the file holds another history unless given
@@ -584,6 +588,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The module API sends an answer of 204, 205 or 304 with no body and adds no `Content-Type` to it, whatever body its
+  handler gave. A handler gets the request's `If-None-Match` and `If-Range` besides its `Range` and `If-Match`.
 - The IPIR+SP add-on checks a call's requests at once instead of one after another: before any is answered, the
   thread that answers the call and the main pool's threads each check the next request (its length, magic and setup
   identifier, its key and query decoded canonically, its SHA-256). The thread that answers never waits for the pool, so

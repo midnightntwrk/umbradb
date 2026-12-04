@@ -3,8 +3,8 @@
  * origins allowed. Without the setting none of this applies, and the listener answers as it does without it. A web page
  * served from another origin calls the server through its visitor's browser, which shows the page an answer only if
  * the answer names the page's origin, and which asks first (a preflight, `OPTIONS`) before a request that sends
- * `If-Match`, a `Range` of more than one simple range, or a body labelled `application/json` or
- * `application/octet-stream`.
+ * `If-Match`, `If-None-Match`, `If-Range`, a `Range` of more than one simple range, or a body labelled
+ * `application/json` or `application/octet-stream`.
  *
  * With the setting:
  * - **A preflight** — `OPTIONS` with `Origin` and `Access-Control-Request-Method` — from an allowed origin, on a path a
@@ -38,11 +38,11 @@ import type { ApiResponse, ModuleApi } from "./module-api.js";
 export type CorsOrigins = "*" | readonly string[];
 
 /**
- * The request headers a page may send (`Access-Control-Allow-Headers`): `Range` and `If-Match`, the only ones the
- * module API reads and passes to a handler, and `Content-Type`, which no route reads but a page sends with a body it
- * labels (JSON, or a binary query route's bytes as `application/octet-stream`).
+ * The request headers a page may send (`Access-Control-Allow-Headers`): `Range`, `If-Match`, `If-None-Match` and
+ * `If-Range`, the only ones the module API reads and passes to a handler, and `Content-Type`, which no route reads but a
+ * page sends with a body it labels (JSON, or a binary query route's bytes as `application/octet-stream`).
  */
-export const ALLOWED_REQUEST_HEADERS: readonly string[] = Object.freeze(["Content-Type", "If-Match", "Range"]);
+export const ALLOWED_REQUEST_HEADERS: readonly string[] = Object.freeze(["Content-Type", "If-Match", "If-None-Match", "If-Range", "Range"]);
 
 /**
  * The answer headers a page may read (`Access-Control-Expose-Headers`) besides those every browser shows it

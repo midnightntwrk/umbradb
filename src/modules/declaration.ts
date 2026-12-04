@@ -220,10 +220,12 @@ export interface ItemSink {
   put(item: string, value: unknown): void;
 }
 
-/** The request headers the module API passes to a handler: `Range` and `If-Match` only. */
+/** The request headers the module API passes to a handler: `Range`, `If-Match`, `If-None-Match` and `If-Range` only. */
 export interface RequestHeaders {
   readonly range?: string;
   readonly ifMatch?: string;
+  readonly ifNoneMatch?: string;
+  readonly ifRange?: string;
 }
 
 /** Where `on-start-api` registers the module's routes and raw HTTP handlers. */
