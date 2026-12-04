@@ -12,10 +12,17 @@
 //   UMBRADB_LISTEN_API     the module API's address (default 0.0.0.0:8091)
 //   UMBRADB_LISTEN_ADMIN   the admin endpoints' address (default 0.0.0.0:8081)
 //   UMBRADB_API_DOCS       off, spec or ui (default off)
+//   UMBRADB_PUBLIC_URL     the module API's public base URL, which confidential-token-rpc puts in the URLs it hands out
+//   UMBRADB_CFT_CONTRACTS  the confidential token contracts, comma-separated, each 0x… for an oz-cft-v0.4 contract
+//                          or <kind>=0x… (default: the preview contract on preview, else none)
+//   UMBRADB_CFT_CHAIN_ID   the chain id MetaMask sees for them (default 1296978006, "MNPV")
+//   UMBRADB_CFT_START      the height confidential-token-rpc starts at (default 0); on a database already past 0,
+//                          a height above its cursor, kept the same from then on
 //
 // An empty variable counts as unset. In a TEE, set these where they are measured (for Veritee, the compose file's
 // `environment`), never from a file on an unmeasured disk.
 import {
+  CONFIDENTIAL_TOKEN_RPC,
   CORE_BLOCK_PARSED,
   CORE_CHAIN_EVENTS,
   CORE_CONTRACT_LOGS_FULL,
@@ -82,7 +89,29 @@ const core = {
   ...given("apiDocs", oneOf("UMBRADB_API_DOCS", ["off", "spec", "ui"])),
 };
 
-export const modules = [TOKEN_METADATA, TOKEN_METADATA_API];
+// The ConfidentialFungibleToken deployment on preview.
+const PREVIEW_CFT_CONTRACT = "0xaa546c28ecc2005161fb7fcd1b7acff072a44b94fd9d0d22758f91b7bbdf0985";
+const cftContracts = (optional("UMBRADB_CFT_CONTRACTS") ?? (network === "preview" ? PREVIEW_CFT_CONTRACT : ""))
+  .split(",")
+  .map((item) => item.trim())
+  .filter((item) => item !== "")
+  .map((item) => {
+    const [kind, contract] = item.includes("=") ? item.split("=", 2) : ["oz-cft-v0.4", item];
+    return { kind: kind as string, contract: contract as string };
+  });
+
+/** The variable as a safe integer from `min`, or undefined when unset. */
+function integerFrom(name: string, min: number): number | undefined {
+  const value = optional(name);
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < min) {
+    throw new Error(`${name} is "${value}", not an integer from ${min}`);
+  }
+  return n;
+}
+
+export const modules = [TOKEN_METADATA, TOKEN_METADATA_API, CONFIDENTIAL_TOKEN_RPC];
 
 export default defineConfig({
   entries: [
@@ -95,5 +124,17 @@ export default defineConfig({
     CORE_CONTRACT_LOGS_FULL.entry({ start: 0, config: {} }),
     TOKEN_METADATA.entry({ start: 0, config: {} }),
     TOKEN_METADATA_API.entry({ start: 0, config: {} }),
+    ...(cftContracts.length === 0
+      ? []
+      : [
+          CONFIDENTIAL_TOKEN_RPC.entry({
+            start: integerFrom("UMBRADB_CFT_START", 0) ?? 0,
+            config: {
+              contracts: cftContracts,
+              chainId: integerFrom("UMBRADB_CFT_CHAIN_ID", 1) ?? 1_296_978_006,
+              publicUrl: optional("UMBRADB_PUBLIC_URL") ?? null,
+            },
+          }),
+        ]),
   ],
 });

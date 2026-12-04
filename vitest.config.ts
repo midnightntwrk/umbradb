@@ -104,6 +104,8 @@ export default defineConfig({
         // The tape command's entry runs only as a process of its own (`test/tape/command.test.ts`); what it calls,
         // `runTapeCommand`, is covered.
         "tools/tape/main.ts",
+        // Runs only as a process of its own; what it calls, `runRegisterCommand`, is covered.
+        "tools/confidential-token-register/main.ts",
         // The admin worker thread's entry runs only as a thread of its own (`test/admin/`); what it runs, `serveAdmin`,
         // is covered on the main thread too.
         "src/admin/worker.ts",
