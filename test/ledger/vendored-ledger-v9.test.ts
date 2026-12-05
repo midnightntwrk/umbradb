@@ -28,6 +28,7 @@ describeNodeStoreExports("vendored ledger v9", {
     free(zswap);
     return bytes;
   },
+  loadsContractStates: true,
 });
 
 const atom = (bytes: Uint8Array, length: number): v9.AlignedValue => ({

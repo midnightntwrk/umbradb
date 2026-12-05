@@ -534,6 +534,11 @@ export interface LedgerPackage {
   decodeLogItem(value: Uint8Array): LogItem | null;
   /** Ledger v9 only: converts a v8 state. */
   convertFromV8?(v8StateKey: Uint8Array, store: NodeStore): StateHandle;
+  /**
+   * Ledger v9 only: the tagged serialization (`ContractState.serialize`) of the contract state under a key
+   * {@link contractStateKey} gave, read from `store`.
+   */
+  loadContractState?(stateKey: Uint8Array, store: NodeStore): Uint8Array;
 }
 
 /** What an adapter is made for. */

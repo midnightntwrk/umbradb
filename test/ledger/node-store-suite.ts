@@ -53,6 +53,8 @@ export interface NodeStoreSubject<S extends Disposable> {
   contractStateSerialized(state: S, address: Uint8Array): Uint8Array;
   /** The published tagged serialization of an empty zswap state (`new ZswapChainState().serialize()`). */
   emptyZswapStateSerialized(): Uint8Array;
+  /** Whether the package exports `loadContractState` (v9 packages). */
+  loadsContractStates: boolean;
 }
 
 const sortedHex = (keys: Uint8Array[]): string[] => keys.map(hex).sort();
@@ -258,6 +260,26 @@ export function describeNodeStoreExports<S extends Disposable>(name: string, sub
       expect(() => api.contractStateKey(s, new Uint8Array(31))).toThrow(/32 bytes/);
       expect(() => api.contractZswapStateKey(s, new Uint8Array(33))).toThrow(/32 bytes/);
     });
+
+    it.runIf(subject.loadsContractStates)(
+      "loadContractState gives a stored contract state's published serialization, from the store alone",
+      { timeout: 120_000 },
+      async () => {
+        const s = state("contract-load");
+        const address = subject.contractAddress("contract-load");
+        const key = api.contractStateKey(s, address)!;
+        api.persistKey(key);
+        flush();
+
+        const loaded = await runInFreshInstance({ packagePath: subject.packagePath, op: "load-contract", key, nodes: [...store.values()] });
+        expect(loaded.error).toBeUndefined();
+        expect(loaded.requested[0]).toBe(hex(key));
+        expect(hex(loaded.serialized!)).toBe(hex(subject.contractStateSerialized(s, address)));
+
+        const missing = await runInFreshInstance({ packagePath: subject.packagePath, op: "load-contract", key, nodes: [] });
+        expect(missing.error).toMatch(/has no node/);
+      },
+    );
   });
 }
 

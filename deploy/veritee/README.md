@@ -10,6 +10,7 @@ the image and its contract.
 | `Dockerfile`, `Dockerfile.dockerignore` | The image: UmbraDB and PostgreSQL 18, built from the repository root |
 | `umbradb.config.ts` | The configuration baked into the image as `/app/umbradb.config.ts`: fixed modules, settings from the environment |
 | `healthcheck.mjs` | The image's `HEALTHCHECK`: UmbraDB's readiness |
+| `start.sh` | The entrypoint: the `umbradb` CLI, which exports the database's history before `run` |
 
 ```sh
 docker build -f deploy/veritee/Dockerfile -t umbradb-veritee .
@@ -45,6 +46,14 @@ the application disk.
   the attested proxy, never on the public site. Registrations live in memory, so a restart drops them. Set
   `UMBRADB_PUBLIC_URL` to the API's public base URL so registrations answer whole MetaMask URLs. On a database already
   past height 0, set `UMBRADB_CFT_START` above its cursor (and keep it), or UmbraDB refuses the new entry.
+- **Upgrades.** Before `run`, `start.sh` exports the database's own history to `UMBRADB_HISTORY_FILE` (default
+  `/tmp/umbradb.history.json`), which the configuration names. A new image then continues the database: an entry whose
+  version or data changed, the core's among them, starts at the height after its cursor, as does a module it did not
+  run before. A new database has no history to export, and runs from its entries' starts.
+- **Holdings.** `confidential-holdings`, `holdings-oz-cft` and `holdings-rest-api` serve the contracts in
+  `UMBRADB_HOLDINGS_CONTRACTS` (by default the cft-client test token on preview and preprod; none elsewhere, which
+  leaves the modules out). `POST /holdings-rest-api/v1/sessions/open` carries holders' secret keys: expose it only
+  through the attested proxy. Sessions live in memory, so a restart drops them.
 - **Outbound.** Only the node, over `wss://` on 443.
 - **Stopping.** SIGTERM lets the height in progress finish; allow about 60 seconds.
 - **Health.** The image's `HEALTHCHECK` asks UmbraDB's `/health/ready` on the admin address

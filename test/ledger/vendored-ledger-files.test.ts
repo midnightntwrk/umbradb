@@ -365,7 +365,7 @@ describe("vendored ledger builds: the recorded sources and pins", () => {
     expect(rc3).toContain("postBlockUpdateExact");
   });
 
-  it("applies to rc.3 the v9 patches that apply there: the node store, the VM's log decoding, the exports, the exact update, the evidence", () => {
+  it("applies to rc.3 the v9 patches that apply there: the node store, the VM's log decoding, the exports, the exact update, the evidence, the contract state", () => {
     expect(patchesOf("v9-rc3")).toEqual([
       "0001-storage-core-external-node-store.patch",
       "0002-onchain-vm-public-decode-event.patch",
@@ -375,10 +375,23 @@ describe("vendored ledger builds: the recorded sources and pins", () => {
       "0006-ledger-wasm-state-trees.patch",
       "0007-midnight-circuits-poseidon-pre-computation-kept.patch",
       "0008-ledger-wasm-zswap-output-evidence.patch",
+      "0009-ledger-wasm-load-contract-state.patch",
     ]);
     // The storage patch is v9's, byte for byte: storage-core is the same source at both tags.
     const patch = (version: string, name: string): string => readFileSync(join(ledgerDir, version, "patches", name), "utf8");
     expect(patch("v9-rc3", "0001-storage-core-external-node-store.patch")).toBe(patch("v9", "0001-storage-core-external-node-store.patch"));
+  });
+
+  it("gives every v9 version the same loadContractState export, and v8 none", () => {
+    const added = (version: string): string[] => {
+      const name = patchesOf(version).find((patch) => patch.endsWith("-ledger-wasm-load-contract-state.patch"));
+      expect(name, version).toBeDefined();
+      return addedLines(version, name as string);
+    };
+    expect(added("v9-rc3")).toEqual(added("v9"));
+    expect(added("v9-rc5")).toEqual(added("v9"));
+    expect(added("v9").join("\n")).toContain('#[wasm_bindgen(js_name = "loadContractState")]');
+    expect(patchesOf("v8").some((patch) => patch.endsWith("-ledger-wasm-load-contract-state.patch"))).toBe(false);
   });
 
   it("pins the build image's toolchain by digest and checksum", () => {
@@ -401,12 +414,14 @@ describe("vendored ledger builds: the recorded sources and pins", () => {
     expect(added("v9").join("\n")).toContain('#[wasm_bindgen(js_name = "stateTrees")]');
   });
 
-  it("gives every version the same, expose-only export of a zswap output's preimage evidence, as its last patch", () => {
-    const added = (version: string): string[] => {
-      const name = patchesOf(version).at(-1) as string;
-      expect(name, version).toMatch(/-ledger-wasm-zswap-output-evidence\.patch$/);
-      return addedLines(version, name);
-    };
+  const evidencePatch = (version: string): string => {
+    const name = patchesOf(version).find((patch) => patch.endsWith("-ledger-wasm-zswap-output-evidence.patch"));
+    expect(name, version).toBeDefined();
+    return name as string;
+  };
+
+  it("gives every version the same, expose-only export of a zswap output's preimage evidence", () => {
+    const added = (version: string): string[] => addedLines(version, evidencePatch(version));
     for (const version of ["v8", "v9-rc3", "v9-rc5"]) expect(added(version), version).toEqual(added("v9"));
     const text = added("v9").join("\n");
     expect(text).toContain("preimage_evidence_kind: String");
@@ -414,7 +429,7 @@ describe("vendored ledger builds: the recorded sources and pins", () => {
     // It reads the event's evidence and changes nothing else: the patch touches only the JavaScript conversion and its
     // declarations, and removes one line besides the conversion it rewrites (`preimage_evidence: _`).
     for (const version of VERSIONS) {
-      const patch = readFileSync(join(ledgerDir, version, "patches", patchesOf(version).at(-1) as string), "utf8");
+      const patch = readFileSync(join(ledgerDir, version, "patches", evidencePatch(version)), "utf8");
       const template = readUpstream(version).build.dtsTemplate;
       expect(patch.split("\n").filter((line) => line.startsWith("diff --git ")), version).toEqual([
         `diff --git a/${template} b/${template}`,
