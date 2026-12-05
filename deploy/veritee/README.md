@@ -10,6 +10,7 @@ the image and its contract.
 | `Dockerfile`, `Dockerfile.dockerignore` | The image: UmbraDB and PostgreSQL 18, built from the repository root |
 | `umbradb.config.ts` | The configuration baked into the image as `/app/umbradb.config.ts`: fixed modules, settings from the environment |
 | `healthcheck.mjs` | The image's `HEALTHCHECK`: UmbraDB's readiness |
+| `start.sh` | The entrypoint: the `umbradb` CLI, which exports the database's history before `run` |
 
 ```sh
 docker build -f deploy/veritee/Dockerfile -t umbradb-veritee .
@@ -39,6 +40,10 @@ the application disk.
 - **Database role.** The login needs `CREATEROLE`, because UmbraDB creates its module roles. The database is
   `umbradb_<network>` unless `UMBRADB_DB_NAME` says otherwise.
 - **Ports.** The module API is on 8091 and the admin endpoints are on 8081 (defaults, on 0.0.0.0).
+- **Holdings.** `confidential-holdings`, `holdings-oz-cft` and `holdings-rest-api` serve the contracts in
+  `UMBRADB_HOLDINGS_CONTRACTS` (by default the cft-client test token on preview and preprod; none elsewhere, which
+  leaves the modules out). `POST /holdings-rest-api/v1/sessions/open` carries holders' secret keys: expose it only
+  through the attested proxy. Sessions live in memory, so a restart drops them.
 - **Outbound.** Only the node, over `wss://` on 443.
 - **Stopping.** SIGTERM lets the height in progress finish; allow about 60 seconds.
 - **Health.** The image's `HEALTHCHECK` asks UmbraDB's `/health/ready` on the admin address
