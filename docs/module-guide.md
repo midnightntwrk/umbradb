@@ -991,6 +991,21 @@ const then = await metadata.read(read, "token-1", block.height - 10n);  // as of
   migration may hold several statements, function bodies and comments, but no `BEGIN`, `COMMIT` or `ROLLBACK`.
 - **`on-start-db`** runs at every start after your migrations, in its own transaction under your role: make it
   idempotent, and change schemas in migrations, not there.
+- **Indexes on another part's tables** (`tableIndexes`). A migration cannot index a table it does not own, such as
+  `core_ledger_state.events`. Declare the index instead, on an item you require:
+
+  ```ts
+  tableIndexes: [{ item: "ledger-events", table: "events", columns: ["contract_address", "height"],
+                   where: "contract_address IS NOT NULL" }],
+  ```
+
+  At every start, after your migrations, UmbraDB tries the index on an empty copy of the table under your role, then
+  builds it as the table's owner from PostgreSQL's reading of `where`. Modules declaring the same index share one, and
+  it is dropped at the first start where no module declares it, so a database pays for it only while a module needs
+  it. `where` uses built-in functions, operators and types only; `$1`, `$2`, … take `params` (strings, numbers,
+  bigints, booleans, `Uint8Array`s or nulls), written in as literals. A failure is `migration-failed`
+  (`reason: "table-index"`). The first build on a large table holds startup while it runs. A private process only
+  reads the public database, so a private module cannot index a public item (`invalid-declaration`).
 
 ## 16. Upgrades
 
@@ -1492,7 +1507,7 @@ through an attested channel.
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,
   `startsMidChain`, `configSchema`, `migrations`, `points`. Optional: `needsLockstep` (§14), `developmentOnly` (needs
-  the core entry's `developmentOptIn`), `requiresResync` (§16), `latestStarts` (§11). Ids and item names are lowercase words joined by
+  the core entry's `developmentOptIn`), `requiresResync` (§16), `latestStarts` (§11), `tableIndexes` (§15). Ids and item names are lowercase words joined by
   hyphens, at most 40 bytes; a user module's id may not be `core` or start with `core-` or `on-`.
 - **A.2 Codes a module author meets.**
   - Startup, the declaration: `invalid-declaration`, `unknown-point`, `field-no-kind`, `reserved-prefix`,

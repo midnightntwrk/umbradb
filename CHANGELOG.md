@@ -18,6 +18,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- `tableIndexes` in a module declaration: indexes on tables of items the module requires, which UmbraDB builds at
+  startup as the table's owner, shares between modules declaring the same one, and drops once none does (module guide
+  §15).
 - Confidential holdings, a hub with pluggable sources and frontends: `confidential-holdings` (`CONFIDENTIAL_HOLDINGS`)
   holds sessions in memory, opened with a credential per source and open until closed, dropping only each account's
   cache when it is idle; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads OpenZeppelin's ConfidentialFungibleToken v0.4

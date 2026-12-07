@@ -44,7 +44,7 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "LedgerTask", "Lifetime", "MessagePortLike", "Migration", "ModuleDeclaration", "NodeHttpHandler",
     "NodeUpgradeHandler", "PageCursor", "ParsedTransaction", "PointCallbacks", "PointName", "PrivateLinkChannel",
     "ProcessContext", "ReadHandle", "Revision", "Route", "RouteContext", "RouteErrorHttp", "RouteErrorKind",
-    "SchemaWriteHandle", "Topic", "TopicSink", "UmbraConfig", "UmbraDBBackup", "UmbraDBCondition", "UmbraDBEnd",
+    "SchemaWriteHandle", "TableIndexDeclaration", "TableIndexParam", "Topic", "TopicSink", "UmbraConfig", "UmbraDBBackup", "UmbraDBCondition", "UmbraDBEnd",
     "UmbraDBHandle", "UmbraDBNetwork", "UmbraDBOptions", "UmbraDBReason", "UmbraDBStarted", "UmbraDBStatus",
     "UnreadDustFields", "UnresolvedLogSite", "ZswapEvidence",
   ]),

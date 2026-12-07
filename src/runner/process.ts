@@ -321,7 +321,7 @@ import type { LedgerTable } from "../ledger/version-table.js";
 import { bindLedgerTasks, hasLedgerTasks, withLedgerTaskPoints } from "../ledger/tasks.js";
 import { type LedgerHost, startLedgerWorker } from "../ledger/worker/host.js";
 import type { WorkerOutput } from "./worker-output.js";
-import { schemaPlan } from "../modules/adapters.js";
+import { schemaPlan, tableIndexRequests } from "../modules/adapters.js";
 import type { ModuleDeclaration, PointName, Revision } from "../modules/declaration.js";
 import { backoffDelay } from "../node/backoff.js";
 import type { NetworkShown } from "../admin/configuration.js";
@@ -2119,9 +2119,12 @@ class Process implements ProcessHandle {
         bindCoreLedgerState(contexts.of(CORE_LEDGER_STATE_ID), { ledger: this.#ledger, source });
       }
     }
+    const publicNames = new Set((publicItems ?? []).map(({ item }) => item));
     await startDatabase(db, {
       plan,
-      parts: graph.modules.map((part) => namedStartDb(contexts.startDbPart(part))),
+      parts: graph.modules.map((part) =>
+        namedStartDb({ ...contexts.startDbPart(part), tableIndexes: tableIndexRequests(part, graph.modules, publicNames) }),
+      ),
       committedVersions: check.committedVersions,
       handles: { height: this.#cursor },
     });

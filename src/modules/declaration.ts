@@ -17,6 +17,7 @@ import type { LedgerTask } from "../ledger/types.js";
 import type { z } from "zod";
 import { type EntryBuilder, moduleEntryBuilder } from "../config/entries.js";
 import type { BlockWriteHandle, ReadHandle, SchemaWriteHandle } from "../db/api.js";
+import type { TableIndexParam } from "../db/table-indexes.js";
 import type { ContentFunction } from "../determinism/contents-hash.js";
 import type { BinaryQueryRoute, BinaryRoute, Route } from "./route.js";
 import type { Topic, TopicSink } from "./topic.js";
@@ -108,6 +109,22 @@ export interface ItemDeclaration {
   table?: TableDeclaration;
 }
 
+/**
+ * An index on a table of an item the module requires. UmbraDB builds it as the table's owner, names it, and shares it
+ * with every module declaring the same one (`src/db/table-indexes.ts`).
+ */
+export interface TableIndexDeclaration {
+  /** A `table` item the module requires. */
+  item: string;
+  /** One of the item's tables. */
+  table: string;
+  /** The indexed columns, in order. */
+  columns: string[];
+  /** A partial index's condition over the table's columns, built-in functions only; `$1`, `$2`, … take `params`. */
+  where?: string;
+  params?: TableIndexParam[];
+}
+
 /** A module: what it requires and provides, its settings, migrations and callbacks. */
 export interface ModuleDeclaration {
   /**
@@ -149,6 +166,8 @@ export interface ModuleDeclaration {
   ledgerTasks?: readonly LedgerTask[];
   /** The topics the module publishes to from `on-db-write` (`./topic.ts`). */
   topics?: readonly Topic[];
+  /** Indexes it needs on tables of items it requires. */
+  tableIndexes?: readonly TableIndexDeclaration[];
   points: Partial<PointCallbacks>;
 }
 

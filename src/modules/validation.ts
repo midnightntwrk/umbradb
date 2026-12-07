@@ -8,7 +8,8 @@
  * or misspelled property, a value of the wrong type, a version that is not semver, `deterministic: true`. It also
  * rejects `needsLockstep` on a public module, since only a private process can run in lockstep, and content-defined
  * tables (`contentDefined`) declared by a user module, or naming a table the item does not list, or on an item declared
- * `deterministic: false`.
+ * `deterministic: false`. A table index (`tableIndexes`) must name an item the module requires, and every `$n` of its
+ * `where` a parameter it gives.
  *
  * **The rules.** Once every declaration has a valid shape, each rule of {@link DECLARATION_RULES} runs over all of
  * them, in this order, each with its own error code:
@@ -94,6 +95,7 @@ const DECLARATION_PROPERTIES = [
   "requiresResync",
   "ledgerTasks",
   "topics",
+  "tableIndexes",
   "points",
 ];
 const ITEM_PROPERTIES = ["name", "lifetimes", "table"];
@@ -102,6 +104,7 @@ const CONTENT_PROPERTIES = ["tables", "content"];
 const MIGRATION_PROPERTIES = ["id", "sql"];
 const TASK_PROPERTIES = ["name", "needsState", "run"];
 const TOPIC_PROPERTIES = ["name", "schema", "description"];
+const TABLE_INDEX_PROPERTIES = ["item", "table", "columns", "where", "params"];
 /** A topic's name: lowerCamelCase, as a route's. */
 const TOPIC_NAME = /^[a-z][A-Za-z0-9]{0,63}$/;
 
@@ -422,6 +425,47 @@ function checkTopics(shape: Shape, value: Plain): void {
   });
 }
 
+function isIndexParam(value: unknown): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "bigint") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  return value instanceof Uint8Array;
+}
+
+function checkTableIndexes(shape: Shape, value: Plain): void {
+  const indexes = value.tableIndexes;
+  if (indexes === undefined) return;
+  const expected = "a list of table indexes, { item, table, columns, where?, params? }";
+  if (!Array.isArray(indexes)) shape.wrong("tableIndexes", indexes, expected);
+  const requires = value.requires as string[];
+  indexes.forEach((index, position) => {
+    const at = `tableIndexes[${position}]`;
+    if (!isObject(index)) shape.wrong(at, index, "a table index, { item, table, columns, where?, params? }");
+    shape.onlyKnown(index, at, TABLE_INDEX_PROPERTIES);
+    const item = shape.string(index, "item", `${at}.item`);
+    if (!requires.includes(item)) shape.wrong(`${at}.item`, item, "an item the module requires", `add ${item} to requires`);
+    shape.string(index, "table", `${at}.table`);
+    const columns = shape.strings(index.columns, `${at}.columns`, true) as string[];
+    if (columns.length === 0 || new Set(columns).size !== columns.length) {
+      shape.wrong(`${at}.columns`, columns, "one or more column names, each once");
+    }
+    const params = index.params;
+    if (params !== undefined && (!Array.isArray(params) || !params.every(isIndexParam))) {
+      shape.wrong(`${at}.params`, params, "a list of strings, finite numbers, bigints, booleans, Uint8Arrays or nulls");
+    }
+    if (index.where === undefined) {
+      if (params !== undefined) shape.wrong(`${at}.params`, params, "nothing, without a where");
+      return;
+    }
+    const where = shape.string(index, "where", `${at}.where`);
+    if (where.trim() === "") shape.wrong(`${at}.where`, where, "a condition, or nothing");
+    const given = (params as unknown[] | undefined)?.length ?? 0;
+    for (const [, digits] of where.matchAll(/\$(\d+)/g)) {
+      const n = Number(digits);
+      if (n < 1 || n > given) shape.wrong(`${at}.where`, where, given === 0 ? "a condition without $n, as no params are given" : `a condition whose $n are $1 to $${given}`);
+    }
+  });
+}
+
 /** Checks everything `ModuleDeclaration`'s type requires of `value`, except what the rules check. */
 function checkShape(value: unknown, origin: DeclarationOrigin, index: number): ModuleDeclaration {
   const shape: Shape = new Shape(origin, index, isObject(value) ? value.id : undefined);
@@ -504,6 +548,7 @@ function checkShape(value: unknown, origin: DeclarationOrigin, index: number): M
   shape.boolean(value, "requiresResync", false);
   checkLedgerTasks(shape, value);
   checkTopics(shape, value);
+  checkTableIndexes(shape, value);
 
   const points = value.points;
   if (!isObject(points)) return shape.wrong("points", points, "an object of callbacks by point name");

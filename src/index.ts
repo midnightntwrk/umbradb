@@ -143,7 +143,9 @@ export {
   POINTS,
   type ProcessContext,
   type Revision,
+  type TableIndexDeclaration,
 } from "./modules/declaration.js";
+export type { TableIndexParam } from "./db/table-indexes.js";
 export {
   type BinaryFile,
   type BinaryQueryRoute,
