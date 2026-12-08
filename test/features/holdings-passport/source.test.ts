@@ -31,8 +31,11 @@ const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
 const coin = (color: Uint8Array, value: bigint): ShieldedCoin => ({ nonce: new Uint8Array(randomBytes(32)), color, value });
 
-function stateOf(coins: readonly ShieldedCoin[], options: { encKey?: Uint8Array; unshielded?: Record<string, bigint>; extra?: number } = {}): PassportState {
-  const inbox = new Map(coins.map((c, i) => [BigInt(i), sealInboxEntry(options.encKey ?? ENC_KEY, c)]));
+function stateOf(
+  coins: readonly ShieldedCoin[],
+  options: { encKey?: Uint8Array; sealedTo?: readonly Uint8Array[]; unshielded?: Record<string, bigint>; extra?: number } = {},
+): PassportState {
+  const inbox = new Map(coins.map((c, i) => [BigInt(i), sealInboxEntry(options.sealedTo?.[i] ?? options.encKey ?? ENC_KEY, c)]));
   for (let i = 0; i < (options.extra ?? 0); i++) inbox.set(BigInt(coins.length + i), new Uint8Array(192));
   return {
     specVersion: 3n,
@@ -84,12 +87,20 @@ describe("the passport source", () => {
   it("reads a credential naming a contract and a 32-byte key", () => {
     const s = source(chain([]));
     expect(s.name).toBe(PASSPORT_SOURCE);
-    const parsed = s.parseCredential({ contract: CONTRACT, key: KEY }) as { contract: string; secret: Uint8Array } | null;
-    expect(parsed?.contract).toBe(CONTRACT);
-    expect(hex(parsed?.secret ?? new Uint8Array())).toBe(KEY.slice(2));
+    const secrets = (credential: unknown) => {
+      const parsed = s.parseCredential(credential) as { contract: string; secrets: Uint8Array[] } | null;
+      expect(parsed?.contract).toBe(CONTRACT);
+      return parsed?.secrets.map(hex);
+    };
+    const other = `0x${"12".repeat(32)}`;
+    expect(secrets({ contract: CONTRACT, key: KEY })).toEqual([KEY.slice(2)]);
+    expect(secrets({ contract: CONTRACT, key: [KEY, other, KEY] })).toEqual([KEY.slice(2), other.slice(2)]);
     for (const credential of [
       { contract: CONTRACT, key: KEY.toUpperCase() },
       { contract: CONTRACT, key: KEY.slice(0, 64) },
+      { contract: CONTRACT, key: [] },
+      { contract: CONTRACT, key: [KEY, KEY.slice(0, 64)] },
+      { contract: CONTRACT, key: Array.from({ length: 9 }, () => KEY) },
       { contract: CONTRACT.slice(2), key: KEY },
       { contract: CONTRACT, key: KEY, extra: 1 },
       KEY,
@@ -100,7 +111,7 @@ describe("the passport source", () => {
   });
 
   it("refuses a key that is not the account's, an unknown contract, a state it does not read and an inbox past the limit", async () => {
-    const credential = { contract: CONTRACT, secret: SECRET };
+    const credential = { contract: CONTRACT, secrets: [SECRET] };
     expect(await refusal(source(chain([[5n, stateOf([], { encKey: encKeyOf(new Uint8Array(randomBytes(32))) })]])).open(credential, READ, 5n))).toBe("wrong-key");
     expect(await refusal(source(chain([[5n, stateOf([])]])).open(credential, READ, 4n))).toBe("no-contract-state");
     const unreadable = passportSource({ maxInboxEntries: 64 }, async () => {
@@ -116,7 +127,7 @@ describe("the passport source", () => {
     c.outputs.push(a1, a2, b1, spent);
     c.spent.push(spent);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secret: SECRET }, READ, 10n);
+    const account = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 10n);
     const base = { contract: CONTRACT, parts: {}, metadata: null };
     expect(await s.holdings(account, READ, 12n)).toEqual([
       { ...base, asset: native(COLOR_A), kind: "shielded", amount: 12n, confidence: "exact" },
@@ -129,7 +140,7 @@ describe("the passport source", () => {
   it("asks for no events when the inbox opens nothing, and hands the state it read back to the reader", async () => {
     const c = chain([[3n, stateOf([])]]);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secret: SECRET }, READ, 3n);
+    const account = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
     expect(await s.holdings(account, READ, 3n)).toEqual([]);
     expect(c.eventCalls).toEqual([]);
     expect(c.lasts[0]).toBeNull();
@@ -139,8 +150,30 @@ describe("the passport source", () => {
   it("refuses a session's reads once the account rotated its key", async () => {
     const c = chain([[3n, stateOf([])]]);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secret: SECRET }, READ, 3n);
+    const account = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
     c.states.set(4n, stateOf([], { encKey: encKeyOf(new Uint8Array(randomBytes(32))) }));
     expect(await refusal(s.holdings(account, READ, 4n))).toBe("key-rotated");
+  });
+
+  it("finds coins sealed to an earlier key when the session is given it with the current one", async () => {
+    const NEW = new Uint8Array(randomBytes(32));
+    const [old, deposited] = [coin(COLOR_A, 5n), coin(COLOR_A, 7n)];
+    // Rotated at 4 without re-sealing `old`.
+    const c = chain([[4n, stateOf([old, deposited], { encKey: encKeyOf(NEW), sealedTo: [ENC_KEY, encKeyOf(NEW)] })]]);
+    c.outputs.push(old, deposited);
+    const s = source(c);
+    const shielded = async (secrets: Uint8Array[]) => (await s.holdings(await s.open({ contract: CONTRACT, secrets }, READ, 4n), READ, 4n))[0]?.amount;
+    expect(await shielded([NEW])).toBe(7n);
+    expect(await shielded([SECRET, NEW])).toBe(12n);
+    expect(await refusal(s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 4n))).toBe("wrong-key");
+  });
+
+  it("keeps a session's reads going through a rotation to a key it was given", async () => {
+    const NEW = new Uint8Array(randomBytes(32));
+    const c = chain([[3n, stateOf([])]]);
+    const s = source(c);
+    const account = await s.open({ contract: CONTRACT, secrets: [SECRET, NEW] }, READ, 3n);
+    c.states.set(4n, stateOf([], { encKey: encKeyOf(NEW) }));
+    expect(await s.holdings(account, READ, 4n)).toEqual([]);
   });
 });

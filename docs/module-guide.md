@@ -1499,8 +1499,9 @@ ElGamal, so it takes a discrete-log search up to 2^`searchBits`; past it the hol
 `contracts` (each `contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
 
 `holdings-passport` is the source `passport`: Passport accounts (`account.compact`, `spec_version` 3), a credential
-being `{ contract, key }` with `key` the account's X25519 secret, whose public key is its `enc_key`. It opens the
-account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin whose
+being `{ contract, key }` with `key` the account's X25519 secret, whose public key is its `enc_key`. `key` may instead
+list up to 8 secrets, the current one and earlier ones, for coins sealed before a key rotation and not re-sealed
+since. It opens the account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin whose
 commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input, by
 color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
 index `(contract_address, height) WHERE contract_address IS NOT NULL` on `ledger-events` (§15). Setting (operational):

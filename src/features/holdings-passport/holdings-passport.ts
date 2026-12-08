@@ -4,7 +4,9 @@
  * (`src/standards/passport/`).
  *
  * - **A credential** is `{ contract, key }`: the account's contract and its X25519 secret, the key its `enc_key` is
- *   the public key of, both 32 bytes as `0x`-prefixed lowercase hex. A secret of another key is refused.
+ *   the public key of, both 32 bytes as `0x`-prefixed lowercase hex. `key` may instead list up to 8 secrets, the
+ *   current one and earlier ones, so coins sealed before a rotation and not re-sealed are still found. Keys none of
+ *   which is the current one are refused.
  * - **Shielded holdings** are the coins the account's inbox describes whose commitment `core_ledger_state.events` has
  *   as an output to the account and whose nullifier it has not as an input, summed by color. A coin sent without an
  *   inbox entry cannot be found, by this or by the account's wallet.
@@ -38,11 +40,15 @@ const settingsSchema = z.object({
   maxInboxEntries: z.number().int().min(1).max(1_000_000).default(65_536).meta(OPERATIONAL),
 });
 
-const credentialSchema = z.strictObject({ contract: z.string().regex(BYTES32), key: z.string().regex(BYTES32) });
+/** Each key costs an X25519 on every entry the ones before it do not open. */
+const MAX_KEYS = 8;
+
+const key = z.string().regex(BYTES32);
+const credentialSchema = z.strictObject({ contract: key, key: z.union([key, z.array(key).min(1).max(MAX_KEYS)]) });
 
 interface Credential {
   readonly contract: string;
-  readonly secret: Uint8Array;
+  readonly secrets: readonly Uint8Array[];
 }
 
 /** An account's state with the height it was recorded at. */
@@ -52,8 +58,9 @@ export interface RecordedPassportState {
 }
 
 interface Account extends Credential {
-  readonly encKey: Uint8Array;
-  /** The entries opened so far, so each costs one X25519 a session. */
+  /** The public key of each secret, in the same order. */
+  readonly encKeys: readonly Uint8Array[];
+  /** The entries opened so far, so each is opened once a session. */
   readonly opened: OpenedEntries;
   /** The state last decoded, reused while the contract is unchanged. */
   last: RecordedPassportState | null;
@@ -86,6 +93,9 @@ const EVENTS_SQL = `SELECT kind, commitment, nullifier FROM ${EVENTS_TABLE}
     AND ((kind = 'zswap-output' AND commitment = ANY($3::bytea[])) OR (kind = 'zswap-input' AND nullifier = ANY($4::bytea[])))`;
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+/** The index of the key that is the account's `enc_key`, or -1. */
+const current = (encKeys: readonly Uint8Array[], state: PassportState): number => encKeys.findIndex((k) => Buffer.from(k).equals(state.encKey));
 
 const readEvents: PassportEventReader = async (read, contract, height, commitments, nullifiers) => {
   const outputs = new Set<string>();
@@ -120,22 +130,26 @@ export function passportSource(settings: z.output<typeof settingsSchema>, states
     parseCredential(credential) {
       const parsed = credentialSchema.safeParse(credential);
       if (!parsed.success) return null;
-      return { contract: parsed.data.contract, secret: new Uint8Array(Buffer.from(parsed.data.key.slice(2), "hex")) };
+      const keys = [...new Set(typeof parsed.data.key === "string" ? [parsed.data.key] : parsed.data.key)];
+      return { contract: parsed.data.contract, secrets: keys.map((k) => new Uint8Array(Buffer.from(k.slice(2), "hex"))) };
     },
-    async open({ contract, secret }, read, height) {
+    async open({ contract, secrets }, read, height) {
       const at = await stateOf(read, contract, height, null);
-      const encKey = encKeyOf(secret);
-      if (!Buffer.from(encKey).equals(at.state.encKey)) throw new HoldingsRefusal("not-found", "wrong-key", `the key is not contract ${contract}'s enc_key`);
-      return { contract, secret, encKey, opened: new Map(), last: at };
+      const encKeys = secrets.map(encKeyOf);
+      if (current(encKeys, at.state) < 0) throw new HoldingsRefusal("not-found", "wrong-key", `no key given is contract ${contract}'s enc_key`);
+      return { contract, secrets, encKeys, opened: new Map(), last: at };
     },
     async holdings(account, read, height): Promise<Holding[]> {
       const at = await stateOf(read, account.contract, height, account.last);
       account.last = at;
-      // After a rotation the session's key opens none of the entries re-sealed to the new one.
-      if (!Buffer.from(account.encKey).equals(at.state.encKey)) throw new HoldingsRefusal("not-found", "key-rotated", `contract ${account.contract}'s enc_key changed: open a session with its new key`);
+      // Rotated to a key the session lacks: deposits since are sealed to it, so the total would be short.
+      const now = current(account.encKeys, at.state);
+      if (now < 0) throw new HoldingsRefusal("not-found", "key-rotated", `contract ${account.contract}'s enc_key changed: open a session with its new key`);
       if (account.opened.size > 2 * settings.maxInboxEntries) account.opened.clear();
       const address = new Uint8Array(Buffer.from(account.contract.slice(2), "hex"));
-      const coins = inboxCoins(at.state, account.secret, address, account.opened);
+      // The current key first, as it opens most entries.
+      const secrets = [account.secrets[now] as Uint8Array, ...account.secrets.filter((_, i) => i !== now)];
+      const coins = inboxCoins(at.state, secrets, address, account.opened);
       const shielded = new Map<string, bigint>();
       if (coins.length > 0) {
         const seen = await events(read, account.contract, height, coins.map((c) => c.commitment), coins.map((c) => c.nullifier));

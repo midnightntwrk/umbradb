@@ -27,7 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/).
   OpenZeppelin's ConfidentialFungibleToken v0.4 balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`)
   serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
   with no ledger package, for wallets to reuse. `holdings-passport` (`HOLDINGS_PASSPORT`) reads a Passport account's
-  shielded coins from its inbox with the account's X25519 secret, matched against the chain's outputs and spends
+  shielded coins from its inbox with the account's X25519 secret (or several, across key rotations), matched against the chain's outputs and spends
   through a `tableIndexes` index, and its unshielded balances; `src/standards/passport/` opens inbox entries and
   derives the coins' commitments and nullifiers with no ledger package.
 - `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR

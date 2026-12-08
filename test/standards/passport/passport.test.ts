@@ -180,7 +180,7 @@ describe("the inbox walk", () => {
       // a re-sealed copy, as after a rotation
       [3n, sealInboxEntry(encKey, a)],
     ]);
-    const coins = inboxCoins(readPassportState(stateOf({ encKey, inbox })), secret, contract);
+    const coins = inboxCoins(readPassportState(stateOf({ encKey, inbox })), [secret], contract);
     expect(coins.map((c) => [c.index, c.value])).toEqual([
       [0n, 10n],
       [2n, 20n],
@@ -195,11 +195,27 @@ describe("the inbox walk", () => {
     const entry = sealInboxEntry(encKey, coinOf(1n));
     const opened: OpenedEntries = new Map();
     const state = readPassportState(stateOf({ encKey, inbox: new Map([[0n, entry]]) }));
-    inboxCoins(state, secret, new Uint8Array(32), opened);
+    inboxCoins(state, [secret], new Uint8Array(32), opened);
     expect(opened.size).toBe(1);
     // A remembered entry is not opened again: what the map says is what the walk reports.
     const remembered = coinOf(42n);
     opened.set(Buffer.from(entry).toString("hex"), remembered);
-    expect(inboxCoins(state, secret, new Uint8Array(32), opened).map((c) => c.value)).toEqual([42n]);
+    expect(inboxCoins(state, [secret], new Uint8Array(32), opened).map((c) => c.value)).toEqual([42n]);
+  });
+
+  it("opens entries sealed to any of the secrets, counting a coin re-sealed after a rotation once", () => {
+    const [before, after] = [new Uint8Array(randomBytes(32)), new Uint8Array(randomBytes(32))];
+    const [kept, resealed, deposited] = [coinOf(1n), coinOf(2n), coinOf(3n)];
+    const inbox = new Map([
+      [0n, sealInboxEntry(encKeyOf(before), kept)],
+      [1n, sealInboxEntry(encKeyOf(before), resealed)],
+      [2n, sealInboxEntry(encKeyOf(after), resealed)],
+      [3n, sealInboxEntry(encKeyOf(after), deposited)],
+    ]);
+    const state = readPassportState(stateOf({ encKey: encKeyOf(after), inbox }));
+    const values = (secrets: Uint8Array[]) => inboxCoins(state, secrets, new Uint8Array(32)).map((c) => c.value);
+    expect(values([before])).toEqual([1n, 2n]);
+    expect(values([after])).toEqual([2n, 3n]);
+    expect(values([after, before])).toEqual([1n, 2n, 3n]);
   });
 });
