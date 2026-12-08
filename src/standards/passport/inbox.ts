@@ -16,6 +16,8 @@ export const ENTRY_SIZE = 192;
 export const ENTRY_VERSION = 1;
 export const ENTRY_SUITE = 1;
 export const INBOX_INFO = "midnight:custody:inbox:v1";
+// Fixed, so a shorter tag is never accepted.
+const TAG_SIZE = 16;
 
 // DER prefixes of a raw X25519 key (RFC 8410).
 const PKCS8_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
@@ -45,7 +47,7 @@ export function openInboxEntry(secret: Uint8Array, entry: Uint8Array): ShieldedC
   check32(secret, "an X25519 secret");
   if (entry.length !== ENTRY_SIZE || entry[0] !== ENTRY_VERSION || entry[1] !== ENTRY_SUITE) return null;
   try {
-    const decipher = createDecipheriv("aes-256-gcm", aeadKey(secret, entry.subarray(2, 34)), entry.subarray(34, 46));
+    const decipher = createDecipheriv("aes-256-gcm", aeadKey(secret, entry.subarray(2, 34)), entry.subarray(34, 46), { authTagLength: TAG_SIZE });
     decipher.setAAD(entry.subarray(0, 2));
     decipher.setAuthTag(entry.subarray(46, 62));
     const plain = Buffer.concat([decipher.update(entry.subarray(62, 142)), decipher.final()]);
@@ -74,7 +76,7 @@ export function sealInboxEntry(
   entry.set([ENTRY_VERSION, ENTRY_SUITE], 0);
   entry.set(encKeyOf(ephemeralSecret), 2);
   entry.set(nonce, 34);
-  const cipher = createCipheriv("aes-256-gcm", aeadKey(ephemeralSecret, encKey), nonce);
+  const cipher = createCipheriv("aes-256-gcm", aeadKey(ephemeralSecret, encKey), nonce, { authTagLength: TAG_SIZE });
   cipher.setAAD(entry.subarray(0, 2));
   entry.set(Buffer.concat([cipher.update(plain), cipher.final()]), 62);
   entry.set(cipher.getAuthTag(), 46);
