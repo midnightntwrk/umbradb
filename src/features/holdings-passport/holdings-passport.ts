@@ -81,9 +81,8 @@ const readStates: PassportStateReader = async (read, contract, height, last) => 
   return at === null ? null : { height: at.height, state: at.value };
 };
 
-// The contract_address terms match the declared index's predicate, so the planner can use it.
 const EVENTS_SQL = `SELECT kind, commitment, nullifier FROM ${EVENTS_TABLE}
-  WHERE contract_address = $1 AND contract_address IS NOT NULL AND height <= $2
+  WHERE contract_address = $1 AND height <= $2
     AND ((kind = 'zswap-output' AND commitment = ANY($3::bytea[])) OR (kind = 'zswap-input' AND nullifier = ANY($4::bytea[])))`;
 
 const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
