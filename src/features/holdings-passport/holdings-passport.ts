@@ -1,0 +1,181 @@
+/**
+ * The `holdings-passport` module: Passport accounts (`account.compact`, spec_version 3) as a source of
+ * `confidential-holdings`. It registers the source from its `on-start-api`; the reading is the library's
+ * (`src/standards/passport/`).
+ *
+ * - **A credential** is `{ contract, key }`: the account's contract and its X25519 secret, the key its `enc_key` is
+ *   the public key of, both 32 bytes as `0x`-prefixed lowercase hex. A secret of another key is refused.
+ * - **Shielded holdings** are the coins the account's inbox describes whose commitment `core_ledger_state.events` has
+ *   as an output to the account and whose nullifier it has not as an input, summed by color. A coin sent without an
+ *   inbox entry cannot be found, by this or by the account's wallet.
+ * - **Unshielded holdings** are the account's own `unshielded_balances`: a lower bound, as it counts only deposits.
+ * - **The index** it declares on `ledger-events`, `(contract_address, height)` where the address is set, finds an
+ *   account's outputs and inputs; a database pays for it only while this module runs.
+ */
+
+import { z } from "zod";
+import { CONTRACT_STATES_ITEM } from "../../backbone/core-contract-states/core-contract-states.js";
+import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
+import { EVENTS_TABLE } from "../../backbone/core-ledger-state/sql.js";
+import { UMBRADB_VERSION } from "../../config/build.js";
+import type { ReadHandle } from "../../db/api.js";
+import { defineModule } from "../../modules/declaration.js";
+import { encKeyOf, inboxCoins, type OpenedEntries, type PassportState, PassportStateError, readPassportState } from "../../standards/passport/index.js";
+import { CONFIDENTIAL_HOLDINGS_ITEM, holdingsHubOf } from "../confidential-holdings/confidential-holdings.js";
+import { decodeContractState } from "../confidential-holdings/contract-state.js";
+import { defineHoldingsSource, type Holding, HoldingsRefusal } from "../confidential-holdings/source.js";
+
+export const HOLDINGS_PASSPORT_ID = "holdings-passport";
+
+/** The source's name, which a session request's credentials name. */
+export const PASSPORT_SOURCE = "passport";
+
+const OPERATIONAL = { kind: "operational" } as const;
+const BYTES32 = /^0x[0-9a-f]{64}$/;
+
+const settingsSchema = z.object({
+  /** An account whose inbox holds more entries is refused: anyone can append one, and each costs an X25519. */
+  maxInboxEntries: z.number().int().min(1).max(1_000_000).default(65_536).meta(OPERATIONAL),
+});
+
+const credentialSchema = z.strictObject({ contract: z.string().regex(BYTES32), key: z.string().regex(BYTES32) });
+
+interface Credential {
+  readonly contract: string;
+  readonly secret: Uint8Array;
+}
+
+/** An account's state with the height it was recorded at. */
+export interface RecordedPassportState {
+  readonly height: bigint;
+  readonly state: PassportState;
+}
+
+interface Account extends Credential {
+  readonly encKey: Uint8Array;
+  /** The entries opened so far, so each costs one X25519 a session. */
+  readonly opened: OpenedEntries;
+  /** The state last decoded, reused while the contract is unchanged. */
+  last: RecordedPassportState | null;
+}
+
+/** The account's state at a height, with the height it was recorded at; null when no block touched the contract. */
+export type PassportStateReader = (
+  read: ReadHandle,
+  contract: string,
+  height: bigint,
+  last: RecordedPassportState | null,
+) => Promise<RecordedPassportState | null>;
+
+/** Of the given commitments and nullifiers, those `contract`'s outputs and inputs at or below `height` have, as hex. */
+export type PassportEventReader = (
+  read: ReadHandle,
+  contract: string,
+  height: bigint,
+  commitments: readonly Uint8Array[],
+  nullifiers: readonly Uint8Array[],
+) => Promise<{ readonly outputs: ReadonlySet<string>; readonly inputs: ReadonlySet<string> }>;
+
+const readStates: PassportStateReader = async (read, contract, height, last) => {
+  const at = await decodeContractState(read, contract, height, readPassportState, (recorded) => (last?.height === recorded ? last.state : undefined));
+  return at === null ? null : { height: at.height, state: at.value };
+};
+
+// The contract_address terms match the declared index's predicate, so the planner can use it.
+const EVENTS_SQL = `SELECT kind, commitment, nullifier FROM ${EVENTS_TABLE}
+  WHERE contract_address = $1 AND contract_address IS NOT NULL AND height <= $2
+    AND ((kind = 'zswap-output' AND commitment = ANY($3::bytea[])) OR (kind = 'zswap-input' AND nullifier = ANY($4::bytea[])))`;
+
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+
+const readEvents: PassportEventReader = async (read, contract, height, commitments, nullifiers) => {
+  const outputs = new Set<string>();
+  const inputs = new Set<string>();
+  const rows = await read.query(EVENTS_SQL, [Buffer.from(contract.slice(2), "hex"), height, commitments.map(Buffer.from), nullifiers.map(Buffer.from)]);
+  for (const row of rows) {
+    if (row.kind === "zswap-output") outputs.add(hex(row.commitment as Uint8Array));
+    else inputs.add(hex(row.nullifier as Uint8Array));
+  }
+  return { outputs, inputs };
+};
+
+/** The source, reading states with `states` and events with `events`. */
+export function passportSource(settings: z.output<typeof settingsSchema>, states: PassportStateReader = readStates, events: PassportEventReader = readEvents) {
+  /** The account's state at `height`, refused when it is not one this reads or its inbox is past the limit. */
+  const stateOf = async (read: ReadHandle, contract: string, height: bigint, last: RecordedPassportState | null) => {
+    let at: Awaited<ReturnType<PassportStateReader>>;
+    try {
+      at = await states(read, contract, height, last);
+    } catch (error) {
+      if (error instanceof PassportStateError) throw new HoldingsRefusal("invalid-argument", "not-a-passport-account", `contract ${contract} is not a Passport account this reads: ${error.message}`);
+      throw error;
+    }
+    if (at === null) throw new HoldingsRefusal("not-found", "no-contract-state", `contract ${contract} has no state yet`);
+    if (at.state.inbox.size > settings.maxInboxEntries) {
+      throw new HoldingsRefusal("resource-exhausted", "inbox-too-large", `contract ${contract}'s inbox holds more than ${settings.maxInboxEntries} entries`);
+    }
+    return at;
+  };
+  return defineHoldingsSource<Credential, Account>({
+    name: PASSPORT_SOURCE,
+    parseCredential(credential) {
+      const parsed = credentialSchema.safeParse(credential);
+      if (!parsed.success) return null;
+      return { contract: parsed.data.contract, secret: new Uint8Array(Buffer.from(parsed.data.key.slice(2), "hex")) };
+    },
+    async open({ contract, secret }, read, height) {
+      const at = await stateOf(read, contract, height, null);
+      const encKey = encKeyOf(secret);
+      if (!Buffer.from(encKey).equals(at.state.encKey)) throw new HoldingsRefusal("not-found", "wrong-key", `the key is not contract ${contract}'s enc_key`);
+      return { contract, secret, encKey, opened: new Map(), last: at };
+    },
+    async holdings(account, read, height): Promise<Holding[]> {
+      const at = await stateOf(read, account.contract, height, account.last);
+      account.last = at;
+      // After a rotation the session's key opens none of the entries re-sealed to the new one.
+      if (!Buffer.from(account.encKey).equals(at.state.encKey)) throw new HoldingsRefusal("not-found", "key-rotated", `contract ${account.contract}'s enc_key changed: open a session with its new key`);
+      if (account.opened.size > 2 * settings.maxInboxEntries) account.opened.clear();
+      const address = new Uint8Array(Buffer.from(account.contract.slice(2), "hex"));
+      const coins = inboxCoins(at.state, account.secret, address, account.opened);
+      const shielded = new Map<string, bigint>();
+      if (coins.length > 0) {
+        const seen = await events(read, account.contract, height, coins.map((c) => c.commitment), coins.map((c) => c.nullifier));
+        for (const coin of coins) {
+          if (!seen.outputs.has(hex(coin.commitment)) || seen.inputs.has(hex(coin.nullifier))) continue;
+          const color = `0x${hex(coin.color)}`;
+          shielded.set(color, (shielded.get(color) ?? 0n) + coin.value);
+        }
+      }
+      const holding = (color: string, amount: bigint, kind: "shielded" | "unshielded"): Holding => ({
+        asset: `native:${color}`,
+        contract: account.contract,
+        kind,
+        amount,
+        confidence: kind === "shielded" ? "exact" : "lower-bound",
+        parts: {},
+        metadata: null,
+      });
+      return [
+        ...[...shielded].map(([color, amount]) => holding(color, amount, "shielded")),
+        ...[...at.state.unshieldedBalances].filter(([, amount]) => amount > 0n).map(([color, amount]) => holding(color, amount, "unshielded")),
+      ].sort((a, b) => (a.asset === b.asset ? a.kind.localeCompare(b.kind) : a.asset < b.asset ? -1 : 1));
+    },
+  });
+}
+
+export const HOLDINGS_PASSPORT = defineModule({
+  id: HOLDINGS_PASSPORT_ID,
+  version: UMBRADB_VERSION,
+  side: "public",
+  requires: [CONFIDENTIAL_HOLDINGS_ITEM, CONTRACT_STATES_ITEM, LEDGER_STATE_ITEM, LEDGER_EVENTS_ITEM, "blocks"],
+  provides: [],
+  startsMidChain: true,
+  configSchema: settingsSchema,
+  migrations: [],
+  tableIndexes: [{ item: LEDGER_EVENTS_ITEM, table: "events", columns: ["contract_address", "height"], where: "contract_address IS NOT NULL" }],
+  points: {
+    async "on-start-api"(p) {
+      holdingsHubOf(p).register(passportSource(settingsSchema.parse(p.revisions.at(-1)?.settings)));
+    },
+  },
+});

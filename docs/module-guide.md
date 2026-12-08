@@ -1480,7 +1480,7 @@ follower appended leaves and rewrites; its start restores the tree at the file's
 It requires `mod-dust-registry`, `ledger-state` and `dust-generations`; its tree's size is `first-coins.entries`, so its
 name is published only beside `mod-dust-first-coins`.
 
-### Confidential holdings: `confidential-holdings`, `holdings-oz-cft` and `holdings-rest-api`
+### Confidential holdings: `confidential-holdings`, `holdings-oz-cft`, `holdings-passport` and `holdings-rest-api`
 
 `confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
 `holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
@@ -1497,6 +1497,14 @@ decrypts with `src/standards/oz-cft/`, which needs no ledger package: each sessi
 decrypts again only when the account's ciphertexts change, and only memos it has not seen. A balance is exponential
 ElGamal, so it takes a discrete-log search up to 2^`searchBits`; past it the holding is a lower bound. Settings:
 `contracts` (each `contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
+
+`holdings-passport` is the source `passport`: Passport accounts (`account.compact`, `spec_version` 3), a credential
+being `{ contract, key }` with `key` the account's X25519 secret, whose public key is its `enc_key`. It opens the
+account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin whose
+commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input, by
+color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
+index `(contract_address, height) WHERE contract_address IS NOT NULL` on `ledger-events` (§15). Setting (operational):
+`maxInboxEntries`, past which an account is refused, as anyone can append an entry.
 
 `holdings-rest-api` serves the hub: `GET /holdings-rest-api/v1/sources`, `POST …/v1/sessions/open`
 (`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and

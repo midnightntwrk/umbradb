@@ -8,29 +8,24 @@
  * - **A holding** is the account's spendable, pending and escrowed amounts. A balance takes a discrete-log search up to
  *   2^`searchBits`; an amount past it leaves the holding a lower bound. Each session account keeps a `CftHolder`, which
  *   decrypts again only when the account's ciphertexts changed, and tries the amounts last read first.
- * - **The state** is located with the shared `ContractStateReader`, and loaded and decoded (on this thread, with the
- *   vendored package of the block's ledger) only when it is not the contract's cached one. The cache keeps the newest
- *   state per configured contract, so its size is bounded by the settings; concurrent reads share one load.
+ * - **The state** is read with `contractStateCache` (`../confidential-holdings/contract-state.ts`), which loads and
+ *   decodes it only when it is not the contract's cached one.
  */
 
 import { z } from "zod";
 import { CONTRACT_STATES_ITEM } from "../../backbone/core-contract-states/core-contract-states.js";
-import { type ContractStateRef, sharedContractStateReader } from "../../backbone/core-contract-states/read.js";
 import { LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
 import { UMBRADB_VERSION } from "../../config/build.js";
 import type { ReadHandle } from "../../db/api.js";
-import { loadLedgerPackage } from "../../ledger/load.js";
-import { LEDGER_RELEASES } from "../../ledger/releases.js";
-import type { LedgerName } from "../../ledger/types.js";
 import { defineModule } from "../../modules/declaration.js";
 import {
   CftHolder,
   type CftState,
   readCftState,
   scalarFromBytes,
-  type StateValueLike,
 } from "../../standards/oz-cft/index.js";
 import { CONFIDENTIAL_HOLDINGS_ITEM, holdingsHubOf } from "../confidential-holdings/confidential-holdings.js";
+import { contractStateCache } from "../confidential-holdings/contract-state.js";
 import { defineHoldingsSource, type Holding, HoldingsRefusal } from "../confidential-holdings/source.js";
 
 export const HOLDINGS_OZ_CFT_ID = "holdings-oz-cft";
@@ -71,75 +66,19 @@ interface Account {
 /** A contract's token state at a height, or null when no block at or below it touched the contract. */
 type StateReader = (read: ReadHandle, contract: string, fieldOffset: number | undefined, height: bigint) => Promise<CftState | null>;
 
-/** The part of a ledger package read here. */
-interface ContractStatePackage {
-  readonly ContractState: { deserialize(bytes: Uint8Array): { data: { state: StateValueLike }; free?(): void } };
-}
-
-const packages = new Map<LedgerName, Promise<ContractStatePackage>>();
-
-function rawPackage(ledger: LedgerName): Promise<ContractStatePackage> {
-  let loaded = packages.get(ledger);
-  if (loaded === undefined) {
-    loaded = loadLedgerPackage(ledger, { networkId: "undeployed" }).then((adapter) => {
-      const release = (LEDGER_RELEASES as Readonly<Record<string, { readonly packages: readonly [{ readonly name: string }] } | undefined>>)[ledger];
-      const raw = release === undefined ? undefined : adapter.rawPackages()[release.packages[0].name];
-      if (raw === undefined) throw new Error(`the ${ledger} ledger adapter holds no package of its release`);
-      return raw as ContractStatePackage;
-    });
-    packages.set(ledger, loaded);
-    loaded.catch(() => packages.delete(ledger));
-  }
-  return loaded;
-}
-
-/** Where the token's states are found and loaded from. */
-export interface CftStateStore {
-  locate(read: ReadHandle, address: Uint8Array, height: bigint): Promise<ContractStateRef | null>;
-  load(read: ReadHandle, ref: ContractStateRef, fieldOffset: number | undefined): Promise<CftState>;
-}
-
-const ledgerStore: CftStateStore = {
-  locate: (read, address, height) => sharedContractStateReader().locate(read, address, height),
-  async load(read, ref, fieldOffset) {
-    const bytes = await sharedContractStateReader().load(read, ref);
-    const decoded = (await rawPackage(ref.ledger)).ContractState.deserialize(bytes);
-    try {
-      return readCftState(decoded.data.state, fieldOffset);
-    } finally {
-      // Only the plain decoded fields are cached: WASM objects are freed here.
-      decoded.free?.();
-    }
-  },
-};
-
-/** Keeps each contract's newest state (or its load in flight), checked before anything but the one locating query. */
-export function contractStates(store: CftStateStore = ledgerStore): StateReader {
-  const last = new Map<string, { height: bigint; state: Promise<CftState> }>();
-  return async (read, contract, fieldOffset, height) => {
-    const ref = await store.locate(read, Buffer.from(contract.slice(2), "hex"), height);
-    if (ref === null) return null;
-    const cached = last.get(contract);
-    if (cached?.height === ref.height) return cached.state;
-    const state = store.load(read, ref, fieldOffset);
-    // A read of an older height does not evict the newest state.
-    if (cached === undefined || ref.height > cached.height) {
-      last.set(contract, { height: ref.height, state });
-      // A failed load is not cached: the next read tries again.
-      state.catch(() => {
-        if (last.get(contract)?.state === state) last.delete(contract);
-      });
-    }
-    return state;
-  };
+/** The contracts' states through one {@link contractStateCache}, each decoded at its offset in `offsets`. */
+function ledgerStates(offsets: ReadonlyMap<string, number | undefined>): StateReader {
+  const states = contractStateCache((contract, state) => readCftState(state, offsets.get(contract)));
+  return async (read, contract, _fieldOffset, height) => (await states(read, contract, height))?.value ?? null;
 }
 
 const known = (parts: Record<string, bigint | null>): Record<string, bigint> =>
   Object.fromEntries(Object.entries(parts).filter((entry): entry is [string, bigint] => entry[1] !== null));
 
-/** The source over `settings`' contracts, reading states with `states`. */
-export function ozCftSource(settings: z.output<typeof settingsSchema>, states: StateReader = contractStates()) {
+/** The source over `settings`' contracts, reading states with `reader` (by default, the ledger's). */
+export function ozCftSource(settings: z.output<typeof settingsSchema>, reader?: StateReader) {
   const offsets = new Map(settings.contracts.map((c) => [c.contract, c.fieldOffset ?? undefined]));
+  const states = reader ?? ledgerStates(offsets);
   const searchBound = 1n << BigInt(settings.searchBits);
   const stateOf = async (read: ReadHandle, contract: string, height: bigint) => {
     const state = await states(read, contract, offsets.get(contract), height);

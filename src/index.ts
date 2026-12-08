@@ -13,7 +13,7 @@
  *   `retainedStatesOf`.
  * - **Public modules**: {@link TOKEN_METADATA}, MIP-0018 token metadata in its tables, and the errors its refused
  *   starts carry ({@link TokenMetadataStartAfterDatabase}, {@link TokenMetadataRevisionGap}); {@link TOKEN_METADATA_API},
- *   the route over them; {@link CONFIDENTIAL_HOLDINGS}, the sessions of confidential holdings, with {@link HOLDINGS_OZ_CFT}, a source, and
+ *   the route over them; {@link CONFIDENTIAL_HOLDINGS}, the sessions of confidential holdings, with {@link HOLDINGS_OZ_CFT} and {@link HOLDINGS_PASSPORT}, sources, and
  *   {@link HOLDINGS_REST_API}, a frontend; {@link MOD_SHIELDED}, private shielded sync, and {@link MOD_DUST}, private Dust sync (their
  *   submodules give their names: {@link MOD_SHIELDED_NULLIFIERS}, `mod-shielded`'s nullifier file and table,
  *   {@link MOD_DUST_SPENDS}, the Dust spend file, and {@link MOD_DUST_FIRST_COINS}, `mod-dust`'s first coins).
@@ -74,6 +74,7 @@ export { TOKEN_METADATA, TokenMetadataRevisionGap, TokenMetadataStartAfterDataba
 export { TOKEN_METADATA_API } from "./features/token-metadata-api/token-metadata-api.js";
 export { CONFIDENTIAL_HOLDINGS } from "./features/confidential-holdings/confidential-holdings.js";
 export { HOLDINGS_OZ_CFT } from "./features/holdings-oz-cft/holdings-oz-cft.js";
+export { HOLDINGS_PASSPORT } from "./features/holdings-passport/holdings-passport.js";
 export { HOLDINGS_REST_API } from "./features/holdings-rest-api/holdings-rest-api.js";
 export { MOD_SHIELDED } from "./features/mod-shielded/mod-shielded.js";
 export { MOD_SHIELDED_COMMITMENTS } from "./features/mod-shielded-commitments/mod-shielded-commitments.js";

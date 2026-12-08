@@ -13,6 +13,7 @@ import {
   coreEntry,
   defineConfig,
   HOLDINGS_OZ_CFT,
+  HOLDINGS_PASSPORT,
   HOLDINGS_REST_API,
   TOKEN_METADATA,
   TOKEN_METADATA_API,
@@ -30,7 +31,7 @@ const ports = PORTS[network];
 if (ports === undefined) throw new Error(`UMBRADB_NETWORK is "${network}", not one of ${Object.keys(PORTS)}`);
 
 const settingsFile = `${import.meta.dirname}/config.json`;
-const settings: Partial<Record<string, { node?: string; holdings?: { start: number; contracts: string[] } }>> = JSON.parse(
+const settings: Partial<Record<string, { node?: string; holdings?: { start: number; contracts: string[]; passportStart?: number } }>> = JSON.parse(
   readFileSync(settingsFile, "utf8"),
 );
 const node = settings[network]?.node ?? "";
@@ -46,6 +47,7 @@ const core = {
 } as const;
 
 // The holdings modules run where config.json sets <network>.holdings; start must be above the database's cursor.
+// holdings-passport runs once holdings.passportStart is set, with the same rule.
 const holdings = settings[network]?.holdings;
 const holdingsEntries =
   holdings === undefined
@@ -57,12 +59,14 @@ const holdingsEntries =
           config: { contracts: holdings.contracts.map((contract) => ({ contract, fieldOffset: null })) },
         }),
         HOLDINGS_REST_API.entry({ start: holdings.start, config: {} }),
+        ...(holdings.passportStart === undefined ? [] : [HOLDINGS_PASSPORT.entry({ start: holdings.passportStart, config: {} })]),
       ];
 
 export const modules = [
   TOKEN_METADATA,
   TOKEN_METADATA_API,
   ...(holdings === undefined ? [] : [CONFIDENTIAL_HOLDINGS, HOLDINGS_OZ_CFT, HOLDINGS_REST_API]),
+  ...(holdings?.passportStart === undefined ? [] : [HOLDINGS_PASSPORT]),
 ];
 
 export default defineConfig({

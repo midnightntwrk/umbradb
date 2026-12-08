@@ -23,11 +23,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   §15).
 - Confidential holdings, a hub with pluggable sources and frontends: `confidential-holdings` (`CONFIDENTIAL_HOLDINGS`)
   holds sessions in memory, opened with a credential per source and open until closed, dropping only each account's
-  cache when it is idle; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads OpenZeppelin's ConfidentialFungibleToken v0.4
-  balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`) serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
-  with no ledger package, for wallets to reuse; its `CftHolder` follows one holder across states, decrypting again
-  only what changed. `ContractStateReader` splits `read` into `locate` (one query) and `load`, so a caller can skip
-  loading a state it has cached; `sharedContractStateReader()` is the process's reader.
+  cache when it is idle; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads
+  OpenZeppelin's ConfidentialFungibleToken v0.4 balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`)
+  serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
+  with no ledger package, for wallets to reuse. `holdings-passport` (`HOLDINGS_PASSPORT`) reads a Passport account's
+  shielded coins from its inbox with the account's X25519 secret, matched against the chain's outputs and spends
+  through a `tableIndexes` index, and its unshielded balances; `src/standards/passport/` opens inbox entries and
+  derives the coins' commitments and nullifiers with no ledger package.
 - `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR
   Apache-2.0`; one file holds code of YPIR, MIT, named in `NOTICE` with its licence), copied unchanged into
   `vendor/ipir-sp/` with `vendor/ORIGIN.md`, the licence texts, `vendor/check-copy.sh`, which compares every path of
