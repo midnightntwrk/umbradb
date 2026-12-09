@@ -3,7 +3,7 @@
  *
  * - `GET /holdings-rest-api/v1/sources`: the sources a session may name.
  * - `POST /holdings-rest-api/v1/sessions/open`: opens a session with `{ credentials: [{ source, credential }] }` and
- *   answers its token. In a TEE, clients reach it only through the attested proxy, so credentials are readable only
+ *   answers its token, which stays valid until the session is closed. In a TEE, clients reach it only through the attested proxy, so credentials are readable only
  *   inside it.
  * - `POST /holdings-rest-api/v1/holdings`: the session's holdings at the committed height, of one source or all.
  * - `POST /holdings-rest-api/v1/sessions/close`: closes it.
@@ -59,13 +59,10 @@ function routes(hub: HoldingsHub): AnyRoute[] {
       name: "openSession",
       description: "Opens a session with a credential for each source the holder holds with, and answers its token.",
       input: z.object({ credentials: z.array(z.object({ source: z.string(), credential: z.unknown() })).min(1).max(256) }),
-      output: z.strictObject({ token: z.string(), expiresAt: z.string() }),
+      output: z.strictObject({ token: z.string() }),
       http: { method: "POST", path: "/v1/sessions/open" },
       handle: ({ credentials }, { read, height }) =>
-        answering(async () => {
-          const opened = await hub.open(credentials, read, height);
-          return { token: opened.token, expiresAt: opened.expiresAt.toISOString() };
-        }),
+        answering(async () => ({ token: (await hub.open(credentials, read, height)).token })),
     }),
     defineRoute({
       name: "holdings",

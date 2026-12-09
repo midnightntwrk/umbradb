@@ -19,9 +19,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - Confidential holdings, a hub with pluggable sources and frontends: `confidential-holdings` (`CONFIDENTIAL_HOLDINGS`)
-  holds sessions in memory, opened with a credential per source; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads
-  OpenZeppelin's ConfidentialFungibleToken v0.4 balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`)
-  serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
+  holds sessions in memory, opened with a credential per source and open until closed, dropping only each account's
+  cache when it is idle; `holdings-oz-cft` (`HOLDINGS_OZ_CFT`) reads OpenZeppelin's ConfidentialFungibleToken v0.4
+  balances with a holder's key; `holdings-rest-api` (`HOLDINGS_REST_API`) serves sessions and holdings as JSON routes. `src/standards/oz-cft/` decodes the token's state and decrypts amounts
   with no ledger package, for wallets to reuse; its `CftHolder` follows one holder across states, decrypting again
   only what changed. `ContractStateReader` splits `read` into `locate` (one query) and `load`, so a caller can skip
   loading a state it has cached; `sharedContractStateReader()` is the process's reader.

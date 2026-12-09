@@ -141,16 +141,28 @@ export class CftHolder {
   readonly #searchBound: bigint | undefined;
   #account: string | null = null;
   #last: { readonly fingerprint: string; readonly holdings: CftHoldings } | null = null;
-  /** The amounts last known, kept when a later read is past the search. */
-  #spendable: bigint | null = null;
-  #pending: bigint | null = null;
+  #spendable: bigint | null;
+  #pending: bigint | null;
   /** The last read's credit memos, by {@link memoKey}, with what each decrypted to. */
   #memos = new Map<string, bigint | null>();
 
-  constructor(scalar: bigint, options: Pick<HoldingsOptions, "searchBound"> = {}) {
+  /** `spendable` and `pending` are amounts known from before, such as a dropped holder's, tried first. */
+  constructor(scalar: bigint, options: Pick<HoldingsOptions, "searchBound"> & { spendable?: bigint | null; pending?: bigint | null } = {}) {
     this.#scalar = scalar;
     this.#publicKey = publicKeyOf(scalar);
     this.#searchBound = options.searchBound;
+    this.#spendable = options.spendable ?? null;
+    this.#pending = options.pending ?? null;
+  }
+
+  /** The spendable amount last found, kept when a later read is past the search; tried first at the next read. */
+  get spendable(): bigint | null {
+    return this.#spendable;
+  }
+
+  /** The pending amount last found, as {@link spendable}. */
+  get pending(): bigint | null {
+    return this.#pending;
   }
 
   /** As {@link holdingsOf}, with the amounts last read as hints. */

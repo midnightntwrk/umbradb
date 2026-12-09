@@ -1469,9 +1469,11 @@ name is published only beside `mod-dust-first-coins`.
 
 `confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
 `holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
-frontend modules call at request time. A client opens a session with a credential per source; the session keeps what
-each source opened for it, in memory only, until it is closed or unused for `idleSeconds`. Its settings (all
-operational): `maxSessions`, `idleSeconds` and `maxCredentials`.
+frontend modules call at request time. A client opens a session with a credential per source; the session keeps the
+account each source opened for it until it is closed, with no expiry (in memory only for now, so a restart closes it).
+A source also returns a cache per account, which the hub drops when it is unused for `cacheIdleSeconds` or more than
+`maxCachedAccounts` are kept; the source rebuilds it from the account, unseen by the client. Its settings (all
+operational): `maxSessions`, `maxCredentials`, `cacheIdleSeconds` and `maxCachedAccounts`.
 
 `holdings-oz-cft` is the source `oz-cft`: OpenZeppelin's ConfidentialFungibleToken v0.4, a credential being
 `{ contract, key }` with `key` = `ElGamal.secretToScalar(ek)`. It locates the contract's state with the shared

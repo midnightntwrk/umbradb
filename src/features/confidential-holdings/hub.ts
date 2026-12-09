@@ -1,6 +1,8 @@
 /**
- * The hub: the registered sources and the open sessions. A session holds an account of some source for each
- * credential it opened with, in memory only, so a restart closes every session. Its token is kept by its SHA-256.
+ * The hub: the registered sources and the open sessions. A session stays open until it is closed: it keeps, for each
+ * credential it opened with, the account its source opened. Each account's cache is kept apart and dropped when it is
+ * unused for `cacheIdleSeconds` or more than `maxCachedAccounts` are kept; a client never sees that. Sessions live in
+ * memory for now, so a restart closes them. A token is kept by its SHA-256.
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -11,9 +13,11 @@ const SOURCE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 export interface HubLimits {
   readonly maxSessions: number;
-  /** A session unused this long closes. */
-  readonly idleSeconds: number;
   readonly maxCredentials: number;
+  /** An account's cache unused this long is dropped. */
+  readonly cacheIdleSeconds: number;
+  /** The most accounts whose cache is kept; past it, the least recently used is dropped. */
+  readonly maxCachedAccounts: number;
 }
 
 /** One credential of a session request. */
@@ -24,22 +28,25 @@ export interface CredentialEntry {
 
 export interface OpenedSession {
   readonly token: string;
-  readonly expiresAt: Date;
 }
 
 /** A holding with the source that read it. */
 export type SourcedHolding = Holding & { readonly source: string };
 
-interface Session {
-  readonly accounts: readonly { readonly source: AnyHoldingsSource; readonly account: unknown }[];
-  expiresAt: number;
+/** An account of a session, with its cache while it is kept. */
+interface Entry {
+  readonly source: AnyHoldingsSource;
+  account: unknown;
+  cache: unknown | undefined;
 }
 
 const keyOf = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
 
 export class HoldingsHub {
   readonly #sources = new Map<string, AnyHoldingsSource>();
-  readonly #sessions = new Map<string, Session>();
+  readonly #sessions = new Map<string, readonly Entry[]>();
+  /** The entries whose cache is kept, least recently used first, with when each was last used. */
+  readonly #cached = new Map<Entry, number>();
   #closed = false;
 
   constructor(
@@ -67,57 +74,70 @@ export class HoldingsHub {
     if (entries.length === 0 || entries.length > this.limits.maxCredentials) {
       throw new HoldingsRefusal("invalid-argument", "credential-count", `a session takes 1 to ${this.limits.maxCredentials} credentials`);
     }
-    const accounts: Session["accounts"][number][] = [];
+    const opened: Entry[] = [];
     for (const [index, entry] of entries.entries()) {
       const source = this.#sources.get(entry.source);
       if (source === undefined) throw new HoldingsRefusal("invalid-argument", "unknown-source", `credential ${index}: no source ${entry.source}`);
       const credential = source.parseCredential(entry.credential);
       // Names the index and source only: the credential is a secret.
       if (credential === null) throw new HoldingsRefusal("invalid-argument", "invalid-credential", `credential ${index} is not a ${source.name} credential`);
-      accounts.push({ source, account: await source.open(credential, read, height) });
+      const { account, cache } = await source.open(credential, read, height);
+      opened.push({ source, account, cache });
     }
-    this.#sweep();
     if (this.#sessions.size >= this.limits.maxSessions) throw new HoldingsRefusal("resource-exhausted", "sessions-full", "no more sessions are open");
     const token = randomBytes(32).toString("base64url");
-    const expiresAt = this.now() + this.limits.idleSeconds * 1000;
-    this.#sessions.set(keyOf(token), { accounts, expiresAt });
-    return { token, expiresAt: new Date(expiresAt) };
+    this.#sessions.set(keyOf(token), opened);
+    for (const entry of opened) this.#touch(entry);
+    this.#evict();
+    return { token };
   }
 
-  /** The session's holdings at `height`, of one source or all; using a session keeps it open. */
+  /** The session's holdings at `height`, of one source or all. */
   async holdings(token: string, read: ReadHandle, height: bigint, source?: string): Promise<SourcedHolding[]> {
-    const session = this.#live(token);
-    session.expiresAt = this.now() + this.limits.idleSeconds * 1000;
+    const session = this.#sessions.get(keyOf(token));
+    if (session === undefined) throw new HoldingsRefusal("not-found", "unknown-session", "the session is not open: open another");
     const out: SourcedHolding[] = [];
-    for (const { source: s, account } of session.accounts) {
-      if (source !== undefined && s.name !== source) continue;
-      for (const holding of await s.holdings(account, read, height)) out.push({ ...holding, source: s.name });
+    for (const entry of session) {
+      if (source !== undefined && entry.source.name !== source) continue;
+      const answer = await entry.source.holdings(entry.account, entry.cache, read, height);
+      entry.account = answer.account;
+      entry.cache = answer.cache;
+      this.#touch(entry);
+      for (const holding of answer.holdings) out.push({ ...holding, source: entry.source.name });
     }
+    this.#evict();
     return out;
   }
 
   /** Closes the session; false when it was not open. */
   close(token: string): boolean {
-    this.#sweep();
-    return this.#sessions.delete(keyOf(token));
+    const key = keyOf(token);
+    const session = this.#sessions.get(key);
+    if (session === undefined) return false;
+    for (const entry of session) this.#cached.delete(entry);
+    return this.#sessions.delete(key);
   }
 
   get size(): number {
     return this.#sessions.size;
   }
 
-  #live(token: string): Session {
-    const key = keyOf(token);
-    const session = this.#sessions.get(key);
-    if (session === undefined || session.expiresAt <= this.now()) {
-      this.#sessions.delete(key);
-      throw new HoldingsRefusal("not-found", "unknown-session", "the session is not open: open another");
-    }
-    return session;
+  /** How many accounts' caches are kept. */
+  get cachedAccounts(): number {
+    return this.#cached.size;
   }
 
-  #sweep(): void {
-    const now = this.now();
-    for (const [key, session] of this.#sessions) if (session.expiresAt <= now) this.#sessions.delete(key);
+  #touch(entry: Entry): void {
+    this.#cached.delete(entry);
+    this.#cached.set(entry, this.now());
+  }
+
+  #evict(): void {
+    const idleBefore = this.now() - this.limits.cacheIdleSeconds * 1000;
+    for (const [entry, used] of this.#cached) {
+      if (this.#cached.size <= this.limits.maxCachedAccounts && used > idleBefore) break;
+      entry.cache = undefined;
+      this.#cached.delete(entry);
+    }
   }
 }

@@ -99,8 +99,7 @@ describe("holdings-rest-api served by UmbraDB", () => {
   it("opens a session, answers its holdings at the committed height, and closes it", async () => {
     const opened = await post(`${running.base}/sessions/open`, { credentials: [{ source: "fake", credential: "a" }] });
     expect(opened.status).toBe(200);
-    const { token, expiresAt } = (await opened.json()) as { token: string; expiresAt: string };
-    expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now());
+    const { token } = (await opened.json()) as { token: string };
 
     const holdings = await post(`${running.base}/holdings`, { token });
     expect(holdings.status).toBe(200);

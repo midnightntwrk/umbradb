@@ -35,25 +35,35 @@ export interface Holding {
   readonly metadata: AssetMetadata | null;
 }
 
+/** What a source answers for an account. */
+export interface SourceRead<Account, Cache> {
+  readonly holdings: readonly Holding[];
+  /** The account to keep from now on, which may carry what was read (the amounts last found). */
+  readonly account: Account;
+  readonly cache: Cache;
+}
+
 /**
- * A data source. `Credential` is a parsed credential, `Account` what the source keeps for it in a session: it may
- * cache there (an amount last read) and change it as it reads.
+ * A data source. `Credential` is a parsed credential. `Account` is what a session keeps for it for as long as the
+ * session is open: small and durable, so that it can be stored, and enough to read the holdings with on its own.
+ * `Cache` is working state that makes the next read cheaper; the hub drops it when it is unused or too many are kept,
+ * and the source rebuilds it from the account.
  */
-export interface HoldingsSource<Credential = unknown, Account = unknown> {
+export interface HoldingsSource<Credential = unknown, Account = unknown, Cache = unknown> {
   /** Lowercase letters, digits and hyphens, unique among the sources: what a session request names. */
   readonly name: string;
   /** The credential from a session request's JSON, or null when it is not one. A secret: never echo or log it. */
   parseCredential(credential: unknown): Credential | null;
   /** The account the credential opens at `height`; throws a {@link HoldingsRefusal} when it opens none. */
-  open(credential: Credential, read: ReadHandle, height: bigint): Promise<Account>;
-  /** The account's holdings at `height`. */
-  holdings(account: Account, read: ReadHandle, height: bigint): Promise<readonly Holding[]>;
+  open(credential: Credential, read: ReadHandle, height: bigint): Promise<{ readonly account: Account; readonly cache: Cache }>;
+  /** The account's holdings at `height`; `cache` is undefined when the hub dropped it. */
+  holdings(account: Account, cache: Cache | undefined, read: ReadHandle, height: bigint): Promise<SourceRead<Account, Cache>>;
 }
 
 /** A source with its types erased, as the hub holds sources of every type together. */
-export type AnyHoldingsSource = HoldingsSource<unknown, unknown>;
+export type AnyHoldingsSource = HoldingsSource<unknown, unknown, unknown>;
 
-export const defineHoldingsSource = <Credential, Account>(source: HoldingsSource<Credential, Account>): AnyHoldingsSource =>
+export const defineHoldingsSource = <Credential, Account, Cache>(source: HoldingsSource<Credential, Account, Cache>): AnyHoldingsSource =>
   source as AnyHoldingsSource;
 
 /** Why a request is refused, for a frontend to tell the client. Its message never carries a credential. */

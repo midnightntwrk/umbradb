@@ -60,10 +60,12 @@ const settingsSchema = z.object({
 
 const credentialSchema = z.strictObject({ contract: z.string().regex(BYTES32), key: z.string().regex(BYTES32) });
 
+/** What a session keeps: enough to rebuild the holder, with the amounts last found for balances past the search. */
 interface Account {
   readonly contract: string;
-  readonly fieldOffset: number | undefined;
-  readonly holder: CftHolder;
+  readonly scalar: bigint;
+  readonly spendable: bigint | null;
+  readonly pending: bigint | null;
 }
 
 /** A contract's token state at a height, or null when no block at or below it touched the contract. */
@@ -139,12 +141,13 @@ const known = (parts: Record<string, bigint | null>): Record<string, bigint> =>
 export function ozCftSource(settings: z.output<typeof settingsSchema>, states: StateReader = contractStates()) {
   const offsets = new Map(settings.contracts.map((c) => [c.contract, c.fieldOffset ?? undefined]));
   const searchBound = 1n << BigInt(settings.searchBits);
-  const stateOf = async (read: ReadHandle, account: { contract: string; fieldOffset: number | undefined }, height: bigint) => {
-    const state = await states(read, account.contract, account.fieldOffset, height);
-    if (state === null) throw new HoldingsRefusal("not-found", "no-contract-state", `contract ${account.contract} has no state yet`);
+  const stateOf = async (read: ReadHandle, contract: string, height: bigint) => {
+    const state = await states(read, contract, offsets.get(contract), height);
+    if (state === null) throw new HoldingsRefusal("not-found", "no-contract-state", `contract ${contract} has no state yet`);
     return state;
   };
-  return defineHoldingsSource<{ contract: string; scalar: bigint }, Account>({
+  const accountOf = (account: Account, holder: CftHolder): Account => ({ ...account, spendable: holder.spendable, pending: holder.pending });
+  return defineHoldingsSource<{ contract: string; scalar: bigint }, Account, CftHolder>({
     name: OZ_CFT_SOURCE,
     parseCredential(credential) {
       const parsed = credentialSchema.safeParse(credential);
@@ -156,27 +159,28 @@ export function ozCftSource(settings: z.output<typeof settingsSchema>, states: S
       }
     },
     async open({ contract, scalar }, read, height) {
-      const account: Account = { contract, fieldOffset: offsets.get(contract), holder: new CftHolder(scalar, { searchBound }) };
-      if (account.holder.read(await stateOf(read, account, height)) === null) {
+      const holder = new CftHolder(scalar, { searchBound });
+      if (holder.read(await stateOf(read, contract, height)) === null) {
         throw new HoldingsRefusal("not-found", "unregistered-key", `the key is not registered with contract ${contract}`);
       }
-      return account;
+      return { account: accountOf({ contract, scalar, spendable: null, pending: null }, holder), cache: holder };
     },
-    async holdings(account, read, height): Promise<Holding[]> {
-      const state = await stateOf(read, account, height);
-      const holdings = account.holder.read(state);
-      if (holdings === null) return [];
-      return [
-        {
-          asset: `${OZ_CFT_SOURCE}:${account.contract}`,
-          contract: account.contract,
-          kind: "confidential",
-          amount: holdings.total,
-          confidence: holdings.exact ? "exact" : "lower-bound",
-          parts: known({ spendable: holdings.spendable, pending: holdings.pending, escrowed: holdings.escrowed }),
-          metadata: { name: state.name, symbol: state.symbol, decimals: state.decimals },
-        },
-      ];
+    async holdings(account, cache, read, height) {
+      const holder = cache ?? new CftHolder(account.scalar, { searchBound, spendable: account.spendable, pending: account.pending });
+      const state = await stateOf(read, account.contract, height);
+      const holdings = holder.read(state);
+      const answer = { account: accountOf(account, holder), cache: holder };
+      if (holdings === null) return { ...answer, holdings: [] };
+      const holding: Holding = {
+        asset: `${OZ_CFT_SOURCE}:${account.contract}`,
+        contract: account.contract,
+        kind: "confidential",
+        amount: holdings.total,
+        confidence: holdings.exact ? "exact" : "lower-bound",
+        parts: known({ spendable: holdings.spendable, pending: holdings.pending, escrowed: holdings.escrowed }),
+        metadata: { name: state.name, symbol: state.symbol, decimals: state.decimals },
+      };
+      return { ...answer, holdings: [holding] };
     },
   });
 }
