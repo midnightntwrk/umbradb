@@ -1480,7 +1480,7 @@ follower appended leaves and rewrites; its start restores the tree at the file's
 It requires `mod-dust-registry`, `ledger-state` and `dust-generations`; its tree's size is `first-coins.entries`, so its
 name is published only beside `mod-dust-first-coins`.
 
-### Confidential holdings: `confidential-holdings`, `holdings-oz-cft`, `holdings-passport` and `holdings-rest-api`
+### Confidential holdings: `confidential-holdings`, `holdings-oz-cft`, `holdings-passport`, `holdings-rest-api` and `holdings-evm-rpc`
 
 `confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
 `holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
@@ -1517,6 +1517,18 @@ its decoded state and opened entries live in the session's cache, which the hub 
 (`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and
 `POST …/v1/sessions/close`. Tokens travel in bodies, never in paths. Credentials are secrets: in a TEE, expose it only
 through an attested channel.
+
+`holdings-evm-rpc` shows a session's holdings in MetaMask as ERC-20 tokens on one custom network. `POST
+/holdings-evm-rpc/v1/bind` (`{ token, address }`) binds the session to the EVM address whose balances it shows and
+answers the network to add (`rpcUrl` or `rpcPath`, `chainId`, `chainName`, `nativeCurrency`); `POST …/v1/tokens`
+(`{ token }`) lists its tokens for `wallet_watchAsset`. MetaMask's JSON-RPC is `POST …/v1/rpc/:token`: a wallet takes
+only a URL, so this one token is in a path. Each asset is one token at the last 20 bytes of
+`SHA-256("umbradb:holdings-evm-rpc:token:v1" ‖ asset)`, its balance the session's amount of that asset, for the
+bound address only. Block numbers are heights, and `balanceOf` reads at the call's block. A token stays listed once
+seen, so a watched one reads 0 when emptied. Name, symbol and decimals are the source's, else NIGHT's for
+`unshielded:` and the zero color, else a placeholder naming the form and color (decimals 0) until token metadata is
+read. The network is read-only. Settings
+(operational): `chainId`, `chainName`, `nativeCurrency` and `publicUrl`.
 
 ## Appendix A. Reference
 

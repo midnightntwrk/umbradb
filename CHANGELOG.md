@@ -29,7 +29,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   with no ledger package, for wallets to reuse. `holdings-passport` (`HOLDINGS_PASSPORT`) reads a Passport account's
   shielded coins from its inbox with the account's X25519 secret (or several, across key rotations), matched against the chain's outputs and spends
   through a `tableIndexes` index, and its unshielded balances; `src/standards/passport/` opens inbox entries and
-  derives the coins' commitments and nullifiers with no ledger package.
+  derives the coins' commitments and nullifiers with no ledger package. `holdings-evm-rpc` (`HOLDINGS_EVM_RPC`) shows a
+  session's holdings in MetaMask: an Ethereum JSON-RPC network whose ERC-20 tokens are the session's assets, with
+  routes that bind the session to an EVM address and list its tokens.
 - `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR
   Apache-2.0`; one file holds code of YPIR, MIT, named in `NOTICE` with its licence), copied unchanged into
   `vendor/ipir-sp/` with `vendor/ORIGIN.md`, the licence texts, `vendor/check-copy.sh`, which compares every path of
