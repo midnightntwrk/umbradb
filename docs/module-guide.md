@@ -1503,7 +1503,9 @@ being `{ contract, key }` with `key` the account's X25519 secret, whose public k
 list up to 8 secrets, the current one and earlier ones, for coins sealed before a key rotation and not re-sealed since.
 It opens the account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin
 whose commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input,
-by color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
+by color and exact, as the asset `shielded:0x<color>`. Its unshielded holdings are the account's `unshielded_balances`,
+a lower bound, as `unshielded:0x<color>`: the ledger's shielded and unshielded tokens of one color are different
+tokens. It declares the
 index `(contract_address, height) WHERE contract_address IS NOT NULL` on `ledger-events` (§15). Setting (operational):
 `maxInboxEntries`, past which an account is refused, as anyone can append an entry. Each account is its own contract, so
 its decoded state and opened entries live in the session's cache, which the hub bounds, not in a cache per contract.
