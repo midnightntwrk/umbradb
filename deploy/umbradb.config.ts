@@ -8,10 +8,14 @@ import {
   CORE_CHAIN_EVENTS,
   CORE_CONTRACT_LOGS_FULL,
   CORE_CONTRACT_STATES,
+  CORE_DUST_GENERATIONS,
+  CORE_DUST_SPENDS,
+  CORE_LEDGER_PARAMETERS,
   CORE_LEDGER_STATE,
   CORE_TX_RESULTS,
   coreEntry,
   defineConfig,
+  defineModule,
   HOLDINGS_OZ_CFT,
   HOLDINGS_PASSPORT,
   HOLDINGS_REST_API,
@@ -31,9 +35,9 @@ const ports = PORTS[network];
 if (ports === undefined) throw new Error(`UMBRADB_NETWORK is "${network}", not one of ${Object.keys(PORTS)}`);
 
 const settingsFile = `${import.meta.dirname}/config.json`;
-const settings: Partial<Record<string, { node?: string; holdings?: { start: number; contracts: string[]; passportStart?: number } }>> = JSON.parse(
-  readFileSync(settingsFile, "utf8"),
-);
+const settings: Partial<
+  Record<string, { node?: string; listPir?: boolean; holdings?: { start: number; contracts: string[]; passportStart?: number } }>
+> = JSON.parse(readFileSync(settingsFile, "utf8"));
 const node = settings[network]?.node ?? "";
 if (node === "") throw new Error(`no node URL for ${network}: set ${network}.node in ${settingsFile}`);
 
@@ -62,11 +66,47 @@ const holdingsEntries =
         ...(holdings.passportStart === undefined ? [] : [HOLDINGS_PASSPORT.entry({ start: holdings.passportStart, config: {} })]),
       ];
 
+// Private shielded and Dust sync (PIR). A database restored from a snapshot whose source ran these ten modules has
+// them in its history (Preprod's, from 3649208). The host does not run them: with no entry here they stop at the
+// snapshot's height. The build still loads every module a database's history names, stopped or not, and the real
+// mod-shielded and mod-dust then load the native IPIR+SP add-on, which the host does not build. config.json's
+// <network>.listPir gives the build stand-ins instead: the same ids, the version the snapshot recorded, no settings,
+// no tables, no callbacks. (The real modules have no tables or migrations either: their state is files.)
+const PIR_IDS = [
+  "mod-shielded",
+  "mod-shielded-commitments",
+  "mod-shielded-outputs",
+  "mod-shielded-nullifiers",
+  "mod-shielded-paths",
+  "mod-dust",
+  "mod-dust-spends",
+  "mod-dust-first-coins",
+  "mod-dust-paths",
+  "mod-dust-generation-paths",
+];
+const pirStandIns =
+  settings[network]?.listPir === true
+    ? PIR_IDS.map((id) =>
+        defineModule({
+          id,
+          version: "0.10.0", // as the snapshot recorded it
+          side: "public",
+          requires: ["blocks"],
+          provides: [],
+          startsMidChain: true,
+          configSchema: CORE_DUST_SPENDS.configSchema, // an empty settings object
+          migrations: [],
+          points: {},
+        }),
+      )
+    : [];
+
 export const modules = [
   TOKEN_METADATA,
   TOKEN_METADATA_API,
   ...(holdings === undefined ? [] : [CONFIDENTIAL_HOLDINGS, HOLDINGS_OZ_CFT, HOLDINGS_REST_API]),
   ...(holdings?.passportStart === undefined ? [] : [HOLDINGS_PASSPORT]),
+  ...pirStandIns,
 ];
 
 export default defineConfig({
@@ -80,6 +120,9 @@ export default defineConfig({
     CORE_LEDGER_STATE.entry({ start: 0, config: {} }),
     CORE_CONTRACT_STATES.entry({ start: 0, config: {} }),
     CORE_CONTRACT_LOGS_FULL.entry({ start: 0, config: {} }),
+    CORE_DUST_SPENDS.entry({ start: 0, config: {} }),
+    CORE_DUST_GENERATIONS.entry({ start: 0, config: {} }),
+    CORE_LEDGER_PARAMETERS.entry({ start: 0, config: {} }),
     TOKEN_METADATA.entry({ start: 0, config: {} }),
     TOKEN_METADATA_API.entry({ start: 0, config: {} }),
     ...holdingsEntries,
