@@ -1476,9 +1476,10 @@ operational): `maxSessions`, `idleSeconds` and `maxCredentials`.
 `holdings-oz-cft` is the source `oz-cft`: OpenZeppelin's ConfidentialFungibleToken v0.4, a credential being
 `{ contract, key }` with `key` = `ElGamal.secretToScalar(ek)`. It locates the contract's state with the shared
 `ContractStateReader` and loads it only when it is not the one cached (the newest per configured contract), then
-decrypts with `src/standards/oz-cft/`, which needs no ledger package. A balance is exponential ElGamal, so it takes a
-discrete-log search up to 2^`searchBits`; past it the holding is a lower bound. Settings: `contracts` (each
-`contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
+decrypts with `src/standards/oz-cft/`, which needs no ledger package: each session account keeps a `CftHolder`, which
+decrypts again only when the account's ciphertexts change, and only memos it has not seen. A balance is exponential
+ElGamal, so it takes a discrete-log search up to 2^`searchBits`; past it the holding is a lower bound. Settings:
+`contracts` (each `contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
 
 `holdings-rest-api` serves the hub: `GET /holdings-rest-api/v1/sources`, `POST …/v1/sessions/open`
 (`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and

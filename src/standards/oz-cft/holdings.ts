@@ -12,8 +12,9 @@ import {
   ESCROW_OWNER_MEMO_DOMAIN,
   publicKeyOf,
 } from "./decrypt.js";
-import { equals, GENERATOR, multiply } from "./jubjub.js";
-import type { CftState, Ciphertext } from "./state.js";
+import { createHash, type Hash } from "node:crypto";
+import { equals, GENERATOR, multiply, type Point } from "./jubjub.js";
+import type { CftState, Ciphertext, MemoCiphertext } from "./state.js";
 
 /** The most memo sums tried as candidates, so a list grown by spam cannot make a read slow. */
 const MAX_MEMO_CANDIDATES = 256;
@@ -47,8 +48,9 @@ export interface CftHoldings {
 }
 
 /** The account whose encryption key is s·G, or null when none registered it. */
-export function accountOf(state: CftState, scalar: bigint): string | null {
-  const pk = publicKeyOf(scalar);
+export const accountOf = (state: CftState, scalar: bigint): string | null => accountWithKey(state, publicKeyOf(scalar));
+
+function accountWithKey(state: CftState, pk: Point): string | null {
   for (const [account, key] of state.encryptionKeys) if (equals(key, pk)) return account;
   return null;
 }
@@ -71,11 +73,14 @@ function oldestSums(credits: readonly bigint[]): bigint[] {
 export function holdingsOf(state: CftState, scalar: bigint, options: HoldingsOptions = {}): CftHoldings | null {
   const account = accountOf(state, scalar);
   if (account === null) return null;
-  const bound = options.searchBound ?? DEFAULT_SEARCH_BOUND;
   const credits = (state.memos.get(account) ?? [])
     .map((memo) => decryptMemo(memo, scalar, CREDIT_MEMO_DOMAIN))
     .filter((value): value is bigint => value !== null);
+  return holdingsWith(state, scalar, account, credits, options);
+}
 
+function holdingsWith(state: CftState, scalar: bigint, account: string, credits: bigint[], options: HoldingsOptions): CftHoldings {
+  const bound = options.searchBound ?? DEFAULT_SEARCH_BOUND;
   const read = (ct: Ciphertext | undefined, hints: Iterable<bigint>, sums: bigint[]): Amount =>
     ct === undefined ? 0n : discreteLog(decryptToPoint(ct, scalar), { candidates: [...hints, ...sums], bound });
   const pending = read(state.pending.get(account), options.pendingHints ?? [], newestSums(credits));
@@ -103,4 +108,83 @@ export function holdingsOf(state: CftState, scalar: bigint, options: HoldingsOpt
     total: parts.reduce<bigint>((sum, part) => sum + (part ?? 0n), 0n),
     exact: parts.every((part) => part !== null),
   };
+}
+
+const updatePoint = (hash: Hash, p: Point): Hash => hash.update(`${p.X.toString(16)}:${p.Y.toString(16)}:${p.Z.toString(16)};`);
+const updateCiphertext = (hash: Hash, ct: Ciphertext | undefined): Hash =>
+  ct === undefined ? hash.update("-;") : updatePoint(updatePoint(hash, ct.c1), ct.c2);
+const updateMemo = (hash: Hash, memo: MemoCiphertext): Hash => updatePoint(hash, memo.ephemeralPk).update(`${memo.ct.toString(16)};`);
+const memoKey = (memo: MemoCiphertext): string => updateMemo(createHash("sha256"), memo).digest("base64");
+
+/** A hash of everything {@link holdingsOf} reads for the account: equal hashes give equal holdings. */
+function fingerprintOf(state: CftState, account: string): string {
+  const hash = createHash("sha256").update(`${account};`);
+  updatePoint(hash, state.encryptionKeys.get(account) as Point);
+  updateCiphertext(hash, state.balances.get(account));
+  updateCiphertext(hash, state.pending.get(account));
+  for (const memo of state.memos.get(account) ?? []) updateMemo(hash, memo);
+  hash.update("|");
+  for (const [spender, entry] of state.escrow.get(account) ?? []) {
+    updateCiphertext(hash.update(`${spender};`), entry.ownerCt);
+    updateMemo(hash, entry.ownerMemo);
+  }
+  return hash.digest("base64");
+}
+
+/**
+ * One holder read across states, redoing only what changed: the account is looked up once, an account whose
+ * ciphertexts are unchanged is not decrypted again, and only memos not seen before are. It keeps hashes, not states.
+ */
+export class CftHolder {
+  readonly #scalar: bigint;
+  readonly #publicKey: Point;
+  readonly #searchBound: bigint | undefined;
+  #account: string | null = null;
+  #last: { readonly fingerprint: string; readonly holdings: CftHoldings } | null = null;
+  /** The amounts last known, kept when a later read is past the search. */
+  #spendable: bigint | null = null;
+  #pending: bigint | null = null;
+  /** The last read's credit memos, by {@link memoKey}, with what each decrypted to. */
+  #memos = new Map<string, bigint | null>();
+
+  constructor(scalar: bigint, options: Pick<HoldingsOptions, "searchBound"> = {}) {
+    this.#scalar = scalar;
+    this.#publicKey = publicKeyOf(scalar);
+    this.#searchBound = options.searchBound;
+  }
+
+  /** As {@link holdingsOf}, with the amounts last read as hints. */
+  read(state: CftState): CftHoldings | null {
+    const account = this.#accountIn(state);
+    if (account === null) return null;
+    const fingerprint = fingerprintOf(state, account);
+    if (this.#last?.fingerprint === fingerprint) return this.#last.holdings;
+
+    const memos = new Map<string, bigint | null>();
+    const credits: bigint[] = [];
+    for (const memo of state.memos.get(account) ?? []) {
+      const key = memoKey(memo);
+      const value = this.#memos.has(key) ? (this.#memos.get(key) as bigint | null) : decryptMemo(memo, this.#scalar, CREDIT_MEMO_DOMAIN);
+      memos.set(key, value);
+      if (value !== null) credits.push(value);
+    }
+    this.#memos = memos;
+    const hint = (value: bigint | null) => (value === null ? [] : [value]);
+    const holdings = holdingsWith(state, this.#scalar, account, credits, {
+      searchBound: this.#searchBound,
+      spendableHints: hint(this.#spendable),
+      pendingHints: hint(this.#pending),
+    });
+    this.#spendable = holdings.spendable ?? this.#spendable;
+    this.#pending = holdings.pending ?? this.#pending;
+    this.#last = { fingerprint, holdings };
+    return holdings;
+  }
+
+  #accountIn(state: CftState): string | null {
+    const known = this.#account === null ? undefined : state.encryptionKeys.get(this.#account);
+    if (known !== undefined && equals(known, this.#publicKey)) return this.#account;
+    this.#account = accountWithKey(state, this.#publicKey);
+    return this.#account;
+  }
 }

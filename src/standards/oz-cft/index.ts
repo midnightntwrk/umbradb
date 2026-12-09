@@ -17,7 +17,7 @@ export {
   scalarFromBytes,
   secretToScalar,
 } from "./decrypt.js";
-export { accountOf, type Amount, type CftHoldings, holdingsOf, type HoldingsOptions } from "./holdings.js";
+export { accountOf, type Amount, CftHolder, type CftHoldings, holdingsOf, type HoldingsOptions } from "./holdings.js";
 export {
   type AlignedValueLike,
   CFT_FIELD_COUNT,

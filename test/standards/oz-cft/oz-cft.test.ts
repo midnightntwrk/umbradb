@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   accountOf,
+  CftHolder,
   CREDIT_MEMO_DOMAIN,
   CftStateError,
   cftOffsets,
@@ -167,6 +168,39 @@ describe("a holder's amounts", () => {
     const forged = new Map([[other.account, { ...entry, ownerMemo: memo(publicKeyOf(holder.scalar), 50n, 99n, pad32("OZ_CFT_escrow_owner_v1")) }]]);
     const tampered = { ...state, escrow: new Map([[holder.account, forged]]) };
     expect(holdingsOf(tampered, holder.scalar)).toMatchObject({ escrowed: null, exact: false, total: 0n });
+  });
+});
+
+describe("a holder read across states", () => {
+  const holder = { scalar: 0xabcdefn, account: "aa".repeat(32) };
+  const other = { scalar: 0x5555n, account: "bb".repeat(32) };
+
+  it("reads what holdingsOf reads, and the same holdings again while its account's ciphertexts are unchanged", () => {
+    const mine = { ...holder, spendable: 50n, pending: 7n, credits: [7n, 50n], escrow: { [other.account]: 3n } };
+    const first = stateOf([mine, { ...other, spendable: 1n, pending: 0n }]);
+    const reader = new CftHolder(holder.scalar);
+    const read = reader.read(first);
+    expect(read).toEqual(holdingsOf(first, holder.scalar));
+    // Only the other account changed: the same ciphertexts are built for the holder, who comes first.
+    expect(reader.read(stateOf([mine, { ...other, spendable: 2n, pending: 0n }]))).toBe(read);
+    const changed = stateOf([{ ...mine, pending: 12n, credits: [5n, 7n, 50n] }, { ...other, spendable: 2n, pending: 0n }]);
+    expect(reader.read(changed)).toEqual(holdingsOf(changed, holder.scalar));
+  });
+
+  it("keeps the amounts last read as hints past a read beyond the search", () => {
+    const reader = new CftHolder(holder.scalar, { searchBound: 1n << 16n });
+    const big = 1n << 20n;
+    expect(reader.read(stateOf([{ ...holder, spendable: big, pending: 0n, credits: [big] }]))).toMatchObject({ spendable: big, exact: true });
+    expect(reader.read(stateOf([{ ...holder, spendable: big + 1n, pending: 0n }]))).toMatchObject({ spendable: null, exact: false });
+    expect(reader.read(stateOf([{ ...holder, spendable: big, pending: 3n }]))).toMatchObject({ spendable: big, pending: 3n, exact: true });
+  });
+
+  it("follows the key to another account, and reads nothing once no account has it", () => {
+    const reader = new CftHolder(holder.scalar);
+    expect(reader.read(stateOf([{ ...holder, spendable: 4n, pending: 0n }]))).toMatchObject({ account: holder.account });
+    const moved = "cc".repeat(32);
+    expect(reader.read(stateOf([{ ...holder, account: moved, spendable: 4n, pending: 0n }]))).toMatchObject({ account: moved, spendable: 4n });
+    expect(reader.read(stateOf([other].map((o) => ({ ...o, spendable: 0n, pending: 0n }))))).toBeNull();
   });
 });
 

@@ -6,8 +6,8 @@
  *   `ElGamal.secretToScalar(ek)` as 32 bytes of little-endian `0x`-prefixed lowercase hex. Opening it finds the holder's
  *   account, the one whose stored encryption key the key derives; a key no account registered is refused.
  * - **A holding** is the account's spendable, pending and escrowed amounts. A balance takes a discrete-log search up to
- *   2^`searchBits`, so the amounts last read are kept in the session and tried first; an amount past the search leaves
- *   the holding a lower bound.
+ *   2^`searchBits`; an amount past it leaves the holding a lower bound. Each session account keeps a `CftHolder`, which
+ *   decrypts again only when the account's ciphertexts changed, and tries the amounts last read first.
  * - **The state** is located with the shared `ContractStateReader`, and loaded and decoded (on this thread, with the
  *   vendored package of the block's ledger) only when it is not the contract's cached one. The cache keeps the newest
  *   state per configured contract, so its size is bounded by the settings; concurrent reads share one load.
@@ -24,8 +24,8 @@ import { LEDGER_RELEASES } from "../../ledger/releases.js";
 import type { LedgerName } from "../../ledger/types.js";
 import { defineModule } from "../../modules/declaration.js";
 import {
+  CftHolder,
   type CftState,
-  holdingsOf,
   readCftState,
   scalarFromBytes,
   type StateValueLike,
@@ -63,10 +63,7 @@ const credentialSchema = z.strictObject({ contract: z.string().regex(BYTES32), k
 interface Account {
   readonly contract: string;
   readonly fieldOffset: number | undefined;
-  readonly scalar: bigint;
-  /** The amounts last read, tried first at the next read. */
-  spendable: bigint | null;
-  pending: bigint | null;
+  readonly holder: CftHolder;
 }
 
 /** A contract's token state at a height, or null when no block at or below it touched the contract. */
@@ -159,24 +156,16 @@ export function ozCftSource(settings: z.output<typeof settingsSchema>, states: S
       }
     },
     async open({ contract, scalar }, read, height) {
-      const account: Account = { contract, fieldOffset: offsets.get(contract), scalar, spendable: null, pending: null };
-      const holdings = holdingsOf(await stateOf(read, account, height), scalar, { searchBound });
-      if (holdings === null) throw new HoldingsRefusal("not-found", "unregistered-key", `the key is not registered with contract ${contract}`);
-      account.spendable = holdings.spendable;
-      account.pending = holdings.pending;
+      const account: Account = { contract, fieldOffset: offsets.get(contract), holder: new CftHolder(scalar, { searchBound }) };
+      if (account.holder.read(await stateOf(read, account, height)) === null) {
+        throw new HoldingsRefusal("not-found", "unregistered-key", `the key is not registered with contract ${contract}`);
+      }
       return account;
     },
     async holdings(account, read, height): Promise<Holding[]> {
       const state = await stateOf(read, account, height);
-      const hints = (value: bigint | null) => (value === null ? [] : [value]);
-      const holdings = holdingsOf(state, account.scalar, {
-        searchBound,
-        spendableHints: hints(account.spendable),
-        pendingHints: hints(account.pending),
-      });
+      const holdings = account.holder.read(state);
       if (holdings === null) return [];
-      account.spendable = holdings.spendable ?? account.spendable;
-      account.pending = holdings.pending ?? account.pending;
       return [
         {
           asset: `${OZ_CFT_SOURCE}:${account.contract}`,
