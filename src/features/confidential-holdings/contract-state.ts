@@ -2,7 +2,8 @@
  * A contract's state for the holdings sources: located and loaded with the shared `ContractStateReader`, and
  * deserialized on this thread with the vendored package of the block's ledger, loaded once per ledger.
  * {@link contractStateCache} keeps each contract's newest decoded state, checked after the one query that locates the
- * state and before any node is read.
+ * state and before any node is read: for a source over a fixed set of contracts. A source whose contracts are its
+ * users' own uses {@link decodeContractState} and keeps the state in its session cache, which the hub bounds.
  */
 
 import type { ContractStateRef } from "../../backbone/core-contract-states/read.js";

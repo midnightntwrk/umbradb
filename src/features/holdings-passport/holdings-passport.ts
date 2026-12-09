@@ -11,6 +11,9 @@
  *   as an output to the account and whose nullifier it has not as an input, summed by color. A coin sent without an
  *   inbox entry cannot be found, by this or by the account's wallet.
  * - **Unshielded holdings** are the account's own `unshielded_balances`: a lower bound, as it counts only deposits.
+ * - **A session** keeps the contract and secrets. Its cache, which the hub may drop, keeps the public keys, the inbox
+ *   entries opened so far and the state last decoded: each account is its own contract, so states are cached per
+ *   session (bounded by the hub) rather than per contract.
  * - **The index** it declares on `ledger-events`, `(contract_address, height)` where the address is set, finds an
  *   account's outputs and inputs; a database pays for it only while this module runs.
  */
@@ -57,14 +60,20 @@ export interface RecordedPassportState {
   readonly state: PassportState;
 }
 
-interface Account extends Credential {
+/** What a session keeps. */
+type Account = Credential;
+
+/** What makes the next read cheap, rebuilt from the account when the hub drops it. */
+interface Cache {
   /** The public key of each secret, in the same order. */
   readonly encKeys: readonly Uint8Array[];
-  /** The entries opened so far, so each is opened once a session. */
+  /** The entries opened so far, so each is opened once while the cache is kept. */
   readonly opened: OpenedEntries;
   /** The state last decoded, reused while the contract is unchanged. */
   last: RecordedPassportState | null;
 }
+
+const cacheOf = (account: Account): Cache => ({ encKeys: account.secrets.map(encKeyOf), opened: new Map(), last: null });
 
 /** The account's state at a height, with the height it was recorded at; null when no block touched the contract. */
 export type PassportStateReader = (
@@ -125,7 +134,7 @@ export function passportSource(settings: z.output<typeof settingsSchema>, states
     }
     return at;
   };
-  return defineHoldingsSource<Credential, Account>({
+  return defineHoldingsSource<Credential, Account, Cache>({
     name: PASSPORT_SOURCE,
     parseCredential(credential) {
       const parsed = credentialSchema.safeParse(credential);
@@ -133,23 +142,24 @@ export function passportSource(settings: z.output<typeof settingsSchema>, states
       const keys = [...new Set(typeof parsed.data.key === "string" ? [parsed.data.key] : parsed.data.key)];
       return { contract: parsed.data.contract, secrets: keys.map((k) => new Uint8Array(Buffer.from(k.slice(2), "hex"))) };
     },
-    async open({ contract, secrets }, read, height) {
-      const at = await stateOf(read, contract, height, null);
-      const encKeys = secrets.map(encKeyOf);
-      if (current(encKeys, at.state) < 0) throw new HoldingsRefusal("not-found", "wrong-key", `no key given is contract ${contract}'s enc_key`);
-      return { contract, secrets, encKeys, opened: new Map(), last: at };
+    async open(account, read, height) {
+      const cache = cacheOf(account);
+      cache.last = await stateOf(read, account.contract, height, null);
+      if (current(cache.encKeys, cache.last.state) < 0) throw new HoldingsRefusal("not-found", "wrong-key", `no key given is contract ${account.contract}'s enc_key`);
+      return { account, cache };
     },
-    async holdings(account, read, height): Promise<Holding[]> {
-      const at = await stateOf(read, account.contract, height, account.last);
-      account.last = at;
+    async holdings(account, cached, read, height) {
+      const cache = cached ?? cacheOf(account);
+      const at = await stateOf(read, account.contract, height, cache.last);
+      cache.last = at;
       // Rotated to a key the session lacks: deposits since are sealed to it, so the total would be short.
-      const now = current(account.encKeys, at.state);
+      const now = current(cache.encKeys, at.state);
       if (now < 0) throw new HoldingsRefusal("not-found", "key-rotated", `contract ${account.contract}'s enc_key changed: open a session with its new key`);
-      if (account.opened.size > 2 * settings.maxInboxEntries) account.opened.clear();
+      if (cache.opened.size > 2 * settings.maxInboxEntries) cache.opened.clear();
       const address = new Uint8Array(Buffer.from(account.contract.slice(2), "hex"));
       // The current key first, as it opens most entries.
       const secrets = [account.secrets[now] as Uint8Array, ...account.secrets.filter((_, i) => i !== now)];
-      const coins = inboxCoins(at.state, secrets, address, account.opened);
+      const coins = inboxCoins(at.state, secrets, address, cache.opened);
       const shielded = new Map<string, bigint>();
       if (coins.length > 0) {
         const seen = await events(read, account.contract, height, coins.map((c) => c.commitment), coins.map((c) => c.nullifier));
@@ -168,10 +178,11 @@ export function passportSource(settings: z.output<typeof settingsSchema>, states
         parts: {},
         metadata: null,
       });
-      return [
+      const holdings = [
         ...[...shielded].map(([color, amount]) => holding(color, amount, "shielded")),
         ...[...at.state.unshieldedBalances].filter(([, amount]) => amount > 0n).map(([color, amount]) => holding(color, amount, "unshielded")),
       ].sort((a, b) => (a.asset === b.asset ? a.kind.localeCompare(b.kind) : a.asset < b.asset ? -1 : 1));
+      return { account, cache, holdings };
     },
   });
 }

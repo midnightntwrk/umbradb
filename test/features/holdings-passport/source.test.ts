@@ -127,9 +127,9 @@ describe("the passport source", () => {
     c.outputs.push(a1, a2, b1, spent);
     c.spent.push(spent);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 10n);
+    const { account, cache } = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 10n);
     const base = { contract: CONTRACT, parts: {}, metadata: null };
-    expect(await s.holdings(account, READ, 12n)).toEqual([
+    expect((await s.holdings(account, cache, READ, 12n)).holdings).toEqual([
       { ...base, asset: native(COLOR_A), kind: "shielded", amount: 12n, confidence: "exact" },
       { ...base, asset: native(COLOR_B), kind: "shielded", amount: 100n, confidence: "exact" },
       { ...base, asset: `native:0x${"cc".repeat(32)}`, kind: "unshielded", amount: 40n, confidence: "lower-bound" },
@@ -140,19 +140,31 @@ describe("the passport source", () => {
   it("asks for no events when the inbox opens nothing, and hands the state it read back to the reader", async () => {
     const c = chain([[3n, stateOf([])]]);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
-    expect(await s.holdings(account, READ, 3n)).toEqual([]);
+    const { account, cache } = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
+    expect((await s.holdings(account, cache, READ, 3n)).holdings).toEqual([]);
     expect(c.eventCalls).toEqual([]);
     expect(c.lasts[0]).toBeNull();
     expect(c.lasts[1]).toEqual({ height: 3n, state: c.states.get(3n) });
   });
 
+  it("rebuilds a dropped cache from the account, reading the state afresh", async () => {
+    const a = coin(COLOR_A, 5n);
+    const c = chain([[3n, stateOf([a])]]);
+    c.outputs.push(a);
+    const s = source(c);
+    const { account } = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
+    const read = await s.holdings(account, undefined, READ, 3n);
+    expect(read.holdings).toMatchObject([{ asset: native(COLOR_A), amount: 5n }]);
+    expect(c.lasts[1]).toBeNull();
+    expect(read.account).toEqual(account);
+  });
+
   it("refuses a session's reads once the account rotated its key", async () => {
     const c = chain([[3n, stateOf([])]]);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
+    const { account, cache } = await s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 3n);
     c.states.set(4n, stateOf([], { encKey: encKeyOf(new Uint8Array(randomBytes(32))) }));
-    expect(await refusal(s.holdings(account, READ, 4n))).toBe("key-rotated");
+    expect(await refusal(s.holdings(account, cache, READ, 4n))).toBe("key-rotated");
   });
 
   it("finds coins sealed to an earlier key when the session is given it with the current one", async () => {
@@ -162,7 +174,10 @@ describe("the passport source", () => {
     const c = chain([[4n, stateOf([old, deposited], { encKey: encKeyOf(NEW), sealedTo: [ENC_KEY, encKeyOf(NEW)] })]]);
     c.outputs.push(old, deposited);
     const s = source(c);
-    const shielded = async (secrets: Uint8Array[]) => (await s.holdings(await s.open({ contract: CONTRACT, secrets }, READ, 4n), READ, 4n))[0]?.amount;
+    const shielded = async (secrets: Uint8Array[]) => {
+      const { account, cache } = await s.open({ contract: CONTRACT, secrets }, READ, 4n);
+      return (await s.holdings(account, cache, READ, 4n)).holdings[0]?.amount;
+    };
     expect(await shielded([NEW])).toBe(7n);
     expect(await shielded([SECRET, NEW])).toBe(12n);
     expect(await refusal(s.open({ contract: CONTRACT, secrets: [SECRET] }, READ, 4n))).toBe("wrong-key");
@@ -172,8 +187,8 @@ describe("the passport source", () => {
     const NEW = new Uint8Array(randomBytes(32));
     const c = chain([[3n, stateOf([])]]);
     const s = source(c);
-    const account = await s.open({ contract: CONTRACT, secrets: [SECRET, NEW] }, READ, 3n);
+    const { account, cache } = await s.open({ contract: CONTRACT, secrets: [SECRET, NEW] }, READ, 3n);
     c.states.set(4n, stateOf([], { encKey: encKeyOf(NEW) }));
-    expect(await s.holdings(account, READ, 4n)).toEqual([]);
+    expect((await s.holdings(account, cache, READ, 4n)).holdings).toEqual([]);
   });
 });

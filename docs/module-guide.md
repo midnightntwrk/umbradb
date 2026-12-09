@@ -1492,20 +1492,21 @@ operational): `maxSessions`, `maxCredentials`, `cacheIdleSeconds` and `maxCached
 
 `holdings-oz-cft` is the source `oz-cft`: OpenZeppelin's ConfidentialFungibleToken v0.4, a credential being
 `{ contract, key }` with `key` = `ElGamal.secretToScalar(ek)`. It locates the contract's state with the shared
-`ContractStateReader` and loads it only when it is not the one cached (the newest per configured contract), then
-decrypts with `src/standards/oz-cft/`, which needs no ledger package: each session account keeps a `CftHolder`, which
-decrypts again only when the account's ciphertexts change, and only memos it has not seen. A balance is exponential
-ElGamal, so it takes a discrete-log search up to 2^`searchBits`; past it the holding is a lower bound. Settings:
-`contracts` (each `contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
+`ContractStateReader` and loads it only when it is not the one cached (`contractStateCache`, the newest per configured
+contract), then decrypts with `src/standards/oz-cft/`, which needs no ledger package: each session account keeps a
+`CftHolder`, which decrypts again only when the account's ciphertexts change, and only memos it has not seen. A balance
+is exponential ElGamal, so it takes a discrete-log search up to 2^`searchBits`; past it the holding is a lower bound.
+Settings: `contracts` (each `contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
 
 `holdings-passport` is the source `passport`: Passport accounts (`account.compact`, `spec_version` 3), a credential
 being `{ contract, key }` with `key` the account's X25519 secret, whose public key is its `enc_key`. `key` may instead
-list up to 8 secrets, the current one and earlier ones, for coins sealed before a key rotation and not re-sealed
-since. It opens the account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin whose
-commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input, by
-color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
+list up to 8 secrets, the current one and earlier ones, for coins sealed before a key rotation and not re-sealed since.
+It opens the account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin
+whose commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input,
+by color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
 index `(contract_address, height) WHERE contract_address IS NOT NULL` on `ledger-events` (§15). Setting (operational):
-`maxInboxEntries`, past which an account is refused, as anyone can append an entry.
+`maxInboxEntries`, past which an account is refused, as anyone can append an entry. Each account is its own contract, so
+its decoded state and opened entries live in the session's cache, which the hub bounds, not in a cache per contract.
 
 `holdings-rest-api` serves the hub: `GET /holdings-rest-api/v1/sources`, `POST …/v1/sessions/open`
 (`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and
