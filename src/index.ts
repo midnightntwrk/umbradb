@@ -43,7 +43,9 @@ export {
   type ContractStateAt,
   ContractStateReader,
   type ContractStateReaderOptions,
+  type ContractStateRef,
   readContractState,
+  sharedContractStateReader,
 } from "./backbone/core-contract-states/read.js";
 export {
   CORE_DUST_GENERATIONS,

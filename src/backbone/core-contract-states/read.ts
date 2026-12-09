@@ -14,6 +14,16 @@ import type { LedgerName, StoredNode } from "../../ledger/types.js";
 import { typeScriptEntry } from "../../ledger/worker/host.js";
 import { STATES_TABLE } from "./sql.js";
 
+/** Where a contract's state as of a height is stored: what {@link ContractStateReader.load} reads. */
+export interface ContractStateRef {
+  /** The height `core-contract-states` recorded the state at. */
+  readonly height: bigint;
+  /** The ledger version of that block. */
+  readonly ledger: LedgerName;
+  /** The state's root node key: the same key is the same state. */
+  readonly key: Uint8Array;
+}
+
 /** A contract's state as of a height. */
 export interface ContractStateAt {
   /** The height `core-contract-states` recorded the state at: the last block at or below the asked height that touched the contract. */
@@ -80,15 +90,24 @@ export class ContractStateReader {
    * when no block at or below it touched the contract, or before the first block commits.
    */
   async read(read: ReadHandle, address: Uint8Array, height: bigint | null = read.height): Promise<ContractStateAt | null> {
+    const ref = await this.locate(read, address, height);
+    if (ref === null) return null;
+    return { height: ref.height, ledger: ref.ledger, bytes: await this.load(read, ref) };
+  }
+
+  /** Where {@link read} would read from, in one query: a caller that cached the state at `ref.height` can stop here. */
+  async locate(read: ReadHandle, address: Uint8Array, height: bigint | null = read.height): Promise<ContractStateRef | null> {
     if (address.length !== 32) throw new RangeError(`a contract address is 32 bytes, not ${address.length}`);
     if (height === null) return null;
     const [row] = await read.query(STATE_SQL, [address, height]);
     if (row === undefined) return null;
-    const key = own(row.state_key);
-    const ledger = row.ledger_version as LedgerName;
-    const nodes = await this.#nodes(read, key);
-    const bytes = await this.#decode({ id: this.#next++, ledger, key, nodes });
-    return { height: row.height as bigint, ledger, bytes };
+    return { height: row.height as bigint, ledger: row.ledger_version as LedgerName, key: own(row.state_key) };
+  }
+
+  /** The state's bytes: its nodes read from the database and joined in the worker thread. */
+  async load(read: ReadHandle, ref: ContractStateRef): Promise<Uint8Array> {
+    const nodes = await this.#nodes(read, ref.key);
+    return this.#decode({ id: this.#next++, ledger: ref.ledger, key: ref.key, nodes });
   }
 
   /** Ends the worker thread; a later read starts another. */
@@ -166,8 +185,13 @@ export class ContractStateReader {
 
 let shared: ContractStateReader | undefined;
 
-/** {@link ContractStateReader.read} on one reader the process shares. */
-export function readContractState(read: ReadHandle, address: Uint8Array, height?: bigint | null): Promise<ContractStateAt | null> {
+/** The reader the process shares. */
+export function sharedContractStateReader(): ContractStateReader {
   shared ??= new ContractStateReader();
-  return shared.read(read, address, height === undefined ? read.height : height);
+  return shared;
+}
+
+/** {@link ContractStateReader.read} on the reader the process shares. */
+export function readContractState(read: ReadHandle, address: Uint8Array, height?: bigint | null): Promise<ContractStateAt | null> {
+  return sharedContractStateReader().read(read, address, height === undefined ? read.height : height);
 }

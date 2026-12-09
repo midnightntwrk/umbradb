@@ -8,13 +8,14 @@
  * - **A holding** is the account's spendable, pending and escrowed amounts. A balance takes a discrete-log search up to
  *   2^`searchBits`, so the amounts last read are kept in the session and tried first; an amount past the search leaves
  *   the holding a lower bound.
- * - **The state** is read with `readContractState` and deserialized on this thread with the vendored package of the
- *   block's ledger, loaded once.
+ * - **The state** is located with the shared `ContractStateReader`, and loaded and decoded (on this thread, with the
+ *   vendored package of the block's ledger) only when it is not the contract's cached one. The cache keeps the newest
+ *   state per configured contract, so its size is bounded by the settings; concurrent reads share one load.
  */
 
 import { z } from "zod";
 import { CONTRACT_STATES_ITEM } from "../../backbone/core-contract-states/core-contract-states.js";
-import { readContractState } from "../../backbone/core-contract-states/read.js";
+import { type ContractStateRef, sharedContractStateReader } from "../../backbone/core-contract-states/read.js";
 import { LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
 import { UMBRADB_VERSION } from "../../config/build.js";
 import type { ReadHandle } from "../../db/api.js";
@@ -93,22 +94,44 @@ function rawPackage(ledger: LedgerName): Promise<ContractStatePackage> {
   return loaded;
 }
 
-/** Reads through `readContractState`, keeping each contract's last decoded state for the sessions that read it. */
-function contractStates(): StateReader {
-  const last = new Map<string, { height: bigint; state: CftState }>();
-  return async (read, contract, fieldOffset, height) => {
-    const at = await readContractState(read, Buffer.from(contract.slice(2), "hex"), height);
-    if (at === null) return null;
-    const cached = last.get(contract);
-    if (cached?.height === at.height) return cached.state;
-    const decoded = (await rawPackage(at.ledger)).ContractState.deserialize(at.bytes);
+/** Where the token's states are found and loaded from. */
+export interface CftStateStore {
+  locate(read: ReadHandle, address: Uint8Array, height: bigint): Promise<ContractStateRef | null>;
+  load(read: ReadHandle, ref: ContractStateRef, fieldOffset: number | undefined): Promise<CftState>;
+}
+
+const ledgerStore: CftStateStore = {
+  locate: (read, address, height) => sharedContractStateReader().locate(read, address, height),
+  async load(read, ref, fieldOffset) {
+    const bytes = await sharedContractStateReader().load(read, ref);
+    const decoded = (await rawPackage(ref.ledger)).ContractState.deserialize(bytes);
     try {
-      const state = readCftState(decoded.data.state, fieldOffset);
-      last.set(contract, { height: at.height, state });
-      return state;
+      return readCftState(decoded.data.state, fieldOffset);
     } finally {
+      // Only the plain decoded fields are cached: WASM objects are freed here.
       decoded.free?.();
     }
+  },
+};
+
+/** Keeps each contract's newest state (or its load in flight), checked before anything but the one locating query. */
+export function contractStates(store: CftStateStore = ledgerStore): StateReader {
+  const last = new Map<string, { height: bigint; state: Promise<CftState> }>();
+  return async (read, contract, fieldOffset, height) => {
+    const ref = await store.locate(read, Buffer.from(contract.slice(2), "hex"), height);
+    if (ref === null) return null;
+    const cached = last.get(contract);
+    if (cached?.height === ref.height) return cached.state;
+    const state = store.load(read, ref, fieldOffset);
+    // A read of an older height does not evict the newest state.
+    if (cached === undefined || ref.height > cached.height) {
+      last.set(contract, { height: ref.height, state });
+      // A failed load is not cached: the next read tries again.
+      state.catch(() => {
+        if (last.get(contract)?.state === state) last.delete(contract);
+      });
+    }
+    return state;
   };
 }
 

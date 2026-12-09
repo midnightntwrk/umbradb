@@ -33,11 +33,11 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "defineModule", "defineRoute", "defineTopic", "dustGenerationsItemOf", "dustSpendsItemOf", "encodeCanonical",
     "encodeRow", "finalizedHeight", "heightVersionedTable", "hexBytes", "invalidRequest", "ledgerParameterReaderOf",
     "ledgerParametersItemOf", "messagePortChannel", "pageCursor", "readChainDataView", "readContractState", "retainedStatesOf",
-    "startUmbraDB", "uintText", "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
+    "sharedContractStateReader", "startUmbraDB", "uintText", "unresolvedLogSitesOf", "versionEntry", "withViewExtensions",
   ]),
   types: Object.freeze([
     "Address", "ApiRegistry", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef",
-    "BlockRun", "BlockWriteHandle", "ContractLog", "ContractStateAt", "ContractStateReaderOptions", "CoreVersion", "DustEventFields", "DustFirstCoin",
+    "BlockRun", "BlockWriteHandle", "ContractLog", "ContractStateAt", "ContractStateReaderOptions", "ContractStateRef", "CoreVersion", "DustEventFields", "DustFirstCoin",
     "DustFirstCoinRow", "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustParameterValues",
     "DustRow", "DustSpend", "DustSpendRow", "Entry", "ErrorCode", "FeePriceValues", "FieldKind", "FieldSchema",
     "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage", "LedgerParameterReader", "LedgerParametersAt",
