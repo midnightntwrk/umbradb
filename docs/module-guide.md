@@ -1486,6 +1486,9 @@ name is published only beside `mod-dust-first-coins`.
 `holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
 frontend modules call at request time. A client opens a session with a credential per source; the session keeps the
 account each source opened for it until it is closed, with no expiry (in memory only for now, so a restart closes it).
+A frontend keeps its own data with a session (`attach`, `attachment`) under a kind it registers at `on-start-api`,
+named after its module, with a codec (`encode` to bytes, `decode`) for when sessions are stored: what the codec leaves
+out is a cache. It goes when the session closes.
 A source also returns a cache per account, which the hub drops when it is unused for `cacheIdleSeconds` or more than
 `maxCachedAccounts` are kept; the source rebuilds it from the account, unseen by the client. Its settings (all
 operational): `maxSessions`, `maxCredentials`, `cacheIdleSeconds` and `maxCachedAccounts`.
