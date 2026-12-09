@@ -14,6 +14,7 @@ import {
   CORE_TX_RESULTS,
   coreEntry,
   defineConfig,
+  defineModule,
   TOKEN_METADATA,
   TOKEN_METADATA_API,
 } from "umbradb";
@@ -30,7 +31,7 @@ const ports = PORTS[network];
 if (ports === undefined) throw new Error(`UMBRADB_NETWORK is "${network}", not one of ${Object.keys(PORTS)}`);
 
 const settingsFile = `${import.meta.dirname}/config.json`;
-const settings: Partial<Record<string, { node?: string }>> = JSON.parse(readFileSync(settingsFile, "utf8"));
+const settings: Partial<Record<string, { node?: string; listPir?: boolean }>> = JSON.parse(readFileSync(settingsFile, "utf8"));
 const node = settings[network]?.node ?? "";
 if (node === "") throw new Error(`no node URL for ${network}: set ${network}.node in ${settingsFile}`);
 
@@ -43,7 +44,42 @@ const core = {
   apiDocs: "ui",
 } as const;
 
-export const modules = [TOKEN_METADATA, TOKEN_METADATA_API];
+// Private shielded and Dust sync (PIR). A database restored from a snapshot whose source ran these ten modules has
+// them in its history (Preprod's, from 3649208). The host does not run them: with no entry here they stop at the
+// snapshot's height. The build still loads every module a database's history names, stopped or not, and the real
+// mod-shielded and mod-dust then load the native IPIR+SP add-on, which the host does not build. config.json's
+// <network>.listPir gives the build stand-ins instead: the same ids, the version the snapshot recorded, no settings,
+// no tables, no callbacks. (The real modules have no tables or migrations either: their state is files.)
+const PIR_IDS = [
+  "mod-shielded",
+  "mod-shielded-commitments",
+  "mod-shielded-outputs",
+  "mod-shielded-nullifiers",
+  "mod-shielded-paths",
+  "mod-dust",
+  "mod-dust-spends",
+  "mod-dust-first-coins",
+  "mod-dust-paths",
+  "mod-dust-generation-paths",
+];
+const pirStandIns =
+  settings[network]?.listPir === true
+    ? PIR_IDS.map((id) =>
+        defineModule({
+          id,
+          version: "0.10.0", // as the snapshot recorded it
+          side: "public",
+          requires: ["blocks"],
+          provides: [],
+          startsMidChain: true,
+          configSchema: CORE_DUST_SPENDS.configSchema, // an empty settings object
+          migrations: [],
+          points: {},
+        }),
+      )
+    : [];
+
+export const modules = [TOKEN_METADATA, TOKEN_METADATA_API, ...pirStandIns];
 
 export default defineConfig({
   // A restored or exported database's revisions (deploy.sh restore, umbradb history export); none on a new database.
