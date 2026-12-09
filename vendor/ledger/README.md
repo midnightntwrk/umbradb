@@ -222,7 +222,7 @@ each v9 package also pins an older `midnight-circuits` (6.2.1 at rc.3, 6.3.0 at 
 2.2.0); that one is left as it is.
 
 A zswap output's preimage evidence (`v8/patches/0007-…`, `v9-rc3/patches/0008-…`, `v9-rc5/patches/0009-…`,
-`v9/patches/0009-…`, the same lines in each, last). The published packages describe a `zswapOutput` event by its
+`v9/patches/0009-…`, the same lines in each). The published packages describe a `zswapOutput` event by its
 commitment, contract and tree index only, though the event holds the output's `ZswapPreimageEvidence`
 (`ledger/src/events.rs`): its coin encrypted to the recipient, its coin and recipient in the clear (outputs the
 shielded treasury payment makes, a system transaction disabled in all four releases), or nothing (outputs whose sender
@@ -238,6 +238,12 @@ details, declared in the package's `.d.ts`:
 
 `test/ledger/zswap-output-evidence.test.ts` checks, in each package, that the 224 bytes are the ciphertext the
 transaction itself holds for the output, read from the package's `Transaction` (`test/ledger/evidence-checks.ts`).
+
+A contract's state by its key (`v9/patches/0010-…`, `v9-rc5/patches/0010-…`, `v9-rc3/patches/0009-…`, the same
+lines in each). `loadContractState(stateKey, store)` loads the contract state stored under a key `contractStateKey`
+gave, reading nodes from `store` as `loadState` does, and returns its tagged serialization: the bytes the published
+`ContractState.serialize` gives. `readContractState` (`src/backbone/core-contract-states/read.ts`) serves them at
+request time. The v8 package does not have it, so contract states stored below the v8 → v9 fork are not served.
 
 The v8 package has no `decodeLogItem`: v8 contract logs are not MIP-0002 events, and the v8 adapter returns null for
 them. The owner proposes these patches upstream, as a few pull requests, once `midnight-ledger`

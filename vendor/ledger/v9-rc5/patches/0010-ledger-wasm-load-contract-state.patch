@@ -1,0 +1,52 @@
+diff --git a/ledger-wasm/ledger-v9.template.d.ts b/ledger-wasm/ledger-v9.template.d.ts
+index ca698cd..0f314ef 100644
+--- a/ledger-wasm/ledger-v9.template.d.ts
++++ b/ledger-wasm/ledger-v9.template.d.ts
+@@ -2313,6 +2313,13 @@ export function contractStateKey(state: LedgerState, address: Uint8Array): Uint8
+ /** The key of the node holding a contract's zswap state, or `null` without that contract. */
+ export function contractZswapStateKey(state: LedgerState, address: Uint8Array): Uint8Array | null;
+ 
++/**
++ * The tagged serialization of the contract state whose node has key `stateKey` (a key
++ * `contractStateKey` gave), reading nodes from `store` as `loadState` does: what
++ * `ContractState.deserialize` reads.
++ */
++export function loadContractState(stateKey: Uint8Array, store: NodeStore): Uint8Array;
++
+ /**
+  * Decodes the value a `log` operation takes (the tagged serialization of a state value) as the
+  * VM does, or `null` when its data exceeds the VM's emitted-log bound.
+diff --git a/ledger-wasm/src/umbradb.rs b/ledger-wasm/src/umbradb.rs
+index 99ae286..2fcf73d 100644
+--- a/ledger-wasm/src/umbradb.rs
++++ b/ledger-wasm/src/umbradb.rs
+@@ -32,7 +32,7 @@ use base_crypto::time::Timestamp;
+ use coin_structure::contract::ContractAddress;
+ use js_sys::{Array, BigInt, Date, Function, Object, Reflect, Uint8Array};
+ use onchain_runtime::ops::LogEventType;
+-use onchain_runtime::state::StateValue;
++use onchain_runtime::state::{ContractState, StateValue};
+ use serialize::{Deserializable, Serializable, tagged_deserialize, tagged_serialize};
+ use std::any::Any;
+ use std::cell::RefCell;
+@@ -382,6 +382,20 @@ pub fn contract_zswap_state_key(
+     Ok(key_bytes(&hold_as_node(zswap)).into())
+ }
+ 
++/// The tagged serialization of the contract state whose node has key `stateKey` (a key
++/// `contractStateKey` gave), reading nodes from `store` as `loadState` does: the bytes
++/// `ContractState.serialize` gives and `ContractState.deserialize` reads.
++#[wasm_bindgen(js_name = "loadContractState")]
++pub fn load_contract_state(state_key: &Uint8Array, store: JsValue) -> Result<Uint8Array, JsError> {
++    report_panics();
++    let key = parse_key(state_key)?;
++    install_store(store)?;
++    let state: ContractState<InMemoryDB> = load_root(&key, "loadContractState")?;
++    let mut bytes = Vec::new();
++    tagged_serialize(&state, &mut bytes)?;
++    Ok(Uint8Array::from(&bytes[..]))
++}
++
+ fn log_event_type_name(event_type: LogEventType) -> &'static str {
+     match event_type {
+         LogEventType::ShieldedSpend => "ShieldedSpend",

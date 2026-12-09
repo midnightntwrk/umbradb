@@ -3463,6 +3463,13 @@ export function contractStateKey(state: LedgerState, address: Uint8Array): Uint8
 export function contractZswapStateKey(state: LedgerState, address: Uint8Array): Uint8Array | null;
 
 /**
+ * The tagged serialization of the contract state whose node has key `stateKey` (a key
+ * `contractStateKey` gave), reading nodes from `store` as `loadState` does: what
+ * `ContractState.deserialize` reads.
+ */
+export function loadContractState(stateKey: Uint8Array, store: NodeStore): Uint8Array;
+
+/**
  * Decodes the value a `log` operation takes (the tagged serialization of a state value) as the
  * VM does, or `null` when its data exceeds the VM's emitted-log bound.
  */

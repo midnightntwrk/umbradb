@@ -991,6 +991,21 @@ const then = await metadata.read(read, "token-1", block.height - 10n);  // as of
   migration may hold several statements, function bodies and comments, but no `BEGIN`, `COMMIT` or `ROLLBACK`.
 - **`on-start-db`** runs at every start after your migrations, in its own transaction under your role: make it
   idempotent, and change schemas in migrations, not there.
+- **Indexes on another part's tables** (`tableIndexes`). A migration cannot index a table it does not own, such as
+  `core_ledger_state.events`. Declare the index instead, on an item you require:
+
+  ```ts
+  tableIndexes: [{ item: "ledger-events", table: "events", columns: ["contract_address", "height"],
+                   where: "contract_address IS NOT NULL" }],
+  ```
+
+  At every start, after your migrations, UmbraDB tries the index on an empty copy of the table under your role, then
+  builds it as the table's owner from PostgreSQL's reading of `where`. Modules declaring the same index share one, and
+  it is dropped at the first start where no module declares it, so a database pays for it only while a module needs
+  it. `where` uses built-in functions, operators and types only; `$1`, `$2`, … take `params` (strings, numbers,
+  bigints, booleans, `Uint8Array`s or nulls), written in as literals. A failure is `migration-failed`
+  (`reason: "table-index"`). The first build on a large table holds startup while it runs. A private process only
+  reads the public database, so a private module cannot index a public item (`invalid-declaration`).
 
 ## 16. Upgrades
 
@@ -1269,7 +1284,7 @@ command ignores it. `/config` shows the addresses as bound and, in `network`, ea
   to 64 MiB, the reads confined, one channel per instance id. `messagePortChannel(port)` adapts a browser or
   `worker_threads` `MessagePort`.
 
-## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded` and `mod-dust`
+## 19. Modules UmbraDB ships: `token-metadata`, `token-metadata-api`, `mod-shielded`, `mod-dust` and the confidential holdings modules
 
 UmbraDB's package carries two public modules that are not core modules, for the token metadata of
 [MIP-0018](https://github.com/midnightntwrk/midnight-improvement-proposals/blob/eb94bc182221cd937a84ed66a5f903b060f165ab/mips/mip-0018-on-chain-token-metadata.md):
@@ -1465,11 +1480,44 @@ follower appended leaves and rewrites; its start restores the tree at the file's
 It requires `mod-dust-registry`, `ledger-state` and `dust-generations`; its tree's size is `first-coins.entries`, so its
 name is published only beside `mod-dust-first-coins`.
 
+### Confidential holdings: `confidential-holdings`, `holdings-oz-cft`, `holdings-passport` and `holdings-rest-api`
+
+`confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
+`holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
+frontend modules call at request time. A client opens a session with a credential per source; the session keeps the
+account each source opened for it until it is closed, with no expiry (in memory only for now, so a restart closes it).
+A source also returns a cache per account, which the hub drops when it is unused for `cacheIdleSeconds` or more than
+`maxCachedAccounts` are kept; the source rebuilds it from the account, unseen by the client. Its settings (all
+operational): `maxSessions`, `maxCredentials`, `cacheIdleSeconds` and `maxCachedAccounts`.
+
+`holdings-oz-cft` is the source `oz-cft`: OpenZeppelin's ConfidentialFungibleToken v0.4, a credential being
+`{ contract, key }` with `key` = `ElGamal.secretToScalar(ek)`. It locates the contract's state with the shared
+`ContractStateReader` and loads it only when it is not the one cached (`contractStateCache`, the newest per configured
+contract), then decrypts with `src/standards/oz-cft/`, which needs no ledger package: each session account keeps a
+`CftHolder`, which decrypts again only when the account's ciphertexts change, and only memos it has not seen. A balance
+is exponential ElGamal, so it takes a discrete-log search up to 2^`searchBits`; past it the holding is a lower bound.
+Settings: `contracts` (each `contract` and an optional `fieldOffset`, else found by the fields' shape) and `searchBits`.
+
+`holdings-passport` is the source `passport`: Passport accounts (`account.compact`, `spec_version` 3), a credential
+being `{ contract, key }` with `key` the account's X25519 secret, whose public key is its `enc_key`. `key` may instead
+list up to 8 secrets, the current one and earlier ones, for coins sealed before a key rotation and not re-sealed since.
+It opens the account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin
+whose commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input,
+by color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
+index `(contract_address, height) WHERE contract_address IS NOT NULL` on `ledger-events` (§15). Setting (operational):
+`maxInboxEntries`, past which an account is refused, as anyone can append an entry. Each account is its own contract, so
+its decoded state and opened entries live in the session's cache, which the hub bounds, not in a cache per contract.
+
+`holdings-rest-api` serves the hub: `GET /holdings-rest-api/v1/sources`, `POST …/v1/sessions/open`
+(`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and
+`POST …/v1/sessions/close`. Tokens travel in bodies, never in paths. Credentials are secrets: in a TEE, expose it only
+through an attested channel.
+
 ## Appendix A. Reference
 
 - **A.1 The declaration's fields.** Required: `id`, `version`, `side`, `requires` (at least one item), `provides`,
   `startsMidChain`, `configSchema`, `migrations`, `points`. Optional: `needsLockstep` (§14), `developmentOnly` (needs
-  the core entry's `developmentOptIn`), `requiresResync` (§16), `latestStarts` (§11). Ids and item names are lowercase words joined by
+  the core entry's `developmentOptIn`), `requiresResync` (§16), `latestStarts` (§11), `tableIndexes` (§15). Ids and item names are lowercase words joined by
   hyphens, at most 40 bytes; a user module's id may not be `core` or start with `core-` or `on-`.
 - **A.2 Codes a module author meets.**
   - Startup, the declaration: `invalid-declaration`, `unknown-point`, `field-no-kind`, `reserved-prefix`,

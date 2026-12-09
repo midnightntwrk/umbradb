@@ -185,6 +185,8 @@ export interface RawLedgerPackage {
   evictKeys(keys: Uint8Array[]): void;
   contractStateKey(state: RawState, address: Uint8Array): Uint8Array | null;
   contractZswapStateKey(state: RawState, address: Uint8Array): Uint8Array | null;
+  /** v9 packages only (`vendor/ledger/README.md`). */
+  loadContractState?(stateKey: Uint8Array, store: NodeStore): Uint8Array;
   /** The node's post-block update for a block whose transactions cost `fullness` in all. */
   postBlockUpdateExact(state: RawState, tblock: Date, fullness: SyntheticCost): RawState;
   /** A system transaction's cost, which the node adds to the block's fullness. */
@@ -1133,5 +1135,9 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
   };
   const convert = spec.convertFromV8;
   if (convert !== undefined) adapter.convertFromV8 = (v8StateKey, store) => asHandle(convert(v8StateKey, store));
+  if (raw.loadContractState !== undefined) {
+    const load = raw.loadContractState;
+    adapter.loadContractState = (stateKey, store) => load(stateKey, store);
+  }
   return Object.freeze(adapter);
 }

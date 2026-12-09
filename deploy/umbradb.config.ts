@@ -3,6 +3,7 @@
 // Each systemd instance umbradb@<network> runs it with UMBRADB_NETWORK=<network>.
 import { readFileSync } from "node:fs";
 import {
+  CONFIDENTIAL_HOLDINGS,
   CORE_BLOCK_PARSED,
   CORE_CHAIN_EVENTS,
   CORE_CONTRACT_LOGS_FULL,
@@ -15,6 +16,9 @@ import {
   coreEntry,
   defineConfig,
   defineModule,
+  HOLDINGS_OZ_CFT,
+  HOLDINGS_PASSPORT,
+  HOLDINGS_REST_API,
   TOKEN_METADATA,
   TOKEN_METADATA_API,
 } from "umbradb";
@@ -31,7 +35,9 @@ const ports = PORTS[network];
 if (ports === undefined) throw new Error(`UMBRADB_NETWORK is "${network}", not one of ${Object.keys(PORTS)}`);
 
 const settingsFile = `${import.meta.dirname}/config.json`;
-const settings: Partial<Record<string, { node?: string; listPir?: boolean }>> = JSON.parse(readFileSync(settingsFile, "utf8"));
+const settings: Partial<
+  Record<string, { node?: string; listPir?: boolean; holdings?: { start: number; contracts: string[]; passportStart?: number } }>
+> = JSON.parse(readFileSync(settingsFile, "utf8"));
 const node = settings[network]?.node ?? "";
 if (node === "") throw new Error(`no node URL for ${network}: set ${network}.node in ${settingsFile}`);
 
@@ -43,6 +49,22 @@ const core = {
   listen: ports,
   apiDocs: "ui",
 } as const;
+
+// The holdings modules run where config.json sets <network>.holdings; start must be above the database's cursor.
+// holdings-passport runs once holdings.passportStart is set, with the same rule.
+const holdings = settings[network]?.holdings;
+const holdingsEntries =
+  holdings === undefined
+    ? []
+    : [
+        CONFIDENTIAL_HOLDINGS.entry({ start: holdings.start, config: {} }),
+        HOLDINGS_OZ_CFT.entry({
+          start: holdings.start,
+          config: { contracts: holdings.contracts.map((contract) => ({ contract, fieldOffset: null })) },
+        }),
+        HOLDINGS_REST_API.entry({ start: holdings.start, config: {} }),
+        ...(holdings.passportStart === undefined ? [] : [HOLDINGS_PASSPORT.entry({ start: holdings.passportStart, config: {} })]),
+      ];
 
 // Private shielded and Dust sync (PIR). A database restored from a snapshot whose source ran these ten modules has
 // them in its history (Preprod's, from 3649208). The host does not run them: with no entry here they stop at the
@@ -79,7 +101,13 @@ const pirStandIns =
       )
     : [];
 
-export const modules = [TOKEN_METADATA, TOKEN_METADATA_API, ...pirStandIns];
+export const modules = [
+  TOKEN_METADATA,
+  TOKEN_METADATA_API,
+  ...(holdings === undefined ? [] : [CONFIDENTIAL_HOLDINGS, HOLDINGS_OZ_CFT, HOLDINGS_REST_API]),
+  ...(holdings?.passportStart === undefined ? [] : [HOLDINGS_PASSPORT]),
+  ...pirStandIns,
+];
 
 export default defineConfig({
   // A restored or exported database's revisions (deploy.sh restore, umbradb history export); none on a new database.
@@ -97,5 +125,6 @@ export default defineConfig({
     CORE_LEDGER_PARAMETERS.entry({ start: 0, config: {} }),
     TOKEN_METADATA.entry({ start: 0, config: {} }),
     TOKEN_METADATA_API.entry({ start: 0, config: {} }),
+    ...holdingsEntries,
   ],
 });

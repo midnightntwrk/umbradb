@@ -29,6 +29,8 @@ try {
     const stateRoot = pkg.stateRoot(state);
     const reads = requested.length;
     parentPort.postMessage({ stateRoot, stateKey: pkg.stateKey(state), readsBeforeSerialize: reads, serialized: state.serialize(), requested });
+  } else if (op === "load-contract") {
+    parentPort.postMessage({ serialized: pkg.loadContractState(key, store), requested });
   } else if (op === "convert") {
     const state = pkg.convertFromV8(key, store);
     const stateKey = pkg.stateKey(state);

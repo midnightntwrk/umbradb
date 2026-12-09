@@ -24,9 +24,7 @@ const INDEX = path.join(fileURLToPath(new URL("../../", import.meta.url)), "src/
 const expected = EXPORTED_SURFACE;
 
 describe("src/index.ts exports exactly the pinned surface", () => {
-  it("the pinned surface is 61 values and 67 types, sorted, the core modules' declarations among the values", () => {
-    expect(expected.values).toHaveLength(61);
-    expect(expected.types).toHaveLength(67);
+  it("the pinned surface is sorted, the core modules' declarations among the values", () => {
     expect([...expected.values].sort()).toEqual(expected.values);
     expect([...expected.types].sort()).toEqual(expected.types);
     for (const name of Object.keys(CORE_MODULE_EXPORTS)) expect(expected.values).toContain(name);

@@ -41,10 +41,12 @@
  *      an earlier startup, or one an opt-out no longer covers), their `CHECK`s, and their change capture for the
  *      digests (`./change-capture.ts`). Capture starts once `core-digest`'s migrations have created its schemas (the
  *      parts before it are captured then), together with `SELECT` on `core_digest` for every role of the plan.
+ *    - The indexes it declares on its required items' tables (`./table-indexes.ts`), in a transaction of their own.
  *    - Its `on-start-db`, in a further transaction under its role, unmarked, with a schema write handle that closes when
  *      it returns (`./write-handles.ts`).
  * 3. When every part has run, in a last transaction: the shadow tables of change capture are emptied of what the
- *    parts' `on-start-db` wrote (no block's changes), and those no table uses are dropped.
+ *    parts' `on-start-db` wrote (no block's changes), and those no table uses are dropped, as are the declared indexes
+ *    no part declares any more.
  *
  * A migration that fails rolls back with its record. The ones before it stay applied, its part's `on-start-db` and
  * every later part do not run, and startup fails with `migration-failed`, or with the determinism rule's code when the
@@ -58,6 +60,7 @@ import { UmbraError } from "./errors.js";
 import { captureReady, captureTables, finishCapture } from "./change-capture.js";
 import { attachIntegerChecks, createCheckFunctions, partSchemas, refuseNonDeterministic } from "./module-rules.js";
 import { runMultiStatement } from "./multi-statement.js";
+import { buildTableIndexes, dropUnusedTableIndexes, type TableIndexRequest } from "./table-indexes.js";
 import {
   migrationChecksum,
   OWN_PARTS,
@@ -88,6 +91,8 @@ export interface MigrationPart {
    * on as it is.
    */
   readonly onStartDb?: (w: SchemaWriteHandle) => Promise<void>;
+  /** Indexes it declares on tables of items it requires (`./table-indexes.ts`), built before its `on-start-db`. */
+  readonly tableIndexes?: readonly TableIndexRequest[];
 }
 
 /** The input of {@link startDatabase}. */
@@ -418,6 +423,7 @@ export async function startDatabase(db: Database, input: StartupInput): Promise<
 
   const done: AppliedMigration[] = [];
   const settling: Settling = { deferred: [], digestsGranted: false };
+  const indexes = new Set<string>();
   for (const runner of runners) {
     const { part } = runner;
     let any = false;
@@ -430,8 +436,17 @@ export async function startDatabase(db: Database, input: StartupInput): Promise<
     }
     if (any) await db.transaction((tx) => guardTables(tx, input.plan));
     await db.transaction((tx) => settle(tx, input, part, settling));
+    const requests = part.tableIndexes ?? [];
+    if (requests.length > 0) {
+      const trialRole = runner.underRole ? input.plan.writeRole(part.id) : null;
+      const built = await db.transaction((tx) => buildTableIndexes(tx, input.plan, runner.label, trialRole, requests));
+      for (const name of built) indexes.add(name);
+    }
     if (part.onStartDb !== undefined) await runOnStartDb(db, input.plan, part.id, input.handles, part.onStartDb);
   }
-  await db.transaction((tx) => finishCapture(tx, input.plan));
+  await db.transaction(async (tx) => {
+    await finishCapture(tx, input.plan);
+    await dropUnusedTableIndexes(tx, input.plan, indexes);
+  });
   return done;
 }
