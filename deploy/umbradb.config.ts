@@ -3,6 +3,7 @@
 // Each systemd instance umbradb@<network> runs it with UMBRADB_NETWORK=<network>.
 import { readFileSync } from "node:fs";
 import {
+  CONFIDENTIAL_HOLDINGS,
   CORE_BLOCK_PARSED,
   CORE_CHAIN_EVENTS,
   CORE_CONTRACT_LOGS_FULL,
@@ -11,6 +12,9 @@ import {
   CORE_TX_RESULTS,
   coreEntry,
   defineConfig,
+  HOLDINGS_OZ_CFT,
+  HOLDINGS_PASSPORT,
+  HOLDINGS_REST_API,
   TOKEN_METADATA,
   TOKEN_METADATA_API,
 } from "umbradb";
@@ -27,7 +31,9 @@ const ports = PORTS[network];
 if (ports === undefined) throw new Error(`UMBRADB_NETWORK is "${network}", not one of ${Object.keys(PORTS)}`);
 
 const settingsFile = `${import.meta.dirname}/config.json`;
-const settings: Partial<Record<string, { node?: string }>> = JSON.parse(readFileSync(settingsFile, "utf8"));
+const settings: Partial<Record<string, { node?: string; holdings?: { start: number; contracts: string[]; passportStart?: number } }>> = JSON.parse(
+  readFileSync(settingsFile, "utf8"),
+);
 const node = settings[network]?.node ?? "";
 if (node === "") throw new Error(`no node URL for ${network}: set ${network}.node in ${settingsFile}`);
 
@@ -40,7 +46,28 @@ const core = {
   apiDocs: "ui",
 } as const;
 
-export const modules = [TOKEN_METADATA, TOKEN_METADATA_API];
+// The holdings modules run where config.json sets <network>.holdings; start must be above the database's cursor.
+// holdings-passport runs once holdings.passportStart is set, with the same rule.
+const holdings = settings[network]?.holdings;
+const holdingsEntries =
+  holdings === undefined
+    ? []
+    : [
+        CONFIDENTIAL_HOLDINGS.entry({ start: holdings.start, config: {} }),
+        HOLDINGS_OZ_CFT.entry({
+          start: holdings.start,
+          config: { contracts: holdings.contracts.map((contract) => ({ contract, fieldOffset: null })) },
+        }),
+        HOLDINGS_REST_API.entry({ start: holdings.start, config: {} }),
+        ...(holdings.passportStart === undefined ? [] : [HOLDINGS_PASSPORT.entry({ start: holdings.passportStart, config: {} })]),
+      ];
+
+export const modules = [
+  TOKEN_METADATA,
+  TOKEN_METADATA_API,
+  ...(holdings === undefined ? [] : [CONFIDENTIAL_HOLDINGS, HOLDINGS_OZ_CFT, HOLDINGS_REST_API]),
+  ...(holdings?.passportStart === undefined ? [] : [HOLDINGS_PASSPORT]),
+];
 
 export default defineConfig({
   // A restored or exported database's revisions (deploy.sh restore, umbradb history export); none on a new database.
@@ -55,5 +82,6 @@ export default defineConfig({
     CORE_CONTRACT_LOGS_FULL.entry({ start: 0, config: {} }),
     TOKEN_METADATA.entry({ start: 0, config: {} }),
     TOKEN_METADATA_API.entry({ start: 0, config: {} }),
+    ...holdingsEntries,
   ],
 });

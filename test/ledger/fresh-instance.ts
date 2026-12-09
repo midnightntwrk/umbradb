@@ -10,7 +10,7 @@ export interface StoredNode {
 
 export interface FreshInstanceRequest {
   packagePath: string;
-  op: "load" | "convert";
+  op: "load" | "load-contract" | "convert";
   key: Uint8Array;
   nodes: StoredNode[];
   /** The hex key of a node the store returns with its first payload byte flipped. */

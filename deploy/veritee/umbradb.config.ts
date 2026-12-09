@@ -12,10 +12,15 @@
 //   UMBRADB_LISTEN_API     the module API's address (default 0.0.0.0:8091)
 //   UMBRADB_LISTEN_ADMIN   the admin endpoints' address (default 0.0.0.0:8081)
 //   UMBRADB_API_DOCS       off, spec or ui (default off)
+//   UMBRADB_HOLDINGS_CONTRACTS  the oz-cft contracts the holdings modules serve, comma-separated 0x… (default: the
+//                          test token on preview and preprod, else none, which leaves the holdings modules out)
+//   UMBRADB_HISTORY_FILE   where start.sh exports the database's history before each run (default
+//                          /tmp/umbradb.history.json)
 //
 // An empty variable counts as unset. In a TEE, set these where they are measured (for Veritee, the compose file's
 // `environment`), never from a file on an unmeasured disk.
 import {
+  CONFIDENTIAL_HOLDINGS,
   CORE_BLOCK_PARSED,
   CORE_CHAIN_EVENTS,
   CORE_CONTRACT_LOGS_FULL,
@@ -24,6 +29,8 @@ import {
   CORE_TX_RESULTS,
   coreEntry,
   defineConfig,
+  HOLDINGS_OZ_CFT,
+  HOLDINGS_REST_API,
   TOKEN_METADATA,
   TOKEN_METADATA_API,
 } from "umbradb";
@@ -82,9 +89,37 @@ const core = {
   ...given("apiDocs", oneOf("UMBRADB_API_DOCS", ["off", "spec", "ui"])),
 };
 
-export const modules = [TOKEN_METADATA, TOKEN_METADATA_API];
+// The cft-client test token on each network.
+const TEST_HOLDINGS_CONTRACTS: Partial<Record<string, string>> = {
+  preview: "0x3f476e8df0d4b89e9b62704e0a124e9d98b993f212fbcbd432f1aadd51c659c1",
+  preprod: "0xd1456661ce2d9c8dacc8b9e37cad92118b8083e8ef2a7340cdc8ef50f5378c96",
+};
+const holdingsContracts = (optional("UMBRADB_HOLDINGS_CONTRACTS") ?? TEST_HOLDINGS_CONTRACTS[network] ?? "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter((item) => item !== "");
+// start 0 resolves to the height after the history file's, so the modules join an existing database at its cursor.
+const holdingsEntries =
+  holdingsContracts.length === 0
+    ? []
+    : [
+        CONFIDENTIAL_HOLDINGS.entry({ start: 0, config: {} }),
+        HOLDINGS_OZ_CFT.entry({
+          start: 0,
+          config: { contracts: holdingsContracts.map((contract) => ({ contract, fieldOffset: null })) },
+        }),
+        HOLDINGS_REST_API.entry({ start: 0, config: {} }),
+      ];
+
+export const modules = [
+  TOKEN_METADATA,
+  TOKEN_METADATA_API,
+  ...(holdingsEntries.length === 0 ? [] : [CONFIDENTIAL_HOLDINGS, HOLDINGS_OZ_CFT, HOLDINGS_REST_API]),
+];
 
 export default defineConfig({
+  // The database's own history, which start.sh exports before each run, so a new build continues it.
+  history: optional("UMBRADB_HISTORY_FILE") ?? "/tmp/umbradb.history.json",
   entries: [
     coreEntry({ start: 0, config: core }),
     CORE_CHAIN_EVENTS.entry({ start: 0, config: {} }),
@@ -95,5 +130,6 @@ export default defineConfig({
     CORE_CONTRACT_LOGS_FULL.entry({ start: 0, config: {} }),
     TOKEN_METADATA.entry({ start: 0, config: {} }),
     TOKEN_METADATA_API.entry({ start: 0, config: {} }),
+    ...holdingsEntries,
   ],
 });
