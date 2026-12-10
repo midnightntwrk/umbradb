@@ -31,6 +31,17 @@ const PORTS = {
   mainnet: { admin: "127.0.0.1:8083", api: "127.0.0.1:8093" },
 };
 
+// holdings-evm-rpc's MetaMask network for each Midnight network. MetaMask keeps one network per chain id, so each has
+// its own: ASCII "UMB" and the network's initial, which no chain in chainid.network's list uses. (The module's default,
+// "UMBR", is left to umbra-evm's mock UmbraDB.) The native currency is DUST, which every account reads as 0; MetaMask
+// takes only 18 decimals for it.
+const EVM_NETWORKS = {
+  preview: { chainId: 0x554d4256, chainName: "Midnight Preview (UmbraDB)" },
+  preprod: { chainId: 0x554d4250, chainName: "Midnight Preprod (UmbraDB)" },
+  mainnet: { chainId: 0x554d424d, chainName: "Midnight Mainnet (UmbraDB)" },
+} satisfies Record<keyof typeof PORTS, unknown>;
+const EVM_NATIVE_CURRENCY = { name: "Dust", symbol: "DUST", decimals: 18 } as const;
+
 const network = process.env.UMBRADB_NETWORK as keyof typeof PORTS;
 const ports = PORTS[network];
 if (ports === undefined) throw new Error(`UMBRADB_NETWORK is "${network}", not one of ${Object.keys(PORTS)}`);
@@ -68,7 +79,12 @@ const holdingsEntries =
         ...(holdings.passportStart === undefined ? [] : [HOLDINGS_PASSPORT.entry({ start: holdings.passportStart, config: {} })]),
         ...(holdings.evmRpcStart === undefined
           ? []
-          : [HOLDINGS_EVM_RPC.entry({ start: holdings.evmRpcStart, config: { publicUrl: holdings.publicUrl ?? null } })]),
+          : [
+              HOLDINGS_EVM_RPC.entry({
+                start: holdings.evmRpcStart,
+                config: { ...EVM_NETWORKS[network], nativeCurrency: EVM_NATIVE_CURRENCY, publicUrl: holdings.publicUrl ?? null },
+              }),
+            ]),
       ];
 
 // Private shielded and Dust sync (PIR). A database restored from a snapshot whose source ran these ten modules has
