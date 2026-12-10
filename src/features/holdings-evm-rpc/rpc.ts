@@ -1,9 +1,12 @@
 /**
  * The Ethereum JSON-RPC subset MetaMask needs to show ERC-20 balances on a custom network. Midnight heights are the
  * block numbers; each asset a session holds is a pseudo-contract at its token address, and every other address is an
- * empty account. The network is read-only: methods that would send a transaction are refused.
+ * empty account, except Multicall3's (`./multicall.ts`), through which MetaMask reads balances. The network is
+ * read-only: methods that would send a transaction are refused. ox encodes and decodes the ABI.
  */
 
+import { AbiFunction, Errors, type Hex } from "ox";
+import { answerMulticall, MULTICALL3_ADDRESS, MulticallRevert } from "./multicall.js";
 import type { TokenMetadata } from "./tokens.js";
 
 /** A block as `eth_getBlockByNumber` describes it. */
@@ -68,11 +71,18 @@ export class RpcRefusal extends Error {
   }
 }
 
+/** What a token answers: ERC-20's reads. */
+const ERC20 = Object.freeze({
+  balanceOf: AbiFunction.from("function balanceOf(address owner) view returns (uint256)"),
+  decimals: AbiFunction.from("function decimals() view returns (uint8)"),
+  symbol: AbiFunction.from("function symbol() view returns (string)"),
+  name: AbiFunction.from("function name() view returns (string)"),
+});
 const SELECTORS = Object.freeze({
-  balanceOf: "70a08231",
-  decimals: "313ce567",
-  symbol: "95d89b41",
-  name: "06fdde03",
+  balanceOf: AbiFunction.getSelector(ERC20.balanceOf),
+  decimals: AbiFunction.getSelector(ERC20.decimals),
+  symbol: AbiFunction.getSelector(ERC20.symbol),
+  name: AbiFunction.getSelector(ERC20.name),
 });
 
 /** The most requests one batch may hold: each may read the database. */
@@ -84,14 +94,6 @@ const DATA = /^0x(?:[0-9a-fA-F]{2})*$/;
 
 const hex = (bytes: Uint8Array): string => `0x${Buffer.from(bytes).toString("hex")}`;
 const quantity = (n: bigint | number): string => `0x${n.toString(16)}`;
-const word = (n: bigint): string => n.toString(16).padStart(64, "0");
-
-/** ABI encoding of one `string` return value. */
-function abiString(text: string): string {
-  const bytes = Buffer.from(text, "utf8");
-  const padded = Buffer.concat([bytes, Buffer.alloc((32 - (bytes.length % 32)) % 32)]);
-  return `0x${word(32n)}${word(BigInt(bytes.length))}${padded.toString("hex")}`;
-}
 
 const invalidParams = (message: string) => new RpcRefusal(RPC_ERRORS.invalidParams, message);
 const reverted = (message: string) => new RpcRefusal(RPC_ERRORS.reverted, `execution reverted: ${message}`, "0x");
@@ -145,22 +147,51 @@ async function call(params: readonly unknown[], context: RpcContext): Promise<st
   if (typeof calldata !== "string" || !DATA.test(calldata)) throw invalidParams("data must be hex bytes");
   const height = await heightOf(params[1], context);
   if (height === null) throw new RpcRefusal(RPC_ERRORS.server, "the block is not committed yet");
+  return callAt(hex(target).toLowerCase() as Hex.Hex, calldata.toLowerCase() as Hex.Hex, height, context, false);
+}
+
+/**
+ * The return data of a call to `target` (lower-case) at `height`; throws `reverted` for a call that reverts. Multicall3
+ * answers at its address, its inner calls answered here too (`nested`).
+ */
+async function callAt(target: Hex.Hex, calldata: Hex.Hex, height: bigint, context: RpcContext, nested: boolean): Promise<Hex.Hex> {
+  if (target === MULTICALL3_ADDRESS) {
+    const inner = async (innerTarget: Hex.Hex, innerData: Hex.Hex) => {
+      try {
+        return { success: true, returnData: await callAt(innerTarget, innerData.toLowerCase() as Hex.Hex, height, context, true) };
+      } catch (error) {
+        // A reverted inner call is Multicall3's to report; any other refusal (a session's) answers the whole call.
+        if (error instanceof RpcRefusal && error.code === RPC_ERRORS.reverted) return { success: false, returnData: "0x" as const };
+        throw error;
+      }
+    };
+    try {
+      return await answerMulticall(calldata, height, inner, nested);
+    } catch (error) {
+      if (error instanceof MulticallRevert) throw reverted(error.message);
+      throw error;
+    }
+  }
   // Any other address is an empty account: a call to it returns nothing, as on Ethereum.
-  const token = await context.token(target);
+  const token = await context.token(Buffer.from(target.slice(2), "hex"));
   if (token === undefined) return "0x";
 
-  const body = calldata.slice(2).toLowerCase();
-  const selector = body.slice(0, 8);
+  const selector = calldata.slice(0, 10);
   if (selector === SELECTORS.balanceOf) {
-    if (body.length !== 8 + 64 || !/^0{24}/.test(body.slice(8))) throw reverted("balanceOf takes one address");
-    const owner = Buffer.from(body.slice(8 + 24), "hex");
-    const held = context.holder !== null && owner.equals(Buffer.from(context.holder));
-    return `0x${word(held ? await token.balance(height) : 0n)}`;
+    let owner: string;
+    try {
+      [owner] = AbiFunction.decodeData(ERC20.balanceOf, calldata);
+    } catch (error) {
+      if (error instanceof Errors.BaseError) throw reverted("balanceOf takes one address");
+      throw error;
+    }
+    const held = context.holder !== null && owner.toLowerCase() === hex(context.holder);
+    return AbiFunction.encodeResult(ERC20.balanceOf, held ? await token.balance(height) : 0n);
   }
   const { metadata } = token;
-  if (selector === SELECTORS.decimals) return `0x${word(BigInt(metadata.decimals))}`;
-  if (selector === SELECTORS.symbol) return abiString(metadata.symbol);
-  if (selector === SELECTORS.name) return abiString(metadata.name);
+  if (selector === SELECTORS.decimals) return AbiFunction.encodeResult(ERC20.decimals, metadata.decimals);
+  if (selector === SELECTORS.symbol) return AbiFunction.encodeResult(ERC20.symbol, metadata.symbol);
+  if (selector === SELECTORS.name) return AbiFunction.encodeResult(ERC20.name, metadata.name);
   throw reverted("the token has no such function");
 }
 
@@ -188,7 +219,8 @@ async function resultOf(method: string, params: readonly unknown[], context: Rpc
     case "eth_getCode": {
       const address = addressParam(params[0], "the address");
       await heightOf(params[1], context);
-      // A placeholder byte (INVALID) so wallets see the token address as a contract.
+      // A placeholder byte (INVALID) so wallets see a token's address, and Multicall3's, as a contract.
+      if (hex(address) === MULTICALL3_ADDRESS) return "0xfe";
       return (await context.token(address)) === undefined ? "0x" : "0xfe";
     }
     case "eth_gasPrice":

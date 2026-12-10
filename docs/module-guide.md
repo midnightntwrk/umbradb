@@ -1527,8 +1527,10 @@ only a URL, so this one token is in a path. Each asset is one token at the last 
 bound address only. Block numbers are heights, and `balanceOf` reads at the call's block. A token stays listed once
 seen, so a watched one reads 0 when emptied. Name, symbol and decimals are the source's, else NIGHT's for
 `unshielded:` and the zero color, else a placeholder naming the form and color (decimals 0) until token metadata is
-read. The network is read-only. Settings
-(operational): `chainId`, `chainName`, `nativeCurrency` and `publicUrl`.
+read. MetaMask reads balances through Multicall3 even on a custom network, so its address
+(`0xcA11bde05977b3631167028862bE2a173976CA11`) answers `aggregate3`, `tryAggregate`, `aggregate` and `getEthBalance`
+(always 0), each inner call answered as a direct `eth_call` would be. ox encodes and decodes the ABI. The network is
+read-only. Settings (operational): `chainId`, `chainName`, `nativeCurrency` and `publicUrl`.
 
 ## Appendix A. Reference
 

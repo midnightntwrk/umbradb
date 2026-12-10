@@ -31,7 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   through a `tableIndexes` index, and its unshielded balances; `src/standards/passport/` opens inbox entries and
   derives the coins' commitments and nullifiers with no ledger package. `holdings-evm-rpc` (`HOLDINGS_EVM_RPC`) shows a
   session's holdings in MetaMask: an Ethereum JSON-RPC network whose ERC-20 tokens are the session's assets, with
-  routes that bind the session to an EVM address and list its tokens.
+  routes that bind the session to an EVM address and list its tokens, and Multicall3 at its usual address, through
+  which MetaMask reads the balances. Its ABI is encoded with `ox`, a new dependency.
 - `native/ipir-sp/`: a Cargo workspace holding five crates of IPIR+SP (`valargroup/ipir-sp` at `791b528`, `MIT OR
   Apache-2.0`; one file holds code of YPIR, MIT, named in `NOTICE` with its licence), copied unchanged into
   `vendor/ipir-sp/` with `vendor/ORIGIN.md`, the licence texts, `vendor/check-copy.sh`, which compares every path of
