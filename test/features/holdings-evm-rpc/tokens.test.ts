@@ -30,8 +30,9 @@ describe("the tokens a session shows", () => {
     expect(metadataOf(`shielded:0x${COLOR}`, own)).toEqual(own);
     expect(metadataOf(`unshielded:0x${"0".repeat(64)}`, null).symbol).toBe("NIGHT");
     expect(metadataOf(`shielded:0x${"0".repeat(64)}`, null).symbol).not.toBe("NIGHT");
-    expect(metadataOf(`shielded:0x${COLOR}`, null)).toEqual({ name: "Midnight shielded 12121212…1212", symbol: "S121212", decimals: 0 });
-    expect(metadataOf(`unshielded:0x${COLOR}`, null)).toEqual({ name: "Midnight unshielded 12121212…1212", symbol: "U121212", decimals: 0 });
+    expect(metadataOf(`shielded:0x${COLOR}`, null)).toEqual({ name: "Shielded 12121212…1212", symbol: "S121212", decimals: 0 });
+    expect(metadataOf(`unshielded:0x${COLOR}`, null)).toEqual({ name: "Unshielded 12121212…1212", symbol: "U121212", decimals: 0 });
+    expect(metadataOf("oz-cft:0xab", null).name).toMatch(/^Token [0-9a-f]{8}…[0-9a-f]{4}$/);
     for (const asset of [`shielded:0x${COLOR}`, `unshielded:0x${COLOR}`, "oz-cft:0xab", "x"]) {
       const { symbol } = metadataOf(asset, null);
       expect(symbol.length).toBeGreaterThanOrEqual(2);

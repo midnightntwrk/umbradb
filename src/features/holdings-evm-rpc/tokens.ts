@@ -38,8 +38,9 @@ export function metadataOf(asset: string, metadata: AssetMetadata | null): Token
   const [, form, color] = LEDGER_TOKEN.exec(asset) ?? [];
   const id = color ?? createHash("sha256").update(asset, "utf8").digest("hex");
   const short = `${id.slice(0, 8)}…${id.slice(-4)}`;
-  if (form === undefined) return { name: `Midnight token ${short}`, symbol: `M${id.slice(0, 6).toUpperCase()}`, decimals: 0 };
-  return { name: `Midnight ${form} ${short}`, symbol: `${form === "shielded" ? "S" : "U"}${id.slice(0, 6).toUpperCase()}`, decimals: 0 };
+  if (form === undefined) return { name: `Token ${short}`, symbol: `M${id.slice(0, 6).toUpperCase()}`, decimals: 0 };
+  const title = form === "shielded" ? "Shielded" : "Unshielded";
+  return { name: `${title} ${short}`, symbol: `${form === "shielded" ? "S" : "U"}${id.slice(0, 6).toUpperCase()}`, decimals: 0 };
 }
 
 /** Each asset's amount, summed over the holdings that name it. */
