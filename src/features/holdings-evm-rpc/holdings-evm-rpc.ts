@@ -30,13 +30,13 @@ const OPERATIONAL = { kind: "operational" } as const;
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
 const settingsSchema = z.object({
-  /** The network's EIP-155 chain id: one no listed chain uses. The default is ASCII "UMBR". */
-  chainId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(0x554d4252).meta(OPERATIONAL),
-  chainName: z.string().min(1).max(64).default("Midnight (UmbraDB)").meta(OPERATIONAL),
+  /** The network's EIP-155 chain id: one no listed chain uses. The default is 1337speak for "sealed" (aka mainnet). */
+  chainId: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(0x5EA1ED).meta(OPERATIONAL),
+  chainName: z.string().min(1).max(64).default("Midnight").meta(OPERATIONAL),
   /** The network's native currency, which every account holds none of. MetaMask takes a symbol of 2 to 6 characters. */
   nativeCurrency: z
     .object({ name: z.string().min(1).max(64), symbol: z.string().min(2).max(6), decimals: z.literal(18) })
-    .default({ name: "Umbra", symbol: "UMBRA", decimals: 18 })
+    .default({ name: "Dust", symbol: "DUST", decimals: 18 })
     .meta(OPERATIONAL),
   /** The public base URL of the module API (`https://host`), for the RPC URL `bind` answers; null answers the path. */
   publicUrl: z
