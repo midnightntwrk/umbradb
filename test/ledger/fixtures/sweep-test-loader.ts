@@ -195,6 +195,7 @@ export async function loadLedger(ledger: LedgerName, _options: LedgerPackageOpti
     },
     stateRoot: (handle) => rootOf(heightOf(handle)),
     // The six state tree values, none null: this package's states hold no trees, so empty ones' values.
+    unshieldedTotals: () => ({ count: 0n, night: 0n }),
     stateSummary: () => ({
       zswapFirstFree: 0n,
       zswapRoot: Uint8Array.of(0),
@@ -386,6 +387,7 @@ function extendedPackage(ledger: LedgerName, data: FixtureData): LedgerPackage {
     },
     stateRoot: (handle) => rootOf(heightOf(handle), dag),
     // The six state tree values, none null: this package's states hold no trees, so empty ones' values.
+    unshieldedTotals: () => ({ count: 0n, night: 0n }),
     stateSummary: () => ({
       zswapFirstFree: 0n,
       zswapRoot: Uint8Array.of(0),

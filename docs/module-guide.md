@@ -841,7 +841,9 @@ configSchema: z.object({
   `ledger-state` (the state after the block as plain data: its key, its root, the ledger parameters, the zswap and DUST
   trees' first free indexes and roots); `ledger-events` (every ledger event but contract logs: zswap inputs and
   outputs, deploys, DUST events, …); `segment-results` (per transaction, its outcome and each segment's success);
-  `vm-logs` (the contract logs of the applied segments; none on ledger `v8`).
+  `unshielded-totals` (`{ count, night }`: the number of unspent unshielded outputs the state after the block holds,
+  of every token type, and the sum of the NIGHT ones, read from the ledger's own set); `vm-logs` (the contract logs of
+  the applied segments; none on ledger `v8`).
 - **Ledger events.** `ledger-events` is an array of `LedgerEvent` (a type of the package entry), one per event in
   application order, and `core_ledger_state.events` (a public table) holds the same, one row each keyed
   `(height, tx_index, event_index)`: `kind`, `logical_segment`, `physical_segment`, `bytes` (the ledger's serialization
