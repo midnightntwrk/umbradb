@@ -225,7 +225,7 @@ describe("JSON-RPC framing", () => {
     );
     expect(answer).toEqual([
       { jsonrpc: "2.0", id: "a", result: "0x1092" },
-      { jsonrpc: "2.0", id: 2, error: { code: RPC_ERRORS.methodNotFound, message: "the method is not supported" } },
+      { jsonrpc: "2.0", id: 2, error: { code: RPC_ERRORS.methodNotFound, message: "nope is not supported; to ask for it, open an issue at https://github.com/midnightntwrk/umbradb/issues" } },
     ]);
   });
 

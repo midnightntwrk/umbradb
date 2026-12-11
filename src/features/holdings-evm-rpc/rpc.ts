@@ -85,6 +85,9 @@ const SELECTORS = Object.freeze({
   name: AbiFunction.getSelector(ERC20.name),
 });
 
+/** Where to ask for a method this RPC lacks. */
+const ISSUES_URL = "https://github.com/midnightntwrk/umbradb/issues";
+
 /** The most requests one batch may hold: each may read the database. */
 export const MAX_BATCH = 100;
 
@@ -233,7 +236,7 @@ async function resultOf(method: string, params: readonly unknown[], context: Rpc
     case "eth_sendTransaction":
       throw new RpcRefusal(RPC_ERRORS.server, "this network is read-only");
     default:
-      throw new RpcRefusal(RPC_ERRORS.methodNotFound, "the method is not supported");
+      throw new RpcRefusal(RPC_ERRORS.methodNotFound, `${method} is not supported; to ask for it, open an issue at ${ISSUES_URL}`);
   }
 }
 
