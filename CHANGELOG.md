@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   packages are rebuilt with one more patch each, so their identities and the core version change.
 
 ### Added
+- Topic filters: a topic declares the top-level fields of its message a subscriber may filter by,
+  `defineTopic(name, schema, { filter, indexBy })`, and a `subscribe` gives `topics` as an object from a topic id to a
+  filter. A subscriber then gets only the messages whose fields share a value with each field its filter names; the
+  module's emit does not change, and the list form of `topics` keeps its meaning (module guide §7, A.5).
 - `tableIndexes` in a module declaration: indexes on tables of items the module requires, which UmbraDB builds at
   startup as the table's owner, shares between modules declaring the same one, and drops once none does (module guide
   §15).
