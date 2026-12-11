@@ -1480,12 +1480,15 @@ follower appended leaves and rewrites; its start restores the tree at the file's
 It requires `mod-dust-registry`, `ledger-state` and `dust-generations`; its tree's size is `first-coins.entries`, so its
 name is published only beside `mod-dust-first-coins`.
 
-### Confidential holdings: `confidential-holdings`, `holdings-oz-cft`, `holdings-passport` and `holdings-rest-api`
+### Confidential holdings: `confidential-holdings`, `holdings-oz-cft`, `holdings-passport`, `holdings-rest-api` and `holdings-evm-rpc`
 
 `confidential-holdings` (`src/features/confidential-holdings/`) is a hub: it provides the `process` item
 `holdings-hub`, with which source modules register a `HoldingsSource` from their `on-start-api`, and which
 frontend modules call at request time. A client opens a session with a credential per source; the session keeps the
 account each source opened for it until it is closed, with no expiry (in memory only for now, so a restart closes it).
+A frontend keeps its own data with a session (`attach`, `attachment`) under a kind it registers at `on-start-api`,
+named after its module, with a codec (`encode` to bytes, `decode`) for when sessions are stored: what the codec leaves
+out is a cache. It goes when the session closes.
 A source also returns a cache per account, which the hub drops when it is unused for `cacheIdleSeconds` or more than
 `maxCachedAccounts` are kept; the source rebuilds it from the account, unseen by the client. Its settings (all
 operational): `maxSessions`, `maxCredentials`, `cacheIdleSeconds` and `maxCachedAccounts`.
@@ -1503,7 +1506,9 @@ being `{ contract, key }` with `key` the account's X25519 secret, whose public k
 list up to 8 secrets, the current one and earlier ones, for coins sealed before a key rotation and not re-sealed since.
 It opens the account's inbox entries with `src/standards/passport/` (no ledger package), and holds each described coin
 whose commitment `core_ledger_state.events` has as an output to the account and whose nullifier it has not as an input,
-by color and exact. Its unshielded holdings are the account's `unshielded_balances`, a lower bound. It declares the
+by color and exact, as the asset `shielded:0x<color>`. Its unshielded holdings are the account's `unshielded_balances`,
+a lower bound, as `unshielded:0x<color>`: the ledger's shielded and unshielded tokens of one color are different
+tokens. It declares the
 index `(contract_address, height) WHERE contract_address IS NOT NULL` on `ledger-events` (§15). Setting (operational):
 `maxInboxEntries`, past which an account is refused, as anyone can append an entry. Each account is its own contract, so
 its decoded state and opened entries live in the session's cache, which the hub bounds, not in a cache per contract.
@@ -1512,6 +1517,20 @@ its decoded state and opened entries live in the session's cache, which the hub 
 (`{ credentials: [{ source, credential }] }`, answering a token), `POST …/v1/holdings` (`{ token, source? }`) and
 `POST …/v1/sessions/close`. Tokens travel in bodies, never in paths. Credentials are secrets: in a TEE, expose it only
 through an attested channel.
+
+`holdings-evm-rpc` shows a session's holdings in MetaMask as ERC-20 tokens on one custom network. `POST
+/holdings-evm-rpc/v1/bind` (`{ token, address }`) binds the session to the EVM address whose balances it shows and
+answers the network to add (`rpcUrl` or `rpcPath`, `chainId`, `chainName`, `nativeCurrency`); `POST …/v1/tokens`
+(`{ token }`) lists its tokens for `wallet_watchAsset`. MetaMask's JSON-RPC is `POST …/v1/rpc/:token`: a wallet takes
+only a URL, so this one token is in a path. Each asset is one token at the last 20 bytes of
+`SHA-256("umbradb:holdings-evm-rpc:token:v1" ‖ asset)`, its balance the session's amount of that asset, for the
+bound address only. Block numbers are heights, and `balanceOf` reads at the call's block. A token stays listed once
+seen, so a watched one reads 0 when emptied. Name, symbol and decimals are the source's, else NIGHT's for
+`unshielded:` and the zero color, else a placeholder naming the form and color (decimals 0) until token metadata is
+read. MetaMask reads balances through Multicall3 even on a custom network, so its address
+(`0xcA11bde05977b3631167028862bE2a173976CA11`) answers `aggregate3`, `tryAggregate`, `aggregate` and `getEthBalance`
+(always 0), each inner call answered as a direct `eth_call` would be. ox encodes and decodes the ABI. The network is
+read-only. Settings (operational): `chainId`, `chainName`, `nativeCurrency` and `publicUrl`.
 
 ## Appendix A. Reference
 
