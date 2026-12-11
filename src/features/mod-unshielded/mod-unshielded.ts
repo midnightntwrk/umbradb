@@ -45,7 +45,7 @@ export const MOD_UNSHIELDED_CHANGES = defineTopic(CHANGES_TOPIC, ChangesMessage,
 /**
  * The messages of a block's applied changes: one per address the block touched, in the order the block first touched
  * them, each with the address's spent and created outputs in the block's order. An address with more than
- * {@link MAX_MESSAGE_CHANGES} changes gets a message that says they were left out and carries none. No change gives
+ * {@link MAX_MESSAGE_CHANGES} changes gets a message that carries none and says so (`incompleteResponse`). No change gives
  * no message.
  */
 export function changeMessages(changes: readonly UnshieldedBlockChange[]): ChangesMessage[] {
@@ -63,7 +63,7 @@ export function changeMessages(changes: readonly UnshieldedBlockChange[]): Chang
     });
   }
   return [...byAddress].map(([address, { spent, created }]) =>
-    spent.length + created.length > MAX_MESSAGE_CHANGES ? { address, leftOut: true, spent: [], created: [] } : { address, leftOut: false, spent, created },
+    spent.length + created.length > MAX_MESSAGE_CHANGES ? { address, incompleteResponse: true, spent: [], created: [] } : { address, spent, created },
   );
 }
 

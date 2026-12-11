@@ -114,13 +114,14 @@ export const ChangeRow = z.strictObject({
 export type ChangeRow = z.output<typeof ChangeRow>;
 
 /**
- * The topic's message: one address's changes of one block, in the ledger's order. `leftOut` is true when the block
- * has more than {@link MAX_MESSAGE_CHANGES} changes of the address: the message then carries no row, and the
+ * The topic's message: one address's changes of one block, in the ledger's order. `incompleteResponse` is in the
+ * message, and `true`, only when the block has more than {@link MAX_MESSAGE_CHANGES} changes of the address: the
+ * message then carries no row, and the
  * subscriber reads `getChanges` for the frame's height.
  */
 export const ChangesMessage = z.strictObject({
   address: bytes32(),
-  leftOut: z.boolean(),
+  incompleteResponse: z.literal(true).optional(),
   spent: z.array(ChangeRow),
   created: z.array(ChangeRow),
 });

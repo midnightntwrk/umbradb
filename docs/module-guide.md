@@ -765,7 +765,7 @@ counts and queue (after a restart, for one).
 
   ```ts
   const bytes32Hex = z.string().regex(/^0x[0-9a-f]{64}$/);
-  const Changes = z.strictObject({ address: bytes32Hex, leftOut: z.boolean(), spent: z.array(Output), created: z.array(Output) });
+  const Changes = z.strictObject({ address: bytes32Hex, spent: z.array(Output), created: z.array(Output) });
 
   const changes = defineTopic("changes", Changes, {
     filter: { address: { max: 256 } },   // a field of Changes: required, 1 to 256 values, typed as the field is
@@ -773,13 +773,13 @@ counts and queue (after a restart, for one).
   });
 
   // In on-db-write, as for any topic:
-  for (const [address, { spent, created }] of changesByAddress) topics.emit(changes, { address, leftOut: false, spent, created });
+  for (const [address, { spent, created }] of changesByAddress) topics.emit(changes, { address, spent, created });
   ```
 
   ```text
   → {"type":"subscribe","topics":{"mod-unshielded.changes":{"address":["0x1f…a2","0x77…0c"]}}}
   ← {"type":"subscribed","topics":["mod-unshielded.changes"],"height":"3672992"}
-  ← {"type":"height","height":"3672993","hash":"0x…","messages":[{"topic":"mod-unshielded.changes","value":{"address":"0x1f…a2","leftOut":false,"spent":[…],"created":[…]}}]}
+  ← {"type":"height","height":"3672993","hash":"0x…","messages":[{"topic":"mod-unshielded.changes","value":{"address":"0x1f…a2","spent":[…],"created":[…]}}]}
   ← {"type":"height","height":"3672994","hash":"0x…","messages":[]}
   ```
 

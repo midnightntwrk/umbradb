@@ -72,8 +72,8 @@ describe("mod-unshielded's messages of a block", () => {
     const messages = changeMessages(changes);
     const row = (id: number, txIndex: number, value = 5n) => ({ intentHash: hex(hash(id)), outputNo: 0, tokenType: hex(new Uint8Array(32)), value, txIndex });
     expect(messages).toEqual([
-      { address: hex(K), leftOut: false, spent: [row(1, 0, 9n)], created: [row(3, 0, 4n), row(5, 3)] },
-      { address: hex(M), leftOut: false, spent: [row(4, 2)], created: [row(2, 0)] },
+      { address: hex(K), spent: [row(1, 0, 9n)], created: [row(3, 0, 4n), row(5, 3)] },
+      { address: hex(M), spent: [row(4, 2)], created: [row(2, 0)] },
     ]);
     // On the wire a value is digits in a string.
     expect(z.encode(ChangesMessage, messages[0] as ChangesMessage)).toMatchObject({ spent: [{ value: "9", txIndex: 0 }] });
@@ -83,8 +83,11 @@ describe("mod-unshielded's messages of a block", () => {
   it("an address with more than 256 changes in a block gets a message that says so and carries no row; 256 are carried", () => {
     const many = (count: number, owner: Uint8Array) => Array.from({ length: count }, (_, i) => change(i % 2 === 0 ? "created" : "spent", owner, i % 256, i));
     const [full, other] = changeMessages([...many(MAX_MESSAGE_CHANGES, K), ...many(MAX_MESSAGE_CHANGES + 1, M)]) as [ChangesMessage, ChangesMessage];
-    expect([full.address, full.leftOut, full.spent.length + full.created.length]).toEqual([hex(K), false, 256]);
-    expect(other).toEqual({ address: hex(M), leftOut: true, spent: [], created: [] });
+    // A whole message has no incompleteResponse field at all; the field is never false.
+    expect([full.address, "incompleteResponse" in full, full.spent.length + full.created.length]).toEqual([hex(K), false, 256]);
+    expect(other).toEqual({ address: hex(M), incompleteResponse: true, spent: [], created: [] });
+    expect(z.encode(ChangesMessage, other)).toEqual({ address: hex(M), incompleteResponse: true, spent: [], created: [] });
+    expect(ChangesMessage.safeParse({ ...full, incompleteResponse: false }).success).toBe(false);
   });
 
   it("emits each message at on-db-write, and nothing for a block without a change", async () => {
@@ -184,9 +187,9 @@ describe.each(PROCESS_BACKENDS)("core-unshielded and mod-unshielded in the proce
         ((await client.until(6)).slice(1) as { type: string; height: string; messages: { topic: string; value: ChangesMessageWire }[] }[]).map((frame) => [
           frame.type,
           frame.height,
-          frame.messages.map((message) => [message.topic, message.value.address, message.value.leftOut, shown(message.value.spent), shown(message.value.created)]),
+          frame.messages.map((message) => [message.topic, message.value.address, "incompleteResponse" in message.value, shown(message.value.spent), shown(message.value.created)]),
         ]);
-      type ChangesMessageWire = { address: string; leftOut: boolean; spent: WireRow[]; created: WireRow[] };
+      type ChangesMessageWire = { address: string; incompleteResponse?: true; spent: WireRow[]; created: WireRow[] };
       type WireRow = { tokenType: string; value: string; txIndex: number; outputNo: number };
       const shown = (rows: WireRow[]) => rows.map((row) => [row.tokenType === `0x${NIGHT_HEX}` ? "NIGHT" : row.tokenType === `0x${OTHER_TOKEN_HEX}` ? "OTHER" : row.tokenType, row.value, row.txIndex, row.outputNo]);
       const TOPIC = "mod-unshielded.changes";

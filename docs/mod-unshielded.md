@@ -130,7 +130,7 @@ a subscription names 1 to 256 addresses and receives only their messages. `addre
 ← { "type": "subscribed", "topics": ["mod-unshielded.changes"], "height": "3672992" }
 ← { "type": "height", "height": "3672993", "hash": "0x…", "messages": [
     { "topic": "mod-unshielded.changes", "value": {
-        "address": "0x1f…a2", "leftOut": false,
+        "address": "0x1f…a2",
         "spent":   [{ "intentHash": "0x…", "outputNo": 0, "tokenType": "0x00…00", "value": "1000000", "txIndex": 0 }],
         "created": [{ "intentHash": "0x…", "outputNo": 1, "tokenType": "0x00…00", "value": "400000", "txIndex": 0 }] } } ] }
 ```
@@ -140,8 +140,13 @@ a subscription names 1 to 256 addresses and receives only their messages. `addre
   `txIndex` is the transaction that created the row (in `created`) or spent it (in `spent`); the frame's `height` is
   the block.
 - A block with no change of a subscription's addresses gives it a frame with no message.
-- `leftOut`: a message carries at most 256 changes. For an address with more in one block, `leftOut` is `true` and
-  both lists are empty: read `getChanges` with `since` set to the height before the frame's.
+- `incompleteResponse`: a message carries at most 256 changes. For an address with more in one block, the message
+  has `"incompleteResponse": true` and both lists are empty: read `getChanges` with `since` set to the height before
+  the frame's. The field is in no other message: it is never `false`.
+
+  ```json
+  { "address": "0x1f…a2", "incompleteResponse": true, "spent": [], "created": [] }
+  ```
 - Nothing is kept for a subscriber that was not connected: after a reconnection, read `getChanges` since the synced
   height, up to the new acknowledgement's height.
 
