@@ -764,8 +764,8 @@ counts and queue (after a restart, for one).
   its message a subscriber may filter by, and you write no filtering code: the emit is the same call.
 
   ```ts
-  const bytes32Hex = z.string().regex(/^0x[0-9a-f]{64}$/);
-  const Changes = z.strictObject({ address: bytes32Hex, spent: z.array(Output), created: z.array(Output) });
+  const addressText = z.string().regex(/^mn_addr(_[a-z0-9-]+)?1[a-z0-9]+$/); // an unshielded address, Bech32m
+  const Changes = z.strictObject({ address: addressText, spent: z.array(Output), created: z.array(Output) });
 
   const changes = defineTopic("changes", Changes, {
     filter: { address: { max: 256 } },   // a field of Changes: required, 1 to 256 values, typed as the field is
@@ -777,9 +777,9 @@ counts and queue (after a restart, for one).
   ```
 
   ```text
-  → {"type":"subscribe","topics":{"mod-unshielded.changes":{"address":["0x1f…a2","0x77…0c"]}}}
+  → {"type":"subscribe","topics":{"mod-unshielded.changes":{"address":["mn_addr_preprod1q…7k","mn_addr_preprod1w…3e"]}}}
   ← {"type":"subscribed","topics":["mod-unshielded.changes"],"height":"3672992"}
-  ← {"type":"height","height":"3672993","hash":"0x…","messages":[{"topic":"mod-unshielded.changes","value":{"address":"0x1f…a2","spent":[…],"created":[…]}}]}
+  ← {"type":"height","height":"3672993","hash":"0x…","messages":[{"topic":"mod-unshielded.changes","value":{"address":"mn_addr_preprod1q…7k","spent":[…],"created":[…]}}]}
   ← {"type":"height","height":"3672994","hash":"0x…","messages":[]}
   ```
 
@@ -951,7 +951,8 @@ configSchema: z.object({
   private-side module that reads it declares `needsLockstep`. Indexes: `(owner, height, tx_index, seq)` and
   `(owner, spent_height, spent_tx_index)` over the spent rows. The feature module `mod-unshielded`
   (`src/features/mod-unshielded/`) requires both items and serves them by address: two routes and one topic with a
-  filter on the address ([docs/mod-unshielded.md](mod-unshielded.md)). It owns no table.
+  filter on the address ([docs/mod-unshielded.md](mod-unshielded.md)). It owns no table, and takes and gives an
+  address as Midnight's Bech32m text (`mn_addr…`, `src/helpers/bech32m.ts`).
   - What a transaction changes comes from the ledger adapter, read with the block's package
     (`ParsedTransaction.unshielded`): every spend and output of its unshielded offers, and the one NIGHT output a claim
     of block rewards or of bridged NIGHT creates. An offer's change counts when the segment that decides it succeeded

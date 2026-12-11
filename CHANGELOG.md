@@ -30,7 +30,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   `GET /mod-unshielded/v1/changes` (those created or spent above a height; one created and spent above it is given
   twice), and the topic `mod-unshielded.changes`,
   filtered by address ([docs/mod-unshielded.md](docs/mod-unshielded.md), module guide §9, operator guide).
-  `core-ledger-state` provides one more block item, `unshielded-totals`.
+  An address is Midnight's Bech32m text of the configured network, `mn_addr1…` or `mn_addr_<network>1…`
+  (`src/helpers/bech32m.ts`). `core-ledger-state` provides one more block item, `unshielded-totals`.
 - Topic filters: a topic declares the top-level fields of its message a subscriber may filter by,
   `defineTopic(name, schema, { filter, indexBy })`, and a `subscribe` gives `topics` as an object from a topic id to a
   filter. A subscriber then gets only the messages whose fields share a value with each field its filter names; the

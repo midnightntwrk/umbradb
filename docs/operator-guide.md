@@ -324,6 +324,10 @@ MOD_UNSHIELDED.entry({ start: 0, config: {} }),
 - **From height 0 only.** `core-unshielded` holds every output since the first block, so its entry starts at 0 with
   the database. A database that ran without it is synced again to have it. `mod-unshielded` holds no state: its entry
   is added to or taken from a database that has `core-unshielded` at any height.
+- **Addresses follow the network.** `mod-unshielded` takes and gives unshielded addresses as Bech32m text of the
+  core's `network`: `mn_addr1…` on mainnet, `mn_addr_preprod1…` on preprod, and so on. On a `custom` network its
+  entry names the network, `MOD_UNSHIELDED.entry({ start: 0, config: { networkId: "dev" } })`, and the module stops
+  the start without it. On a known network `networkId` is refused.
 - **Each block is checked against the ledger state.** After a block's rows are written, the table's count of unspent
   outputs and its unspent NIGHT are compared with the ledger state's own. A difference halts the process at that
   block (`callback-error`, the message gives both pairs of numbers) and nothing of the block is stored. A spend that

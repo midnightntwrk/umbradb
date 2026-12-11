@@ -8,7 +8,7 @@ that syncs by address. Two routes and one topic.
   API (`listen.api`). Implementation: `src/features/mod-unshielded/`.
 - **Topic:** `mod-unshielded.changes`, on the module API's WebSocket: each block's changes of the addresses a
   subscription names (module guide §7, topic filters).
-- **A feature module:** it owns no table and no setting. It needs the core module `core-unshielded`, which stores the
+- **A feature module:** it owns no table. It needs the core module `core-unshielded`, which stores the
   outputs (module guide §9); a configuration enables both, with `core-ledger-state` and what it needs:
 
   ```ts
@@ -18,9 +18,16 @@ that syncs by address. Two routes and one topic.
 
 - **Schemas:** inputs, outputs and the topic's message are zod schemas (`schemas.ts`), which the core keeps as JSON
   Schema. Every input is checked before the handler runs, and every output and message is written with its schema.
-- **Bytes and integers:** bytes are `0x` and lowercase hex, in a request and in an answer. A height and a value are
+- **An address** is the unshielded address as Midnight wallets, the DApp connector and the official indexer write
+  it: Bech32m text over the owner's 32 bytes, `mn_addr1…` on Mainnet and `mn_addr_<network>1…` on any other network
+  (`mn_addr_preprod1…`, `mn_addr_preview1…`, `mn_addr_undeployed1…`), in lowercase. A request's `address`, a
+  subscription's filter and a message's `address` all take and give this text, and no other form: hex, an address
+  of another network, another kind of address (`mn_shield-addr…`, `mn_dust…`) and an uppercase form are refused.
+- **The network** is the core's `network` setting. On a `custom` network the module's one setting, `networkId`,
+  names it (`MOD_UNSHIELDED.entry({ start: 0, config: { networkId: "dev" } })` gives `mn_addr_dev1…`); it is
+  required there and refused on a known network.
+- **Other bytes and integers:** an intent hash, a token type and a block hash are `0x` and lowercase hex. A height and a value are
   digits in a string, which no JSON reader rounds; an output number and a transaction's index are JSON numbers.
-- **An address** is the owner's 32 bytes. A wallet that holds a Bech32m address decodes it to its 32 bytes first.
 - **Public data:** an address and its outputs are public on chain. The server sees which address a request names.
 
 ## A wallet's sync
@@ -41,13 +48,13 @@ The balance of a token is the sum of the unspent rows (`spentHeight` null) of it
 Every output of an address, spent or not, in creation order.
 
 ```
-GET /mod-unshielded/v1/outputs?address=0x1f…a2
-GET /mod-unshielded/v1/outputs?address=0x1f…a2&limit=500&cursor=<nextCursor>
+GET /mod-unshielded/v1/outputs?address=mn_addr_preprod1q…7k
+GET /mod-unshielded/v1/outputs?address=mn_addr_preprod1q…7k&limit=500&cursor=<nextCursor>
 ```
 
 | Parameter | Value |
 |---|---|
-| `address` | the owner address: `0x` and 64 lowercase hex digits; required |
+| `address` | the owner's unshielded address of this network, as Bech32m text (`mn_addr_preprod1…` on Preprod); required |
 | `limit` | rows a page, 1 to 1,000; 100 without it |
 | `cursor` | the `nextCursor` of an earlier answer of this route for the same address |
 
@@ -57,7 +64,7 @@ The outputs of an address created above `since` or spent above it. An output cre
 not returned: the wallet already holds it as spent.
 
 ```
-GET /mod-unshielded/v1/changes?address=0x1f…a2&since=3672000
+GET /mod-unshielded/v1/changes?address=mn_addr_preprod1q…7k&since=3672000
 ```
 
 | Parameter | Value |
@@ -123,14 +130,16 @@ Both routes answer the same shape.
 
 For each block, one message per address the block touched. The topic declares a filter on the message's `address`:
 a subscription names 1 to 256 addresses and receives only their messages. `address` is required, so the list form of
-`subscribe`, which gives no filter, is refused for this topic.
+`subscribe`, which gives no filter, is refused for this topic. A filter's value is compared with the message's
+`address` as text, so give each address exactly as the wallet writes it for this network, in lowercase: a value in
+another form is accepted and matches no message.
 
 ```jsonc
-→ { "type": "subscribe", "topics": { "mod-unshielded.changes": { "address": ["0x1f…a2"] } } }
+→ { "type": "subscribe", "topics": { "mod-unshielded.changes": { "address": ["mn_addr_preprod1q…7k"] } } }
 ← { "type": "subscribed", "topics": ["mod-unshielded.changes"], "height": "3672992" }
 ← { "type": "height", "height": "3672993", "hash": "0x…", "messages": [
     { "topic": "mod-unshielded.changes", "value": {
-        "address": "0x1f…a2",
+        "address": "mn_addr_preprod1q…7k",
         "spent":   [{ "intentHash": "0x…", "outputNo": 0, "tokenType": "0x00…00", "value": "1000000", "txIndex": 0 }],
         "created": [{ "intentHash": "0x…", "outputNo": 1, "tokenType": "0x00…00", "value": "400000", "txIndex": 0 }] } } ] }
 ```
@@ -145,7 +154,7 @@ a subscription names 1 to 256 addresses and receives only their messages. `addre
   the frame's. The field is in no other message: it is never `false`.
 
   ```json
-  { "address": "0x1f…a2", "incompleteResponse": true, "spent": [], "created": [] }
+  { "address": "mn_addr_preprod1q…7k", "incompleteResponse": true, "spent": [], "created": [] }
   ```
 - Nothing is kept for a subscriber that was not connected: after a reconnection, read `getChanges` since the synced
   height, up to the new acknowledgement's height.
@@ -157,7 +166,7 @@ echoes the input.
 
 | Kind | Code | When |
 |---|---|---|
-| `invalid-argument` (400) | `invalid-request` | a missing or malformed `address`, `since`, `limit` or `cursor`, a parameter the route does not declare, or a cursor this route did not give for that address (and, for `getChanges`, that `since`) |
+| `invalid-argument` (400) | `invalid-request` | a missing `address` or one that is not an unshielded address of this network, a malformed `since`, `limit` or `cursor`, a parameter the route does not declare, or a cursor this route did not give for that address (and, for `getChanges`, that `since`) |
 | `out-of-range` | `since-above-height` | `getChanges` with a `since` above the committed height |
 | `out-of-range` | `height-not-committed` | a cursor whose pass read at a height this database has not committed (a cursor of another server) |
 

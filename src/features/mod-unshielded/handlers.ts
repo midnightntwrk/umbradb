@@ -6,11 +6,15 @@
  * later page is read at that height, whatever committed since, so a pass shows no output created and no spend made
  * above it. That height is the `since` of the wallet's next `getChanges`.
  *
+ * **An address** is the unshielded address text of the process's network (`../../helpers/bech32m.ts`); `prefix` is
+ * that network's (`mn_addr`, `mn_addr_preprod`, …). The table's `owner` is its 32 bytes.
+ *
  * **A cursor** is opaque text a route gave. It holds the address, and for `getChanges` the `since`, of the request it
  * pages: given with another, it is refused. It is a position and no permission: a request reads only its own
  * address's rows wherever a cursor points.
  */
 
+import { decodeUnshieldedAddress } from "../../helpers/bech32m.js";
 import { pageCursor } from "../../helpers/page-cursor.js";
 import { invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
 import { ChangesCursor, type ChangesRequest, DEFAULT_LIMIT, type Output, OutputsCursor, type OutputsRequest, type OutputsResponse } from "./schemas.js";
@@ -19,8 +23,12 @@ import { blockHashAt, type CreatedKey, type OutputRow, outputsCreated, outputsSp
 /** Bytes as a route writes them: `0x` and lowercase hex. */
 export const hex0x = (bytes: Uint8Array): string => `0x${Buffer.from(bytes).toString("hex")}`;
 
-/** The bytes of `0x` hex a schema accepted. */
-const bytesOf = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex.slice(2), "hex"));
+/** The 32 bytes of an address its request's schema accepted for the network of `prefix`. */
+function ownerOf(prefix: string, address: string): Uint8Array {
+  const owner = decodeUnshieldedAddress(prefix, address);
+  if (owner === undefined) throw invalidRequest("address: expected an unshielded address of this network");
+  return owner;
+}
 
 /** A block's time as an answer writes it: RFC 3339 in UTC, with milliseconds when it has any. */
 export function blockTimeText(ms: bigint): string {
@@ -62,12 +70,12 @@ async function readAt(pass: bigint | undefined, { read, height, hash }: RouteCon
 }
 
 /** The handler of `getOutputs`: every output of the address, spent or not, in creation order, a page at a time. */
-export async function selectOutputs(input: OutputsRequest, context: RouteContext): Promise<OutputsResponse> {
+export async function selectOutputs(prefix: string, input: OutputsRequest, context: RouteContext): Promise<OutputsResponse> {
   const limit = input.limit ?? DEFAULT_LIMIT;
   const cursor = input.cursor === undefined ? undefined : outputsCursors.decode(input.cursor);
   if (cursor !== undefined && cursor.a !== input.address) throw invalidRequest("cursor: not a cursor this route issued for this address");
   const { at, hash } = await readAt(cursor?.h, context);
-  const rows = await outputsCreated(context.read, at, bytesOf(input.address), -1n, cursor?.k, limit + 1);
+  const rows = await outputsCreated(context.read, at, ownerOf(prefix, input.address), -1n, cursor?.k, limit + 1);
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return {
@@ -88,7 +96,7 @@ export async function selectOutputs(input: OutputsRequest, context: RouteContext
  * own index, with none to skip. A client keeps one row per `intentHash` and `outputNo`, so the second copy replaces
  * the first with the same values; a client that counts or lists an answer's rows drops the repeats first.
  */
-export async function selectChanges(input: ChangesRequest, context: RouteContext): Promise<OutputsResponse> {
+export async function selectChanges(prefix: string, input: ChangesRequest, context: RouteContext): Promise<OutputsResponse> {
   const limit = input.limit ?? DEFAULT_LIMIT;
   const cursor = input.cursor === undefined ? undefined : changesCursors.decode(input.cursor);
   if (cursor !== undefined && (cursor.a !== input.address || cursor.s !== input.since)) {
@@ -96,7 +104,7 @@ export async function selectChanges(input: ChangesRequest, context: RouteContext
   }
   const { at, hash } = await readAt(cursor?.h, context);
   if (input.since > at) throw new RouteError("out-of-range", "since-above-height", "since: above the committed height");
-  const owner = bytesOf(input.address);
+  const owner = ownerOf(prefix, input.address);
   const bound = { a: input.address, s: input.since, h: at };
 
   const page: OutputRow[] = [];
