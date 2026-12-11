@@ -21,6 +21,8 @@
  * in publication order: an item it may use that no part provides is absent. Before that it is empty, so no
  * `on-start-db` depends on the order of its providers' setups.
  *
+ * **`provided`** reads the graph, so it answers from `on-start-db` on. An `absent` item is not provided.
+ *
  * **`process-item-missing`.** The seal refuses startup when a module of this process requires or may use an item,
  * some part declares it with the `process` lifetime, and it was not published, unless the process has none of it
  * ({@link ProcessContextsInput.absent}: no node client while it reads a host's in-memory chain). A module of this
@@ -131,6 +133,8 @@ export class ProcessContexts implements MisuseReports {
   readonly #revisionsOf: (id: string) => readonly Revision[];
   /** The process items this process has none of (see {@link ProcessContextsInput.absent}). */
   readonly #absent: ReadonlySet<string>;
+  /** The items running parts or public modules provide, less `#absent`. */
+  readonly #provided: ReadonlySet<string>;
   readonly #contexts = new Map<string, ProcessContext>();
   /** Each published item's value and the module that published it, in publication order. */
   readonly #published = new Map<string, { readonly module: string; readonly value: unknown }>();
@@ -147,6 +151,13 @@ export class ProcessContexts implements MisuseReports {
     this.#running = new Set(input.graph.ranges.flatMap((range) => range.order.map((part) => part.id)));
     this.#revisionsOf = input.revisionsOf ?? (() => []);
     this.#absent = new Set(input.absent ?? []);
+    const provided = new Set<string>();
+    for (const range of input.graph.ranges) {
+      for (const part of range.order) for (const { name } of part.provides) provided.add(name);
+      for (const item of range.publicItems ?? []) provided.add(item);
+    }
+    for (const item of this.#absent) provided.delete(item);
+    this.#provided = provided;
   }
 
   /** Whether the seal ran: from `on-start-api` on. */
@@ -172,6 +183,7 @@ export class ProcessContexts implements MisuseReports {
         ),
         revisions: Object.freeze([...this.#revisionsOf(id)]),
         publish: (item: string, value: unknown): void => this.#publish(part, item, value),
+        provided: (item: string): boolean => this.#provided.has(item),
       });
       this.#contexts.set(id, context);
     }

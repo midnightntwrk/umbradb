@@ -199,6 +199,8 @@ export interface ProcessContext {
   revisions: readonly Revision[];
   /** Publishes a `process` item the module provides. Call it once, from `on-start-db`. */
   publish(item: string, value: unknown): void;
+  /** Whether some part this process may run provides `item`: how a module tells whether a `mayUse` item is there. */
+  provided(item: string): boolean;
 }
 
 /** A block header from the block source: either announced as the best block, or dropped in a rollback. */

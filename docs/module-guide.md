@@ -946,7 +946,8 @@ const then = await metadata.read(read, "token-1", block.height - 10n);  // as of
 - **Items a module may use** (`mayUse`). A module that can do without an item lists it there instead of in
   `requires`. Where a part provides it, it counts as required: the module runs after the provider, and a cycle or a
   mid-chain start is refused as for a required item. Where none does, startup accepts the module and the item is
-  absent: `p.items.get(item)` is undefined, and the provider's tables may not exist, so check before reading them. An
+  absent: `p.items.get(item)` is undefined, and the provider's tables may not exist. `p.provided(item)` says which.
+  Prefer a process item where you can: a reader its provider publishes keeps the provider's tables its own. An
   index you declare on such an item (`tableIndexes`, §15) is built only while a module provides it.
 - **Shared items and provider functions** (rarely needed). Several modules may provide one item if at most one runs at
   each height, as the two contract-log providers do; a shared `table` item's schema is the item's name, and every
