@@ -69,7 +69,8 @@ export type Output = z.output<typeof Output>;
 
 /**
  * Both routes' output: the committed height and block hash the rows were read at, the rows, and the cursor of the
- * next page (null on the last). Every page of one pass states the first page's height.
+ * next page (null on the last). Every page of one pass states the first page's height. A pass of `getChanges` gives
+ * an output created and spent above `since` twice, the same row both times (`./handlers.ts`).
  */
 export const OutputsResponse = z.strictObject({
   height: height(),
@@ -93,8 +94,8 @@ export type OutputsCursor = z.output<typeof OutputsCursor>;
 
 /**
  * A `getChanges` cursor: the address (`a`), the request's `since` (`s`), the height the pass reads at (`h`), and
- * where it is: after the place `k` among the outputs created after `since` (`p` `created`), or among those created
- * earlier and spent after it (`p` `spent`; `k` null at their start). Neither route takes the other's cursor.
+ * where it is: after the place `k` among the outputs created after `since` (`p` `created`), or among those spent
+ * after it (`p` `spent`; `k` null at their start). Neither route takes the other's cursor.
  */
 export const ChangesCursor = z.union([
   z.strictObject({ a: bytes32(), s: height(), h: height(), p: z.literal("created"), k: CreatedKey }),

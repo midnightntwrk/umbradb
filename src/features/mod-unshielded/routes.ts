@@ -21,7 +21,8 @@ export const getOutputs = defineRoute({
 /** `mod-unshielded.getChanges`, over HTTP `GET /mod-unshielded/v1/changes`, its input in the query. */
 export const getChanges = defineRoute({
   name: "getChanges",
-  description: "The unshielded outputs of an address created above a height or spent above it, a page at a time, with the committed height and block hash read.",
+  description:
+    "The unshielded outputs of an address created above a height or spent above it, a page at a time, with the committed height and block hash read. An output created and spent above the height is given twice, the same row both times.",
   input: ChangesRequest,
   output: OutputsResponse,
   http: { method: "GET", path: "/v1/changes" },

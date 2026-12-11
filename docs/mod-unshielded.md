@@ -28,8 +28,8 @@ that syncs by address. Two routes and one topic.
 1. **All of it, once.** Read `getOutputs` for the address, following `nextCursor` to the last page. Every page states
    the same `height`: keep it as the synced height.
 2. **Then only what changed.** Read `getChanges` with `since` set to the synced height, again to the last page, and
-   replace the copy of each returned row, by `intentHash` and `outputNo`. The answer's `height` is the new synced
-   height.
+   replace the copy of each returned row, by `intentHash` and `outputNo`. A row may be returned twice (see
+   `getChanges`): replacing by that key drops the repeat. The answer's `height` is the new synced height.
 3. **Live.** Subscribe to `mod-unshielded.changes` with the address. The acknowledgement gives a committed height H:
    read `getChanges` once more, up to H, then apply each frame from H + 1 on. A frame's height is then the synced
    height.
@@ -67,9 +67,15 @@ GET /mod-unshielded/v1/changes?address=0x1f…a2&since=3672000
 | `limit` | as for `getOutputs` |
 | `cursor` | the `nextCursor` of an earlier answer of this route for the same address and `since` |
 
-Rows come in two parts, an output in one of them only, so no page repeats a row: first the outputs created above
-`since`, in creation order (each with its spend, if it has one); then the outputs created at or below `since` and
-spent above it, by where they were spent.
+Rows come in two parts: first the outputs created above `since`, in creation order (each with its spend, if it has
+one); then the outputs spent above `since`, by where they were spent.
+
+**A row may be returned twice. This is by design, and a client drops the repeats.** An output created above `since`
+and spent above it is in both parts, on the same page or on two pages of the pass, with the same values both times.
+Each part then reads exactly the rows of its page from its own index, with no row to skip, so a page costs the same
+for every address. A client that keeps one row per `intentHash` and `outputNo` and replaces it with each returned
+row needs nothing more; a client that counts or lists an answer's rows drops the repeats by that key first.
+`getOutputs` returns every row once.
 
 ## Answer
 
@@ -109,8 +115,9 @@ Both routes answer the same shape.
 | One height for a pass | The first page is read at the latest committed height. Its cursor carries that height, and every later page is read at it and states it, with that block's hash: a pass shows no output created and no spend made above it, however many blocks commit while the wallet pages. What changed meanwhile comes with the next `getChanges` since that height. |
 | What counts | An output exists when the part of the transaction that creates it applied: a guaranteed offer's when the transaction did not fail, a fallible offer's when its own segment succeeded, a claim's when the claim succeeded. A spend counts by the same rule. A failed transaction changes nothing. |
 | Claims | A claim of block rewards or of bridged NIGHT gives one NIGHT output with output number 0. |
-| Rows are replaced, never removed | A row is returned again only to say it is now spent. No row a wallet holds ever becomes invalid: the database holds finalized blocks only. |
-| Bounded cost | Each page reads one index of the table in its order, `limit` rows and one more; no request reads all the rows of an address. |
+| Rows are replaced, never removed | A row a wallet holds is returned again to say it is now spent. No row a wallet holds ever becomes invalid: the database holds finalized blocks only. |
+| Repeats in `getChanges` | A pass of `getChanges` returns an output created and spent above `since` twice, the same row both times. A client drops repeats by `intentHash` and `outputNo`. |
+| Bounded cost | Each page reads its rows from one index of the table in its order (a `getChanges` page that crosses from the first part to the second, from each of the two), `limit` rows and one or two more; no request reads all the rows of an address and none skips rows. |
 
 ## The topic `mod-unshielded.changes`
 

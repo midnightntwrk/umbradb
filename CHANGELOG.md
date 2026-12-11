@@ -27,7 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/).
   created and updated once when it is spent, and refuses a block whose spend matches no unspent row or after which
   the table's unspent count and NIGHT differ from the ledger state's. `mod-unshielded` (`MOD_UNSHIELDED`, a feature
   module without state) serves the table: `GET /mod-unshielded/v1/outputs` (every output of an address) and
-  `GET /mod-unshielded/v1/changes` (those created or spent above a height), and the topic `mod-unshielded.changes`,
+  `GET /mod-unshielded/v1/changes` (those created or spent above a height; one created and spent above it is given
+  twice), and the topic `mod-unshielded.changes`,
   filtered by address ([docs/mod-unshielded.md](docs/mod-unshielded.md), module guide §9, operator guide).
   `core-ledger-state` provides one more block item, `unshielded-totals`.
 - Topic filters: a topic declares the top-level fields of its message a subscriber may filter by,

@@ -6,7 +6,8 @@
  * - **Two routes**, under the module's namespace, registered with the core, which checks their inputs and outputs
  *   against their zod schemas (`./schemas.ts`):
  *   - `getOutputs`, `GET /mod-unshielded/v1/outputs`: every output of an address, spent or not, in creation order;
- *   - `getChanges`, `GET /mod-unshielded/v1/changes`: the address's outputs created above a height or spent above it.
+ *   - `getChanges`, `GET /mod-unshielded/v1/changes`: the address's outputs created above a height or spent above it
+ *     (one created and spent above it comes twice, the same row).
  * - **One topic**, `mod-unshielded.changes`: for each block, one message per address the block touched, with the
  *   address's spent and created outputs in the ledger's order ({@link changeMessages}). It declares a filter on the
  *   message's `address`, so a subscriber names its addresses and the core sends it only their messages

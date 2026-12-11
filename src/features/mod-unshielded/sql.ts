@@ -80,13 +80,15 @@ export async function outputsCreated(
 // $2: the owner; $3: since; $4..$8: the place to read after; $9: the page.
 const SPENT_SQL = `SELECT ${COLUMNS}
   ${FROM}
- WHERE o.owner = $2 AND o.spent_height > $3::bigint AND o.spent_height <= $1::bigint AND o.height <= $3::bigint
+ WHERE o.owner = $2 AND o.spent_height > $3::bigint AND o.spent_height <= $1::bigint
    AND (o.spent_height, o.spent_tx_index, o.height, o.tx_index, o.seq) > ($4::bigint, $5::bigint, $6::bigint, $7::bigint, $8::integer)
  ORDER BY o.spent_height, o.spent_tx_index, o.height, o.tx_index, o.seq LIMIT $9`;
 
 /**
- * Up to `limit` outputs of `owner` created at or below `since` and spent above it, at or below `at`, the read's
- * height, by where they were spent, after the place `after` (from the first without one).
+ * Up to `limit` outputs of `owner` spent above `since` and at or below `at`, the read's height, by where they were
+ * spent, after the place `after` (from the first without one). It takes them whenever they were created, so the
+ * statement reads only the rows of its page from the index of spent rows and skips none: an output created above
+ * `since` too is also among {@link outputsCreated}'s rows for the same `since`.
  */
 export async function outputsSpentSince(
   read: Pick<ReadHandle, "query">,

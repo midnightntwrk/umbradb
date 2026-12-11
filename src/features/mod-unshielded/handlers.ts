@@ -80,9 +80,13 @@ export async function selectOutputs(input: OutputsRequest, context: RouteContext
 
 /**
  * The handler of `getChanges`: the address's outputs created above `since` or spent above it, a page at a time: first
- * those created above `since`, in creation order, then those created earlier and spent above it, by where they were
- * spent. An output is in one of the two, so no page repeats a row. A `since` above the committed height is refused
- * `out-of-range`.
+ * those created above `since`, in creation order, then those spent above it, by where they were spent. A `since`
+ * above the committed height is refused `out-of-range`.
+ *
+ * **A row may come twice, by design.** An output created above `since` and spent above it is in both parts, the same
+ * row both times (the first part already gives its spend). Each part then reads exactly the rows of its page from its
+ * own index, with none to skip. A client keeps one row per `intentHash` and `outputNo`, so the second copy replaces
+ * the first with the same values; a client that counts or lists an answer's rows drops the repeats first.
  */
 export async function selectChanges(input: ChangesRequest, context: RouteContext): Promise<OutputsResponse> {
   const limit = input.limit ?? DEFAULT_LIMIT;

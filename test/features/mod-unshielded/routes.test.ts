@@ -14,7 +14,8 @@ import { BACKENDS } from "../../db/backends.js";
  * PGlite: a chain of six blocks (90 to 120) written with the core module's own block write, then read through each
  * route's handler with its input schema.
  * - `getOutputs`: every output of an address in creation order, pages and their cursors, the height and hash read at;
- * - `getChanges`: the outputs created above `since` or spent above it, each once, across pages;
+ * - `getChanges`: the outputs created above `since`, then those spent above it, across pages; an output in both is
+ *   given twice, the same row;
  * - a pass reads at its first page's height while blocks commit;
  * - what each input schema and each cursor refuses.
  */
@@ -177,39 +178,45 @@ describe.each(BACKENDS)("mod-unshielded's routes on $name", (backend) => {
       expect(second).toEqual({ height: "110", hash: blockHash(110n), outputs: [row(o3, 95n), row(o4, 110n)], nextCursor: null });
       // The next read of changes since that height returns what changed while it paged.
       const changes = await ask(db, getChanges, { address: hex(K), since: second.height });
-      expect(changes.outputs).toEqual([row(o6, 115n, ["120", 4]), row(o5, 120n), row(o1, 90n, ["120", 0])]);
+      expect(changes.outputs).toEqual([row(o6, 115n, ["120", 4]), row(o5, 120n), row(o1, 90n, ["120", 0]), row(o6, 115n, ["120", 4])]);
     });
   });
 
-  it("getChanges gives the outputs created above since or spent above it, and no other", async () => {
+  it("getChanges gives the outputs created above since, then those spent above it, and no other; one in both comes twice, the same row", async () => {
     await withChain(120n, async (db) => {
       const answer = await ask(db, getChanges, { address: hex(K), since: "100" });
       expect(answer).toEqual({
         height: "120",
         hash: blockHash(120n),
-        // Created above 100, in creation order (o6 with its spend); then created earlier and spent above 100.
-        outputs: [row(o4, 110n), row(o6, 115n, ["120", 4]), row(o5, 120n), row(o1, 90n, ["120", 0])],
+        // Created above 100, in creation order (o6 with its spend); then spent above 100, by where: o6 again, the same row.
+        outputs: [row(o4, 110n), row(o6, 115n, ["120", 4]), row(o5, 120n), row(o1, 90n, ["120", 0]), row(o6, 115n, ["120", 4])],
         nextCursor: null,
       });
       // o2 was created at 90 and spent at 95: not a change since 100, and one since 90 (o3 is created above 90).
       expect(answer.outputs).not.toContainEqual(row(o2, 90n, ["95", 0]));
       expect((await ask(db, getChanges, { address: hex(K), since: 90 })).outputs).toEqual([
-        row(o3, 95n), row(o4, 110n), row(o6, 115n, ["120", 4]), row(o5, 120n), row(o2, 90n, ["95", 0]), row(o1, 90n, ["120", 0]),
+        row(o3, 95n), row(o4, 110n), row(o6, 115n, ["120", 4]), row(o5, 120n), row(o2, 90n, ["95", 0]), row(o1, 90n, ["120", 0]), row(o6, 115n, ["120", 4]),
       ]);
+      // A client that keeps one row per intent hash and output number drops the repeat: five rows, four outputs changed since 100.
+      const keys = new Set(answer.outputs.map((output) => `${output.intentHash}:${output.outputNo}`));
+      expect([answer.outputs.length, keys.size]).toEqual([5, 4]);
+      // An output created and spent at or below since is in neither part, and getOutputs gives every row once.
+      const all = (await ask(db, getOutputs, { address: hex(K) })).outputs;
+      expect(new Set(all.map((output) => `${output.intentHash}:${output.outputNo}`)).size).toBe(all.length);
       // Nothing changed after the height read: an empty list that states it.
       expect(await ask(db, getChanges, { address: hex(K), since: "120" })).toEqual({ height: "120", hash: blockHash(120n), outputs: [], nextCursor: null });
       expect((await ask(db, getChanges, { address: hex(hash(0x77)), since: 0 })).outputs).toEqual([]);
     });
   });
 
-  it("getChanges pages across both parts, each row once, whatever the limit", async () => {
+  it("getChanges pages across both parts and gives the same rows in the same order, whatever the limit", async () => {
     await withChain(120n, async (db) => {
       const whole = (await ask(db, getChanges, { address: hex(K), since: 90 })).outputs;
-      expect(whole).toHaveLength(6);
-      for (const limit of [1, 2, 3, 4, 5, 6, 7]) {
+      expect(whole).toHaveLength(7);
+      for (const limit of [1, 2, 3, 4, 5, 6, 7, 8]) {
         const all = await pages(db, getChanges, { address: hex(K), since: 90, limit });
         expect(all.flatMap((page) => page.outputs), `limit ${limit}`).toEqual(whole);
-        expect(all.map((page) => page.outputs.length), `limit ${limit}`).toEqual([...Array(Math.floor(6 / limit)).fill(limit), ...(6 % limit === 0 ? [] : [6 % limit])]);
+        expect(all.map((page) => page.outputs.length), `limit ${limit}`).toEqual([...Array(Math.floor(7 / limit)).fill(limit), ...(7 % limit === 0 ? [] : [7 % limit])]);
         expect(all.at(-1)?.nextCursor, `limit ${limit}`).toBeNull();
         for (const page of all) expect(page).toMatchObject({ height: "120", hash: blockHash(120n) });
       }

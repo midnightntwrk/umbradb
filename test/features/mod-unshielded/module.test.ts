@@ -215,6 +215,8 @@ describe.each(PROCESS_BACKENDS)("core-unshielded and mod-unshielded in the proce
         ["11", "6", "6", 1],
         ["4000000", "1", "3", 0],
         ["3000000", "2", "3", 0],
+        // Created and spent above height 2: given in both parts, the same row.
+        ["11", "6", "6", 1],
       ]);
 
       // Each wallet's unspent rows are the ledger's own set for its address after block 7.
