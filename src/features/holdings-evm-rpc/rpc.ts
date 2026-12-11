@@ -92,8 +92,8 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const QUANTITY = /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/;
 const DATA = /^0x(?:[0-9a-fA-F]{2})*$/;
 
-const hex = (bytes: Uint8Array): string => `0x${Buffer.from(bytes).toString("hex")}`;
-const quantity = (n: bigint | number): string => `0x${n.toString(16)}`;
+const hex = (bytes: Uint8Array): Hex.Hex => `0x${Buffer.from(bytes).toString("hex")}`;
+const quantity = (n: bigint | number): Hex.Hex => `0x${n.toString(16)}`;
 
 const invalidParams = (message: string) => new RpcRefusal(RPC_ERRORS.invalidParams, message);
 const reverted = (message: string) => new RpcRefusal(RPC_ERRORS.reverted, `execution reverted: ${message}`, "0x");
@@ -138,7 +138,7 @@ async function getBlock(params: readonly unknown[], context: RpcContext): Promis
   };
 }
 
-async function call(params: readonly unknown[], context: RpcContext): Promise<string> {
+async function call(params: readonly unknown[], context: RpcContext): Promise<Hex.Hex> {
   const [transaction] = params;
   if (typeof transaction !== "object" || transaction === null) throw invalidParams("the call must be an object");
   const { to, data, input } = transaction as Record<string, unknown>;
@@ -147,7 +147,7 @@ async function call(params: readonly unknown[], context: RpcContext): Promise<st
   if (typeof calldata !== "string" || !DATA.test(calldata)) throw invalidParams("data must be hex bytes");
   const height = await heightOf(params[1], context);
   if (height === null) throw new RpcRefusal(RPC_ERRORS.server, "the block is not committed yet");
-  return callAt(hex(target).toLowerCase() as Hex.Hex, calldata.toLowerCase() as Hex.Hex, height, context, false);
+  return callAt(hex(target), calldata.toLowerCase() as Hex.Hex, height, context, false);
 }
 
 /**
@@ -178,7 +178,7 @@ async function callAt(target: Hex.Hex, calldata: Hex.Hex, height: bigint, contex
 
   const selector = calldata.slice(0, 10);
   if (selector === SELECTORS.balanceOf) {
-    let owner: string;
+    let owner: Hex.Hex;
     try {
       [owner] = AbiFunction.decodeData(ERC20.balanceOf, calldata);
     } catch (error) {
