@@ -1,6 +1,20 @@
 import type * as v9 from "../../vendor/ledger/v9/pkg/midnight_ledger_wasm_v9_fs.js";
-import type { ParsedTransaction, TransactionResult, UnshieldedChange } from "../../src/ledger/types.js";
-import { type ContractFixture, emitCall, FAILING_PROGRAM, hex, type Ledger, NETWORK_ID, type RawPackage, T0 } from "./adapter-fixtures.js";
+import { loadLedgerPackage } from "../../src/ledger/load.js";
+import type { ParsedTransaction, StateHandle, TransactionResult, UnshieldedChange } from "../../src/ledger/types.js";
+import {
+  block,
+  type ContractFixture,
+  contractFixture,
+  emitCall,
+  FAILING_PROGRAM,
+  hex,
+  type Ledger,
+  NETWORK_ID,
+  RAW,
+  type RawPackage,
+  systemTransaction,
+  T0,
+} from "./adapter-fixtures.js";
 
 // Transactions with unshielded offers and claims for the adapter's unshielded tests, built and signed with the
 // vendored packages' published API, never through the adapters under test. What each one does to the ledger's set of
@@ -153,4 +167,134 @@ export function totalsOf(set: readonly string[]): { count: bigint; night: bigint
     if (type === NIGHT_HEX) night += BigInt(value);
   }
   return { count: BigInt(set.length), night };
+}
+
+/** One block of {@link recordedChain}: what the adapter parsed and the ledger answered, and the ledger's set after it. */
+export interface RecordedBlock {
+  readonly height: bigint;
+  readonly what: string;
+  readonly transactions: readonly ParsedTransaction[];
+  /** The ledger's result of each transaction (`segment-results`). */
+  readonly results: readonly TransactionResult[];
+  /** Each transaction's chain outcome (`tx-results`). */
+  readonly outcomes: readonly ("success" | "partial" | "failure")[];
+  /** The ledger's set of unspent outputs after the block, each as {@link utxoText}, sorted. */
+  readonly set: readonly string[];
+  /** The totals of the ledger's set after the block, as the adapter reads them. */
+  readonly totals: { readonly count: bigint; readonly night: bigint };
+}
+
+/**
+ * A chain of seven blocks built with `ledger`'s package and applied through its adapter, each block with the
+ * ledger's own set after it:
+ * 1. two claims that apply, a deploy and a claim the ledger fails;
+ * 2. outcome `success`: a guaranteed spend with two outputs and a fallible output;
+ * 3. outcome `partial`: two intents, the second's fallible segment failing;
+ * 4. a spend the ledger fails;
+ * 5. a transaction the chain reports failed, and a system transaction;
+ * 6. an output created and spent by two transactions of one block;
+ * 7. no transaction.
+ */
+export async function recordedChain(ledger: Ledger): Promise<{ readonly a: Wallet; readonly b: Wallet; readonly blocks: readonly RecordedBlock[] }> {
+  const raw = RAW[ledger];
+  const adapter = await loadLedgerPackage(ledger, { networkId: NETWORK_ID });
+  const a = wallet(raw);
+  const b = wallet(raw);
+  const contract = await contractFixture(raw, T0 + 600_000);
+  const asRaw = (handle: StateHandle): v9.LedgerState => handle as unknown as v9.LedgerState;
+  let state = asRaw(adapter.emptyState()).testingDistributeNight(a.address, 9_000_000n, new Date(T0)) as unknown as StateHandle;
+  const blocks: RecordedBlock[] = [];
+  const next = (what: string, bytes: Uint8Array[], given?: ("success" | "partial" | "failure")[]): RecordedBlock => {
+    const height = BigInt(blocks.length + 1);
+    const transactions = bytes.map((transaction, index) => adapter.parseTransaction(transaction, index));
+    const applied = adapter.apply(
+      state,
+      block(bytes, {
+        height,
+        timestampMs: BigInt(T0) + height * 6_000n,
+        parentTimestampMs: BigInt(T0) + (height - 1n) * 6_000n,
+        ...(given === undefined ? {} : { outcomes: given }),
+      }),
+    );
+    state = applied.state;
+    const recorded: RecordedBlock = {
+      height,
+      what,
+      transactions,
+      results: applied.output.results,
+      outcomes: given ?? applied.output.results.map((result) => result.outcome),
+      set: ledgerSet(asRaw(state)),
+      totals: adapter.unshieldedTotals(state),
+    };
+    blocks.push(recorded);
+    return recorded;
+  };
+  const owned = (owner: Wallet): v9.Utxo[] => {
+    const utxo = asRaw(state).utxo;
+    return [...utxo.filter(owner.address)].sort((x, y) => Number(y.value - x.value));
+  };
+  const offers = (intents: [number, IntentOffers][]): Uint8Array => offersTransaction(raw, ledger, new Map(intents));
+
+  next("claims", [
+    claimTransaction(raw, a, 5_000_000n, "a1".repeat(32)),
+    claimTransaction(raw, a, 4_000_000n, "a2".repeat(32)),
+    contract.deploy,
+    claimTransaction(raw, a, 6_000_000n, "a3".repeat(32)),
+  ]);
+  const [five, four] = owned(a) as [v9.Utxo, v9.Utxo];
+  next("success", [
+    offers([
+      [
+        1,
+        {
+          guaranteed: {
+            spends: [{ utxo: five, by: a }],
+            outputs: [
+              { value: 2_000_000n, owner: b.address, type: NIGHT_HEX },
+              { value: 3_000_000n, owner: a.address, type: NIGHT_HEX },
+            ],
+          },
+          fallible: { spends: [], outputs: [{ value: 7n, owner: b.address, type: OTHER_TOKEN_HEX }] },
+        },
+      ],
+    ]),
+  ]);
+  const three = owned(a).find((utxo) => utxo.value === 3_000_000n) as v9.Utxo;
+  next("partial", [
+    offers([
+      [
+        1,
+        {
+          guaranteed: { spends: [{ utxo: four, by: a }], outputs: [{ value: 4_000_000n, owner: b.address, type: NIGHT_HEX }] },
+          fallible: { spends: [{ utxo: three, by: a }], outputs: [{ value: 3_000_000n, owner: b.address, type: NIGHT_HEX }] },
+        },
+      ],
+      [
+        2,
+        {
+          guaranteed: { spends: [], outputs: [{ value: 5n, owner: a.address, type: OTHER_TOKEN_HEX }] },
+          fallible: { spends: [], outputs: [{ value: 9n, owner: b.address, type: OTHER_TOKEN_HEX }] },
+          failingCallOn: contract,
+        },
+      ],
+    ]),
+  ]);
+  next("failure by the ledger", [
+    offers([[1, { guaranteed: { spends: [{ utxo: five, by: a }], outputs: [{ value: 5_000_000n, owner: b.address, type: NIGHT_HEX }] } }]]),
+  ]);
+  next(
+    "failure on chain",
+    [offers([[1, { guaranteed: { spends: [], outputs: [{ value: 1n, owner: b.address, type: OTHER_TOKEN_HEX }] } }]]), systemTransaction(ledger)],
+    ["failure", "success"],
+  );
+  // The second transaction spends the output the first creates: its identity is read from the first's parsed changes.
+  const creating = offers([[1, { guaranteed: { spends: [], outputs: [{ value: 11n, owner: a.address, type: OTHER_TOKEN_HEX }] } }]]);
+  const [made] = adapter.parseTransaction(creating, 0).unshielded as readonly UnshieldedChange[];
+  const madeUtxo = { value: 11n, owner: a.address, type: OTHER_TOKEN_HEX, intentHash: hex((made as UnshieldedChange).intentHash), outputNo: 0 } as unknown as v9.Utxo;
+  next("created and spent in one block", [
+    creating,
+    offers([[1, { guaranteed: { spends: [{ utxo: madeUtxo, by: a }], outputs: [{ value: 11n, owner: b.address, type: OTHER_TOKEN_HEX }] } }]]),
+  ]);
+  next("no transaction", []);
+  return { a, b, blocks };
 }

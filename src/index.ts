@@ -69,6 +69,7 @@ export {
 } from "./backbone/core-ledger-parameters/core-ledger-parameters.js";
 export { CORE_LEDGER_STATE, retainedStatesOf } from "./backbone/core-ledger-state/core-ledger-state.js";
 export { CORE_TX_RESULTS } from "./backbone/core-tx-results/core-tx-results.js";
+export { CORE_UNSHIELDED, type UnshieldedBlockChange, unshieldedChangesItemOf } from "./backbone/core-unshielded/core-unshielded.js";
 export type { CoreVersion } from "./config/build.js";
 export { TOKEN_METADATA, TokenMetadataRevisionGap, TokenMetadataStartAfterDatabase } from "./features/token-metadata/token-metadata.js";
 export { TOKEN_METADATA_API } from "./features/token-metadata-api/token-metadata-api.js";
@@ -108,6 +109,9 @@ export type {
   LedgerTask,
   ParsedTransaction,
   UnreadDustFields,
+  UnreadUnshieldedChanges,
+  UnshieldedChange,
+  UnshieldedTotals,
   ZswapEvidence,
 } from "./ledger/types.js";
 export { type MessagePortLike, messagePortChannel, type PrivateLinkChannel } from "./library/channels.js";

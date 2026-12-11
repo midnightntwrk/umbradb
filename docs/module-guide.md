@@ -940,9 +940,35 @@ configSchema: z.object({
   ledger, `logical_segment` is 0 for every log, whichever segment emitted it: the ledger labels a fallible segment's
   contract events with the guaranteed segment, so the column cannot tell a guaranteed log from a fallible one.
 
+- **Unshielded outputs.** `core-unshielded` (a core module; needs `core-block-parsed`, `core-tx-results` and
+  `core-ledger-state`; from 0 only) keeps one row per unshielded output the chain created in
+  `core_unshielded.outputs`, its `table` item `unshielded-outputs`: `intent_hash` and `output_no` (the primary key, as
+  the ledger names an output), `owner` (the address, 32 bytes), `token_type` (32 bytes; NIGHT is 32 zero bytes),
+  `value`, `height`, `tx_index` and `seq` (where it was created: the block, the transaction, and its number among the
+  outputs that transaction created), and `spent_height` and `spent_tx_index`, both null while it is unspent. A row is
+  inserted when its output is created and updated once, when it is spent; none is deleted. The table is `mutable` and
+  not partitioned by height, so a reader takes an address's unspent outputs with `spent_height IS NULL`, and a
+  private-side module that reads it declares `needsLockstep`. Indexes: `(owner, height, tx_index, seq)` and
+  `(owner, spent_height, spent_tx_index)` over the spent rows.
+  - What a transaction changes comes from the ledger adapter, read with the block's package
+    (`ParsedTransaction.unshielded`): every spend and output of its unshielded offers, and the one NIGHT output a claim
+    of block rewards or of bridged NIGHT creates. An offer's change counts when the segment that decides it succeeded
+    (`segment-results`: segment 0 for every guaranteed offer, the intent's own segment for its fallible offer), a
+    claim's when the transaction's outcome is `success` (`tx-results`). A transaction that failed changes nothing, and
+    neither does a system transaction.
+  - Its `block` item `unshielded-changes`, from `on-compute` on, is the block's applied changes in the ledger's order,
+    read with `unshieldedChangesItemOf(block)` (exported, with the type `UnshieldedBlockChange`): each `{ kind
+    ('created' or 'spent'), intentHash, outputNo, owner, tokenType, value, txIndex, seq }`, `seq` null for a spend.
+  - It refuses a block, storing nothing of it, when a created output's key is stored already, when a spend does not
+    match exactly one unspent row with its key, owner, token type and value, when the adapter did not read a
+    transaction's changes, and when its totals differ from the ledger's: `core_unshielded.totals` (one row, the
+    module's own, part of no item) holds the number of unspent rows and the sum of the NIGHT ones, and after every
+    block both must equal `unshielded-totals`, which `core-ledger-state` reads from the ledger's own unspent set. The
+    halt is a `callback-error` whose message names the block and what differs.
+
 Their entries are written as for the others: `CORE_LEDGER_STATE.entry({ start: 0, config: {} })`,
 `CORE_CONTRACT_STATES`, `CORE_CONTRACT_LOGS_FULL`, `CORE_CONTRACT_LOGS_FAST`, `CORE_DUST_GENERATIONS`,
-`CORE_DUST_SPENDS`, `CORE_LEDGER_PARAMETERS`.
+`CORE_DUST_SPENDS`, `CORE_LEDGER_PARAMETERS`, `CORE_UNSHIELDED`.
 
 ## 10. Ready-made tables: cursor and height-versioned
 

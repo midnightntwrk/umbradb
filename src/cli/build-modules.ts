@@ -19,7 +19,7 @@
  * - A public process's core modules, each off unless a configuration enables it, in the fixed order of the core
  *   modules: `core-chain-events`, `core-block-parsed`, `core-tx-results`, `core-ledger-state`, `core-contract-states`,
  *   `core-contract-logs-full`, the development-only `core-contract-logs-fast`, `core-dust-generations`,
- *   `core-dust-spends` and `core-ledger-parameters`.
+ *   `core-dust-spends`, `core-ledger-parameters` and `core-unshielded`.
  * - A private process's backbone: `core-chain`, then the private backbone of one private start
  *   (`src/backbone/private.ts`: `core-private-source` from its intake, `core-digest`), then the admin parts. It has no
  *   core module, since those are public.
@@ -44,6 +44,7 @@ import { type PrivateIntake, privateIntake } from "../backbone/core-private-sour
 import { privateBackbone } from "../backbone/private.js";
 import { CORE_STATUS } from "../backbone/core-status/core-status.js";
 import { CORE_TX_RESULTS } from "../backbone/core-tx-results/core-tx-results.js";
+import { CORE_UNSHIELDED } from "../backbone/core-unshielded/core-unshielded.js";
 import type { ProcessSide } from "../config/core-settings.js";
 import type { ModuleDeclaration } from "../modules/declaration.js";
 import type { DeclarationSet } from "../modules/validation.js";
@@ -72,6 +73,7 @@ export const CORE_MODULES: readonly ModuleDeclaration[] = Object.freeze([
   CORE_DUST_GENERATIONS,
   CORE_DUST_SPENDS,
   CORE_LEDGER_PARAMETERS,
+  CORE_UNSHIELDED,
 ]);
 
 /** What {@link commandBuild} takes besides the user modules. */
