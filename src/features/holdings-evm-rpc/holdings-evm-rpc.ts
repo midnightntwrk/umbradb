@@ -20,8 +20,9 @@ import { type AnyRoute, defineRoute, RouteError } from "../../modules/route.js";
 import { CONFIDENTIAL_HOLDINGS_ITEM, holdingsHubOf } from "../confidential-holdings/confidential-holdings.js";
 import type { HoldingsHub, SourcedHolding } from "../confidential-holdings/hub.js";
 import { HoldingsRefusal } from "../confidential-holdings/source.js";
-import { answerRpc, type BlockSummary, RPC_ERRORS, type RpcContext, RpcRefusal } from "./rpc.js";
+import { answerRpc, RPC_ERRORS, type RpcContext, RpcRefusal } from "./rpc.js";
 import { type Attached, evmAttachment } from "./attachment.js";
+import { blockAt, earliestHeight } from "./sql.js";
 import { amountsOf, SeenTokens } from "./tokens.js";
 
 export const HOLDINGS_EVM_RPC_ID = "holdings-evm-rpc";
@@ -129,16 +130,6 @@ function routes(hub: HoldingsHub, settings: Settings): AnyRoute[] {
   ];
 }
 
-const BLOCK_SQL = `SELECT height, hash, parent_hash, floor(extract(epoch FROM block_time))::bigint AS time
-  FROM core_block_commit.blocks WHERE height = $1`;
-const EARLIEST_SQL = "SELECT min(height) AS height FROM core_block_commit.blocks";
-
-async function blockAt(read: ReadHandle, height: bigint): Promise<BlockSummary | null> {
-  const [row] = await read.query(BLOCK_SQL, [height]);
-  if (row === undefined) return null;
-  return { height: row.height as bigint, hash: row.hash as Uint8Array, parentHash: row.parent_hash as Uint8Array, time: row.time as bigint };
-}
-
 export const HOLDINGS_EVM_RPC = defineModule({
   id: HOLDINGS_EVM_RPC_ID,
   version: UMBRADB_VERSION,
@@ -185,7 +176,7 @@ export const HOLDINGS_EVM_RPC = defineModule({
             return { metadata: found.metadata, balance: async (height) => amountsOf(await holdings(height)).get(found.asset) ?? 0n };
           },
           block: (at) => blockAt(read, at),
-          earliestHeight: async () => ((await read.query(EARLIEST_SQL))[0]?.height as bigint | null | undefined) ?? null,
+          earliestHeight: () => earliestHeight(read),
         };
         const answer = await answerRpc(body, context);
         return answer === null ? { status: 204, body: undefined } : { status: 200, body: answer };
