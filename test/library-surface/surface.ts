@@ -26,7 +26,7 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "CORE_CONTRACT_STATES", "CORE_DUST_GENERATIONS", "CORE_DUST_SPENDS", "CORE_LEDGER_PARAMETERS",
     "CORE_LEDGER_STATE", "CORE_TX_RESULTS", "CORE_UNSHIELDED", "ContractStateReader", "HOLDINGS_OZ_CFT", "HOLDINGS_PASSPORT", "HOLDINGS_REST_API", "InMemoryBlockSource", "MOD_DUST", "MOD_DUST_FIRST_COINS",
     "MOD_DUST_GENERATION_PATHS", "MOD_DUST_PATHS", "MOD_DUST_SPENDS", "MOD_SHIELDED", "MOD_SHIELDED_COMMITMENTS",
-    "MOD_SHIELDED_NULLIFIERS", "MOD_SHIELDED_OUTPUTS", "MOD_SHIELDED_PATHS", "POINTS", "RouteError",
+    "MOD_SHIELDED_NULLIFIERS", "MOD_SHIELDED_OUTPUTS", "MOD_SHIELDED_PATHS", "MOD_UNSHIELDED", "POINTS", "RouteError",
     "TOKEN_METADATA", "TOKEN_METADATA_API", "TokenMetadataRevisionGap", "TokenMetadataStartAfterDatabase",
     "UmbraError", "answerChainData", "bigintText", "binaryData", "chainDataHeaders", "contentsHash",
     "contractLogsItemOf", "coreEntry", "cursorTable", "defineBinaryQueryRoute", "defineBinaryRoute", "defineConfig",

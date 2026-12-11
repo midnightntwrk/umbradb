@@ -949,7 +949,9 @@ configSchema: z.object({
   inserted when its output is created and updated once, when it is spent; none is deleted. The table is `mutable` and
   not partitioned by height, so a reader takes an address's unspent outputs with `spent_height IS NULL`, and a
   private-side module that reads it declares `needsLockstep`. Indexes: `(owner, height, tx_index, seq)` and
-  `(owner, spent_height, spent_tx_index)` over the spent rows.
+  `(owner, spent_height, spent_tx_index)` over the spent rows. The feature module `mod-unshielded`
+  (`src/features/mod-unshielded/`) requires both items and serves them by address: two routes and one topic with a
+  filter on the address ([docs/mod-unshielded.md](mod-unshielded.md)). It owns no table.
   - What a transaction changes comes from the ledger adapter, read with the block's package
     (`ParsedTransaction.unshielded`): every spend and output of its unshielded offers, and the one NIGHT output a claim
     of block rewards or of bridged NIGHT creates. An offer's change counts when the segment that decides it succeeded
