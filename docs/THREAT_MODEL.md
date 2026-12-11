@@ -137,7 +137,7 @@ requests, the bytes they hold together, or a slow sender beyond Node.js's reques
 query, and an operator who exposes such routes should bound connections in front of the listener.
 
 A subscription may give a filter for each topic that declares one, in a `subscribe` message
-(`src/runner/api-session.ts:347`). A subscribe sets a topic's whole filter and never adds to it, so a connection
+(`src/runner/api-session.ts:343`). A subscribe sets a topic's whole filter and never adds to it, so a connection
 makes the process hold at most one filter per declared topic, each read from one message of at most the session's
 limit, 64 KiB by default. The filter's values are kept as the field's type writes them, each value given twice held
 once (`src/modules/topic-filter.ts:165`), and listed under the topic's index field (`src/runner/topic-bus.ts:177`);

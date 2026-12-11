@@ -239,8 +239,6 @@ export function moduleApiFetch(api: ModuleApi, options: { readonly maxBodyBytes?
   };
 }
 
-/** The form of a topic's id, `<module-id>.<name>`: what a key of `topics` in its object form has. */
-const TOPIC_ID = /^.+\.[a-z][A-Za-z0-9]{0,63}$/s;
 /** The filter the list form of `topics` gives each topic: none. */
 const NO_FILTER: Readonly<Record<string, unknown>> = Object.freeze({});
 
@@ -254,9 +252,7 @@ function namedTopics(topics: unknown): Map<string, unknown> | undefined {
     return new Map(topics.map((topic: string) => [topic, NO_FILTER]));
   }
   if (typeof topics !== "object" || topics === null) return undefined;
-  const ids = Object.keys(topics);
-  if (!ids.every((id) => TOPIC_ID.test(id))) return undefined;
-  return new Map(ids.map((id) => [id, (topics as Record<string, unknown>)[id]]));
+  return new Map(Object.keys(topics).map((id) => [id, (topics as Record<string, unknown>)[id]]));
 }
 
 /** A subscription protocol error message. */
@@ -346,7 +342,7 @@ export class SubscriptionConnection implements TopicSubscriber {
   /** A `subscribe` naming `named` (see {@link namedTopics}): every topic's filter is set, or none is. */
   #subscribe(named: Map<string, unknown> | undefined): void {
     if (named === undefined) {
-      this.#refuse(errorMessage(INVALID, "subscribe takes topics, a list of strings"));
+      this.#refuse(errorMessage(INVALID, "subscribe takes topics, a list of topic ids or an object from a topic id to a filter"));
       return;
     }
     const ids = [...named.keys()];

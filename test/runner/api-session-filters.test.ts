@@ -271,6 +271,9 @@ for (const carrier of CARRIERS) {
           { topics: { [CHANGES_ID]: [A2] }, code: "invalid-request", says: "a filter is an object" },
           { topics: { [GENERATIONS_ID]: { address: [A2] } }, code: "invalid-request", says: `the filter of ${GENERATIONS_ID} is refused, address: the topic declares no filter and takes {} only` },
           { topics: { "mod-unshielded.nothing": {} }, code: "not-found", says: "no topic is named mod-unshielded.nothing" },
+          // A key that names no topic is not found, whatever its form and whatever is given for it.
+          { topics: { toString: null }, code: "not-found", says: "no topic is named toString" },
+          { topics: "mod-unshielded.changes", code: "invalid-request", says: "subscribe takes topics, a list of topic ids or an object from a topic id to a filter" },
           // One bad filter among good ones: no topic of the message is added or changed.
           { topics: { [GENERATIONS_ID]: {}, [CHANGES_ID]: { address: [A2] }, [id(EXAMPLE, SUPPLY)]: { token: ["x"] } }, code: "invalid-request", says: `the filter of ${id(EXAMPLE, SUPPLY)} is refused, token[0]: ` },
           { topics: { [GENERATIONS_ID]: {}, [CHANGES_ID]: { address: [A2] }, "mod-dust.nothing": {} }, code: "not-found", says: "no topic is named mod-dust.nothing" },
