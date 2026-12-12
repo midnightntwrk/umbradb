@@ -106,7 +106,6 @@ export const SUBSTITUTES: Readonly<Record<string, string>> = Object.freeze({
   "src/config/database.ts": "browser/src/db/database.ts",
   "src/config/load.ts": "browser/src/config/load.ts",
   "src/db/pglite-lock.ts": "browser/src/db/web-lock.ts",
-  "src/db/postgres.ts": "browser/src/db/postgres.ts",
   "src/ledger/identity.ts": "browser/src/ledger/identity.ts",
   "src/node/ws-socket.ts": "browser/src/node/web-socket.ts",
 });
