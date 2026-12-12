@@ -1,9 +1,6 @@
 /**
  * The PostgreSQL backend in the browser build, in place of `src/db/postgres.ts`: a page cannot open a connection to a
- * PostgreSQL server, so the browser runs PGlite only (`./database.ts`). The one caller left in the bundle is a private
- * process's `publicDatabase` read directly (`src/backbone/core-private-source/public-database.ts`), and a core's
- * transport reader (`src/runner/process.ts`), which needs a PostgreSQL database; in the browser a private instance
- * reads public data through the core's transport (`privateLink`), and a PostgreSQL `publicDatabase` refuses here.
+ * PostgreSQL server, so the browser runs PGlite only (`./database.ts`), and a PostgreSQL database refuses here.
  */
 
 import type { SslMode } from "../../../src/config/database-parts.js";
@@ -29,8 +26,7 @@ export type PostgresConnection = {
 export function openPostgres(_options: PostgresOptions): Database {
   throw new UmbraError(
     "invalid-configuration",
-    "the browser build has no PostgreSQL backend: a private instance reads public data through the core's transport " +
-      "(privateLink), not through publicDatabase",
-    { parameter: "publicDatabase" },
+    "the browser build has no PostgreSQL backend: it keeps its database in PGlite",
+    { parameter: "database" },
   );
 }

@@ -81,12 +81,11 @@ export function schemaPlan(declarations: readonly ModuleDeclaration[]): SchemaPl
 /**
  * `declaration`'s table indexes, each with its item's schema from the `table` item a module of `modules` (the
  * requirement graph's) provides. Refuses with `invalid-declaration` an item no module provides as a table, or a table
- * the item does not list. `publicItems` (a private process's) only words the refusal: it cannot index those.
+ * the item does not list.
  */
 export function tableIndexRequests(
   declaration: ModuleDeclaration,
   modules: readonly ModuleDeclaration[],
-  publicItems: ReadonlySet<string> = new Set(),
 ): TableIndexRequest[] {
   return (declaration.tableIndexes ?? []).map((index, position) => {
     const field = `tableIndexes[${position}]`;
@@ -97,10 +96,7 @@ export function tableIndexRequests(
       const why =
         table !== undefined
           ? `${index.item}'s tables are ${table.tables.join(", ")}`
-          : publicItems.has(index.item)
-            ? `${index.item} is a public item, which a private process only reads: copy what the module needs into a ` +
-              "private table at on-fetch, or have a public module declare the index"
-            : `no module of this database provides ${index.item} as a table item`;
+          : `no module of this database provides ${index.item} as a table item`;
       const message = `module ${declaration.id}: ${field} indexes ${index.item}'s table ${index.table}, but ${why}`;
       throw new UmbraError("invalid-declaration", message, {
         module: declaration.id,
