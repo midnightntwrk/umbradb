@@ -75,15 +75,14 @@ describe("tableIndexRequests", () => {
     expect(tableIndexRequests(declaration("other"), [provider])).toEqual([]);
   });
 
-  it("refuses an item no module provides as a table, a public item in a private process, and a table the item does not list", () => {
-    for (const [modules, index, publicItems, says] of [
-      [[], {}, [], "no module of this database provides provider-rows"],
-      [[], {}, ["provider-rows"], "provider-rows is a public item, which a private process only reads"],
-      [[provider], { table: "other" }, [], "provider-rows's tables are rows"],
+  it("refuses an item no module provides as a table, and a table the item does not list", () => {
+    for (const [modules, index, says] of [
+      [[], {}, "no module of this database provides provider-rows"],
+      [[provider], { table: "other" }, "provider-rows's tables are rows"],
     ] as const) {
       let error: unknown;
       try {
-        tableIndexRequests(requester(index), modules, new Set(publicItems));
+        tableIndexRequests(requester(index), modules);
       } catch (thrown) {
         error = thrown;
       }
