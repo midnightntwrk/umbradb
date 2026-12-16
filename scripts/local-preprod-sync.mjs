@@ -11,7 +11,7 @@
  * **Usage.**
  *
  *     UMBRADB_LOCAL_NODE=<node-url> node scripts/local-preprod-sync.mjs \
- *       --label <name> --stop <height> --out <dir> [--build <dir>] [--sweep on|off] [--keep]
+ *       --label <name> --stop <height> --out <dir> [--build <dir>] [--sweep on|off] [--contract-tx-states] [--keep]
  *
  * - `--label`: names the run's Docker objects (`umbradb-lp-<label>-net`, `-pgdata`, `-pg`, `-run`); lowercase letters,
  *   digits and `-`. None of them may exist yet.
@@ -20,6 +20,8 @@
  * - `--build`: the UmbraDB checkout whose `umbradb run` runs, built (`npm ci`, `npm run build`); this repository by
  *   default. A comparison of two builds runs each from its own checkout.
  * - `--sweep`: the `core` entry's `sweep`, `on` by default; `off` also sets `developmentOptIn`, which it needs.
+ * - `--contract-tx-states`: also runs the optional core module `core-contract-tx-states` from 0, which keeps a
+ *   contract's state after each transaction that touched it.
  * - `--keep`: keeps the database container, its volume and the network after the run, for reads after it.
  *
  * **What runs.** A PostgreSQL 18 container — the repository's one PostgreSQL image, `postgres:18-alpine` pinned by
@@ -27,8 +29,9 @@
  * `umbradb run` in a `node:24.9.0-alpine` container on the same network, which reaches the database as
  * `<container>:5432`: from the host, through Docker Desktop's port, every database answer over ~8–16 KB costs ~14 ms,
  * which would measure Docker Desktop rather than UmbraDB. The build (read only) and the folder are mounted at their
- * own paths. Every core module but `core-contract-logs-fast` runs from 0; the configuration's `umbradb` import
- * resolves through the folder's `node_modules/umbradb`, a link to the build. The database's password is the
+ * own paths. Every core module but `core-contract-logs-fast` and `core-contract-tx-states` runs from 0, the latter
+ * too with `--contract-tx-states`; the configuration's `umbradb` import resolves through the folder's
+ * `node_modules/umbradb`, a link to the build. The database's password is the
  * folder's `pg-password` (mode 600) while the database exists, given to both containers through their environment,
  * never on a command line. The admin listener and the database are published on 127.0.0.1, on ports Docker picks
  * (`run.json`), so the database can be read during the run. The run ends at its stop height (`stopped`), at a halt or
@@ -98,18 +101,20 @@ const PROBE_EVERY_MS = 1000;
 const STOP_TIMEOUT_S = 300;
 const DATABASE_READY_MS = 120_000;
 const ADMIN_ANSWERS_MS = 600_000;
-/** Every core module but `core-contract-logs-fast`, from 0. */
+/** Every core module but `core-contract-logs-fast` and the optional `core-contract-tx-states`, from 0. */
 const CORE_MODULES = Object.freeze([
   "CORE_CHAIN_EVENTS", "CORE_BLOCK_PARSED", "CORE_TX_RESULTS", "CORE_LEDGER_STATE", "CORE_CONTRACT_STATES",
   "CORE_CONTRACT_LOGS_FULL",
 ]);
+/** The optional core module `--contract-tx-states` adds, from 0. */
+const CONTRACT_TX_STATES_MODULE = "CORE_CONTRACT_TX_STATES";
 /** The stored node count and the height it is read at, in one statement, so one snapshot. */
 const NODE_COUNT_SQL =
   "SELECT (SELECT max(height) FROM core_block_commit.blocks), (SELECT count(*) FROM core_ledger_state.nodes)";
 
 const USAGE =
   `usage: ${VARIABLE}=<node-url> node scripts/local-preprod-sync.mjs --label <name> --stop <height> ` +
-  "--out <dir> [--build <dir>] [--sweep on|off] [--keep]";
+  "--out <dir> [--build <dir>] [--sweep on|off] [--contract-tx-states] [--keep]";
 
 /** Ends the script with a usage error. */
 function usage(message) {
@@ -128,6 +133,7 @@ function settings() {
         out: { type: "string" },
         build: { type: "string" },
         sweep: { type: "string" },
+        "contract-tx-states": { type: "boolean" },
         keep: { type: "boolean" },
       },
       strict: true,
@@ -151,7 +157,8 @@ function settings() {
   if (!existsSync(main)) usage(`${main} does not exist: run npm ci and npm run build in ${build}`);
   const manifest = JSON.parse(readFileSync(join(build, "package.json"), "utf8"));
   if (manifest.name !== "umbradb") usage(`${build} is no UmbraDB checkout (its package.json names ${manifest.name})`);
-  return { label, stop, out, sweep, build, main, keep: values.keep === true };
+  const modules = values["contract-tx-states"] === true ? [...CORE_MODULES, CONTRACT_TX_STATES_MODULE] : [...CORE_MODULES];
+  return { label, stop, out, sweep, build, main, modules, keep: values.keep === true };
 }
 
 /** Runs `docker` with `args` and returns its standard output; throws naming the command when it fails. */
@@ -205,8 +212,8 @@ function commitOf(build) {
   return { commit: head.stdout.trim(), dirty: status.status === 0 ? status.stdout.trim() !== "" : null };
 }
 
-/** The configuration the run loads: the `core` entry and every core module but `-fast`, from 0. */
-function configText({ stop, sweep, host }) {
+/** The configuration the run loads: the `core` entry and `modules`, from 0. */
+function configText({ stop, sweep, host, modules }) {
   const core = {
     network: "preprod",
     node: NODE_URL,
@@ -217,12 +224,12 @@ function configText({ stop, sweep, host }) {
   };
   return [
     "// Written by scripts/local-preprod-sync.mjs. The password is PGPASSWORD in the run's environment.",
-    `import { ${[...CORE_MODULES, "coreEntry", "defineConfig"].join(", ")} } from "umbradb";`,
+    `import { ${[...modules, "coreEntry", "defineConfig"].join(", ")} } from "umbradb";`,
     "",
     "export default defineConfig({",
     "  entries: [",
     `    coreEntry({ start: 0, stop: ${stop}, config: ${JSON.stringify(core)} }),`,
-    ...CORE_MODULES.map((name) => `    ${name}.entry({ start: 0, config: {} }),`),
+    ...modules.map((name) => `    ${name}.entry({ start: 0, config: {} }),`),
     "  ],",
     "});",
     "",
@@ -399,7 +406,7 @@ async function main() {
   mkdirSync(join(run.out, "node_modules"), { recursive: true });
   symlinkSync(run.build, join(run.out, "node_modules", "umbradb"), "dir");
   writeFileSync(file("package.json"), `${JSON.stringify({ type: "module", private: true })}\n`);
-  writeFileSync(file("umbradb.config.ts"), configText({ stop: run.stop, sweep: run.sweep, host: names.database }));
+  writeFileSync(file("umbradb.config.ts"), configText({ stop: run.stop, sweep: run.sweep, host: names.database, modules: run.modules }));
   writeFileSync(file("pg-password"), `${password}\n`, { mode: 0o600 });
 
   const calls = [];
@@ -442,7 +449,7 @@ async function main() {
 
     ports = { admin: publishedPort(names.run, ADMIN_PORT), database: publishedPort(names.database, 5432) };
     writeFileSync(file("run.json"), `${JSON.stringify({ label: run.label, node: NODE_URL, build: run.build, commit,
-      dirty, sweep: run.sweep, stop: run.stop, images, names, ports, startedAt }, null, 2)}\n`);
+      dirty, sweep: run.sweep, stop: run.stop, modules: run.modules, images, names, ports, startedAt }, null, 2)}\n`);
     process.stdout.write(`${names.run}: admin on 127.0.0.1:${ports.admin}, database on 127.0.0.1:${ports.database}` +
       ` (password in ${file("pg-password")}); records in ${run.out}\n`);
 
@@ -561,6 +568,7 @@ async function main() {
     commit,
     dirty,
     sweep: run.sweep,
+    modules: run.modules,
     stop: run.stop,
     images,
     names,
