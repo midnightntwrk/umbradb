@@ -215,7 +215,8 @@ issue_cert() {
 }
 
 # The site: HTTP for the ACME challenge (and a redirect once there is a certificate), HTTPS with the token explorer at
-# the root, each network's module API under /<network>/ and its admin endpoints under /<network>/admin/. On
+# the root and each network's module API under /<network>/. /<network>/admin/ answers 404: the admin endpoints show
+# the host's layout (database, ports, versions), so they answer only on the host itself, at 127.0.0.1:808N. On
 # <network>.$DOMAIN, the root without ?network= redirects to the explorer's link to that network.
 # shellcheck disable=SC2016 # nginx's variables, in single quotes
 write_nginx() {
@@ -268,9 +269,8 @@ EOF
       for net in "${NETWORKS[@]}"; do
         i=$(index_of "$net")
         cat <<EOF
-    location /$net/admin/ { proxy_pass http://127.0.0.1:808$i/; }
-    # /config shows the host's layout (database, ports, versions): for operators, over ssh.
-    location = /$net/admin/config { return 404; }
+    # The admin endpoints: on the host only, at 127.0.0.1:808$i.
+    location /$net/admin/ { return 404; }
     location /$net/ { proxy_pass http://127.0.0.1:809$i/; }
 EOF
       done
