@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-21
+
+The changes since the `v0.10.0-rc.2` pre-release. Moving to 0.20.0 changes no stored data: a database synced by the
+current `main` starts on 0.20.0 as it is.
+
 ### Breaking changes
 
 - The module API is named by area, not by module (#55): routes are served at `/<area>/…` with the id
@@ -106,6 +111,10 @@ adheres to [Semantic Versioning](https://semver.org/).
     `ledger-events`' `events` table is refused at start (`invalid-declaration`): name the kind's table instead.
 
 ### Changed
+- A module's `version` is its own, not UmbraDB's. Every backbone part, core module and feature module declares
+  `0.10.0`, and the core version's `umbradb` is the core's own version (`CORE_VERSION`, `0.10.0`), so a release that
+  changes no module leaves every synced database as it is. `UMBRADB_VERSION`, the release (`0.20.0`), is what
+  `X-Umbra-Version`, the API documents and backups carry; no database records it.
 - The transcript reading of `core-contract-logs` is linear in a program's length (one pass), where it scanned the
   operations before each `log`.
 
@@ -1161,4 +1170,5 @@ Also part of the frozen surface:
 - Keyed/per-consumer chunk addressing and at-rest encryption.
 - A public observability/tracing seam.
 
-[Unreleased]: https://github.com/midnightntwrk/umbradb/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/midnightntwrk/umbradb/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/midnightntwrk/umbradb/releases/tag/v0.20.0

@@ -371,7 +371,7 @@ HTTP/1.1 204 No Content
 Access-Control-Allow-Methods: GET
 Access-Control-Allow-Headers: Content-Type, If-Match, If-None-Match, If-Range, Range
 Access-Control-Max-Age: 7200
-X-Umbra-Version: 0.10.0
+X-Umbra-Version: 0.20.0
 X-Umbra-Config-Hash: 0xbe1cfe852fbf5c1ca04b855da86b697bf9d5bba861330d83f9e1834d7a7d12f7
 Access-Control-Allow-Origin: https://wallet.example
 Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-After, X-Umbra-Config-Hash, X-Umbra-Hash, X-Umbra-Height, X-Umbra-Version, X-Umbra-View

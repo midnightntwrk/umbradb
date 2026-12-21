@@ -48,11 +48,10 @@ file imports `umbradb` from the project's `node_modules`, and the install also a
 (`npx umbradb`).
 
 ```sh
-npm install https://github.com/midnightntwrk/umbradb/releases/download/v0.10.0-rc.2/umbradb-0.10.0.tgz
+npm install https://github.com/midnightntwrk/umbradb/releases/download/v0.20.0/umbradb-0.20.0.tgz
 ```
 
-`v0.10.0-rc.2` is a pre-release of 0.10.0, for review and feedback. To update, run it again with the new release's
-URL. To build the package yourself, or to run UmbraDB from a clone,
+To update, run it again with the new release's URL. To build the package yourself, or to run UmbraDB from a clone,
 see [Building from source](docs/building-from-source.md).
 
 ### `umbradb.config.ts`
@@ -110,7 +109,7 @@ modules); name your own module to change it.
 
 ```sh
 git clone https://github.com/midnightntwrk/umbradb my-web-indexer
-cd my-web-indexer   # for the last release, v0.10.0-rc.2, check out its tag here
+cd my-web-indexer   # for the last release, v0.20.0, check out its tag here
 npm ci
 node browser/build.ts --configuration browser/src/config.ts   # builds the page into dist-browser/
 node browser/serve.ts                                         # serves it on 127.0.0.1:8090; Ctrl-C stops it
@@ -417,7 +416,7 @@ HTTP/1.1 200 OK
 X-Umbra-View: finalized
 X-Umbra-Height: 10000
 X-Umbra-Hash: 0xc624be4b97369a7ae10c73dd6f1fa8e3f7981aa2a0a289300afebe2db4284c1b
-X-Umbra-Version: 0.10.0
+X-Umbra-Version: 0.20.0
 X-Umbra-Config-Hash: 0xbe1cfe852fbf5c1ca04b855da86b697bf9d5bba861330d83f9e1834d7a7d12f7
 {"height":"10000","hash":"0xc624…","block_time":"2026-07-17T08:06:48.001Z","tx_count":0,"total_tx":"290",…}
 ```
@@ -614,7 +613,7 @@ height instead: `statsModule.entry({ start: 10001, config: { countSystem: false 
 
 ## Project status, development and links
 
-**Status.** Pre-1.0: version `0.10.0`. Under SemVer a `0.y.z` release makes no compatibility promise.
+**Status.** Pre-1.0: version `0.20.0`. Under SemVer a `0.y.z` release makes no compatibility promise.
 
 **Operating.** The [operator guide](docs/operator-guide.md) covers running UmbraDB.
 
