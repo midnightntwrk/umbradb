@@ -286,6 +286,8 @@ EOF
         proxy_set_header Connection \$umbradb_site_connection_upgrade;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
+        # A wallet's private sync call: the API's own bound is 8,221,968 bytes (36 requests to the largest table).
+        client_max_body_size 8m;
     }
 EOF
       done
@@ -347,6 +349,8 @@ server {
     proxy_set_header X-Forwarded-Proto \$scheme;
     proxy_read_timeout 1h;
     proxy_send_timeout 1h;
+    # A wallet's private sync call: the API's own bound is 8,221,968 bytes (36 requests to the largest table).
+    client_max_body_size 8m;
 
     location / { proxy_pass http://127.0.0.1:809$i; }
 }
