@@ -69,7 +69,7 @@ inside the image. The build runs it with sample settings.
 ## Starting from a snapshot
 
 `node /app/restore-snapshot.mjs`, run once per boot before `umbradb run`, gives a new database the newest snapshot of
-its network from the index at `https://snapshots.umbradb.zkdojo.com/snapshots.json`. It needs the settings of
+its network from the index at `https://snapshots.umbradb.com/snapshots.json`. It needs the settings of
 `umbradb run` (the same `UMBRADB_*` variables), a directory on the database's disk (`UMBRADB_SNAPSHOT_DIR`), and for the
 download an HTTP CONNECT proxy in `HTTPS_PROXY` when there is one. The header of the script lists its settings.
 
