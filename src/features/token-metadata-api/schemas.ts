@@ -41,8 +41,14 @@ const height = () => uintText(64);
 export const ContractCursor = z.strictObject({ c: hash32(), k: z.tuple([hash32(), Kind]) });
 export type ContractCursor = z.output<typeof ContractCursor>;
 
-/** The cursor of a page of every token: the last (contract, domainSep, kind) it gave (`a`). Neither cursor is the other's. */
-export const AllCursor = z.strictObject({ a: z.tuple([hash32(), hash32(), Kind]) });
+/** A transaction's index or an event's: what an `integer` column holds. */
+const index = () => z.int().min(0).max(2 ** 31 - 1);
+
+/**
+ * The cursor of a page of every token: where the last token it gave was last updated (`u`: height, transaction, event).
+ * Neither cursor is the other's.
+ */
+export const AllCursor = z.strictObject({ u: z.tuple([uintText(63), index(), index()]) });
 export type AllCursor = z.output<typeof AllCursor>;
 
 /** One of the five selectors, as the handler takes it. */
@@ -58,7 +64,7 @@ const COLOR_LIST = /^0x[0-9a-f]{64}(,0x[0-9a-f]{64})*$/;
 /**
  * The input: the route is a `GET`, so its input is its parameters, each one text or a number. Together they are
  * exactly one of five selectors, which is what the handler takes ({@link TokensSelector}):
- * - no parameter, or `limit` and `cursor` alone: every described token, by (contract, domainSep, kind), a page at a
+ * - no parameter, or `limit` and `cursor` alone: every described token, the last updated first, a page at a
  *   time. A page holds {@link DEFAULT_LIMIT} tokens unless `limit` says, up to {@link MAX_LIMIT}.
  * - `colors`: the described kind 1 and 2 tokens of each color (a color covers both kinds). One parameter, the colors
  *   separated by commas, up to {@link MAX_COLORS}; given alone.
