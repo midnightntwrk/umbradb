@@ -32,7 +32,6 @@ jobs:
     env:
       IMAGE: umbradb:test
       PG: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
-      NODE_URL: wss://rpc.preprod.midnight.network
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,11 +78,15 @@ jobs:
           grep -q "done: no-snapshot" restore.log
 
       - name: Sync a fresh database
+        env:
+          # A Blockfrost Preprod URL with its project_id: the public node is gone.
+          UMBRADB_NODE_URL: ${{ secrets.UMBRADB_TEST_NODE_URL }}
         run: |
           set -euo pipefail
+          [ -n "$UMBRADB_NODE_URL" ] || { echo "::error::the UMBRADB_TEST_NODE_URL secret is not set"; exit 1; }
           start() {
             docker run -d --name umbradb --network umbradb -p 127.0.0.1:8081:8081 \
-              -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL="$NODE_URL" -e UMBRADB_DB_HOST=postgres \
+              -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL -e UMBRADB_DB_HOST=postgres \
               -e UMBRADB_DB_PASSWORD=umbradb -e UMBRADB_DB_SSL=disable "$@" "$IMAGE"
           }
           # Waits until the cursor is $1 or more; fails on refused or halted. Prints the cursor.
@@ -99,7 +102,7 @@ jobs:
             echo "::error::the cursor did not reach $1 (state ${state:-none}, cursor ${cursor:-none})" >&2
             return 1
           }
-          # Few heights: the public node blocks bursts.
+          # Few heights: keeps the calls on the secret's project few.
           start
           first=$(wait_for 20)
           echo "first run reached $first"
