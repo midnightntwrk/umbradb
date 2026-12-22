@@ -815,6 +815,12 @@ adheres to [Semantic Versioning](https://semver.org/).
   `core-ledger-state`'s node tables holds the keys in sets sharded by their first byte and hashes the node set key by
   key. The contents hash is unchanged.
 
+- A restore, or a run with a history file, no longer refuses a configuration that drops a recorded module with a
+  required operational setting (`holdings-oz-cft`'s `contracts`, restoring a snapshot that ran it): the history does
+  not record such settings, and a revision that stops at or below the history's height never runs again, so they may
+  be missing from it. A module whose revisions all end at the cursor no longer runs `on-start-api` or declares its
+  topics: it serves nothing, as one that ended below the cursor already did.
+
 ## [0.10.0] - 2026-10-27
 
 ### Breaking changes

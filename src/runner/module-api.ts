@@ -81,7 +81,7 @@ import type { ReadHandle, ReadOptions, RequestWrites } from "../db/api.js";
 import { UmbraError } from "../db/errors.js";
 import type { RequestWriter } from "../db/request-writes.js";
 import { parseJsonLossless } from "../deterministic-postgresql/index.js";
-import type { ApiRegistry, RequestHeaders } from "../modules/declaration.js";
+import type { ApiRegistry, ModuleDeclaration, RequestHeaders } from "../modules/declaration.js";
 import { mergeAreas } from "../modules/area.js";
 import type { ResolvedGraph } from "../modules/graph.js";
 import { type BinaryQueryRoute, type BinaryRoute, DEFAULT_RANGE_BOUNDS, type RangeBounds, type Route } from "../modules/route.js";
@@ -604,6 +604,18 @@ export interface ApiStartup {
   readonly graph: Pick<ResolvedGraph, "modules" | "ranges">;
   /** The process contexts, sealed. */
   readonly contexts: ProcessContexts;
+  /** The database's cursor; null or absent for a new database. */
+  readonly cursor?: bigint | null;
+}
+
+/**
+ * The modules that run: those active at a height above the cursor. One whose revisions end at the cursor is in the
+ * range that holds it only so that the cursor's callbacks are delivered again; it registers no API and no topic.
+ */
+export function runningModules(graph: Pick<ResolvedGraph, "modules" | "ranges">, cursor: bigint | null): ModuleDeclaration[] {
+  const above = graph.ranges.filter(({ range }) => cursor === null || range.to === null || range.to > cursor);
+  const running = new Set(above.flatMap((range) => range.order.map((part) => part.id)));
+  return graph.modules.filter((part) => running.has(part.id));
 }
 
 /**
@@ -620,12 +632,9 @@ export async function registerModuleApis(startup: ApiStartup, routes: ApiRoutes 
   if (!contexts.sealed) {
     throw new Error("registerModuleApis: on-start-api runs once the process contexts are sealed, after every on-start-db");
   }
-  const running = new Set(graph.ranges.flatMap((range) => range.order.map((part) => part.id)));
+  const running = runningModules(graph, startup.cursor ?? null);
   await runSchedule(
-    seriesOf(
-      "on-start-api",
-      graph.modules.filter((part) => running.has(part.id)),
-    ),
+    seriesOf("on-start-api", running),
     {
       contextOf: (id) => contexts.of(id),
       invoke: async (part, call) => {
@@ -641,6 +650,6 @@ export async function registerModuleApis(startup: ApiStartup, routes: ApiRoutes 
     },
   );
   contexts.check();
-  routes.check(graph.modules.filter((part) => running.has(part.id)).flatMap((part) => (part.topics ?? []).map((topic) => ({ module: part.id, topic }))));
+  routes.check(running.flatMap((part) => (part.topics ?? []).map((topic) => ({ module: part.id, topic }))));
   return routes;
 }

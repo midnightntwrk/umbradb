@@ -308,6 +308,7 @@ import {
 import type { ApiDocs } from "./api-docs.js";
 import type { CorsOrigins } from "./api-cross-origin.js";
 import { type FetchHandler, type MountedApiSeams, type StartedModuleApi, startModuleApi } from "./api-server.js";
+import { runningModules } from "./module-api.js";
 import { TopicBus } from "./topic-bus.js";
 import { followAll } from "./transaction-follower.js";
 import { nodeSourceOf } from "../backbone/core-block-fetch/node-source.js";
@@ -1907,15 +1908,12 @@ class Process implements ProcessHandle {
     this.#step();
     // The module API's listener where the plan puts it; otherwise none, a host mounting its handlers.
     const address = network.api.mode === "listening" ? network.api.address.text : undefined;
-    const running = new Set(graph.ranges.flatMap((range) => range.order.map((part) => part.id)));
-    const topics = new TopicBus(
-      graph.modules.filter((part) => running.has(part.id)),
-      cursor?.height ?? null,
-    );
+    const topics = new TopicBus(runningModules(graph, cursor?.height ?? null), cursor?.height ?? null);
     this.#api = await startModuleApi({
       topics,
       graph,
       contexts,
+      cursor: cursor?.height ?? null,
       db,
       write: requestWriter(db, plan, settings.apiReadTimeoutMs as number),
       ...(address === undefined ? {} : { address }),
