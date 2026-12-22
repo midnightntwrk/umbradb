@@ -1,0 +1,123 @@
+name: UmbraDB image (temporary test)
+
+# Temporary: proves deploy/docker/ builds and runs on each platform before the first release. Delete once it has passed.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "deploy/docker/**"
+      - ".github/workflows/umbradb-image-test.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: umbradb-image-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    name: build and run (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      IMAGE: umbradb:test
+      PG: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+      NODE_URL: wss://rpc.preprod.midnight.network
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: docker build --file deploy/docker/Dockerfile --tag "$IMAGE" .
+
+      - name: Image checks
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          actual=$(docker run --rm --entrypoint uname "$IMAGE" -m)
+          [ "$actual" = "$ARCH" ] || { echo "::error::the image runs as $actual, not $ARCH"; exit 1; }
+          docker run --rm -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL=wss://node.invalid -e UMBRADB_DB_HOST=postgres \
+            "$IMAGE" config check /app/umbradb.config.ts
+          docker run --rm --entrypoint node -e UMBRADB_NETWORK=preprod -e UMBRADB_DB_HOST=postgres \
+            -e UMBRADB_SNAPSHOT_INDEX=off "$IMAGE" /app/restore-snapshot.mjs | tee restore.log
+          grep -q "done: disabled" restore.log
+
+      - name: Start PostgreSQL
+        run: |
+          set -euo pipefail
+          docker network create umbradb
+          docker run -d --name postgres --network umbradb \
+            -e POSTGRES_USER=umbradb -e POSTGRES_PASSWORD=umbradb -e POSTGRES_DB=umbradb_preprod "$PG"
+          # Over TCP: the image's init server listens only on the socket, then restarts.
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready -h 127.0.0.1 -U umbradb -d umbradb_preprod > /dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          echo "::error::PostgreSQL did not start"; exit 1
+
+      - name: Restore script against an empty database
+        # No snapshot for undeployed in the real index: connects, finds the database empty, reads the index, stops.
+        run: |
+          set -euo pipefail
+          docker exec postgres createdb -U umbradb umbradb_empty
+          docker run --rm --network umbradb --entrypoint node \
+            -e UMBRADB_NETWORK=undeployed -e UMBRADB_DB_HOST=postgres -e UMBRADB_DB_NAME=umbradb_empty \
+            -e UMBRADB_DB_PASSWORD=umbradb -e UMBRADB_DB_SSL=disable -e UMBRADB_SNAPSHOT_DIR=/tmp/snapshot \
+            "$IMAGE" /app/restore-snapshot.mjs | tee restore.log
+          grep -q "done: no-snapshot" restore.log
+
+      - name: Sync a fresh database
+        run: |
+          set -euo pipefail
+          start() {
+            docker run -d --name umbradb --network umbradb -p 127.0.0.1:8081:8081 \
+              -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL="$NODE_URL" -e UMBRADB_DB_HOST=postgres \
+              -e UMBRADB_DB_PASSWORD=umbradb -e UMBRADB_DB_SSL=disable "$@" "$IMAGE"
+          }
+          # Waits until the cursor is $1 or more; fails on refused or halted. Prints the cursor.
+          wait_for() {
+            for _ in $(seq 120); do
+              status=$(curl -fsS http://127.0.0.1:8081/status 2> /dev/null || true)
+              state=$(jq -r '.state // empty' <<< "$status" 2> /dev/null || true)
+              cursor=$(jq -r '.cursor // empty' <<< "$status" 2> /dev/null || true)
+              case "$state" in refused | halted) echo "::error::UmbraDB is $state: $(jq -c .reason <<< "$status")" >&2; return 1 ;; esac
+              if [ -n "$cursor" ] && [ "$cursor" -ge "$1" ]; then echo "$cursor"; return 0; fi
+              sleep 5
+            done
+            echo "::error::the cursor did not reach $1 (state ${state:-none}, cursor ${cursor:-none})" >&2
+            return 1
+          }
+          # Few heights: the public node blocks bursts.
+          start
+          first=$(wait_for 20)
+          echo "first run reached $first"
+          docker stop --timeout 60 umbradb
+          docker logs umbradb > first.log 2>&1
+          docker rm umbradb
+
+          # Again on the same database, with the snapshot restore on: it must leave the database alone.
+          start -e UMBRADB_RESTORE_SNAPSHOT=true -e UMBRADB_SNAPSHOT_DIR=/tmp/snapshot
+          second=$(wait_for $((first + 10)))
+          echo "second run reached $second"
+          docker logs umbradb 2>&1 | grep -q "done: existing-database" || { echo "::error::the restore did not see the database"; exit 1; }
+          docker logs umbradb 2>&1 | grep -q "history export failed" && { echo "::error::the history export failed"; exit 1; }
+          docker stop --timeout 60 umbradb
+
+      - name: Logs
+        if: always()
+        run: |
+          [ -f first.log ] && { echo "::group::first run"; cat first.log; echo "::endgroup::"; }
+          echo "::group::umbradb"; docker logs umbradb 2>&1 || true; echo "::endgroup::"
+          echo "::group::postgres"; docker logs postgres 2>&1 | tail -50 || true; echo "::endgroup::"
