@@ -93,14 +93,18 @@ jobs:
             -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL -e UMBRADB_DB_HOST=postgres \
             -e UMBRADB_DB_PASSWORD=umbradb -e UMBRADB_DB_SSL=disable umbradb-pir:test
           for _ in $(seq 120); do
-            status=$(curl -fsS http://127.0.0.1:8081/status 2> /dev/null || true)
+            # A refusal ends the process.
+            if [ "$(docker inspect -f '{{.State.Running}}' umbradb)" != true ]; then
+              echo "::error::UmbraDB exited (Logs, below)"; exit 1
+            fi
+            status=$(curl -fsS --max-time 5 http://127.0.0.1:8081/status 2> /dev/null || true)
             state=$(jq -r '.state // empty' <<< "$status" 2> /dev/null || true)
             cursor=$(jq -r '.cursor // empty' <<< "$status" 2> /dev/null || true)
             case "$state" in refused | halted) echo "::error::UmbraDB is $state: $(jq -c .reason <<< "$status")"; exit 1 ;; esac
             if [ -n "$cursor" ] && [ "$cursor" -ge 20 ]; then
               echo "reached $cursor"
               # Every private-sync module is in the history.
-              ids=$(curl -fsS http://127.0.0.1:8081/config | jq -r '[.. | objects | .id? // empty] | unique | .[]')
+              ids=$(curl -fsS --max-time 10 http://127.0.0.1:8081/config | jq -r '[.. | objects | .id? // empty] | unique | .[]')
               for id in mod-shielded mod-shielded-paths mod-dust mod-dust-generation-paths; do
                 grep -qx "$id" <<< "$ids" || { echo "::error::$id is not in /config"; exit 1; }
               done
