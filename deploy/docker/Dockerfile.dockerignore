@@ -1,4 +1,5 @@
-# Build context of deploy/docker/Dockerfile: only what `npm run build` and `npm pack` read, and the image's files.
+# Build context of deploy/docker/Dockerfile: only what `npm run build` and `npm pack` read, the images' files, and the
+# IPIR+SP sources.
 *
 !package.json
 !package-lock.json
@@ -20,3 +21,6 @@ src/**/*.test.ts
 !deploy/docker/healthcheck.mjs
 !deploy/docker/start.sh
 !deploy/docker/restore-snapshot.mjs
+!native/ipir-sp
+native/ipir-sp/target
+native/ipir-sp/node/ipir-sp-server.node*

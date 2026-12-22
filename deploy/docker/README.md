@@ -1,12 +1,16 @@
-# UmbraDB's container image
+# UmbraDB's container images
 
-`ghcr.io/midnightntwrk/umbradb` runs UmbraDB on any network, with a set of modules covering standard functionality.
-It connects to a PostgreSQL 18 database that you supply. The database can be new, created from scratch, or restored
-from a snapshot.
+Two images run UmbraDB on any network. Each connects to a PostgreSQL 18 database that you supply, which can be new,
+created from scratch, or restored from a snapshot.
+
+| Image | What it runs |
+|---|---|
+| `ghcr.io/midnightntwrk/umbradb` | A set of modules covering standard functionality |
+| `ghcr.io/midnightntwrk/umbradb-pir` | The same, plus private shielded and Dust sync (IPIR+SP), answered on the CPU |
 
 | Path | What it is |
 |---|---|
-| `Dockerfile`, `Dockerfile.dockerignore` | The image, built from the repository root |
+| `Dockerfile`, `Dockerfile.dockerignore` | Both images, built from the repository root: targets `umbradb` (the default) and `umbradb-pir` |
 | `umbradb.config.ts` | The configuration baked in as `/app/umbradb.config.ts`: fixed modules, settings from `UMBRADB_*` variables |
 | `start.sh` | The entrypoint: the `umbradb` CLI, with an optional snapshot restore and a history export before `run` |
 | `restore-snapshot.mjs` | Restores the network's newest snapshot into an empty database |
@@ -15,20 +19,29 @@ from a snapshot.
 
 ```sh
 docker build -f deploy/docker/Dockerfile -t umbradb .
+docker build -f deploy/docker/Dockerfile --target umbradb-pir -t umbradb-pir .
 ```
+
+`umbradb-pir` builds the IPIR+SP add-on, a Rust release build, for the machine's own platform.
 
 ## Publishing
 
-`.github/workflows/umbradb-image.yml` runs on every published GitHub release. It does three things:
+`.github/workflows/umbradb-image.yml` runs on every published GitHub release and publishes three images:
 
-1. It builds `linux/amd64` and `linux/arm64` and pushes them as `sha-<commit>`.
-2. It checks the pushed image on a runner of each platform.
-3. It tags the image:
-   - `<version>`: every release, for example `0.10.0` or `0.10.0-rc.3`.
-   - `<major>.<minor>`: releases that are not pre-releases.
-   - `latest`: the repository's latest release only.
+- **`umbradb`**, for `linux/amd64` and `linux/arm64`. It is built once, pushed as `sha-<commit>` and checked on a
+  runner of each platform.
+- **`umbradb-pir`**, for the same platforms. Its add-on is native, so each platform is built and checked on a runner of
+  its own, then the two are joined under `sha-<commit>`.
+- **`umbradb-veritee`** (`deploy/veritee/`), for `linux/amd64`, tagged `sha-<commit>` and `<version>`.
 
-The job summary gives the digest. You can also run the workflow by hand from the Actions tab, with extra tags.
+Once `umbradb` or `umbradb-pir` passes its checks, it gets its tags, whatever happened to the other:
+
+- `<version>`: every release, for example `0.10.0` or `0.10.0-rc.3`.
+- `<major>.<minor>`: releases that are not pre-releases.
+- `latest`: the repository's latest release only.
+
+The run's summary gives each image's digest. You can also run the workflow by hand from the Actions tab, with extra
+tags for `umbradb` and `umbradb-pir`.
 
 ## Running it
 
@@ -60,9 +73,22 @@ These are also the modules of the published snapshots, so a restored database ke
 The holdings modules serve the contracts in `UMBRADB_HOLDINGS_CONTRACTS`. With none set, the holdings modules are left
 out. `POST /holdings/sessions/open` carries holders' secret keys, so do not expose it publicly without care.
 
-The configuration also loads stand-ins for the ten private-sync modules (`mod-shielded*`, `mod-dust*`) that Preprod's
-snapshot records. A restore needs every module its history names, and the real ones need the native IPIR+SP add-on,
-which this image does not build. The stand-ins serve nothing.
+### Private shielded and Dust sync (`umbradb-pir`)
+
+`umbradb-pir` also runs `mod-shielded` and `mod-dust` with all their submodules: private shielded and Dust sync for
+wallets (`docs/private-sync/README.md`). The add-on is built without its GPU backends, so the CPU answers.
+
+- **Files.** Each module keeps its files in a folder of its own: `UMBRADB_SHIELDED_FOLDER` (default
+  `/data/mod-shielded`) and `UMBRADB_DUST_FOLDER` (default `/data/mod-dust`). Give `/data` a volume. `mod-shielded`'s
+  folder holds about 430 MB at 10 million outputs and nullifiers, plus up to about 2 GB for its window of past heights.
+- **Memory.** The tables are in memory, built from the database at each start: about 1.5 GB for `commitments` at 10
+  million outputs, and twice that while a table is rebuilt.
+- **Starting.** The modules start once the database is within 100 heights of the chain's head, and their routes answer
+  `503 not-ready` until then. They need a database synced from height 0, which a restored snapshot is.
+
+The plain image loads stand-ins for these ten modules instead, with the same ids. Preprod's snapshot records them, and a
+restore needs every module its history names. The stand-ins serve nothing. Either image can run a database the other
+ran: modules the image does not run stop, and modules it adds start from the next height.
 
 The configuration runs the same set on every network, so `core-contract-tx-states` runs everywhere. Today only
 Preprod's snapshot records it from genesis. A Preview or Mainnet snapshot is fine for a new database, but restoring one
@@ -100,4 +126,4 @@ container does not need that file.
 
 - **PostgreSQL.** Supply it yourself, or use the example in `compose.yaml`.
 - **`umbradb backup`.** It needs `pg_dump`, which is not in the image.
-- **The IPIR+SP add-on.** Without it, the image cannot run `mod-shielded` or `mod-dust`.
+- **GPUs.** `umbradb-pir` answers on the CPU only.

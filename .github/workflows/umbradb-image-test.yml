@@ -1,0 +1,118 @@
+name: UmbraDB images (temporary test)
+
+# Temporary: proves deploy/docker/Dockerfile's two targets build and pass their checks on each platform before a
+# release. Pushes nothing. Delete once it has passed.
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "deploy/docker/**"
+      - ".github/workflows/umbradb-image-test.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: umbradb-image-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    name: build and check (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build umbradb-pir
+        run: docker build --file deploy/docker/Dockerfile --target umbradb-pir --tag umbradb-pir:test .
+
+      - name: Build umbradb (the default target)
+        run: docker build --file deploy/docker/Dockerfile --tag umbradb:test .
+
+      - name: Check both
+        env:
+          # As umbradb-image.yml checks umbradb-pir's add-on.
+          ADDON_CHECK: |
+            const { load } = await import("/app/dist/private-sync/ipir-sp/addon.js");
+            const backends = await load({ backends: ["cpu"] }).backends();
+            console.log(backends.log.join("\n"));
+            if (backends.picked !== "cpu") throw new Error(`picked ${backends.picked}, not cpu`);
+        run: |
+          set -euo pipefail
+          for image in umbradb:test umbradb-pir:test; do
+            echo "::group::$image"
+            actual=$(docker run --rm --entrypoint uname "$image" -m)
+            [ "$actual" = "$ARCH" ] || { echo "::error::$image runs as $actual, not $ARCH"; exit 1; }
+            docker run --rm -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL=wss://node.invalid -e UMBRADB_DB_HOST=postgres \
+              "$image" config check /app/umbradb.config.ts
+            docker run --rm --entrypoint node -e UMBRADB_NETWORK=preprod -e UMBRADB_DB_HOST=postgres \
+              -e UMBRADB_SNAPSHOT_INDEX=off "$image" /app/restore-snapshot.mjs | tee restore.log
+            grep -q "done: disabled" restore.log
+            echo "::endgroup::"
+          done
+          docker run --rm --entrypoint node umbradb-pir:test --input-type=module -e "$ADDON_CHECK"
+          # The plain image has no add-on, so its configuration loads the stand-ins.
+          if docker run --rm --entrypoint test umbradb:test -e /app/native/ipir-sp/node/ipir-sp-server.node; then
+            echo "::error::umbradb has the add-on"; exit 1
+          fi
+          docker image ls umbradb
+          docker image ls umbradb-pir
+
+      - name: Start umbradb-pir on a fresh database
+        # Startup resolves the module graph and loads the add-on in mod-shielded's and mod-dust's on-start-db, which
+        # config check does not. The private-sync modules then wait for the chain's head, so a few heights suffice.
+        env:
+          UMBRADB_NODE_URL: ${{ secrets.UMBRADB_TEST_NODE_URL }}
+          PG: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        run: |
+          set -euo pipefail
+          [ -n "$UMBRADB_NODE_URL" ] || { echo "::error::the UMBRADB_TEST_NODE_URL secret is not set"; exit 1; }
+          docker network create umbradb
+          docker run -d --name postgres --network umbradb \
+            -e POSTGRES_USER=umbradb -e POSTGRES_PASSWORD=umbradb -e POSTGRES_DB=umbradb_preprod "$PG"
+          # Over TCP: the image's init server listens only on the socket, then restarts.
+          for _ in $(seq 60); do
+            docker exec postgres pg_isready -h 127.0.0.1 -U umbradb -d umbradb_preprod > /dev/null 2>&1 && break
+            sleep 2
+          done
+          docker run -d --name umbradb --network umbradb -p 127.0.0.1:8081:8081 \
+            -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL -e UMBRADB_DB_HOST=postgres \
+            -e UMBRADB_DB_PASSWORD=umbradb -e UMBRADB_DB_SSL=disable umbradb-pir:test
+          for _ in $(seq 120); do
+            status=$(curl -fsS http://127.0.0.1:8081/status 2> /dev/null || true)
+            state=$(jq -r '.state // empty' <<< "$status" 2> /dev/null || true)
+            cursor=$(jq -r '.cursor // empty' <<< "$status" 2> /dev/null || true)
+            case "$state" in refused | halted) echo "::error::UmbraDB is $state: $(jq -c .reason <<< "$status")"; exit 1 ;; esac
+            if [ -n "$cursor" ] && [ "$cursor" -ge 20 ]; then
+              echo "reached $cursor"
+              # Every private-sync module is in the history.
+              ids=$(curl -fsS http://127.0.0.1:8081/config | jq -r '[.. | objects | .id? // empty] | unique | .[]')
+              for id in mod-shielded mod-shielded-paths mod-dust mod-dust-generation-paths; do
+                grep -qx "$id" <<< "$ids" || { echo "::error::$id is not in /config"; exit 1; }
+              done
+              docker stop --timeout 60 umbradb
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::the cursor did not reach 20 (state ${state:-none}, cursor ${cursor:-none})"; exit 1
+
+      - name: Logs
+        if: always()
+        run: |
+          echo "::group::umbradb"; docker logs umbradb 2>&1 || true; echo "::endgroup::"
+          echo "::group::postgres"; docker logs postgres 2>&1 | tail -50 || true; echo "::endgroup::"
