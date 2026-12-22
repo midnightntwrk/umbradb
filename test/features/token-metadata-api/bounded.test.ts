@@ -45,13 +45,13 @@ async function seed(db: ProcessDatabase, symbol: string): Promise<void> {
   await db.query(`UPDATE token_metadata.fields SET value = convert_to('${symbol}', 'UTF8') WHERE token_id = ${id} AND key = convert_to('symbol', 'UTF8')`);
   await db.query(`UPDATE token_metadata.tokens SET symbol = convert_to('${symbol}', 'UTF8') WHERE id = ${id}`);
   await db.query(
-    `INSERT INTO token_metadata.tokens (id, kind, contract_address, domain_sep, symbol)
-     SELECT ${ID_SQL("d", x)}, 3, ${x}, d, convert_to('${symbol}', 'UTF8')
-     FROM (SELECT decode('ee' || lpad(to_hex(i), 62, '0'), 'hex') AS d FROM generate_series(1, ${MEMBERS - 1}) AS i) AS m`,
+    `INSERT INTO token_metadata.tokens (id, kind, contract_address, domain_sep, symbol, updated_height, updated_tx, updated_event)
+     SELECT ${ID_SQL("d", x)}, 3, ${x}, d, convert_to('${symbol}', 'UTF8'), ${S + 1}, 0, i
+     FROM (SELECT i, decode('ee' || lpad(to_hex(i), 62, '0'), 'hex') AS d FROM generate_series(1, ${MEMBERS - 1}) AS i) AS m`,
   );
   await db.query(
     `INSERT INTO token_metadata.fields (token_id, kind, key, val_type, value, uint_value, usable, set_height, set_tx, set_event, set_record)
-     SELECT id, 3, convert_to('symbol', 'UTF8'), 1, symbol, NULL, true, ${S + 1}, 0, 1, 0 FROM token_metadata.tokens WHERE id <> ${id}`,
+     SELECT id, 3, convert_to('symbol', 'UTF8'), 1, symbol, NULL, true, updated_height, updated_tx, updated_event, 0 FROM token_metadata.tokens WHERE id <> ${id}`,
   );
   await db.query("ANALYZE token_metadata.tokens");
   await db.query("ANALYZE token_metadata.fields");
@@ -61,13 +61,13 @@ async function seed(db: ProcessDatabase, symbol: string): Promise<void> {
 async function seedDistinctSymbols(db: ProcessDatabase): Promise<void> {
   const y = `'\\x${raw(Y)}'::bytea`;
   await db.query(
-    `INSERT INTO token_metadata.tokens (id, kind, contract_address, domain_sep, symbol)
-     SELECT ${ID_SQL("d", y)}, 3, ${y}, d, convert_to('S' || i::text, 'UTF8')
+    `INSERT INTO token_metadata.tokens (id, kind, contract_address, domain_sep, symbol, updated_height, updated_tx, updated_event)
+     SELECT ${ID_SQL("d", y)}, 3, ${y}, d, convert_to('S' || i::text, 'UTF8'), ${S}, 0, i
      FROM (SELECT i, decode('dd' || lpad(to_hex(i), 62, '0'), 'hex') AS d FROM generate_series(1, ${DISTINCT}) AS i) AS m`,
   );
   await db.query(
     `INSERT INTO token_metadata.fields (token_id, kind, key, val_type, value, uint_value, usable, set_height, set_tx, set_event, set_record)
-     SELECT id, 3, convert_to('symbol', 'UTF8'), 1, symbol, NULL, true, ${S + 1}, 0, 2, 0 FROM token_metadata.tokens WHERE contract_address = ${y}`,
+     SELECT id, 3, convert_to('symbol', 'UTF8'), 1, symbol, NULL, true, updated_height, updated_tx, updated_event, 0 FROM token_metadata.tokens WHERE contract_address = ${y}`,
   );
   await db.query("ANALYZE token_metadata.tokens");
   await db.query("ANALYZE token_metadata.fields");

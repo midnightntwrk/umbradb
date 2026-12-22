@@ -24,6 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   - `/holdings-rest-api/v1/…` → `/holdings/…` (the holdings themselves at `POST /holdings`), and
     `/holdings-evm-rpc/v1/…` → `/evm-rpc/…`;
   - topics `contracts.states`, `contracts.events`, `unshielded.changes`, `shielded.generations`, `dust.generations`.
+- `GET /token-metadata/tokens` without a selector lists every token the last updated first (the position of its newest
+  field), not by contract, and an earlier build's cursor of that list is refused. `token-metadata`'s migration `002`
+  adds the position and its index to `tokens`, and fills it on a database already synced: no resync.
 - Module subscriptions are replaced by topics: modules declare `topics` and emit to them from `on-db-write`
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).
