@@ -88,9 +88,11 @@ const perTable = z
  *   is checked as `mod-shielded`'s folder is (another module's record, or no record and anything else, refuses it).
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20).
- * - `chunks`: per table, the free room a build adds, in records (groups for the two group tables); about 6 months of
- *   Mainnet's growth by default.
- * - `margins`: per table, the room left under which its next layout is built in the background.
+ * - `chunks`: per table, in records (groups for the two group tables), the step its shape changes by: a table is
+ *   allocated for the next multiple of it above its records; about 6 months of Mainnet's growth by default. A part of
+ *   the shape: instances behind one address use the same values.
+ * - `margins`: per table, the records (or groups) left in the step at which its next tables start building in the
+ *   background. It decides only how early they are built, never what is served.
  * - `answerBackends` and `deviceMemoryBudget`: the IPIR+SP add-on's answer backends to try, in order, and the bytes it
  *   may hold on a GPU, as `mod-shielded`'s (`ANSWER_BACKEND_SETTINGS`); the same as `mod-shielded`'s in one process.
  */

@@ -4,7 +4,7 @@
  *
  * - **A start** builds every name's tables at one height (on the main pool before any route opens) and serves it.
  * - **`prepare(height, changes)`** compiles every changed block of every table of every name aside, all dispatched
- *   together, once every name has placed its changes (waiting, if a block does not fit, for the layout it needs);
+ *   together, once every name has placed its changes (waiting, if a block switches it to a layout, for that layout);
  *   nothing served changes. It resolves when the last compile ends, with the height's timings. A failure
  *   serves nothing: it is told once every name's placement has ended, every block prepared is discarded, every layout
  *   built for the block released, and the follower stays at the height before, so the same chain block can be given
@@ -31,7 +31,7 @@
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
  * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes) stops following at the
- *   height its records stop fitting: that is reported through `onBuildError` once and in `view(name).stopped`, its
+ *   height its records reach that count: that is reported through `onBuildError` once and in `view(name).stopped`, its
  *   calls and masks reads are refused at every height with the table layer's `NoTable` (its routes answer them as for
  *   an absent name, 404), and the other names go on. Nothing throws after a height is served: what the publication's
  *   end finds is reported, not thrown.

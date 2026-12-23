@@ -84,9 +84,11 @@ const perTable = z
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
  *   manifests are kept, and each public file keeps their states.
- * - `chunks`: per table, the free room a build adds, in records (groups for `paths`); about 6 months of Mainnet's growth
- *   by default.
- * - `margins`: per table, the room left under which its next layout is built in the background.
+ * - `chunks`: per table, in records (groups for `paths`), the step its shape changes by: a table is allocated for the
+ *   next multiple of it above its records; about 6 months of Mainnet's growth by default. A part of the shape:
+ *   instances behind one address use the same values.
+ * - `margins`: per table, the records (or groups) left in the step at which its next tables start building in the
+ *   background. It decides only how early they are built, never what is served.
  * - `answerBackends` and `deviceMemoryBudget`: the IPIR+SP add-on's answer backends to try, in order (`cuda`, `metal`,
  *   `wgpu`, `cpu`, each once), and the bytes it may hold on a GPU (`ANSWER_BACKEND_SETTINGS`); the add-on's defaults
  *   without them. The same as `mod-dust`'s in one process.

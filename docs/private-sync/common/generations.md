@@ -84,7 +84,13 @@ A manifest's bytes are fixed when it is published: the manifest of an earlier he
 ## Two servers
 
 Two servers fed the same chain serve the same files and date map, byte for byte, at every height both publish: the
-files follow from the chain alone. Their manifests at a height hold the same values but for `oldestHeight` (each
-window starts where its server started) and the tables' shapes (`tables`, `rows`, `cols`, `changed`), which follow
-each server's build history ([table-layout.md](table-layout.md)). A wallet that changes servers keeps its files and
-downloads the new server's masks.
+files follow from the chain alone. With the same modules and the same `chunks` setting they serve the same tables too:
+`tables`, `rows` and `cols` follow from the records and the chunk ([table-layout.md](table-layout.md)), so both change
+them at the same height, and their masks and answers are the same bytes. Their manifests at a height differ in two
+fields at most: `oldestHeight` (each window starts where its server started) and `changed` (a server gives the height
+it started at for a block that no chain block has changed since: a wallet then reads that block's masks once more).
+
+So a wallet may read the manifest from one and send its calls to the other, as it does through one address with several
+servers behind it. A height one of them does not hold is refused as with one server: `height-ahead` when it is still
+behind that height, `height-gone` when it started after it. A wallet that changes to a server with another `chunks`
+setting keeps its files and downloads the new server's masks where the shapes differ.

@@ -16,14 +16,14 @@ import { StandInEngine, StandInError, type StandInTable } from "./stand-in-engin
 const p = SMALL;
 
 describe("a followed name, started and changed block by block", () => {
-  it("builds every name at the start on the main pool, at the shape of its records plus one chunk", async () => {
+  it("builds every name at the start on the main pool, at the allocation of its records", async () => {
     const chain = new TestChain("start", SHIELDED_NAMES, 100);
     const engine = new StandInEngine({ profile: p });
     const follower = await startFollower(chain, engine, p);
     expect(follower.height).toBe(100);
     expect(engine.builds.every((b) => b.pool === "main")).toBe(true);
-    // 1,200 records plus a chunk of 2,000: 256 rows, 5 records a row, 1,280 a block: 3 blocks allocated, 1 served.
-    expect(follower.view("commitments")).toMatchObject({ tables: 1, rows: 256, cols: 256, count: 1200, capacity: 3, changed: [[100]] });
+    // 1,200 records, in the step up to 2,000: 256 rows, 5 records a row, 1,280 a block: 2 blocks allocated, 1 served.
+    expect(follower.view("commitments")).toMatchObject({ tables: 1, rows: 256, cols: 256, count: 1200, capacity: 2, changed: [[100]] });
     expect(follower.view("paths")).toMatchObject({ rows: 256, count: 1200, capacity: 16, cols: 16 * 256 });
     expect(follower.view("nullifiers")).toMatchObject({ rows: 256, count: 1100 });
     await expectFollowedEqualsWhole(follower, chain, p);
@@ -293,7 +293,7 @@ describe("the seams of the query and masks routes", () => {
     const follower = await startFollower(chain, new StandInEngine({ profile: p }), p);
     const memory = follower.memory();
     expect(Object.keys(memory.names)).toEqual(["commitments", "nullifiers", "paths"]);
-    expect(memory.names.commitments!.tables).toEqual([256 * 256 * 3 * 2 + 1000]);
+    expect(memory.names.commitments!.tables).toEqual([256 * 256 * 2 * 2 + 1000]);
     expect(memory.names.commitments!.building).toEqual([]);
     expect(memory.total).toBe(Object.values(memory.names).reduce((n, m) => n + m.tables.reduce((a, b) => a + b, 0), 0));
     follower.close();
