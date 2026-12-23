@@ -53,6 +53,7 @@ import {
 } from "./database-parts.js";
 import { ledgerTableIssuesOf, ledgerTableOf } from "../ledger/networks.js";
 import type { ConfiguredLedgerTable } from "../ledger/version-table.js";
+import { NODE_CACHE_BYTES } from "../ledger/worker/node-cache.js";
 import { DEFAULT_RANGE_BYTES, DEFAULT_RANGE_HEIGHTS, MIN_RANGE_BYTES } from "../modules/route.js";
 import { SEMVER } from "../modules/validation.js";
 
@@ -285,6 +286,9 @@ export const CORE_SCHEMA = z
       .strictObject({ keys: count().default(100_000), verify: z.boolean().default(false) })
       .prefault({})
       .meta(OPERATIONAL),
+    // The ledger worker's cache of stored nodes, at most this many bytes (0: no cache). Operational: what is stored
+    // does not depend on it.
+    ledgerNodeCacheBytes: count().default(NODE_CACHE_BYTES).meta(OPERATIONAL),
     node: z.string().regex(NODE, { error: "expected the node's WebSocket URL, ws or wss://" }).meta(SECRET),
   })
   .superRefine(genesisHashRule)

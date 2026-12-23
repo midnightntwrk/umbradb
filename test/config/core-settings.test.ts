@@ -67,6 +67,7 @@ const TABLE: Readonly<Record<string, readonly [string, Absent]>> = {
   // core-ledger-state's copy of the counts and child lists its reclamation reads: at most how many keys, and whether
   // every read is also made on the database.
   reclamationCache: ["operational", { default: { keys: 100_000, verify: false } }],
+  ledgerNodeCacheBytes: ["operational", { default: 201_326_592 }],
   node: ["secret", "required"],
 };
 
@@ -208,6 +209,12 @@ describe("the core entry's fields, kinds and defaults", () => {
     ]);
   });
 
+  it("ledgerNodeCacheBytes: a whole number from 0 (0: no node kept)", () => {
+    const cache = (value: unknown) => CORE_SCHEMA.safeParse({ ...REQUIRED, ledgerNodeCacheBytes: value }).success;
+    expect([0, 1, 64 * 1024 * 1024, 2 ** 53 - 1].map(cache)).toEqual([true, true, true, true]);
+    expect([-1, 1.5, "0", null].map(cache)).toEqual([false, false, false, false]);
+  });
+
   it("accepts every field of the table, given", () => {
     expect(
       CORE_SCHEMA.safeParse({
@@ -237,6 +244,7 @@ describe("the core entry's fields, kinds and defaults", () => {
         fullPageWritesOffAllowed: true,
         developmentOptIn: true,
         reclamationCache: { keys: 0, verify: true },
+        ledgerNodeCacheBytes: 0,
       }).error,
     ).toBeUndefined();
   });

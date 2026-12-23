@@ -124,6 +124,11 @@ export type CoreSettings = {
    * equals the tables given tables undamaged when the process started and written by this process only.
    */
   readonly reclamationCache?: { readonly keys?: number; readonly verify?: boolean };
+  /**
+   * The bytes of stored ledger nodes the ledger worker keeps in memory at most (201,326,592, which is 192 MiB; 0 for no
+   * cache). Less memory costs more reads of the database.
+   */
+  readonly ledgerNodeCacheBytes?: number;
 };
 
 /** Any entry's `config`, as the configuration holds it. */

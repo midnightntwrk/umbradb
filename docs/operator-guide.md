@@ -187,6 +187,29 @@ process does not rewind them: restore a backup taken at or below `lastMatchedHei
 `/status`'s `ledger` shows `{ "lastRootMatch": "<height>" }`, the last height whose root matched in this process; it is
 null before the first check passes, and without `core-ledger-state`.
 
+## The ledger worker's memory
+
+The ledger runs in a worker thread, which holds three kinds of ledger nodes. The database holds every node, so none of
+this memory is needed to keep the data.
+
+| What it holds | Bounded by |
+|---|---|
+| The nodes of the state the blocks use, unpacked in the ledger package's WebAssembly memory | A reset after each block whose height is a multiple of 10: the worker frees them and starts again from the state's key |
+| The stored bytes of the nodes used last | The `core` entry's `ledgerNodeCacheBytes`, 192 MiB by default; resets leave it. 0 keeps none |
+| The key of each contract's shielded state | The 16,384 used last |
+
+- **After a restart** the worker loads the state of the last multiple of 10 and applies the blocks after it again, at
+  most nine, so it holds the same nodes as a process that never stopped. It asks the node for those blocks and writes
+  nothing. A block whose state differs from the stored one halts the start. The same happens when the worker thread is
+  replaced.
+- **For that** the states since the last multiple of 10 stay stored, whatever `retainStates` says.
+- **On a small host** set `ledgerNodeCacheBytes` lower. The cost is more database reads per block. The setting is
+  operational: change it at any restart.
+- **Each node has one stored form**, decided by its size: up to 1,024 bytes it is inside its parent's row, above that it
+  is a row of its own. Every block's nodes are checked against this before they are written; one in the other form
+  halts the block (`ledger-refcount-invalid`, reason `node-form`). So two databases of one chain and configuration hold
+  the same rows at each multiple of 10, however often either process was restarted.
+
 ## A paused loop on `/status`
 
 The loop that processes finalized blocks can be paused between two heights: by a host program through its handle's
@@ -1342,6 +1365,7 @@ that height.
 | `knownEmptied` | 1 when the height's settle did not start from what earlier heights learned: its block did not continue the block before (a process's first height, a height made again after a failure, the height after a `COMMIT` whose answer was lost), so the keys found stored were emptied before it, or, while it ran, a key it found stored would have taken them past 500,000, which empties them before the key enters (growing to 500,000 keys empties nothing). The line of a height that commits after failed attempts has it, whatever those attempts did. |
 | `copyHits`, `copyMisses` | At `on-settle`: of the keys the reclamation's `counts` and `references` reads asked, how many the copy of the counts and child lists kept between blocks held, and how many it did not; the database is asked the second (with `reclamationCache.verify`, both). Absent with `reclamationCache.keys` 0. |
 | `copyEmptied` | 1 when the height's settle did not start from what earlier heights left in that copy: its block did not continue the block before, as for `knownEmptied`, or, while it ran, an update of the copy would have taken it past its bound, `reclamationCache.keys`, which empties it before the key or list enters. |
+| `again`, `againMs` | On the first height after a restart, or after the worker thread was replaced: how many blocks the worker applied again to hold the state before it, and the time that took. Absent when the state was loaded by its key alone. |
 | `st` | The reclamation's sizes: new, rewritten and unchanged nodes, count changes, deleted nodes, rounds, keys queued, keys unqueued, and keys whose count stays above 0. |
 | `sh` | The chain of reclamation outputs: 16 hex digits of a SHA-256 over what every height so far gave, one link per run settled (its first and last heights, its net write, the keys evicted, the rounds). Two runs of the same heights whose last `sh` are equal computed the same reclamation at every height. A build that ran a reclamation step per block in `on-compute` chained other links, so its `sh` does not compare with this one's. |
 | `txMs` | The block's transaction, from its `BEGIN` to its `COMMIT` answered. |
@@ -1369,6 +1393,9 @@ Later changes may add keys to a line for the work they measure; the files and th
 | `task.<module>.<task>` | Of `rq.tasks`: the time a module's ledger task ran (for `core-contract-logs`, `task.core-contract-logs.contract-log-sites`, its reading of the transcripts). A task's time counts in the line of the next block applied. |
 | `nodeWaitMs`, `nodeWaits` | The time the thread was blocked while the main thread read stored nodes for it, and how many times. |
 | `nodeGets`, `nodeGot` | The nodes the package asked its store for, and the nodes the main thread's answers carried. |
+| `cacheHits` | Of `nodeGets`, the nodes the worker's node cache answered (`ledgerNodeCacheBytes`). |
+| `cacheNodes`, `cacheMib` | How many nodes that cache held when the block was applied, and their bytes in MiB. |
+| `reset` | On the block after a multiple of 10: the time the worker took to empty the ledger packages. |
 | `node.<phase>`, `node.rq.<type>` | Of `nodeWaitMs`: what fell inside that phase, and inside a request of that type. |
 | `idleMs`, `transitMs` | The time no request ran, and of it the time a request already posted had not reached the thread. |
 | `queuedMs` | What the requests waited between their post and their start, less their transit. It overlaps the requests before them and is not a part of `spanMs`. |
