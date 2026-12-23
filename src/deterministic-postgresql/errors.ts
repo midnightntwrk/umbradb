@@ -241,6 +241,8 @@ export const ERROR_CODES = [
    *   root count rises, is not a stored node after the block;
    * - `unreached-node`: a node the block writes new, or with another child list, is reached from no key whose root
    *   count the block raises (the ledger package's flush rule);
+   * - `node-form`: a node the block writes is not in the form its size gives: one of 1,024 bytes at most is embedded in
+   *   its parent, a larger one is a row that its parent references (`src/ledger/node-refs.ts`);
    * - `unexpected-queued`: a node would be left stored with no reference and no root count that the block neither
    *   released nor dropped from a child list it replaced: a guard of the reclamation's own computation, which its
    *   rules leave unreached in a build;

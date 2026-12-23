@@ -739,6 +739,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The ledger worker uses less memory, and holds the same ledger nodes at a height whether or not the process was
+  restarted (`core-ledger-state`; no resync, and no table changes):
+  - After each block whose height is a multiple of 10 it frees the ledger state it holds and empties the ledger
+    packages' caches (it did the first every 1,000 blocks from the process's start, and the second never).
+  - It keeps the stored bytes of the nodes used last, up to the new `core` setting `ledgerNodeCacheBytes` (192 MiB; 0
+    for none; operational).
+  - After a restart it loads the state of the last multiple of 10 and applies the up to nine blocks after it again,
+    which it asks of the node. It writes nothing for them, and halts if a state differs from the stored one. The states
+    since the last multiple of 10 stay stored for that, whatever `retainStates` says.
+  - A node stored in another form than its size gives halts the block (`ledger-refcount-invalid`, reason `node-form`)
+    and fails the contents hash (check `form`): up to 1,024 bytes inside its parent's row, above that a row of its own.
+  - The block trace gains `again` and `againMs`, and the worker's lines `cacheHits`, `cacheNodes`, `cacheMib` and
+    `reset`.
 - The module API sends an answer of 204, 205 or 304 with no body and adds no `Content-Type` to it, whatever body its
   handler gave. A handler gets the request's `If-None-Match` and `If-Range` besides its `Range` and `If-Match`.
 - A private-sync public file's `etag`, in its manifest and as its file route's `ETag` (`spends-chunks`' included), is
