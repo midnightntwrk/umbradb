@@ -912,18 +912,19 @@ tables of the add-on, built at a start and changed at each chain block.
   windowFolder(path) }` (`src/private-sync/tables/window-folder.ts`); `window.heights` sets another length, and
   `window.loadedHeights` how many of the latest heights are answered from memory alone. Without the option the follower
   answers the latest height alone. A restart starts the window again at one height.
-  - **What an answer at an earlier height costs.** The add-on answers it from the current tables: the first pass over
-    the current cells of the blocks served then, one multiply-add a cell written since, and each block that changed
-    since packed with its compiled state of then, on the CPU (whatever answers the latest height, a GPU included) on
-    the main pool. A state not loaded is read from its file first, on one of 4 threads kept for these reads; calls
-    that need the same state meanwhile share the read. Measured on 2026-12-23 on an Apple M4 Max, on one block of
-    10,240 rows, its file in the system's cache:
+  - **What an answer at an earlier height costs.** The add-on answers it from the current tables, all the call's
+    requests together: the first pass over the current cells of the blocks served then, one multiply-add a cell
+    written since, and each block that changed since packed with its compiled state of then, on the CPU (whatever
+    answers the latest height, a GPU included) on the main pool. A state not loaded is read from its file first, on one
+    of 4 threads kept for these reads; calls that need the same state meanwhile share the read. Measured on 2026-12-23
+    on an Apple M4 Max in use, on one block of 10,240 rows, its file in the system's cache (medians of 3 runs, of 6 for
+    the last figure):
 
     | Calls | State in memory | State read from its file |
     |---|---|---|
-    | One call of 1 request | 2 ms | 64 ms |
-    | One call of 32 requests | 52 ms | 114 ms |
-    | 48 calls of 1 request at once | 48 ms | 108 to 113 ms |
+    | One call of 1 request | 2 ms | 67 ms |
+    | One call of 32 requests | 15 ms | 82 ms |
+    | 48 calls of 1 request at once | 31 ms | 98 ms |
 
     A file that is not in the system's cache takes the disk's time for 34 MB on top: 4 to 5 ms on that machine, 55 to
     221 ms on two servers with slower disks.
