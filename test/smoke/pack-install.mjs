@@ -426,6 +426,7 @@ const CONSUMER_TYPES = EXPORTED_SURFACE.types;
  * as every other one is. A type parameter without a default added to an exported type needs its entry here.
  */
 const TYPE_ARGUMENTS = Object.freeze({
+  AfterRead: "unknown",
   DustRow: '{ readonly kind: DustEventFields["kind"] }',
 });
 
