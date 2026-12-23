@@ -102,7 +102,12 @@ describe.skipIf(addon === undefined)(`the add-on's answers at earlier heights${s
     const fromFile = await table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes });
     expect(Buffer.from(fromFile.answers).equals(Buffer.from(expected))).toBe(true);
     // The state the answer read stays loaded: the next calls read no file.
-    expect(old.info()).toMatchObject({ whole: false, loaded: true, stored: true, bytes: kept });
+    expect(old.info()).toMatchObject({ whole: false, loaded: true, stored: true, bytes: kept, reads: 1 });
+    // Unloaded, then many calls at once: one read of the file for all of them.
+    expect(old.unload()).toBe(true);
+    const together = await Promise.all(Array.from({ length: 48 }, () => table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes })));
+    for (const one of together) expect(Buffer.from(one.answers).equals(Buffer.from(expected))).toBe(true);
+    expect(old.info()).toMatchObject({ loaded: true, bytes: kept, reads: 2 });
     // Unloaded again, a call made, then its file removed while it runs: answered.
     expect(old.unload()).toBe(true);
     const running = table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes });
@@ -112,6 +117,11 @@ describe.skipIf(addon === undefined)(`the add-on's answers at earlier heights${s
     // Unloaded, its file removed before the call: the server's failure.
     expect(old.unload()).toBe(true);
     await expect(table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes })).rejects.toMatchObject({ kind: "failed" });
+    // Its file damaged: every call that waits for the read fails, and nothing of it stays in memory.
+    writeFileSync(file, bytes.subarray(0, bytes.length - 8));
+    const damaged = await Promise.allSettled(Array.from({ length: 3 }, () => table.answerPast(call.bytes, { blocks: 1, states: [old], ...changes })));
+    for (const one of damaged) expect(one).toMatchObject({ status: "rejected", reason: { kind: "failed" } });
+    expect(old.info()).toMatchObject({ loaded: false, bytes: 0 });
     // Read back under its label; under another, or cut short, refused.
     writeFileSync(file, bytes);
     await expect(old.load(file, "commitments/0/0/999-999")).rejects.toMatchObject({ kind: "invalid" });

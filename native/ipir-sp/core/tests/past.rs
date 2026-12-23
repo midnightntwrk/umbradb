@@ -418,17 +418,23 @@ fn a_stored_state_is_refused_for_another_block_and_a_removed_file_fails_the_answ
     assert!(past.unload().unwrap());
     let error = past.take().err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Failed);
-    // A file cut short after it was opened fails the answer, never other bytes.
+    // A file cut short since it was stored fails the answer, never other bytes.
     past.load(&short, b"x").err().unwrap();
     std::fs::write(&path, &bytes).unwrap();
     past.load(&path, b"commitments/0/0/0-0").unwrap();
     assert!(past.unload().unwrap());
-    let taken = t.past_call(0);
     std::fs::write(&path, &bytes[..1000]).unwrap();
+    let taken = t.past_call(0);
     let error = t.table.respond_past(&snapshot, &call, taken).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Failed, "{error}");
-    // A state not read keeps nothing in memory.
+    // A state not read keeps nothing in memory, and the next answer reads the file again.
     assert!(!past.info().loaded && past.info().bytes == 0);
+    std::fs::write(&path, &bytes).unwrap();
+    let taken = t.past_call(0);
+    assert_eq!(
+        t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
+        expected
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -486,7 +492,7 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
     assert_eq!(answer(&t), expected);
     assert_eq!(past.info().reads, 2);
 
-    // Two answers that opened the file before either read it: both read it, and one state stays.
+    // Two answers asked one after the other, before either is made: one read, and one state stays.
     assert!(past.unload().unwrap());
     let (first, second) = (t.past_call(0), t.past_call(0));
     assert_eq!(
@@ -500,7 +506,7 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
             .bytes,
         expected
     );
-    assert_eq!(past.info().reads, 4);
+    assert_eq!(past.info().reads, 3);
     assert!(past.info().loaded);
 
     // A block let go after an answer opened its file: the answer reads it and keeps nothing.
@@ -512,6 +518,112 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
         t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
         expected
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file whose bytes come when the test says so: a named pipe at `path`, given `bytes` once the sender returned is
+/// used (or dropped, which gives none). Its reader waits until then.
+#[cfg(unix)]
+fn held_back(path: &std::path::Path, bytes: Vec<u8>) -> std::sync::mpsc::Sender<()> {
+    let _ = std::fs::remove_file(path);
+    assert!(std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+    let (send, receive) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        // Opened once the reader opens it.
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        if receive.recv().is_ok() {
+            std::io::Write::write_all(&mut pipe, &bytes).unwrap();
+        }
+    });
+    send
+}
+
+#[cfg(unix)]
+#[test]
+fn answers_that_need_a_state_while_its_file_is_read_share_the_read_and_no_thread_waits_for_it() {
+    use std::sync::mpsc::channel;
+    const ANSWERS: usize = 48;
+    let mut t = Followed::start();
+    t.height(&[(3, 1000, run_cells(49, 1))]);
+    let dir = folder("shared");
+    let path = dir.join("block.past");
+    let past = &t.heights[1].replaced[0].1;
+    past.store(&path, b"l").unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let call = two_requests(8);
+    let (whole, _) = Table::build(ROWS, 1, blocks(ROWS, t.served_cells(0)), cpu()).unwrap();
+    let expected = whole.respond(&call).unwrap().bytes;
+    let table = &t.table;
+    let snapshot = table.snapshot();
+
+    // The read fails (no bytes come): every answer that waits fails, and nothing stays in memory.
+    assert!(past.unload().unwrap());
+    let give = held_back(&path, bytes.clone());
+    let (send, ready) = channel();
+    for _ in 0..3 {
+        let send = send.clone();
+        t.past_call(0)
+            .when_read(move |past| send.send(past).unwrap());
+    }
+    assert!(
+        ready.try_recv().is_err(),
+        "no answer goes on before the read ends"
+    );
+    drop(give);
+    for _ in 0..3 {
+        let error = table
+            .respond_past(&snapshot, &call, ready.recv().unwrap())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), ErrorKind::Failed, "{error}");
+    }
+    let info = past.info();
+    assert!(
+        !info.loaded && info.bytes == 0 && info.reads == 1,
+        "{info:?}"
+    );
+
+    // The next ones read it again, once for all of them; asking them holds this thread for none of it.
+    let give = held_back(&path, bytes.clone());
+    for _ in 0..ANSWERS {
+        let send = send.clone();
+        t.past_call(0)
+            .when_read(move |past| send.send(past).unwrap());
+    }
+    assert!(ready.try_recv().is_err());
+    assert_eq!(past.info().reads, 2);
+    give.send(()).unwrap();
+    for _ in 0..ANSWERS {
+        let ready = ready.recv().unwrap();
+        let answers = table.respond_past(&snapshot, &call, ready);
+        assert_eq!(answers.unwrap().bytes, expected);
+    }
+    let info = past.info();
+    assert!(info.loaded && info.reads == 2, "{info:?}");
+
+    // In memory: the call goes on at once.
+    t.past_call(0)
+        .when_read(move |past| send.send(past).unwrap());
+    assert!(ready.try_recv().is_ok());
+
+    // The block let go while its file is read, and the file removed: the answers that waited are made.
+    assert!(past.unload().unwrap());
+    let give = held_back(&path, bytes);
+    let taken = [t.past_call(0), t.past_call(0)];
+    std::fs::remove_file(&path).unwrap();
+    drop(t.heights[1].replaced.remove(0));
+    give.send(()).unwrap();
+    for taken in taken {
+        assert_eq!(
+            t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
+            expected
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
