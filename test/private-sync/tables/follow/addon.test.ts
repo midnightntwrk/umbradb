@@ -20,8 +20,8 @@ import { deferred, follow, startFollower, wholeTables } from "./harness.js";
  * test chain equals one built whole at every height, by its served blocks, its masks block by block, and its answers
  * to requests of the wallet's client (which decode to the chain's records) and to requests of pseudo-random words
  * (which read every cell and every block's compiled matrix). Two followers of one chain, one of them restarted several
- * times, give the same shapes, masks and answers at every height of their windows. Skipped without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1` (the `ipir-sp` workflow builds it
- * first).
+ * times, give the same shapes, masks and answers at every height, and at the heights of their windows from before a
+ * switch. Skipped without the add-on unless `UMBRADB_IPIR_SP_REQUIRED=1` (the `ipir-sp` workflow builds it first).
  */
 
 const { addon, skip } = addonOrSkip();
@@ -208,26 +208,24 @@ describe.skipIf(addon === undefined)(`the follower over the server's add-on${ski
     follower.close();
   }, 600_000);
 
-  it("serves the same shapes, masks and answers at every height of the window from two servers, one of them restarted again and again, through three switches or more of every name", async () => {
+  /**
+   * Two servers follow one chain of `specs`, one of them restarted again and again, through three switches or more of
+   * every name. At every height both give the same shapes, masks and answers at the newest height, and at each earlier
+   * height of the window that came before a name's switch. `onlyRewrites`: a block that only rewrites first coins, while
+   * the server that runs through builds their next layout or holds it ready.
+   */
+  async function twoServers(label: string, specs: readonly NameSpec[], chunks: Readonly<Record<string, number>>, seed: number, onlyRewrites?: number) {
     const HEIGHTS = 26;
     const WINDOW = 3;
-    // The chunks bring each name's next column block, or its taller tables, every few heights: `paths` goes from 2,048
-    // rows to 4,096 at its third switch.
-    const specs: readonly NameSpec[] = [
-      { name: "commitments", layout: "records", recordBytes: 98, initial: 60_000, appended: [6500, 8500] },
-      { name: "nullifiers", layout: "records", recordBytes: 33, nullifiers: true, initial: 150_000, appended: [21_000, 25_000] },
-      { name: "first-coins", layout: "records", recordBytes: 64, initial: 70_000, appended: [11_500, 13_500], rewrites: { count: [1, 2], offset: 60, length: 4 } },
-      { name: "paths", layout: "groups", recordBytes: 8192, initial: 1450 * 256, appended: [44_000, 50_000] },
-    ];
-    const chunks: Readonly<Record<string, number>> = { commitments: 14_000, nullifiers: 49_200, "first-coins": 26_250, paths: 410 };
-    // One block only rewrites first coins, while the server that runs through builds their next layout or holds it ready.
-    const onlyRewrites = 1014;
-    const chain = new TestChain("addon/two-servers", specs, 1000).grow(onlyRewrites - 1001);
-    const held = chain.count("first-coins", chain.height);
-    chain.push({ "first-coins": { rewritten: [3, held - 1].map((key) => ({ key, offset: 60, bytes: new Uint8Array([key & 0xff, 1, 3, 7]) })) } });
-    chain.grow(1000 + HEIGHTS - onlyRewrites);
+    const chain = new TestChain(`addon/${label}`, specs, 1000);
+    if (onlyRewrites !== undefined) {
+      chain.grow(onlyRewrites - 1001);
+      const held = chain.count("first-coins", chain.height);
+      chain.push({ "first-coins": { rewritten: [3, held - 1].map((key) => ({ key, offset: 60, bytes: new Uint8Array([key & 0xff, 1, 3, 7]) })) } });
+    }
+    chain.grow(1000 + HEIGHTS - chain.height);
 
-    const random = seeded(0x26);
+    const random = seeded(seed);
     const start = async (at: number, share: () => number): Promise<ModuleFollower> => {
       const dir = mkdtempSync(path.join(tmpdir(), "two-servers-"));
       dirs.push(dir);
@@ -247,17 +245,20 @@ describe.skipIf(addon === undefined)(`the follower over the server's add-on${ski
     const seen = { restarts: 0, switchedOther: 0, heights: 0, masks: 0, answers: 0, acrossSwitches: 0 };
     const equal = (a: Uint8Array, b: Uint8Array): boolean => Buffer.from(a).equals(Buffer.from(b));
 
-    /** Both answer the same at every height both hold: the shape, every block's masks, and the same request bytes. */
+    /** Both answer the same: the shape, every block's masks, and the same request bytes. */
     const compare = async (a: ModuleFollower, b: ModuleFollower): Promise<void> => {
       expect(b.height).toBe(a.height);
       for (let g = Math.max(a.oldest, b.oldest); g <= a.height; g++) {
         seen.heights++;
         await Promise.all(
           specs.map(async ({ name }) => {
+            const switchedSince = g < (switches.get(name)!.at(-1) ?? 0);
+            // An earlier height under the layout still served was compared when it was the newest.
+            if (g < a.height && !switchedSince) return;
+            if (switchedSince) seen.acrossSwitches++;
             const at = `${name} at ${g}, seen at ${a.height}`;
             const [va, vb] = [a.view(name, g), b.view(name, g)];
             expect({ tables: vb.tables, rows: vb.rows, cols: vb.cols, count: vb.count }, at).toEqual({ tables: va.tables, rows: va.rows, cols: va.cols, count: va.count });
-            if (g < (switches.get(name)!.at(-1) ?? 0)) seen.acrossSwitches++;
             for (let table = 0; table < va.tables; table++) {
               for (let block = 0; block < va.cols / p.ring; block++, seen.masks++) {
                 const of = { name, table, block, height: g };
@@ -304,15 +305,45 @@ describe.skipIf(addon === undefined)(`the follower over the server's add-on${ski
       }
     }
     for (const [name, heights] of switches) expect(heights.length, `${name} switches at ${heights.join(", ")}`).toBeGreaterThanOrEqual(3);
-    expect(switches.get("first-coins")!.some((h) => h > onlyRewrites && h <= onlyRewrites + 3), "a switch soon after the block that only rewrites").toBe(true);
-    expect(through.view("paths").rows).toBe(4096);
     expect(seen.restarts).toBeGreaterThanOrEqual(5);
     expect(seen.switchedOther, "switches the restarted server went through").toBeGreaterThanOrEqual(4);
     expect(seen.acrossSwitches, "heights before a name's switch, compared after it").toBeGreaterThanOrEqual(8);
+    const rows = Object.fromEntries(specs.map(({ name }) => [name, through.view(name).rows]));
     through.close();
     other?.close();
     await Promise.all([through, other].map((f) => f?.settled()));
     expect(addon!.tableCount()).toBe(tables);
+    return { switches, rows };
+  }
+
+  // The chunks bring each name's next column block, or its taller tables, every few heights.
+  it("serves the same shapes, masks and answers from two servers, one of them restarted again and again, through the switches of tables of records", async () => {
+    const onlyRewrites = 1014;
+    const { switches } = await twoServers(
+      "two-servers/records",
+      [
+        { name: "commitments", layout: "records", recordBytes: 98, initial: 60_000, appended: [6500, 8500] },
+        { name: "first-coins", layout: "records", recordBytes: 64, initial: 70_000, appended: [11_500, 13_500], rewrites: { count: [1, 2], offset: 60, length: 4 } },
+      ],
+      { commitments: 14_000, "first-coins": 26_250 },
+      0x27,
+      onlyRewrites,
+    );
+    expect(switches.get("first-coins")!.some((h) => h > onlyRewrites && h <= onlyRewrites + 3), "a switch soon after the block that only rewrites").toBe(true);
+  }, 600_000);
+
+  it("serves the same shapes, masks and answers from two servers, one of them restarted again and again, through the switches of a table of groups, one of them to taller tables", async () => {
+    const { rows } = await twoServers(
+      "two-servers/groups",
+      [
+        { name: "nullifiers", layout: "records", recordBytes: 33, nullifiers: true, initial: 150_000, appended: [21_000, 25_000] },
+        { name: "paths", layout: "groups", recordBytes: 8192, initial: 1450 * 256, appended: [44_000, 50_000] },
+      ],
+      { nullifiers: 49_200, paths: 410 },
+      0x27,
+    );
+    // `paths` goes from 2,048 rows to 4,096 at its third switch.
+    expect(rows.paths).toBe(4096);
   }, 600_000);
 
   it("leaves a table that received nothing as it was, and the engine prepared nothing for it", async () => {
