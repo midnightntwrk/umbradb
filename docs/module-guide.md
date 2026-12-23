@@ -782,6 +782,58 @@ counts and queue (after a restart, for one).
     has one. `Range` and the preconditions are not read on a `POST`. `maxAnswerBytes` (up to 64 MiB; 1 MiB by default) caps
     it as a binary route's (429 `answer-too-large`). A limit above 16 MiB of body or 64 MiB of answer is refused at
     startup, naming the route. Errors, the height and the context are a route's; a `GET` to the route is 405.
+- **Middleware**, steps UmbraDB runs before a route. A route of any of the three kinds may list `middleware`, functions
+  run in order once the request and its input are read, before the request's read opens. A request in one holds no
+  session of the database.
+
+  ```ts
+  import { type RouteMiddleware, waitForHeight } from "umbradb";
+
+  // A height in the URL: GET /counts/:height
+  const getCount = defineRoute({
+    area: COUNTS_AREA,
+    name: "getCount",
+    input: z.object({ height: z.int().min(0) }),
+    http: { method: "GET", path: "/:height" },
+    middleware: [waitForHeight(({ input }) => input.height)],
+    // output and handle as above
+  });
+
+  // A height in the body: POST /counts/search
+  const search = defineRoute({
+    area: COUNTS_AREA,
+    name: "search",
+    input: z.object({ text: z.string(), at: z.strictObject({ height: z.int().min(0) }).optional() }),
+    http: { method: "POST", path: "/search" },
+    middleware: [waitForHeight(({ input }) => input.at?.height)], // nothing to wait for without `at`
+    // output and handle
+  });
+  ```
+
+  - **`waitForHeight(select)`** holds a request for exactly the next height until your module serves it, or until the
+    core entry's `apiNextHeightWaitMs` (10 seconds by default); then your handler runs, and refuses the height itself if
+    it is still not there. Every other request goes on at once. `select` gives the height a request names, or `undefined`
+    for none; it is typed by the route's own input. UmbraDB counts, bounds and times the requests it holds
+    ([operator guide](operator-guide.md#requests-for-the-next-height-apinextheightwaitms)): your module adds no timer
+    and no limit of its own.
+  - **The height your module serves** is the last committed one. A module that serves a height some time after its
+    commit, from work of its own, says so once in `on-start-api`, for all its routes:
+    `api.servedHeight(() => state.latest)`. The function reads memory and gives a `number`, a `bigint`, or nothing while
+    no height is served (then nothing waits). Without it a request would stop waiting at the commit, too early.
+  - **One of your own** is a function of one object: `{ input, route, headers, signal, latestHeight, untilHeight }`.
+    Return to let the request go on; throw a `RouteError` to refuse it, answered as your handler's is, without the
+    headers of a height. Any other error is a bug: 500, logged. `signal` is aborted when the client disconnects, after
+    which nothing more of the request runs. `untilHeight(height)` is what `waitForHeight` awaits; it may resolve before
+    the height is served.
+
+    ```ts
+    const notGenesis: RouteMiddleware<{ height: number }> = ({ input }) => {
+      if (input.height === 0) throw new RouteError("invalid-argument", "no-counts", "block 0 has no counts");
+    };
+    ```
+
+  - UmbraDB puts no time limit on a middleware of your own: only the wait for a height is bounded.
+  - An input your schema refuses runs no middleware. A raw HTTP handler takes none.
 - **Raw HTTP handlers**, for what is HTTP by nature (a GraphQL endpoint, a file). No other transport serves them, and
   the path, the status and the headers are yours. `api.http(method, path, handler)` takes `GET` or `POST` and a path of `/` and segments, each a literal
   (letters, digits and ``-._~!$&'()*+,;=@``) or a parameter `:name`; a literal wins over a parameter. The handler gets

@@ -415,6 +415,32 @@ Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-
 Vary: Origin
 ```
 
+## Requests for the next height: `apiNextHeightWaitMs`
+
+A client that learns of a new height from one server and asks another for it may come a moment before that server serves
+it. On the routes that wait, such a request is held until the height is served, instead of being refused:
+
+```ts
+apiNextHeightWaitMs: 10_000, // the default; 0 holds nothing
+```
+
+- **Which routes**: those of private sync that name a height (a height's manifest, a height's file, a call and a block's
+  masks), and those of any other module that list `waitForHeight` (module guide §7).
+- **Which requests**: one for exactly the height after the latest the module serves. A height already served, one further
+  ahead and any request before the first height are answered at once, as without the setting.
+- **The limit**: from 0 to 20,000 ms, 10,000 by default. UmbraDB reads the module's latest height again every 100 ms, and
+  answers the request once it reaches the one asked. After the limit the client gets the route's own refusal
+  (`409 height-ahead` on private sync's).
+- **The bounds**: at most 256 requests are held at once, with at most 64 MiB of request bodies between them. A request
+  past either bound is answered at once. Neither is a setting.
+- **What a held request costs**: its connection and its body in memory. It holds no database session, and the time it is
+  held does not count towards `apiReadTimeoutMs`. A client that disconnects gives its places back at once.
+- **Behind a proxy or a load balancer**: an answer may take the limit, plus its own time, to begin. A proxy's read
+  timeout must be above that: 30 seconds is enough at the default.
+- **At a stop**: the held requests are released first, and those answered within 50 ms get what the route answers then.
+  The others lose their connection, as any request in flight does. With 256 held, a stop takes 0.1 to 0.2 s longer.
+- The setting is operational: change it at any restart.
+
 ## The IPIR+SP add-on (private sync)
 
 The private sync's server answers IPIR+SP requests in a native add-on, which the npm package does not ship. An
@@ -934,9 +960,12 @@ tables of the add-on, built at a start and changed at each chain block.
   serve the same shapes, masks and answers at every height, whenever each was started, so one address can send a
   client's calls to any of them:
   - Give every instance the same `chunks`, or none. `margins` may differ.
-  - An instance answers only the heights it holds: `409 height-ahead`, tried again after 2 seconds, while it is behind
-    the manifest the client read from another, and `410 height-gone` for a height from before its start. Send clients to
-    an instance once it has published `windowHeights` heights.
+  - An instance one block behind the manifest the client read from another holds the request until it serves that height
+    ([the next height](#requests-for-the-next-height-apinextheightwaitms)): the client gets its answer a little later,
+    not a refusal.
+  - An instance answers only the heights it holds: `409 height-ahead`, tried again after 2 seconds, while it is two
+    blocks or more behind, and `410 height-gone` for a height from before its start. Send clients to an instance once it
+    has published `windowHeights` heights.
   - During an update from a version whose shapes followed each instance's own starts, keep each client on one instance
     until all of them run the new one.
 - **Memory.** Every table is resident: its cells for its whole capacity and 33.6 MB a served column block (the add-on's

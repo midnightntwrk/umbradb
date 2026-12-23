@@ -36,10 +36,13 @@
  *   (`../runner/route-binary.ts`).
  * - **Binary query routes** ({@link BinaryQueryRoute}, `api.binaryQueryRoute`) take a body of bytes by `POST`, up to a
  *   limit of their own, and answer bytes (`../runner/route-binary.ts`).
+ * - **Middleware** (`./middleware.ts`): a route of any of the three kinds may list functions the core runs, in order,
+ *   before it opens the request's read. `waitForHeight` holds a request for exactly the next height until it is served.
  */
 
 import type { z } from "zod";
 import type { Area } from "./area.js";
+import type { RouteMiddleware } from "./middleware.js";
 import type { ReadHandle, RequestWrites } from "../db/api.js";
 
 /**
@@ -247,6 +250,8 @@ export interface Route<I extends z.ZodType = z.ZodType, O extends z.ZodType = z.
   readonly input: I;
   readonly output: O;
   readonly http: RouteHttp;
+  /** Run in order before the request's read opens (`./middleware.ts`); none unless given. */
+  readonly middleware?: readonly RouteMiddleware<z.output<I>>[];
   /** A property, not a method, so that a handler must take every input its schema reads. */
   readonly handle: (input: z.output<I>, context: RouteContext) => Promise<z.output<O> | AfterRead<z.output<O>>>;
 }
@@ -293,6 +298,8 @@ export interface BinaryRoute<I extends z.ZodType = z.ZodType> {
    * file over it is refused, so a client asks for a range. 1 MiB by default.
    */
   readonly maxAnswerBytes?: number;
+  /** As a {@link Route}'s; its input leaves out the core's own `range` and `ifMatch`, as the handler's does. */
+  readonly middleware?: readonly RouteMiddleware<z.output<I>>[];
   readonly handle: (input: z.output<I>, context: RouteContext) => Promise<BinaryFile>;
 }
 
@@ -331,6 +338,8 @@ export interface BinaryQueryRoute<I extends z.ZodType = z.ZodType> {
   readonly maxRequestBytes?: number;
   /** The most bytes one answer carries: at most 64 MiB (refused above it at registration). 1 MiB by default. */
   readonly maxAnswerBytes?: number;
+  /** As a {@link Route}'s; its input is the parameters, never the body. */
+  readonly middleware?: readonly RouteMiddleware<z.output<I>>[];
   readonly handle: (input: z.output<I>, body: Uint8Array, context: RouteContext) => Promise<BinaryFile>;
 }
 

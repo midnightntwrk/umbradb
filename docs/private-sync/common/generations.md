@@ -27,6 +27,8 @@ one generation, never from parts of two. A file read with the `etag` of a manife
   starts once the indexer is within a distance of the chain's head (100 heights by default): a server that is still
   syncing the chain serves nothing yet. `mod-dust` also serves nothing before its ledger era, on a chain still in
   ledger 8 ([../dust/era.md](../dust/era.md)).
+- **The height after the latest** is waited for on the four routes that name a height: such a request may take up to the
+  server's limit, 10 seconds by default, to answer ([refusals.md](refusals.md#the-next-height)).
 - **A height's manifest** is refused as a call at that height is: `height-gone` below the window, `height-ahead`
   above the latest, `chain-changed` when the request's optional `genesis` parameter names another chain (send it once
   the wallet holds files), and for `mod-dust` `era-changed`.
@@ -91,6 +93,7 @@ fields at most: `oldestHeight` (each window starts where its server started) and
 it started at for a block that no chain block has changed since: a wallet then reads that block's masks once more).
 
 So a wallet may read the manifest from one and send its calls to the other, as it does through one address with several
-servers behind it. A height one of them does not hold is refused as with one server: `height-ahead` when it is still
-behind that height, `height-gone` when it started after it. A wallet that changes to a server with another `chunks`
-setting keeps its files and downloads the new server's masks where the shapes differ.
+servers behind it. A server one block behind the other answers at the next height once it serves it. A height it does
+not hold is refused as with one server: `height-ahead` when it is further behind, `height-gone` when it started after
+it. A wallet that changes to a server with another `chunks` setting keeps its files and downloads the new server's
+masks where the shapes differ.

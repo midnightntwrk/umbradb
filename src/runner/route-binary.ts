@@ -63,8 +63,10 @@ import {
   answer,
   answerAtView,
   type BoundInput,
+  type BoundMiddleware,
   type BoundRoute,
   bindInput,
+  boundMiddleware,
   JSON_HEADERS,
   type JsonSchema,
   type RouteEntry,
@@ -201,16 +203,26 @@ export function bindBinaryRoute(module: string, route: AnyBinaryRoute, range: Ra
     route,
   });
 
+  /** The route's own input: the core's two parameters left out. */
+  const ownInput: BoundInput["inputOf"] = ({ params: { [RANGE_PARAMETER]: _range, [IF_MATCH_PARAMETER]: _ifMatch, ...params }, body }) => inputOf({ params, body });
+
+  /** Its middleware's: a range or an `If-Match` the route refuses is refused before it, so at once. */
+  const checkedInput: BoundMiddleware["inputOf"] = (request) => {
+    requestedRanges(request.params[RANGE_PARAMETER], request.headers?.range);
+    requestedIfMatch(request.params[IF_MATCH_PARAMETER], request.headers?.ifMatch);
+    return ownInput(request);
+  };
+
   /** The refusal of a whole answer over the limit, `why` ending its message. */
   const tooLarge = (why = "ask for a range") => new RouteError("resource-exhausted", "answer-too-large", `this route answers at most ${max} bytes at once: ${why}`);
 
   const handler: BoundRoute["handler"] = (request, read, writes) =>
     answerAtView(read, writes, async (context, chainHeaders) => {
-      const { [RANGE_PARAMETER]: rangeParameter, [IF_MATCH_PARAMETER]: ifMatchParameter, ...params } = request.params;
+      const { [RANGE_PARAMETER]: rangeParameter, [IF_MATCH_PARAMETER]: ifMatchParameter } = request.params;
       const specs = requestedRanges(rangeParameter, request.headers?.range);
       const ifMatch = requestedIfMatch(ifMatchParameter, request.headers?.ifMatch);
       const { ifNoneMatch, ifRange } = request.headers ?? {};
-      const file = checkFile(id, await handle.call(route, inputOf({ params, body: request.body }), context));
+      const file = checkFile(id, await handle.call(route, ownInput(request), context));
       const headers: Record<string, string> = { ...BINARY_HEADERS, ...chainHeaders, "accept-ranges": "bytes" };
       if (file.etag !== undefined) headers.etag = `"${file.etag}"`;
 
@@ -240,7 +252,7 @@ export function bindBinaryRoute(module: string, route: AnyBinaryRoute, range: Ra
       if (range.kind === "whole") return { status: 200, headers, body } satisfies Answer;
       return { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end - 1}/${file.size}` }, body } satisfies Answer;
     }, range);
-  return Object.freeze({ entry, handler });
+  return Object.freeze({ entry, handler, ...boundMiddleware(module, bound, checkedInput) });
 }
 
 /**
@@ -269,11 +281,14 @@ export function bindBinaryQueryRoute(module: string, route: AnyBinaryQueryRoute,
     route,
   });
 
+  /** The route's input: its parameters alone, as its body is the bytes. */
+  const ownInput: BoundInput["inputOf"] = ({ params }) => inputOf({ params, body: undefined });
+
   const handler: BoundRoute["handler"] = (request, read, writes) =>
     answerAtView(read, writes, async (context, chainHeaders) => {
       // The module API gives a binary query route its body as bytes, empty when there are none.
       const body = request.body instanceof Uint8Array ? request.body : new Uint8Array(0);
-      const file = checkFile(id, await handle.call(route, inputOf({ params: request.params, body: undefined }), body, context));
+      const file = checkFile(id, await handle.call(route, ownInput(request), body, context));
       if (file.size > max) throw new RouteError("resource-exhausted", "answer-too-large", `this route answers at most ${max} bytes`);
       const bytes = file.size === 0 ? new Uint8Array(0) : await file.read(0, file.size);
       if (!(bytes instanceof Uint8Array) || bytes.byteLength !== file.size) {
@@ -283,5 +298,5 @@ export function bindBinaryQueryRoute(module: string, route: AnyBinaryQueryRoute,
       if (file.etag !== undefined) headers.etag = `"${file.etag}"`;
       return { status: 200, headers, body: bytes } satisfies Answer;
     }, range);
-  return Object.freeze({ entry, handler });
+  return Object.freeze({ entry, handler, ...boundMiddleware(module, bound, ownInput) });
 }

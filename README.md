@@ -186,6 +186,7 @@ The `core` entry's settings, the main ones (`GET /config` shows them all, with t
 | `slowBlockMs` | `60000` | The `slow-block` condition after a height runs longer |
 | `apiReadTimeoutMs` | `30000` | A module API request's read, on PostgreSQL (504 `query-timeout`) |
 | `apiFinishTimeoutMs` | `20000` | What a module API request does after its read, such as waiting for a contract state to be rebuilt (504 `query-timeout`) |
+| `apiNextHeightWaitMs` | `10000` | How long a request for exactly the next height is held until it is served, on the routes that wait for it (private sync's): from 0, which holds none, to 20,000 ([operator guide](docs/operator-guide.md#requests-for-the-next-height-apinextheightwaitms)) |
 | `apiRangeHeights` | `1000` | The most heights one answer of a route that serves a range of heights covers (`mod-chain`'s `getBlocks`); at least 1 |
 | `apiRangeBytes` | `16777216` | The size in bytes after which such an answer stops: it ends after the block with which it reaches this size, and always holds one block; at least 65,536 |
 | `apiDocs` | `"off"` | The module API's documentation: `"spec"` serves the routes' OpenAPI 3.1 document at `/openapi.json` and the topics' AsyncAPI 3.0 document at `/asyncapi.json`; `"ui"` also serves Swagger UI at `/docs` and AsyncAPI's renderer at `/docs/events` |

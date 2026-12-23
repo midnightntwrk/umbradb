@@ -97,6 +97,12 @@ export type CoreSettings = {
    */
   readonly apiFinishTimeoutMs?: number;
   /**
+   * How long the module API holds a request for exactly the next height, in milliseconds, until that height is served,
+   * on the routes that wait for it (private sync's): a whole number from 0 to 20,000 (10,000; 0 holds none, and such a
+   * request is refused at once).
+   */
+  readonly apiNextHeightWaitMs?: number;
+  /**
    * The most heights one answer of a route that serves a range of heights covers: a whole number of at least 1
    * (1,000). Every route handler gets it in its context (`range.heights`).
    */
