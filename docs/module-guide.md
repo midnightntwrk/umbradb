@@ -800,6 +800,22 @@ counts and queue (after a restart, for one).
   from it ([operator guide](operator-guide.md#web-pages-on-another-origin-apicorsorigins)). A handler that throws is answered
   500 `internal-error` with a fixed message, its error going to the log. On PostgreSQL a request's read is bounded by
   the core entry's `apiReadTimeoutMs` (504 `query-timeout`).
+- **Finishing the answer after the read.** A request holds one of the few database sessions until its read ends, so a
+  handler that waits for something else (a worker thread, a file) can keep every other route from answering. Return
+  `afterRead(finish)` in place of the output: the read ends, then `finish(signal)` gives the output.
+
+  ```ts
+  async handle({ id }, { read }) {
+    const row = await rowOf(read, id); // everything read from the database comes first
+    return afterRead(async (signal) => ({ id, picture: await render(row, signal) }));
+  }
+  ```
+
+  - **The same answer.** The output is checked, a `RouteError` is answered and the queued writes are committed as
+    without it, and the headers name the height of the read that ended. `finish` must not use its `read`.
+  - **Its limit** is the core entry's `apiFinishTimeoutMs` (20 s by default): past it the answer is 504 `query-timeout`
+    and `signal` is aborted.
+  - Only a route may return it, not a binary route or a raw handler.
 - **Writing from a request.** A handler writes your tables declared `deterministic: false` (§4.3), and no others, with
   `queueWrite(sql, params?)`: a route's is in its context, a raw handler's in its third argument. To write another module's, call a function it gives you (§13).
 
@@ -810,9 +826,10 @@ counts and queue (after a restart, for one).
   }
   ```
 
-  - **When.** The statements run in order, in one transaction, after your handler returned and its read ended; then the
-    answer is sent. So you cannot see a statement's result: one that depends on rows reads them in its SQL
-    (`INSERT … SELECT`, `ON CONFLICT`). A handler that throws, a `RouteError` included, writes nothing.
+  - **When.** The statements run in order, in one transaction, after your handler returned and its read ended (and
+    after `finish`, with `afterRead`); then the answer is sent. So you cannot see a statement's result: one that
+    depends on rows reads them in its SQL (`INSERT … SELECT`, `ON CONFLICT`). A handler that throws, a `RouteError`
+    included, writes nothing.
   - **When it fails,** nothing is kept, and the request is answered 500, or 504 `query-timeout` when it waited
     `apiReadTimeoutMs` for the writer or (on PostgreSQL) a statement ran that long. What your handler already changed
     in memory stays changed. A write to any other table is rolled back and answered 500.

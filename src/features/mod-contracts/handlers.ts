@@ -10,8 +10,10 @@
  *    height, with its ledger version. None is `contract-not-found`. A ledger 8 state is `ledger-8-state`, decided
  *    before any node is read: ledger 8's package cannot load a contract state;
  * 3. the ledger parameters in force after the asked block (`ledger-parameters`' process item);
- * 4. the state's nodes, joined into `ContractState.serialize` bytes in the reader's worker thread. A state whose nodes
- *    pass the module's `maxStateBytes` is `state-too-large`. A node that is not stored is a defect, answered as one.
+ * 4. once the request's read ended (`afterRead`), so that no request holds a database session while it waits: the
+ *    state's `ContractState.serialize` bytes, from the reader's memory or rebuilt from their nodes
+ *    (`ContractStateReader.rebuild`). A state whose nodes pass the module's `maxStateBytes` is `state-too-large`. A node
+ *    that is not stored is a defect, answered as one.
  *
  * **`getDeploy`** reads the `contract_deploys` row of the address at or below the committed height, with its block
  * and its transaction. None is `contract-not-found`. It gives no state: `getState` at the deploy's height gives the
@@ -29,7 +31,7 @@ import type { LedgerParametersAt } from "../../backbone/core-ledger-parameters/c
 import type { ReadHandle } from "../../db/api.js";
 import { pageCursor } from "../../helpers/page-cursor.js";
 import type { LogEventType } from "../../ledger/types.js";
-import { invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
+import { type AfterRead, afterRead, invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
 import { decodeEvent } from "./decode.js";
 import {
   DEFAULT_EVENTS_LIMIT,
@@ -74,7 +76,8 @@ export function blockTimeText(ms: bigint): string {
 /** Where a contract's state is and its bytes: what `ContractStateReader` does. */
 export interface StateSource {
   locate(read: ReadHandle, address: Uint8Array, height: bigint): Promise<ContractStateRef | null>;
-  load(read: ReadHandle, ref: ContractStateRef): Promise<Uint8Array>;
+  /** The state's bytes, asked for once the request's read ended; `signal` aborts when nobody waits for them any more. */
+  rebuild(ref: ContractStateRef, signal: AbortSignal): Promise<Uint8Array>;
 }
 
 /** The ledger parameters at a height at or below `read`'s committed one; null where none are stored. */
@@ -90,7 +93,7 @@ const contractNotFound = (message: string): RouteError => new RouteError("not-fo
 const heightNotStored = (what: string): RouteError => new RouteError("not-found", "height-not-stored", `this database holds no ${what} at the height`);
 
 /** The handler of `getState` (see the module comment). */
-export async function selectState(states: StateSource, parametersAt: ParametersAt, input: StateRequest, context: RouteContext): Promise<StateResponse> {
+export async function selectState(states: StateSource, parametersAt: ParametersAt, input: StateRequest, context: RouteContext): Promise<AfterRead<StateResponse>> {
   const { read } = context;
   const at = input.height ?? context.height;
   if (at > context.height) throw heightAhead();
@@ -105,21 +108,23 @@ export async function selectState(states: StateSource, parametersAt: ParametersA
   if (parameters === null) throw heightNotStored("ledger parameters");
   const recorded = ref.height === at ? block : await blockAt(read, ref.height);
   if (recorded === undefined) throw new Error(`the contract's state is recorded at height ${ref.height}, where no block is stored`);
-  let bytes: Uint8Array;
-  try {
-    bytes = await states.load(read, ref);
-  } catch (error) {
-    // The reader's only RangeError past `locate` is a state over its bound.
-    if (error instanceof RangeError) {
-      throw new RouteError("resource-exhausted", "state-too-large", "the contract's state is larger than this server's maxStateBytes");
+  return afterRead(async (signal) => {
+    let bytes: Uint8Array;
+    try {
+      bytes = await states.rebuild(ref, signal);
+    } catch (error) {
+      // The reader's only RangeError past `locate` is a state over its bound.
+      if (error instanceof RangeError) {
+        throw new RouteError("resource-exhausted", "state-too-large", "the contract's state is larger than this server's maxStateBytes");
+      }
+      throw error;
     }
-    throw error;
-  }
-  return {
-    block: { height: at, hash: hex0x(block.hash), protocolVersion: block.specVersion },
-    state: { height: ref.height, hash: hex0x(recorded.hash), protocolVersion: recorded.specVersion, bytes: hex0x(bytes) },
-    parameters: hex0x(parameters.parameters),
-  };
+    return {
+      block: { height: at, hash: hex0x(block.hash), protocolVersion: block.specVersion },
+      state: { height: ref.height, hash: hex0x(recorded.hash), protocolVersion: recorded.specVersion, bytes: hex0x(bytes) },
+      parameters: hex0x(parameters.parameters),
+    };
+  });
 }
 
 /** The handler of `getDeploy` (see the module comment). */

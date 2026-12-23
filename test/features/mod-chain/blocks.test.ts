@@ -34,8 +34,11 @@ import {
 import { encodeUnshieldedAddress } from "../../../src/helpers/bech32m.js";
 import { tableIndexRequests } from "../../../src/modules/adapters.js";
 import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
-import { DEFAULT_RANGE_BOUNDS, type RangeBounds, RouteError } from "../../../src/modules/route.js";
+import { AfterRead, DEFAULT_RANGE_BOUNDS, type RangeBounds, RouteError } from "../../../src/modules/route.js";
 import { BACKENDS } from "../../db/backends.js";
+import { outputOf } from "../../modules/route-output.js";
+import { ApiRoutes, ModuleApi } from "../../../src/runner/module-api.js";
+import { holdsEverySession } from "../../db/read-sessions.js";
 
 /**
  * `mod-chain`'s `getBlocks` over the core tables as their own migrations create them, on PostgreSQL and PGlite, with
@@ -154,8 +157,8 @@ function planNodes(row: Record<string, unknown> | undefined): PlanNode[] {
 const seqScans = (nodes: readonly PlanNode[], relation: string): PlanNode[] => nodes.filter((node) => node.type === "Seq Scan" && node.relation === relation);
 /** The indexes the plan reads. */
 const indexesOf = (nodes: readonly PlanNode[]): string[] => nodes.flatMap((node) => (node.index === undefined ? [] : [node.index]));
-/** A state loader that reads nothing: one byte for every state. */
-const NO_LOAD = { load: async () => Uint8Array.of(0xab) };
+/** Contract states without a reader: one byte for every state. */
+const rebuildState = async (): Promise<Uint8Array> => Uint8Array.of(0xab);
 
 describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
   beforeAll(() => backend.start(), 180_000);
@@ -163,7 +166,7 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
 
   /** A database with the core tables, the module's indexes, the history of `history` and the chain. */
   async function withChain<T>(body: (db: Database) => Promise<T>, history: History = BASE_HISTORY): Promise<T> {
-    const db = (await backend.database("SELECT 1")).db;
+    const db = (await backend.database("SELECT 1", async (read) => ((await read.query("SELECT to_regclass('core_block_commit.blocks') IS NOT NULL AS present"))[0]?.present === true ? 105n : null))).db;
     try {
       const parts = [...CORE.map((module) => partOf(module)), partOf(MOD_CHAIN as ModuleDeclaration, tableIndexRequests(MOD_CHAIN as ModuleDeclaration, CORE))];
       await startDatabase(db, { plan: planSchemas(parts), parts, committedVersions: new Map(), handles: { height: null } });
@@ -220,15 +223,14 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
     }
   }
 
-  const OPTIONS: ChainRouteOptions = { segments: true, firstHeight: S, provided: () => true, addressPrefix: "mn_addr_preprod" };
+  const OPTIONS: ChainRouteOptions = { segments: true, firstHeight: S, provided: () => true, addressPrefix: "mn_addr_preprod", rebuildState };
   const { getBlocks, getBlock } = routesOf(OPTIONS);
   /** `getBlocks`' answer to `input` read at committed height `at` with bounds `range`, as its output schema writes it. */
   const ask = (db: Database, input: Record<string, unknown>, at = 105n, range: RangeBounds = DEFAULT_RANGE_BOUNDS, options = OPTIONS): Promise<any> =>
-    db.read(async (read) => {
-      const route = options === OPTIONS ? getBlocks : routesOf(options).getBlocks;
-      const answer = await route.handle(route.input.parse(input), { read, height: at, hash: hex(blockHash(at)), range, queueWrite: () => { throw new Error("the route wrote"); } });
-      return z.encode(route.output, answer);
-    });
+    db
+      .read((read) => (options === OPTIONS ? getBlocks : routesOf(options).getBlocks).handle(getBlocks.input.parse(input), { read, height: at, hash: hex(blockHash(at)), range, queueWrite: () => { throw new Error("the route wrote"); } }))
+      .then((returned) => outputOf(returned))
+      .then((answer) => z.encode(getBlocks.output, answer));
   const refusal = async (db: Database, input: Record<string, unknown>, at = 105n, options = OPTIONS): Promise<RouteError> => {
     const error = await ask(db, input, at, DEFAULT_RANGE_BOUNDS, options).then(
       () => undefined,
@@ -320,7 +322,7 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
       const answer = await ask(db, { from: "100", to: "105" });
       for (const block of answer.blocks) {
         const single = await db.read(async (read) =>
-          z.encode(getBlock.output, await getBlock.handle(getBlock.input.parse({ height: block.height }), { read, height: 105n, hash: hex(blockHash(105n)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } })),
+          z.encode(getBlock.output, await outputOf(await getBlock.handle(getBlock.input.parse({ height: block.height }), { read, height: 105n, hash: hex(blockHash(105n)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } }))),
         );
         expect(block).toEqual(single.block);
       }
@@ -685,7 +687,7 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
         }
       });
     const given = async (db: Database) =>
-      (await ask(db, { from: "100", to: "105", include: "contracts" }, 105n, DEFAULT_RANGE_BOUNDS, { ...OPTIONS, states: NO_LOAD })).blocks.map((block: any) => [
+      (await ask(db, { from: "100", to: "105", include: "contracts" })).blocks.map((block: any) => [
         block.contracts.perTransaction,
         block.contracts.states.map((state: any) => state.txIndex),
       ]);
@@ -696,7 +698,7 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
         await rows(db);
         expect(await given(db)).toEqual([[false, [null]], [true, [0]], [true, [0]], [true, [0]], [true, [0]], [false, [null]]]);
         // Not cut where the module was not active: the whole span.
-        expect(await ask(db, { from: "100", to: "105", include: "contracts" }, 105n, DEFAULT_RANGE_BOUNDS, { ...OPTIONS, states: NO_LOAD })).toMatchObject({ to: "105", next: null });
+        expect(await ask(db, { from: "100", to: "105", include: "contracts" })).toMatchObject({ to: "105", next: null });
       },
       [
         ...BASE_HISTORY,
@@ -779,8 +781,7 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
         return db.read(async (read) => {
           let sent = 0;
           const counting = { height: read.height, query: (sql: never, params?: unknown[]) => (sent++, read.query(sql, params)) } as ReadHandle;
-          const route = routesOf({ ...OPTIONS, states: NO_LOAD }).getBlocks;
-          const answer = await route.handle(route.input.parse({ from: "100", to: "105", include: "contracts" }), { read: counting, height: 105n, hash: hex(blockHash(105n)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } });
+          const answer = await outputOf(await getBlocks.handle(getBlocks.input.parse({ from: "100", to: "105", include: "contracts" }), { read: counting, height: 105n, hash: hex(blockHash(105n)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } }));
           return { sent, given: answer.blocks.map((block) => [block.contracts?.perTransaction, block.contracts?.states.length]) };
         });
       }, TX_HISTORY);
@@ -789,6 +790,50 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
     expect(one.given).toEqual([[true, 0], [true, 2], [true, 0], [true, 2], [true, 0], [true, 0]]);
     expect(forty.given).toEqual([[true, 0], [true, 80], [true, 0], [true, 80], [true, 0], [true, 0]]);
     expect(forty.sent).toBe(one.sent);
+  });
+
+  it("00143 SC-001, FR-015: twenty requests for contracts that wait for their states hold no session, and another route answers; without contracts the answer is made in the read", async () => {
+    await withChain(async (db) => {
+      await db.transaction((tx) => tx.execute("INSERT INTO core_contract_states.states (contract_address, height, state_key, zswap_state_key) VALUES ($1, $2, $3, $3)", [bytes(0x80), 101n, bytes(1)]));
+      let letGo!: () => void;
+      const held = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      let every!: () => void;
+      const all = new Promise<void>((resolve) => {
+        every = resolve;
+      });
+      let asked = 0;
+      const chain = routesOf({
+        ...OPTIONS,
+        rebuildState: async () => {
+          if (++asked === 20) every();
+          await held;
+          return Uint8Array.of(0xab);
+        },
+      });
+      const routes = new ApiRoutes();
+      const { registry } = routes.open("mod-chain");
+      registry.route(chain.getBlocks);
+      registry.route(chain.getHead);
+      const api = new ModuleApi(routes, { db, timeoutMs: 30_000 });
+      const blocks = (query: Record<string, string>) => api.answer({ method: "GET", path: "/chain/blocks", query: Object.entries({ from: "100", to: "105", ...query }) });
+      const requests = Array.from({ length: 20 }, () => blocks({ include: "contracts" }));
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000));
+      // On main ten of them hold every session, and neither the others nor the head are answered.
+      expect(await Promise.race([all.then(() => "all asked"), late])).toBe("all asked");
+      expect((await Promise.race([api.answer({ method: "GET", path: "/chain/head" }), late]))?.status).toBe(200);
+      expect((await Promise.race([blocks({ include: "zswap" }), late]))?.status).toBe(200);
+      expect(await holdsEverySession(db, backend.singleQueue)).toBe(true);
+      letGo();
+      for (const { status, body } of await Promise.all(requests)) {
+        expect(status).toBe(200);
+        expect(JSON.parse(body as string).blocks[1].contracts.states).toEqual([{ address: hex(bytes(0x80)), txIndex: null, ledger: "9.0.0", state: "0xab" }]);
+      }
+      const context = (read: ReadHandle) => ({ read, height: 105n, hash: hex(blockHash(105n)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => undefined });
+      const made = await db.read((read) => getBlocks.handle(getBlocks.input.parse({ from: "100" }), context(read)));
+      expect(made).not.toBeInstanceOf(AfterRead);
+    });
   });
 
   it("FR-010: builds the module's indexes on core_unshielded.outputs, core_contract_states.states and core_contract_tx_states.states where their modules run", async () => {

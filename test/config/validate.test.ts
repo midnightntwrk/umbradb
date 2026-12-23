@@ -817,6 +817,7 @@ describe("absent fields take their declared defaults", () => {
       backoffCeilingMs: 30_000,
       livenessTimeoutMs: 30_000,
       apiReadTimeoutMs: 30_000,
+      apiFinishTimeoutMs: 20_000,
       apiRangeHeights: 1_000,
       apiRangeBytes: 16_777_216,
       apiDocs: "off",

@@ -28,7 +28,7 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "MOD_DUST_GENERATION_PATHS", "MOD_DUST_PATHS", "MOD_DUST_SPENDS", "MOD_SHIELDED", "MOD_SHIELDED_COMMITMENTS",
     "MOD_SHIELDED_NULLIFIERS", "MOD_SHIELDED_OUTPUTS", "MOD_SHIELDED_PATHS", "MOD_UNSHIELDED", "POINTS", "RouteError",
     "SHIELDED_AREA", "TOKEN_METADATA", "TOKEN_METADATA_API", "TOKEN_METADATA_AREA", "TokenMetadataRevisionGap", "TokenMetadataStartAfterDatabase",
-    "UNSHIELDED_AREA", "UmbraError", "answerChainData", "bigintText", "binaryData", "chainDataHeaders", "contentsHash",
+    "UNSHIELDED_AREA", "UmbraError", "afterRead", "answerChainData", "bigintText", "binaryData", "chainDataHeaders", "contentsHash",
     "contractLogsItemOf", "contractTxStatesAt", "coreEntry", "cursorTable", "defineArea", "defineBinaryQueryRoute", "defineBinaryRoute", "defineConfig",
     "defineModule", "defineRoute", "defineTopic", "dustGenerationsItemOf", "dustSpendsItemOf", "encodeCanonical",
     "encodeRow", "finalizedHeight", "heightVersionedTable", "hexBytes", "invalidRequest", "ledgerParameterReaderOf",
@@ -36,7 +36,7 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "sharedContractStateReader", "startUmbraDB", "uintText", "unresolvedLogSitesOf", "unshieldedChangesItemOf", "versionEntry", "withViewExtensions",
   ]),
   types: Object.freeze([
-    "Address", "ApiRegistry", "Area", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef",
+    "Address", "AfterRead", "ApiRegistry", "Area", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef",
     "BlockRun", "BlockWriteHandle", "ContractLog", "ContractStateAt", "ContractStateReaderOptions", "ContractStateRef", "ContractTxStates", "ContractTxStep", "CoreVersion", "DustEventFields", "DustFirstCoin",
     "DustFirstCoinRow", "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustParameterValues",
     "DustRow", "DustSpend", "DustSpendRow", "Entry", "ErrorCode", "FeePriceValues", "FieldKind", "FieldSchema",

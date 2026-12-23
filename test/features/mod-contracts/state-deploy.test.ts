@@ -11,6 +11,9 @@ import { blockTimeText, type StateSource } from "../../../src/features/mod-contr
 import { routesOf } from "../../../src/features/mod-contracts/routes.js";
 import { DEFAULT_RANGE_BOUNDS, RouteError } from "../../../src/modules/route.js";
 import { BACKENDS } from "../../db/backends.js";
+import { outputOf } from "../../modules/route-output.js";
+import { ApiRoutes, ModuleApi } from "../../../src/runner/module-api.js";
+import { holdsEverySession } from "../../db/read-sessions.js";
 
 /**
  * `mod-contracts`' `getState` and `getDeploy` over the core tables they read, on PostgreSQL and PGlite: the tables
@@ -22,11 +25,13 @@ import { BACKENDS } from "../../db/backends.js";
  *   state's own, the parameters at the asked height; the refusals `height-ahead`, `contract-not-found`,
  *   `ledger-8-state` (decided before any node is read), `state-too-large` (from the module's own reader and its bound)
  *   and a node that is not stored (a defect, not a refusal).
+ * - `getState` through the module API while the reader's thread is held: twenty requests that wait for it hold no
+ *   database session.
  * - `getDeploy`: the deploy's block, time, transaction, outcome and segment; `contract-not-found` for an address no
  *   applied deploy created, or one created above the committed height.
  * - What the input schemas refuse.
  *
- * The state's bytes come from a stand-in for the reader's `load` (the worker thread's join is `core-contract-states`'
+ * The state's bytes come from a stand-in for the reader's `rebuild` (the worker thread's join is `core-contract-states`'
  * own, tested there); where the state is (`locate`) is the real reader's statement.
  */
 
@@ -105,8 +110,8 @@ async function writeChain(db: Database): Promise<void> {
         [d.height, d.txIndex, d.segment, d.contract],
       );
     }
-    // C5's state at 9: one node of 64 bytes of data, no child. Its state at 10 has no stored node.
-    await tx.execute("INSERT INTO core_ledger_state.nodes (node_key, data, children) VALUES ($1, $2, $3)", [stateKey(C5, 9n), new Uint8Array(64).fill(7), new Uint8Array(0)]);
+    // C5's state at 9: one node of 64 bytes of data and an empty child list (its length, 0). Its state at 10 has no stored node.
+    await tx.execute("INSERT INTO core_ledger_state.nodes (node_key, data, children) VALUES ($1, $2, $3)", [stateKey(C5, 9n), new Uint8Array(64).fill(7), new Uint8Array(1)]);
   });
 }
 
@@ -117,18 +122,24 @@ const parametersAt = async (height: bigint): Promise<LedgerParametersAt | null> 
 /** The state's bytes stand-in: the contract's first byte and the height recorded at. */
 const stateBytes = (ref: ContractStateRef): Uint8Array => Uint8Array.of(0x6d, Number(ref.height));
 
-/** A state source whose `locate` is `reader`'s and whose `load` is the stand-in, counting the loads. */
+/** A state source whose `locate` is `reader`'s and whose `rebuild` is the stand-in, counting the states asked for. */
 function sourceOf(reader: ContractStateReader): StateSource & { loads: ContractStateRef[] } {
   const loads: ContractStateRef[] = [];
   return {
     loads,
     locate: (read: ReadHandle, address: Uint8Array, height: bigint) => reader.locate(read, address, height),
-    load: async (_read: ReadHandle, ref: ContractStateRef) => {
+    rebuild: async (ref: ContractStateRef) => {
       loads.push(ref);
       return stateBytes(ref);
     },
   };
 }
+
+/** `reader`'s states over `db`, as the module gives them to its routes. */
+const statesOf = (reader: ContractStateReader, db: Database): StateSource => ({
+  locate: (read, address, height) => reader.locate(read, address, height),
+  rebuild: (ref, signal) => reader.rebuild(db, ref, signal),
+});
 
 describe("a block's time in a deploy", () => {
   it("is RFC 3339 in UTC, with milliseconds only when it has any", () => {
@@ -143,7 +154,7 @@ describe.each(BACKENDS)("mod-contracts' getState and getDeploy on $name", (backe
   const reader = new ContractStateReader();
   beforeAll(async () => {
     await backend.start();
-    ({ db } = await backend.database(SCHEMA));
+    ({ db } = await backend.database(SCHEMA, async () => HEAD));
     close = () => db.close();
     await writeChain(db);
   }, 180_000);
@@ -156,11 +167,12 @@ describe.each(BACKENDS)("mod-contracts' getState and getDeploy on $name", (backe
   type Routes = ReturnType<typeof routesOf>;
   type AnyRoute = Routes["getState"] | Routes["getDeploy"];
   /** `route`'s answer to `input` read at committed height `at`, as its output schema writes it. */
-  const ask = (route: AnyRoute, input: Record<string, unknown>, at = HEAD) =>
-    db.read(async (read) => {
-      const answer = await route.handle(route.input.parse(input) as never, { read, height: at, hash: hex(blockHash(at)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } });
-      return z.encode(route.output as z.ZodType, answer) as Record<string, unknown>;
-    });
+  const ask = async (route: AnyRoute, input: Record<string, unknown>, at = HEAD) => {
+    const returned = await db.read<unknown>((read) =>
+      route.handle(route.input.parse(input) as never, { read, height: at, hash: hex(blockHash(at)), range: DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } }),
+    );
+    return z.encode(route.output as z.ZodType, await outputOf(returned)) as Record<string, unknown>;
+  };
   /** The refusal of `route` for `input`. */
   const refusal = async (route: AnyRoute, input: Record<string, unknown>, at = HEAD) => {
     const error = await ask(route, input, at).then(
@@ -224,7 +236,7 @@ describe.each(BACKENDS)("mod-contracts' getState and getDeploy on $name", (backe
   it("getState refuses a state over the module's maxStateBytes with its own reader; a node that is not stored is a defect", async () => {
     const small = new ContractStateReader({ maxBytes: 63 });
     try {
-      const { getState } = routesOf({ states: small, parametersAt });
+      const { getState } = routesOf({ states: statesOf(small, db), parametersAt });
       expect(await refusal(getState, { address: hex(C5), height: "9" })).toEqual({ kind: "resource-exhausted", code: "state-too-large" });
       const missing = await ask(getState, { address: hex(C5), height: "10" }).then(
         () => null,
@@ -235,6 +247,41 @@ describe.each(BACKENDS)("mod-contracts' getState and getDeploy on $name", (backe
       expect((missing as Error).message).toContain("has a node that is not stored");
     } finally {
       await small.close();
+    }
+  });
+
+  it("SC-001, FR-014: twenty getState requests that wait for the held thread hold no session, and another route answers", async () => {
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    let joining = 0;
+    class HeldReader extends ContractStateReader {
+      protected override async join(ref: ContractStateRef): Promise<Uint8Array> {
+        joining++;
+        await held;
+        return stateBytes(ref);
+      }
+    }
+    const routes = new ApiRoutes();
+    const contracts = routes.open("mod-contracts");
+    contracts.registry.route(routesOf({ states: statesOf(new HeldReader(), db), parametersAt }).getState);
+    const other = routes.open("other");
+    other.registry.http("GET", "/other", async (_req, read) => ({ status: 200, body: await read.query("SELECT 1 AS one") }));
+    const api = new ModuleApi(routes, { db, timeoutMs: 30_000 });
+    const address = hex(C5);
+    let answered = 0;
+    const requests = Array.from({ length: 20 }, () =>
+      api.answer({ method: "GET", path: "/contracts/state", query: [["address", address], ["height", "9"]] }).finally(() => answered++),
+    );
+    const response = await Promise.race([api.answer({ method: "GET", path: "/other" }), new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000))]);
+    expect(response?.status).toBe(200);
+    expect(await holdsEverySession(db, backend.singleQueue)).toBe(true);
+    // The requests were waiting meanwhile, for one rebuild.
+    expect([joining, answered]).toEqual([1, 0]);
+    letGo();
+    for (const { status, body, headers } of await Promise.all(requests)) {
+      expect([status, headers["X-Umbra-Height"], JSON.parse(body as string).state.bytes]).toEqual([200, "12", "0x6d09"]);
     }
   });
 

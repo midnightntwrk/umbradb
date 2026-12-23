@@ -92,6 +92,11 @@ export type CoreSettings = {
   /** A whole number from 1 to 2,147,483,647 (`./core-settings.ts`). */
   readonly apiReadTimeoutMs?: number;
   /**
+   * How long a route may take to finish its answer once its read ended, in milliseconds: a whole number from 1 to
+   * 2,147,483,647 (20,000). Past it the answer is 504 `query-timeout`.
+   */
+  readonly apiFinishTimeoutMs?: number;
+  /**
    * The most heights one answer of a route that serves a range of heights covers: a whole number of at least 1
    * (1,000). Every route handler gets it in its context (`range.heights`).
    */

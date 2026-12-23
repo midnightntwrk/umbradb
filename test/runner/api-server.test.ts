@@ -497,7 +497,7 @@ class AcceptsDuplicates extends ApiRoutes {
 /** A negative control: an earlier module API, which put the envelope's headers on every answer (`answerChainData`). */
 class AddsHeaders extends ModuleApi {
   protected override handle(route: HttpRoute, req: Parameters<HttpHandler>[0], read: ReadHandle, writes: RequestWrites): Promise<ChainDataAnswer> {
-    return answerChainData(read, () => super.handle(route, req, read, writes));
+    return answerChainData(read, () => super.handle(route, req, read, writes) as Promise<ChainDataAnswer>);
   }
 }
 
@@ -518,7 +518,7 @@ class AddsExtensions extends ModuleApi {
     read: ReadHandle,
     writes: RequestWrites,
   ): Promise<ChainDataAnswer> {
-    const answered = await super.handle(route, req, read, writes);
+    const answered = (await super.handle(route, req, read, writes)) as ChainDataAnswer;
     if (!graphQLShaped(answered.body)) return answered;
     return { ...answered, body: withViewExtensions(answered.body, await readChainDataView(read)) };
   }
@@ -535,7 +535,7 @@ class VersionsAnswersOnly extends ModuleApi {
     read: ReadHandle,
     writes: RequestWrites,
   ): Promise<ChainDataAnswer> {
-    const answered = await super.handle(route, req, read, writes);
+    const answered = (await super.handle(route, req, read, writes)) as ChainDataAnswer;
     const own = Object.entries(answered.headers ?? {}).filter(([name]) => !isVersion(name));
     return { ...answered, headers: { ...Object.fromEntries(own), [VERSION_HEADER]: UMBRADB_VERSION } };
   }
