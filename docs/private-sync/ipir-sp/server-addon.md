@@ -89,8 +89,9 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   table, the block and the heights), cut short or damaged. The file is the caller's to remove.
 - **`answerPast(call, { blocks, states, rows, cols, before })`** answers a call as the table was at an earlier height:
   the first pass over the current cells of the first `blocks` blocks, the cells named taken back to their values then,
-  each block given a state packed with it and the others with their state now. The answers are those of a table
-  built whole at that height, laid end to end, on the CPU whatever backend answers the table now; their generation is
+  each block given a state packed with it and the others with their state now, every request of the call in one pass
+  over the table, as the CPU answers the latest height. The answers are those of a table built whole at that height,
+  laid end to end, on the CPU whatever backend answers the table now; their generation is
   the table's at the call. The call is checked and counted in the answers in flight as `answer`'s is. A table on a GPU
   keeps every block's cells and compiled state on the host, so its past answers read them there: they run on the main
   pool, never on a thread for device calls, carry no device time and no change of placement (`deviceMs` and

@@ -4,6 +4,11 @@
 //! upstream's server over the current cells with the same changes and states; the replaced blocks' states are used
 //! whole, stored and kept, and read from their files; a state read from its file stays loaded for the next answers;
 //! and a table on each answer backend, the GPU's among them, answers its earlier heights on the CPU, as a whole build.
+//!
+//! `past_time` measures a call at an earlier height beside the same call at the latest one, the 10M table only with
+//! `UMBRADB_IPIR_SP_LARGE=1`. Ignored by default: it wants an idle machine.
+//!
+//!   cargo test --release -p ipir-sp-core --test past -- --ignored --nocapture
 
 mod common;
 
@@ -268,6 +273,51 @@ fn every_earlier_height_is_answered_as_a_whole_build_and_as_upstream() {
         decode_two(t.served_cells(g), &published, &answered.bytes, g as u64);
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every request of a call goes through one pass over the table: calls of every grouping of the packed kernel (four
+/// requests at a time, then two, then one) and the longest call give, at each earlier height, the bytes patch 0005's
+/// `respond_earlier` gives one request after another.
+#[test]
+fn a_call_of_any_size_at_an_earlier_height_is_answered_as_its_requests_one_after_another() {
+    let mut t = Followed::start();
+    t.height(&[(3, 1000, run_cells(49, 1))]);
+    // Block 1 is added, and block 0 changes in place in a row one of the requests asks for.
+    t.height(&[(7, RING, run_cells(49, 2)), (980, 50, run_cells(4, 3))]);
+    t.height(&[(980, 52, run_cells(4, 4)), (9, RING + 49, run_cells(49, 5))]);
+    let latest = t.heights.len() - 1;
+    let now = upstream(ROWS, t.served_cells(latest));
+    let snapshot = t.table.snapshot();
+    for g in 0..latest {
+        let then = upstream(ROWS, t.served_cells(g));
+        let served = t.heights[g].served;
+        let states: Vec<_> = (0..served)
+            .map(|block| Some(then.packing_state(block).unwrap()))
+            .collect();
+        for count in [1usize, 2, 5, 7, 32] {
+            let call: Vec<u8> = (0..count)
+                .flat_map(|i| request(ROWS, (i * 977 + 3) % ROWS, (100 * count + i) as u64))
+                .collect();
+            let past = t.past_call(g);
+            let changes: Vec<NativeCellChange> = (past.changes.iter())
+                .map(|c| NativeCellChange {
+                    row: c.row,
+                    col: c.col,
+                    before: c.before,
+                })
+                .collect();
+            let answered = t.table.respond_past(&snapshot, &call, past).unwrap();
+            let theirs: Vec<u8> = call
+                .chunks_exact(call.len() / count)
+                .flat_map(|r| now.respond_earlier(r, &changes, &states).unwrap().0)
+                .collect();
+            assert_eq!(answered.count, count);
+            assert!(
+                answered.bytes == theirs,
+                "height {g}, a call of {count}: patch 0005's answers"
+            );
+        }
+    }
 }
 
 /// Checks the answers to `two_requests(n)` decode to rows 3 and 7 of `cells`.
@@ -740,4 +790,83 @@ fn overlapping_runs_both_give_the_cells_as_served() {
             vec![at(102), at(103)]
         ]
     );
+}
+
+/// Times calls at an earlier height, one block of the table changed since (a 49-cell record appended), beside the same
+/// calls at the latest height, in turns.
+#[test]
+#[ignore = "a measurement: about a minute, on an idle machine"]
+fn past_time() {
+    println!("rayon threads {}", rayon::current_num_threads());
+    let large = std::env::var_os("UMBRADB_IPIR_SP_LARGE").is_some();
+    let shapes = [
+        ("small", 2048, 2),
+        ("wide", 10240, 2),
+        ("1M", 4096, 6),
+        ("10M", 14336, 17),
+    ];
+    for (name, rows, served) in shapes.into_iter().filter(|s| large || s.0 != "10M") {
+        let (table, _) = Table::build(
+            rows,
+            served,
+            blocks(rows, &cells(rows, served * RING, 73)),
+            cpu(),
+        )
+        .unwrap();
+        let block = served - 1;
+        let run = run_cells(49, 1);
+        let col = block * RING + 100;
+        let prepared = table
+            .prepare_block(
+                block,
+                None,
+                &[Run {
+                    row: 3,
+                    col,
+                    cells: &run,
+                }],
+            )
+            .unwrap();
+        let changes: Vec<CellBefore> = (prepared.replaced[0].iter().enumerate())
+            .map(|(i, &before)| CellBefore {
+                row: 3,
+                col: (col + i) as u32,
+                before,
+            })
+            .collect();
+        let replaced = table.serve(&[prepared.id]).unwrap().previous.remove(0);
+        let past = table.keep_past(replaced).unwrap();
+        let snapshot = table.snapshot();
+        for count in [1, 2, 4, 8, 32] {
+            let call: Vec<u8> = (0..count)
+                .flat_map(|i| request(rows, (i * 977 + 3) % rows, 9 + i as u64))
+                .collect();
+            let (mut earlier, mut latest) = (Vec::new(), Vec::new());
+            for round in 0..8 {
+                let given = PastCall {
+                    blocks: served,
+                    states: vec![past.take().unwrap()],
+                    changes: changes.clone(),
+                };
+                let t = std::time::Instant::now();
+                table.respond_past(&snapshot, &call, given).unwrap();
+                let a = t.elapsed().as_secs_f64() * 1e3;
+                let t = std::time::Instant::now();
+                table.respond_at(&snapshot, &call).unwrap();
+                let b = t.elapsed().as_secs_f64() * 1e3;
+                if round > 0 {
+                    earlier.push(a);
+                    latest.push(b);
+                }
+            }
+            earlier.sort_by(f64::total_cmp);
+            latest.sort_by(f64::total_cmp);
+            println!(
+                "{name} ({rows} × {}), call of {count}: earlier height {:.2} ms, latest {:.2} ms",
+                served * RING,
+                earlier[earlier.len() / 2],
+                latest[latest.len() / 2]
+            );
+        }
+    }
 }

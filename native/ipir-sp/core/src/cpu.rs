@@ -30,11 +30,16 @@
 //! is neither (64-bit entries, a one-mask block) keeps upstream's packing, one request after another.
 //!
 //! The answers are those of [`crate::CpuBackend::answer_each`], word for word (`tests/cpu_one_pass.rs`).
+//!
+//! A call at an earlier height ([`crate::Table::respond_past`]) is the same pass ([`answer_blocks`]): each block that
+//! changed since is packed with its state of then, and between the first pass and the packing the cells written since
+//! are taken back, a multiply-add a cell and request.
 
 use crate::backend::AnswerFailure;
-use crate::{CheckedRequest, ServedBlock, TableView};
+use crate::{CellBefore, CheckedRequest, TableView};
+use ipir_sp_client::profile::RING;
 use rayon::prelude::*;
-use std::sync::Arc;
+use reinspiring::native::NativePreprocessed;
 
 /// Columns of cells, and rows of a compiled matrix, in a tile.
 const BAND: usize = 16;
@@ -394,6 +399,14 @@ pub enum Packing {
     Each,
 }
 
+/// A column block as a call reads it.
+pub(crate) struct Block<'a> {
+    /// Its cells, column-major.
+    pub(crate) cells: &'a [u16],
+    /// The compiled state it is packed with: at an earlier height, the one the block had then.
+    pub(crate) state: &'a NativePreprocessed,
+}
+
 /// Every request of a call answered against `table`'s served blocks in one pass: for each request, in order, the
 /// answer's coefficients modulo q. `None` when the table's modulus is not a power of two, which this arithmetic does
 /// not cover.
@@ -402,27 +415,48 @@ pub(crate) fn answer(
     requests: &[CheckedRequest],
     packing: Packing,
 ) -> Option<Result<Vec<Vec<u64>>, AnswerFailure>> {
+    let blocks = table
+        .blocks()
+        .iter()
+        .map(|block| Block {
+            cells: block.cells(),
+            state: block.preprocessed(),
+        })
+        .collect::<Vec<_>>();
     let q = table.setup().profile().packing().q();
+    answer_blocks(q, table.rows(), &blocks, &[], requests, packing)
+}
+
+/// [`answer`] over `blocks` of `rows` rows as they were before `changes`: cells of those blocks, each once, with its
+/// value then.
+pub(crate) fn answer_blocks(
+    q: u64,
+    rows: usize,
+    blocks: &[Block<'_>],
+    changes: &[CellBefore],
+    requests: &[CheckedRequest],
+    packing: Packing,
+) -> Option<Result<Vec<Vec<u64>>, AnswerFailure>> {
     q.is_power_of_two()
-        .then(|| one_pass(table, requests, q, packing))
+        .then(|| one_pass(q, rows, blocks, changes, requests, packing))
 }
 
 fn one_pass(
-    table: &TableView<'_>,
-    requests: &[CheckedRequest],
     q: u64,
+    rows: usize,
+    blocks: &[Block<'_>],
+    changes: &[CellBefore],
+    requests: &[CheckedRequest],
     packing: Packing,
 ) -> Result<Vec<Vec<u64>>, AnswerFailure> {
-    let rows = table.rows();
-    let blocks = table.blocks();
     let first = blocks
         .first()
         .ok_or_else(|| AnswerFailure("the table serves no column block".into()))?;
-    let (d, count) = (first.width(), requests.len());
+    let (d, count) = (RING, requests.len());
     if count == 0 {
         return Ok(Vec::new());
     }
-    if !d.is_multiple_of(BAND) || blocks.iter().any(|b| b.rows() != rows || b.width() != d) {
+    if blocks.iter().any(|b| b.cells.len() != rows * d) {
         return Err(AnswerFailure(
             "the table's column blocks are not of one shape".into(),
         ));
@@ -430,7 +464,7 @@ fn one_pass(
     // Upstream's check of each request's key against the table's packing setup, and the key as upstream packs with it.
     let prepared = requests
         .iter()
-        .map(|request| first.preprocessed().prepare_keys(request.keys()))
+        .map(|request| first.state.prepare_keys(request.keys()))
         .collect::<Result<Vec<_>, _>>()?;
     let simd = Simd::detect();
     let mask = q - 1;
@@ -440,9 +474,16 @@ fn one_pass(
     let mut sums = vec![0u64; blocks.len() * d * count];
     sums.par_chunks_mut(d * count)
         .zip(blocks.par_iter())
-        .for_each(|(sums, block)| {
-            pass(simd, block.cells(), SEGMENT.min(rows), &queries, &[], sums)
-        });
+        .for_each(|(sums, block)| pass(simd, block.cells, SEGMENT.min(rows), &queries, &[], sums));
+    // The cells written since, taken back: `query[row] · (now − before)` off the cell's column, for each request.
+    for change in changes {
+        let (row, col) = (change.row as usize, change.col as usize);
+        let now = blocks[col / d].cells[col % d * rows + row];
+        let more = u64::from(now).wrapping_sub(u64::from(change.before));
+        for (sum, request) in sums[col * count..].iter_mut().zip(requests) {
+            *sum = sum.wrapping_sub(request.query()[row].wrapping_mul(more));
+        }
+    }
 
     // The packing, added to the first pass: each block's `H · key`.
     let keys = requests
@@ -455,13 +496,14 @@ fn one_pass(
     sums.par_chunks_mut(d * count)
         .zip(blocks.par_iter())
         .try_for_each(|(sums, block)| -> Result<(), AnswerFailure> {
-            let narrow = narrow_matrix(block, d, key_words).filter(|_| packing == Packing::Auto);
+            let state = block.state;
+            let narrow = narrow_matrix(state, d, key_words).filter(|_| packing == Packing::Auto);
             let unpack = packing != Packing::Each;
             match narrow {
                 Some(matrix) => pass(simd, matrix, key_words, &halves, &bias, sums),
-                None if packing == Packing::Auto && pass_packed(block, &keys, sums) => {}
-                None if unpack && pass_unpacked(simd, block, &halves, &bias, sums) => {}
-                None => pack_each(block, &prepared, mask, sums)?,
+                None if packing == Packing::Auto && pass_packed(state, &keys, sums) => {}
+                None if unpack && pass_unpacked(simd, state, &halves, &bias, sums) => {}
+                None => pack_each(state, &prepared, mask, sums)?,
             }
             Ok(())
         })?;
@@ -479,8 +521,7 @@ fn one_pass(
 }
 
 /// A two-mask block's compiled matrix as 32-bit words, `d` rows of `key_words` entries, when the host keeps it so.
-fn narrow_matrix(block: &Arc<ServedBlock>, d: usize, key_words: usize) -> Option<&[i32]> {
-    let pre = block.preprocessed();
+fn narrow_matrix(pre: &NativePreprocessed, d: usize, key_words: usize) -> Option<&[i32]> {
     pre.other_mask()?;
     pre.matrix()
         .narrow_words()
@@ -492,8 +533,7 @@ fn narrow_matrix(block: &Arc<ServedBlock>, d: usize, key_words: usize) -> Option
 /// `sums` untouched, when the matrix cannot be read so (another storage or shape, a one-mask block): the packing is
 /// then one of the others'.
 #[cfg(target_arch = "x86_64")]
-fn pass_packed(block: &Arc<ServedBlock>, keys: &[Vec<u64>], sums: &mut [u64]) -> bool {
-    let pre = block.preprocessed();
+fn pass_packed(pre: &NativePreprocessed, keys: &[Vec<u64>], sums: &mut [u64]) -> bool {
     let Some((bits, bytes)) = pre.matrix().packed_words() else {
         return false;
     };
@@ -521,7 +561,7 @@ fn pass_packed(block: &Arc<ServedBlock>, keys: &[Vec<u64>], sums: &mut [u64]) ->
 
 /// A host of another architecture keeps no bit-packed matrix.
 #[cfg(not(target_arch = "x86_64"))]
-fn pass_packed(_block: &Arc<ServedBlock>, _keys: &[Vec<u64>], _sums: &mut [u64]) -> bool {
+fn pass_packed(_pre: &NativePreprocessed, _keys: &[Vec<u64>], _sums: &mut [u64]) -> bool {
     false
 }
 
@@ -531,12 +571,11 @@ fn pass_packed(_block: &Arc<ServedBlock>, _keys: &[Vec<u64>], _sums: &mut [u64])
 /// block, a 64-bit matrix, another shape): the packing is then upstream's.
 fn pass_unpacked(
     simd: Simd,
-    block: &Arc<ServedBlock>,
+    pre: &NativePreprocessed,
     keys: &Words,
     bias: &[u64],
     sums: &mut [u64],
 ) -> bool {
-    let pre = block.preprocessed();
     let (matrix, per, count) = (pre.matrix(), keys.per, keys.count);
     let rows = sums.len() / count;
     // One word read says whether the matrix has these rows of this width in a storage that unpacks.
@@ -558,7 +597,7 @@ fn pass_unpacked(
 /// A block's packing as upstream computes it, one request after another, for a block whose compiled matrix the host
 /// does not keep as 32-bit words: `sums[column][request]` goes from the first pass to the coefficient.
 fn pack_each(
-    block: &Arc<ServedBlock>,
+    pre: &NativePreprocessed,
     prepared: &[reinspiring::native::PreparedNativeKeys],
     mask: u64,
     sums: &mut [u64],
@@ -574,7 +613,7 @@ fn pack_each(
                 .step_by(count)
                 .map(|&s| s & mask)
                 .collect::<Vec<_>>();
-            let pending = block.preprocessed().prepare_pack(keys)?;
+            let pending = pre.prepare_pack(keys)?;
             Ok(pending.finish_two_mask(&first_pass)?.rows().2.to_vec())
         })
         .collect::<Result<Vec<_>, _>>()?;

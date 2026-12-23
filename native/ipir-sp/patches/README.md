@@ -229,7 +229,8 @@ written since taken back (0004). The patch adds:
   `blocks.len()` blocks are answered (a table that grew since answers only the blocks it had). The header carries the
   setup identifier and the request's SHA-256, as upstream's; with 0001 the identifier is the same at every width, so a
   table answers at the width it had. It takes no `NativeServer`, so a table kept outside it (the server's add-on keeps
-  each block's cells and `NativePreprocessed` itself) answers through it.
+  each block's cells and `NativePreprocessed` itself) can answer through it. The add-on packs with the same states, but
+  all the requests of a call in one pass (`core/src/cpu.rs`), and its tests compare the two.
 - `NativeServerRequest::read(setup, bytes)`: 0004's `read_request` without the table, and `query()` and
   `prepared_query()`, the request's query as the first pass and taking back use it.
 - On `NativeServer`, built on those: `pack_response` (the same bytes, `pack_blocks` over its own states);
@@ -332,7 +333,7 @@ does it at the production profile at 2,048 and 8,192 rows.
 
 A column block compiled on a device leaves its compiled matrix on the device, where the answers read it, and reads it
 back to the host with the block's two public masks: the host keeps every served block's compiled state, which the
-CPU's fallback, the answers at earlier heights (`pack_blocks`), the stored states (`packing_state_to_bytes`) and the
+CPU's fallback, the answers at earlier heights, the stored states (`packing_state_to_bytes`) and the
 masks file read. Upstream has no public constructor of `NativePreprocessed` from those parts; its reader of stored
 states (`prepared_native::read`) makes one from bytes, which costs a copy of the 32 MiB matrix into a mapping (and, through
 0005's stored state, a SHA-256 of it: 70.7 ms a block on an M4 Max). This patch adds the constructor:
