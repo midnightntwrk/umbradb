@@ -20,13 +20,14 @@
 //! first two). A signed matrix entry h is read as the unsigned h + 2^31 (its sign bit flipped) and 2^31 times the sum
 //! of the request's words is taken off afterwards, so both passes run the same loop.
 //!
-//! A block's compiled matrix is read where upstream keeps it, with no copy, when the host keeps it as 32-bit words
-//! (patch 0008's `NativeMatrix::narrow_words`). On a host that bit-packs it (x86-64 with AVX-512 VBMI) each tile is
-//! unpacked into a small buffer of the thread's (`NativeMatrix::unpack_rows`) and multiplied from there, so the table
-//! holds no second copy of a matrix. On a Ryzen 7 7700X that is as fast as upstream's packing for a call of 1 and
-//! faster from 2 requests on (2026-12-14: 11.0 against 14.7 ms for a call of 2 at 4,096 × 12,288, 37 against 98 ms
-//! for a call of 32). A block whose matrix is neither (64-bit entries, a one-mask block) keeps upstream's packing, one
-//! request after another.
+//! A block's compiled matrix is read where upstream keeps it, with no copy: as 32-bit words (patch 0008's
+//! `NativeMatrix::narrow_words`), or, on a host that bit-packs it (x86-64 with AVX-512 VBMI), as the packed entries
+//! (patch 0009's `NativeMatrix::packed_words`). Eight packed entries go into a register at a time and are multiplied
+//! by the words of up to four requests (`packed_tile`), with nothing written in between. Unpacking a tile into a buffer
+//! first, one entry at a time, is kept for the checks (`Packing::Unpacked`): its time does not depend on the number of
+//! requests, and it was most of a small call on a host of few cores (2026-12-23, 4 threads of a cloud Xeon, 4,096 ×
+//! 12,288: 14.1 ms in place against 52.4 for a call of 1, 264 to 272 against 340 for a call of 32). A block whose matrix
+//! is neither (64-bit entries, a one-mask block) keeps upstream's packing, one request after another.
 //!
 //! The answers are those of [`crate::CpuBackend::answer_each`], word for word (`tests/cpu_one_pass.rs`).
 
@@ -39,6 +40,9 @@ use std::sync::Arc;
 const BAND: usize = 16;
 /// Rows of cells in a tile. A tile of a compiled matrix takes its rows whole.
 const SEGMENT: usize = 2048;
+/// Rows of a bit-packed compiled matrix in a tile: 108 KiB of 27-bit entries at 4,096 key words.
+#[cfg(target_arch = "x86_64")]
+const PACKED_ROWS: usize = 8;
 
 /// A cell or a compiled matrix entry as an unsigned 32-bit factor. A signed entry h is read as h + 2^31, so the kernel
 /// has no signed case: `Σ (h + 2^31) · w = Σ h · w + 2^31 · Σ w`, and the last term, the same for every entry of a
@@ -181,12 +185,14 @@ impl Simd {
     }
 }
 
-/// [`tile`] compiled for AVX2 and for AVX-512: the same loop, which the compiler vectorises wider. The crate's only
-/// `unsafe` outside its system and device calls is the two calls into these, made after the CPU said it has the
-/// instructions.
+/// [`tile`] compiled for AVX2 and for AVX-512: the same loop, which the compiler vectorises wider; and the tile of a
+/// bit-packed matrix (`packed_tile`), written with AVX-512 VBMI's instructions. The crate's only `unsafe` outside its
+/// system and device calls is here: the calls into these, made after the CPU said it has the instructions, and the
+/// loads of whole vectors from slices whose lengths were checked.
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{tile, Element, Simd, Words};
+    use super::{tile, Element, Simd, Words, PACKED_ROWS};
+    use std::arch::x86_64::*;
 
     #[target_feature(enable = "avx2")]
     fn tile_avx2<E: Element>(
@@ -227,6 +233,121 @@ mod x86 {
             Simd::Baseline => tile(data, segment, w, bias, sums),
         }
     }
+
+    /// Whether the CPU has the instructions of [`packed_tile`]: those upstream asks for before it bit-packs a matrix.
+    pub(super) fn reads_packed() -> bool {
+        std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512dq")
+            && std::is_x86_feature_detected!("avx512bw")
+            && std::is_x86_feature_detected!("avx512vbmi")
+    }
+
+    /// `ROWS` rows of entries of `BITS` bits, `stride` bytes a row, times the words of `REQUESTS` requests:
+    /// `[row][request]`, modulo 2^64. Eight entries are `BITS` bytes: a byte shuffle brings each entry's (at most
+    /// five) bytes into a 64-bit lane, and three shifts leave it there as a signed word, as upstream's
+    /// `packed_rows_512` reads them.
+    ///
+    /// # Safety
+    ///
+    /// The CPU has the instructions; every request has the same count of words, a multiple of 8, and `stride` is
+    /// `BITS` bytes for each 8 of them; `bytes` holds `ROWS` rows and 8 bytes more.
+    #[allow(unsafe_code)]
+    #[target_feature(enable = "avx512f,avx512dq,avx512bw,avx512vbmi")]
+    unsafe fn packed_rows<const BITS: usize, const ROWS: usize, const REQUESTS: usize>(
+        bytes: &[u8],
+        stride: usize,
+        words: [&[u64]; REQUESTS],
+    ) -> [[u64; REQUESTS]; ROWS] {
+        let mut indices = [0u8; 64];
+        let mut shifts = [0i64; 8];
+        for lane in 0..8 {
+            shifts[lane] = (lane * BITS % 8) as i64;
+            for byte in 0..5 {
+                indices[lane * 8 + byte] = (lane * BITS / 8 + byte) as u8;
+            }
+        }
+        // SAFETY: each array is one whole vector.
+        let (indices, shifts) = unsafe {
+            (
+                _mm512_loadu_si512(indices.as_ptr().cast()),
+                _mm512_loadu_si512(shifts.as_ptr().cast()),
+            )
+        };
+        let mut sums = [[_mm512_setzero_si512(); REQUESTS]; ROWS];
+        for i in 0..stride / BITS {
+            // SAFETY: the caller's requests hold `stride / BITS` groups of 8 words each.
+            let y: [__m512i; REQUESTS] = std::array::from_fn(|g| unsafe {
+                _mm512_loadu_si512(words[g].as_ptr().add(i * 8).cast())
+            });
+            for (r, sums) in sums.iter_mut().enumerate() {
+                // SAFETY: a group is `BITS` bytes, 27 or 28, and the load is of 32: past the last group of the last
+                // row it reads at most 5 of the 8 bytes that follow the rows.
+                let packed =
+                    unsafe { _mm256_loadu_si256(bytes.as_ptr().add(r * stride + i * BITS).cast()) };
+                let x = _mm512_permutexvar_epi8(indices, _mm512_castsi256_si512(packed));
+                let x = _mm512_srlv_epi64(x, shifts);
+                let x = if BITS == 27 {
+                    _mm512_srai_epi64::<37>(_mm512_slli_epi64::<37>(x))
+                } else {
+                    _mm512_srai_epi64::<36>(_mm512_slli_epi64::<36>(x))
+                };
+                for (sum, &y) in sums.iter_mut().zip(&y) {
+                    *sum = _mm512_add_epi64(*sum, _mm512_mullo_epi64(x, y));
+                }
+            }
+        }
+        sums.map(|row| row.map(|sum| _mm512_reduce_add_epi64(sum) as u64))
+    }
+
+    /// One tile of a bit-packed matrix: `sums[row][request] += Σ_i entry[row][i] · keys[request][i]` for
+    /// [`PACKED_ROWS`] rows of entries of `BITS` bits, which `bytes` starts with. The requests are taken four at a
+    /// time, then two, then one, so that a tile's sums and the requests' words stay in registers; the tile's entries
+    /// stay in the cache from one group of requests to the next. Panics when the CPU has not the instructions
+    /// ([`reads_packed`]) or a length does not fit.
+    #[allow(unsafe_code)]
+    pub(super) fn packed_tile<const BITS: usize>(
+        bytes: &[u8],
+        keys: &[Vec<u64>],
+        sums: &mut [u64],
+    ) {
+        const HALF: usize = PACKED_ROWS / 2;
+        let (per, count) = (keys[0].len(), keys.len());
+        let stride = per / 8 * BITS;
+        assert!(reads_packed() && (BITS == 27 || BITS == 28));
+        assert!(per.is_multiple_of(8) && keys.iter().all(|words| words.len() == per));
+        assert!(bytes.len() >= PACKED_ROWS * stride + 8 && sums.len() == PACKED_ROWS * count);
+        let mut add = |first: usize, g: usize, rows: &[&[u64]]| {
+            for (r, row) in rows.iter().enumerate() {
+                for (sum, &more) in sums[(first + r) * count + g..].iter_mut().zip(*row) {
+                    *sum = sum.wrapping_add(more);
+                }
+            }
+        };
+        let mut g = 0;
+        while g + 4 <= count {
+            let words = std::array::from_fn(|j| keys[g + j].as_slice());
+            for first in [0, HALF] {
+                // SAFETY: the assertions above.
+                let rows = unsafe {
+                    packed_rows::<BITS, HALF, 4>(&bytes[first * stride..], stride, words)
+                };
+                add(first, g, &rows.each_ref().map(|row| row.as_slice()));
+            }
+            g += 4;
+        }
+        if g + 2 <= count {
+            let words = std::array::from_fn(|j| keys[g + j].as_slice());
+            // SAFETY: the assertions above.
+            let rows = unsafe { packed_rows::<BITS, PACKED_ROWS, 2>(bytes, stride, words) };
+            add(0, g, &rows.each_ref().map(|row| row.as_slice()));
+            g += 2;
+        }
+        if g < count {
+            // SAFETY: the assertions above.
+            let rows = unsafe { packed_rows::<BITS, PACKED_ROWS, 1>(bytes, stride, [&keys[g]]) };
+            add(0, g, &rows.each_ref().map(|row| row.as_slice()));
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -264,8 +385,8 @@ fn pass<E: Element>(
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packing {
-    /// What the host's storage of the compiled matrix gives: the 32-bit words in place; a bit-packed matrix unpacked
-    /// a tile at a time; upstream's packing for a matrix that is neither.
+    /// What the host's storage of the compiled matrix gives: the 32-bit words in place; the bit-packed entries in
+    /// place; upstream's packing for a matrix that is neither.
     Auto,
     /// Every block's matrix read a tile at a time through `NativeMatrix::unpack_rows`, whatever the host keeps.
     Unpacked,
@@ -329,16 +450,17 @@ fn one_pass(
         .map(|request| request.keys().kg_words())
         .collect::<Vec<_>>();
     let key_words = keys.first().map_or(0, Vec::len);
-    let keys = Words::of(keys.iter().map(Vec::as_slice), key_words)?;
-    let bias = keys.bias(key_words.max(1));
+    let halves = Words::of(keys.iter().map(Vec::as_slice), key_words)?;
+    let bias = halves.bias(key_words.max(1));
     sums.par_chunks_mut(d * count)
         .zip(blocks.par_iter())
         .try_for_each(|(sums, block)| -> Result<(), AnswerFailure> {
             let narrow = narrow_matrix(block, d, key_words).filter(|_| packing == Packing::Auto);
             let unpack = packing != Packing::Each;
             match narrow {
-                Some(matrix) => pass(simd, matrix, key_words, &keys, &bias, sums),
-                None if unpack && pass_unpacked(simd, block, &keys, &bias, sums) => {}
+                Some(matrix) => pass(simd, matrix, key_words, &halves, &bias, sums),
+                None if packing == Packing::Auto && pass_packed(block, &keys, sums) => {}
+                None if unpack && pass_unpacked(simd, block, &halves, &bias, sums) => {}
                 None => pack_each(block, &prepared, mask, sums)?,
             }
             Ok(())
@@ -363,6 +485,44 @@ fn narrow_matrix(block: &Arc<ServedBlock>, d: usize, key_words: usize) -> Option
     pre.matrix()
         .narrow_words()
         .filter(|words| key_words > 0 && words.len() == d * key_words)
+}
+
+/// The packing pass over a two-mask block whose compiled matrix the host keeps bit-packed, on the packed entries where
+/// they are: a tile of `PACKED_ROWS` rows a rayon task. `keys` are the requests' key words, whole. `false`, with
+/// `sums` untouched, when the matrix cannot be read so (another storage or shape, a one-mask block): the packing is
+/// then one of the others'.
+#[cfg(target_arch = "x86_64")]
+fn pass_packed(block: &Arc<ServedBlock>, keys: &[Vec<u64>], sums: &mut [u64]) -> bool {
+    let pre = block.preprocessed();
+    let Some((bits, bytes)) = pre.matrix().packed_words() else {
+        return false;
+    };
+    let (per, count) = (keys[0].len(), keys.len());
+    let (rows, stride) = (sums.len() / count, per / 8 * bits);
+    let tile = match bits {
+        27 => x86::packed_tile::<27>,
+        28 => x86::packed_tile::<28>,
+        _ => return false,
+    };
+    if pre.other_mask().is_none()
+        || !x86::reads_packed()
+        || per == 0
+        || !per.is_multiple_of(8)
+        || !rows.is_multiple_of(PACKED_ROWS)
+        || bytes.len() != rows * stride + 8
+    {
+        return false;
+    }
+    sums.par_chunks_mut(PACKED_ROWS * count)
+        .enumerate()
+        .for_each(|(i, sums)| tile(&bytes[i * PACKED_ROWS * stride..], keys, sums));
+    true
+}
+
+/// A host of another architecture keeps no bit-packed matrix.
+#[cfg(not(target_arch = "x86_64"))]
+fn pass_packed(_block: &Arc<ServedBlock>, _keys: &[Vec<u64>], _sums: &mut [u64]) -> bool {
+    false
 }
 
 /// The packing pass over a two-mask block whose compiled matrix the host does not keep as 32-bit words: each tile of
@@ -424,4 +584,80 @@ fn pack_each(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use reinspiring::{matrix::PackingMatrix, native_matrix::NativeMatrix};
+
+    /// A tile of bit-packed entries times each request's words is the sum of the products, at both widths, at every
+    /// tile of the matrix, for entries at both ends of their range and any words below q. Skipped on a CPU that does
+    /// not bit-pack.
+    #[test]
+    fn a_packed_tile_gives_the_sums_of_the_products() {
+        if !x86::reads_packed() {
+            eprintln!("skipped: this CPU has no AVX-512 VBMI, and keeps no matrix bit-packed");
+            return;
+        }
+        let (rows, per, q) = (3 * PACKED_ROWS, 72, 1u64 << 54);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for bits in [27usize, 28] {
+            let bound = 1i64 << (bits - 1);
+            let entries = (0..rows * per)
+                .map(|i| match i % 5 {
+                    0 => -bound,
+                    1 => bound - 1,
+                    _ => (next() % (2 * bound as u64)) as i64 - bound,
+                })
+                .collect::<Vec<_>>();
+            let mut compiled = PackingMatrix::zero(rows, per, q);
+            for (word, &entry) in compiled.data.iter_mut().zip(&entries) {
+                *word = entry as u64 & (q - 1);
+            }
+            let matrix = NativeMatrix::from_compiled(compiled).unwrap();
+            let (width, bytes) = matrix.packed_words().expect("a bit-packed matrix");
+            assert_eq!((width, bytes.len()), (bits, rows * per / 8 * bits + 8));
+            for count in 1..=9 {
+                let keys = (0..count)
+                    .map(|g| {
+                        (0..per)
+                            .map(|i| {
+                                if (g + i) % 7 == 0 {
+                                    q - 1
+                                } else {
+                                    next() & (q - 1)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                for first in (0..rows).step_by(PACKED_ROWS) {
+                    let before = (0..PACKED_ROWS * count).map(|_| next()).collect::<Vec<_>>();
+                    let mut sums = before.clone();
+                    let bytes = &bytes[first * per / 8 * bits..];
+                    match bits {
+                        27 => x86::packed_tile::<27>(bytes, &keys, &mut sums),
+                        _ => x86::packed_tile::<28>(bytes, &keys, &mut sums),
+                    }
+                    for (at, (&sum, &before)) in sums.iter().zip(&before).enumerate() {
+                        let (row, request) = (first + at / count, at % count);
+                        let products = entries[row * per..(row + 1) * per]
+                            .iter()
+                            .zip(&keys[request])
+                            .fold(before, |s, (&h, &w)| {
+                                s.wrapping_add((h as u64).wrapping_mul(w))
+                            });
+                        assert_eq!(sum, products, "{bits} bits, {count} requests, row {row}");
+                    }
+                }
+            }
+        }
+    }
 }
