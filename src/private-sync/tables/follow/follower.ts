@@ -4,7 +4,7 @@
  *
  * - **A start** builds every name's tables at one height (on the main pool before any route opens) and serves it.
  * - **`prepare(height, changes)`** compiles every changed block of every table of every name aside, all dispatched
- *   together, once every name has placed its changes (waiting, if a block does not fit, for the layout it needs);
+ *   together, once every name has placed its changes (waiting, if a block switches it to a layout, for that layout);
  *   nothing served changes. It resolves when the last compile ends, with the height's timings. A failure
  *   serves nothing: it is told once every name's placement has ended, every block prepared is discarded, every layout
  *   built for the block released, and the follower stays at the height before, so the same chain block can be given
@@ -31,7 +31,7 @@
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
  * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes) stops following at the
- *   height its records stop fitting: that is reported through `onBuildError` once and in `view(name).stopped`, its
+ *   height its records reach that count: that is reported through `onBuildError` once and in `view(name).stopped`, its
  *   calls and masks reads are refused at every height with the table layer's `NoTable` (its routes answer them as for
  *   an absent name, 404), and the other names go on. Nothing throws after a height is served: what the publication's
  *   end finds is reported, not thrown.
@@ -49,7 +49,7 @@ import { FollowError } from "./errors.js";
 import { now } from "./fill.js";
 import { FollowedName, type NameOptions, type NameTiming, type NameView, type PreparedName } from "./name.js";
 import type { BlockChanges } from "./source.js";
-import { DEFAULT_LOADED_BYTES, DEFAULT_WINDOW_HEIGHTS, PastFiles, windowOf, type WindowOptions } from "./window.js";
+import { DEFAULT_LOADED_BYTES, DEFAULT_LOADED_HEIGHTS, DEFAULT_WINDOW_HEIGHTS, PastFiles, windowOf, type WindowOptions } from "./window.js";
 
 /** How a sync module's tables are followed. */
 export interface FollowerOptions {
@@ -120,7 +120,8 @@ export interface WindowReport {
   readonly latest: number;
   /** The heights it holds when full. */
   readonly heights: number;
-  /** The replaced blocks' states kept loaded, and the budget they are kept within. */
+  /** The latest heights whose replaced blocks' states stay loaded, the bytes loaded now, and the most there may be. */
+  readonly loadedHeights: number;
   readonly loadedBytes: number;
   readonly budget: number;
   /** The replaced blocks' files. */
@@ -188,6 +189,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     const window = options.window;
     const heights = window === undefined ? 1 : (window.heights ?? DEFAULT_WINDOW_HEIGHTS);
     if (!Number.isSafeInteger(heights) || heights < 1) throw new RangeError(`a window holds a whole number of 1 or more heights, got ${heights}`);
+    const loadedHeights = window?.loadedHeights ?? DEFAULT_LOADED_HEIGHTS;
+    if (!Number.isSafeInteger(loadedHeights) || loadedHeights < 1) throw new RangeError(`the heights kept loaded are a whole number of 1 or more, got ${loadedHeights}`);
     const budget = window?.loadedBytes ?? DEFAULT_LOADED_BYTES;
     if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError(`the window's loaded bytes are a whole number, got ${budget}`);
     if (window !== undefined && (typeof window.folder !== "object" || window.folder === null)) throw new RangeError("a window needs its folder");
@@ -198,7 +201,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       FollowedName.check(n);
     }
     const tell = (error: unknown): void => report(options.onBuildError, "the window", error);
-    const files = window === undefined || heights === 1 ? undefined : new PastFiles(window.folder, budget, tell);
+    const files = window === undefined || heights === 1 ? undefined : new PastFiles(window.folder, loadedHeights, budget, tell);
     await files?.open();
     const names = new Map<string, FollowedName>();
     try {
@@ -382,6 +385,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
         }
       }
     }
+    this.#files?.published(prepared.height);
     const left = Array.from({ length: Math.max(0, oldest - before) }, (_, i) => before + i);
     return { height: prepared.height, oldest, left, prepareMs: prepared.prepareMs, serveMs, totalMs: now() - prepared.startedAt, names: prepared.names };
   }
@@ -441,6 +445,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       oldest: this.oldest,
       latest: this.#height,
       heights: this.#heights,
+      loadedHeights: this.#files?.loadedHeights ?? 0,
       budget: this.#files?.budget ?? 0,
       ...files,
       names,

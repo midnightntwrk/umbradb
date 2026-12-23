@@ -130,7 +130,7 @@ export function ignoringContinues(module: ModuleDeclaration): ModuleDeclaration 
       name !== "on-compute" && name !== "on-db-write"
         ? point
         : async (p: unknown, b: BlockContext, ...rest: unknown[]) =>
-            (point as (...args: unknown[]) => Promise<unknown>).call(module.points, p, Object.freeze({ ...b, continues: b.height > 0n }), ...rest),
+            (point as (...args: unknown[]) => Promise<unknown>).call(module.points, p, Object.freeze({ ...b, refetch: b.height <= 0n }), ...rest),
     ]),
   );
   return { ...module, points: points as ModuleDeclaration["points"] };
@@ -508,7 +508,7 @@ export async function beforeRun(db: ProcessDatabase, options: BeforeRunOptions):
       const after = options.afterWriteStatement === undefined ? module : afterWriteStatements(module, options.afterWriteStatement);
       return recordingStatements(options.ignoring === true ? ignoringContinues(after) : after, calls);
     },
-    worker: (host: LedgerHost) => recordingApplies(recordingLoads(host, loads), applies),
+    worker: (host: LedgerHost) => recordingApplies(recordingLoads(host, loads, true), applies),
   });
   // The rows at the cursor, once the process stopped (after a halt, the rows the halt left).
   for (const height of [...rows.keys()]) if (height > run.cursor) rows.delete(height);

@@ -1,6 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { pbkdf2 } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { availableParallelism, tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { responseBytes } from "../../../src/private-sync/ipir-sp/client/index.js";
 import {
@@ -15,8 +19,9 @@ import { ADDON_FILE, addonOrSkip, rowOf, rowsRead, tableCells, wallet } from "./
  * Answers in flight, through the add-on's TypeScript layer: an answer runs on the add-on's pool and holds no thread of
  * Node's own, so the process's file, DNS and crypto work goes on beside any number of answers; answers in flight are
  * bounded per process, and a call above the bound is refused at once with kind `busy`; a call that is not whole
- * requests, or holds more than 32, is refused before anything is copied or queued. The add-on's test-only hold keeps
- * answers in flight while the test acts. Skipped, with the reason, when the add-on is not built.
+ * requests, or holds more than 32, is refused before anything is copied or queued. Calls at an earlier height that wait
+ * for a state's file hold no thread of the add-on's pool, and one refused as busy reads no file. The add-on's test-only
+ * hold keeps answers in flight while the test acts. Skipped, with the reason, when the add-on is not built.
  */
 
 const { addon, skip } = addonOrSkip();
@@ -111,6 +116,63 @@ describe.skipIf(addon === undefined)(`answers in flight${skip}`, () => {
     w.free();
     table.release();
   });
+
+  it.skipIf(process.platform === "win32")("calls that wait for a state's file hold no thread of the pool, and a call refused as busy reads no file", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ipir-sp-in-flight-"));
+    const file = path.join(dir, "block.past");
+    const cells = tableCells(ROWS, RING, 404);
+    // On the CPU, so that the calls at the latest height need the pool too.
+    const { table } = await ipir.build({ rows: ROWS, capacity: 1, cells, backend: "cpu" });
+    const w = await wallet({ rows: ROWS, cols: RING, masks: table.publishedMasks().bytes });
+    const call = w.call([3]);
+    const before = await table.respond(call.bytes);
+    const prepared = await table.prepareBlock(0, { runs: [{ row: 3, col: 1000, cells: Uint16Array.of(cells[1000 * ROWS + 3]! ^ 1) }] });
+    const old = table.serve([prepared]).previous[0]!;
+    const past = { blocks: 1, states: [old], rows: Uint32Array.of(3), cols: Uint32Array.of(1000), before: Uint16Array.of(cells[1000 * ROWS + 3]!) };
+    await old.store(file, "a/block");
+    const bytes = readFileSync(file);
+    expect(old.unload()).toBe(true);
+
+    // One answer in flight, the most taken: the call is refused, and its state's file is not read.
+    load({ path: ADDON_FILE, maxAnswersInFlight: 1 });
+    hooks().testHold({ answers: "hold" });
+    const held = table.respond(call.bytes);
+    expect((await rejection(table.answerPast(call.bytes, past))).kind).toBe("busy");
+    expect(old.info()).toMatchObject({ loaded: false, reads: 0 });
+    hooks().testHold({ answers: "run" });
+    await held;
+    load({ path: ADDON_FILE, maxAnswersInFlight: DEFAULT_ANSWERS_IN_FLIGHT });
+
+    // The file is a pipe that gives nothing yet, and more calls wait for it than the pool has threads.
+    rmSync(file);
+    execFileSync("mkfifo", [file]);
+    const pipe = await open(file, "r+");
+    try {
+      let ended = 0;
+      const waiting = Array.from({ length: Math.min(availableParallelism() + 2, DEFAULT_ANSWERS_IN_FLIGHT - 1) }, () => table.answerPast(call.bytes, past).finally(() => ended++));
+      const settled = Promise.allSettled(waiting);
+      // A call at the latest height is answered meanwhile. The time limit ends the wait where every thread of the pool
+      // waits for the pipe, which is closed below.
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), 20_000)));
+      const latest = await Promise.race([table.respond(call.bytes), late]);
+      clearTimeout(timer);
+      expect(latest, "a call at the latest height, while calls wait for a file").toBeDefined();
+      expect(Buffer.from(latest!).equals(Buffer.from(before))).toBe(false);
+      expect(ended).toBe(0);
+      await pipe.writeFile(bytes);
+      await pipe.close();
+      await settled;
+      for (const one of await Promise.all(waiting)) expect(Buffer.from(one.answers).equals(Buffer.from(before))).toBe(true);
+      expect(old.info()).toMatchObject({ loaded: true, reads: 1 });
+    } finally {
+      await pipe.close().catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+    old.release();
+    w.free();
+    table.release();
+  }, 60_000);
 
   it("a call of 32 requests is answered, one of 33 is refused before it is copied", async () => {
     const cells = tableCells(ROWS, RING, 403);

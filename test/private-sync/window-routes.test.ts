@@ -188,7 +188,7 @@ describe("the window of 20 heights through the routes", () => {
 
 describe("a name that stops following inside the window through the routes", () => {
   it("answers its query and masks 404, as for an absent name, at the heights before its stop that list its table", async () => {
-    // 39,000 records of 98 bytes in 8 tables of 5,120; at 41,000 they no longer fit 8 tables: it stops at height 4.
+    // 39,000 records of 98 bytes in 8 tables of 5,120; the step from 40,500 needs a ninth: it stops at height 4, at 40,600.
     const names: readonly NameSpec[] = [{ name: "commitments", layout: "records", recordBytes: 98, initial: 39_000, appended: [0, 0] }];
     const chain = new TestChain("stopped", names, 1);
     const dir = mkdtempSync(path.join(tmpdir(), "window-routes-stopped-"));
@@ -219,7 +219,7 @@ describe("a name that stops following inside the window through the routes", () 
     const { server, base } = await listen(module);
     const wallet = client(base, module.state.manifest(1)!.genesis);
     const manifests = new Map<number, Manifest>([[1, module.state.manifest(1)!]]);
-    for (const [h, n] of [[2, 1000], [3, 500], [4, 500], [5, 10]] as const) {
+    for (const [h, n] of [[2, 600], [3, 500], [4, 500], [5, 10]] as const) {
       chain.push({ commitments: { appended: Array.from({ length: n }, (_, i) => new Uint8Array(98).fill((h * 7 + i) & 0xff)) } });
       await follow(follower, chain, h);
       module.published();

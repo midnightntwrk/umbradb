@@ -19,8 +19,9 @@ docker build -f deploy/veritee/Dockerfile -t umbradb-veritee .
 
 The workflow `.github/workflows/umbradb-veritee.yml` publishes it for `linux/amd64` to
 `ghcr.io/midnightntwrk/umbradb-veritee`. The name marks it as the Veritee build: PostgreSQL bundled, modules fixed.
-The package is public. Run the workflow from the Actions tab, or push a tag named `umbradb-veritee/<anything>`. Its
-summary gives the digest and whether the image can be pulled anonymously.
+The package is public. Each GitHub release publishes it too (`umbradb-image.yml` calls the workflow), tagged
+`sha-<commit>` and `<version>`. For a build in between, run the workflow from the Actions tab, or push a tag named
+`umbradb-veritee/<anything>`. Its summary gives the digest and whether the image can be pulled anonymously.
 
 Hand over the **digest**, not a tag, from an image that is public. The Warden pulls the image by digest to reproduce
 the application disk.
@@ -69,7 +70,7 @@ inside the image. The build runs it with sample settings.
 ## Starting from a snapshot
 
 `node /app/restore-snapshot.mjs`, run once per boot before `umbradb run`, gives a new database the newest snapshot of
-its network from the index at `https://snapshots.umbradb.zkdojo.com/snapshots.json`. It needs the settings of
+its network from the index at `https://snapshots.umbradb.com/snapshots.json`. It needs the settings of
 `umbradb run` (the same `UMBRADB_*` variables), a directory on the database's disk (`UMBRADB_SNAPSHOT_DIR`), and for the
 download an HTTP CONNECT proxy in `HTTPS_PROXY` when there is one. The header of the script lists its settings.
 

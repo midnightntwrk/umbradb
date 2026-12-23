@@ -245,20 +245,23 @@ function surfacesOf(data: unknown, core: CheckedEntry): Surfaces {
  */
 export function resolveConfig(input: ConfigStageInput): ResolvedConfig {
   const written = plainData(input.data, input.file ?? undefined);
-  const validationOf = (data: PlainData): ConfigInput => ({
+  const validationOf = (data: PlainData, settledThrough?: bigint): ConfigInput => ({
     config: { ...(input.file === null ? {} : { file: input.file }), data },
     declarations: input.declarations,
+    ...(settledThrough === undefined ? {} : { settledThrough }),
   });
   const secrets = configSecrets(validationOf(written));
   try {
     const declarations = [...input.declarations.backbone, ...input.declarations.core, ...input.declarations.user];
     let data = written;
+    let settledThrough: bigint | undefined;
     if (input.history !== undefined && input.history !== null) {
+      settledThrough = BigInt(input.history.height);
       const versions = new Map(declarations.map((declaration) => [declaration.id, declaration.version]));
       const merged = withRecordedHistory(written as PlainObject, validateConfig(validationOf(written)), input.history, versions);
       data = plainData(merged, input.file ?? undefined);
     }
-    const { config: checked, lowered } = withLatestStarts(validateConfig(validationOf(data)), declarations);
+    const { config: checked, lowered } = withLatestStarts(validateConfig(validationOf(data, settledThrough)), declarations);
     const core = (input.processCore ?? processCoreEntry)(checked);
     return Object.freeze({ checked, core, surfaces: surfacesOf(data, core), lowered });
   } catch (error) {

@@ -455,6 +455,12 @@ const A28: readonly Row[] = [
     ],
   },
   {
+    name: "apiNextHeightWaitMs above 20,000",
+    rule: "settings-schema",
+    config: () => withCore({ ...CORE_SETTINGS, apiNextHeightWaitMs: 20_001 }),
+    findings: [{ path: "entries[0].config.apiNextHeightWaitMs", entry: core0, field: "apiNextHeightWaitMs", says: ["<=20000"] }],
+  },
+  {
     name: "a database given as a connection string",
     rule: "settings-schema",
     config: () => withCore({ ...CORE_SETTINGS, database: "mysql://db/umbradb" }),
@@ -817,6 +823,8 @@ describe("absent fields take their declared defaults", () => {
       backoffCeilingMs: 30_000,
       livenessTimeoutMs: 30_000,
       apiReadTimeoutMs: 30_000,
+      apiFinishTimeoutMs: 20_000,
+      apiNextHeightWaitMs: 10_000,
       apiRangeHeights: 1_000,
       apiRangeBytes: 16_777_216,
       apiDocs: "off",
@@ -825,6 +833,7 @@ describe("absent fields take their declared defaults", () => {
       fullPageWritesOffAllowed: false,
       developmentOptIn: false,
       reclamationCache: { keys: 100_000, verify: false },
+      ledgerNodeCacheBytes: 201_326_592,
     });
   });
 

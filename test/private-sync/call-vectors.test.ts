@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ReadHandle } from "../../src/db/api.js";
+import { waitForHeight } from "../../src/modules/middleware.js";
 import { RouteError } from "../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../src/runner/api-socket.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
@@ -301,21 +302,26 @@ class Module implements Served {
 
 const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
 
-/** A module API serving `mod-shielded` and `mod-dust` at committed height `height`, their seams the stand-in. */
-function serving(height: bigint, profile = shieldedMainnet().profile) {
+/**
+ * A module API serving `mod-shielded` and `mod-dust` at committed height `height`, their seams the stand-in. With
+ * `waitMs`, its routes hold a request for the next height for that long, as the modules' own do.
+ */
+function serving(height: bigint, profile = shieldedMainnet().profile, waitMs?: number) {
   const modules = { "mod-shielded": new Module(stateOf("mod-shielded", "0".repeat(64), [])), "mod-dust": new Module(stateOf("mod-dust", "0".repeat(64), [])) };
   const routes = new ApiRoutes();
   for (const id of ["mod-shielded", "mod-dust"] as const) {
     const registration = routes.open(id);
     const answerer = standInAnswerer(modules[id], () => new BadRequest("a request of another setup"));
     const area = areaOf(id);
-    registration.registry.binaryQueryRoute({ ...queryRoute(modules[id], answerer, toError, { profile }), area });
-    registration.registry.binaryRoute({ ...masksRoute(modules[id], standInMasksSource(profile), toError, { profile }), area });
+    const wait = waitMs === undefined ? {} : { middleware: [waitForHeight<{ height: number }>(({ input }) => input.height)] };
+    if (waitMs !== undefined) registration.registry.servedHeight(() => modules[id].state.latest);
+    registration.registry.binaryQueryRoute({ ...queryRoute(modules[id], answerer, toError, { profile }), area, ...wait });
+    registration.registry.binaryRoute({ ...masksRoute(modules[id], standInMasksSource(profile), toError, { profile }), area, ...wait });
     registration.close();
   }
   routes.check();
   const read: ReadHandle = Object.freeze({ height, query: async () => [{ hash: new Uint8Array(32).fill(0xab) }] });
-  return { api: new ModuleApi(routes, { db: { read: (body) => body(read) }, timeoutMs: 30_000 }), modules };
+  return { api: new ModuleApi(routes, { db: { read: (body) => body(read) }, timeoutMs: 30_000, ...(waitMs === undefined ? {} : { nextHeightWaitMs: waitMs }) }), modules };
 }
 
 describe("refusals.json", () => {
@@ -532,6 +538,33 @@ describe("the HTTP exchanges of the calls and refusals", () => {
     const answer = await send(server.port, vector.request);
     expect(answer.head).toEqual(vector.response.head);
     expect(Buffer.from(answer.body).toString("hex")).toBe(Buffer.from(vector.response.body).toString("hex"));
+  });
+
+  it("a server that waits for the next height answers each vector the same: height-ahead.txt once its limit passed, every other at once", async () => {
+    const waiting = serving(HEIGHT, TINY, 300);
+    const slow = await listenModuleApi(waiting.api, "127.0.0.1:0");
+    try {
+      const held: string[] = [];
+      for (const [name, { state }] of Object.entries(EXCHANGES)) {
+        state();
+        for (const id of ["mod-shielded", "mod-dust"] as const) waiting.modules[id].state = modules[id].state;
+        const vector = readVector(readFileSync(path.join(VECTORS, name), "utf8"));
+        const began = performance.now();
+        const answered = send(slow.port, vector.request);
+        // Looked at for 100 ms: a request held is held from its arrival to the limit.
+        for (let waited = 0; waited < 100 && !held.includes(name); waited += 10) {
+          if (waiting.api.held > 0) held.push(name);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const answer = await answered;
+        expect(answer.head, name).toEqual(vector.response.head);
+        expect(Buffer.from(answer.body).toString("hex"), name).toBe(Buffer.from(vector.response.body).toString("hex"));
+        if (held.includes(name)) expect(performance.now() - began, name).toBeGreaterThanOrEqual(299);
+      }
+      expect(held).toEqual(["height-ahead.txt"]);
+    } finally {
+      await slow.close();
+    }
   });
 
   it("states what the call's exchange shows: 8 requests of 86 bytes, 8 answers of 48, answer i to request i", async () => {

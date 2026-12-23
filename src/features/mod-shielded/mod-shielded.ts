@@ -35,6 +35,7 @@ import { SHIELDED_AREA } from "../../modules/areas.js";
 import { z } from "zod";
 import { LEDGER_PARAMETERS_ITEM, ledgerParameterReaderOf } from "../../backbone/core-ledger-parameters/core-ledger-parameters.js";
 import { type DefinedModule, defineModule, type ModuleDeclaration, type ProcessContext } from "../../modules/declaration.js";
+import { waitForHeight } from "../../modules/middleware.js";
 import { RouteError } from "../../modules/route.js";
 import { defineTopic } from "../../modules/topic.js";
 import { load } from "../../private-sync/ipir-sp/index.js";
@@ -83,9 +84,13 @@ const perTable = z
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
  *   manifests are kept, and each public file keeps their states.
- * - `chunks`: per table, the free room a build adds, in records (groups for `paths`); about 6 months of Mainnet's growth
- *   by default.
- * - `margins`: per table, the room left under which its next layout is built in the background.
+ * - `loadedHeights`: how many of the latest heights are answered from memory alone (3). A call at an older height of
+ *   the window reads files first. It decides memory and speed, never what is served.
+ * - `chunks`: per table, in records (groups for `paths`), the step its shape changes by: a table is allocated for the
+ *   next multiple of it above its records; about 6 months of Mainnet's growth by default. A part of the shape:
+ *   instances behind one address use the same values.
+ * - `margins`: per table, the records (or groups) left in the step at which its next tables start building in the
+ *   background. It decides only how early they are built, never what is served.
  * - `answerBackends` and `deviceMemoryBudget`: the IPIR+SP add-on's answer backends to try, in order (`cuda`, `metal`,
  *   `wgpu`, `cpu`, each once), and the bytes it may hold on a GPU (`ANSWER_BACKEND_SETTINGS`); the add-on's defaults
  *   without them. The same as `mod-dust`'s in one process.
@@ -94,6 +99,7 @@ export const MOD_SHIELDED_SETTINGS = z.object({
   folder: z.string().min(1).meta({ kind: "operational" }),
   startWithin: z.int().min(0).default(100).meta({ kind: "operational" }),
   windowHeights: positive.default(20).meta({ kind: "operational" }),
+  loadedHeights: positive.default(3).meta({ kind: "operational" }),
   chunks: perTable.meta({ kind: "operational" }),
   margins: perTable.meta({ kind: "operational" }),
   ...ANSWER_BACKEND_SETTINGS,
@@ -169,6 +175,7 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
           chain: shieldedChainFacts(() => ledgerParameterReaderOf(p)),
           startWithin: settings.startWithin,
           windowHeights: settings.windowHeights,
+          loadedHeights: settings.loadedHeights,
           log,
           ...(settings.chunks === undefined ? {} : { chunks: settings.chunks }),
           ...(settings.margins === undefined ? {} : { margins: settings.margins }),
@@ -181,13 +188,18 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
         // Every route of the module API answers inside a database read it is handed, and these six read nothing: the
         // state they answer from is the module's, in memory. Each request still holds one of the read pool's sessions
         // for its whole time (10, with no setting today), so calls in progress are bounded by that pool. A larger pool,
-        // or a route that declares it needs no read, would lift it; neither exists in the core yet.
+        // or a route that declares it needs no read, would lift it; neither exists in the core yet. A request that
+        // waits for the next height holds none: its read opens once the wait is over.
+        //
+        // The height served is the module's, which publishes a height after its commit: the four routes that name a height
+        // wait for that one.
+        api.servedHeight(() => core.published().served.latest);
         api.binaryRoute({ ...manifestRoute(core, toError), area: SHIELDED_AREA });
-        api.binaryRoute({ ...heightManifestRoute(core, toError), area: SHIELDED_AREA });
+        api.binaryRoute({ ...heightManifestRoute(core, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
         api.binaryRoute({ ...fileRoute(core, toError), area: SHIELDED_AREA });
-        api.binaryRoute({ ...heightFileRoute(core, toError), area: SHIELDED_AREA });
-        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError), area: SHIELDED_AREA });
-        api.binaryRoute({ ...masksRoute(core.served, core.masks, toError), area: SHIELDED_AREA });
+        api.binaryRoute({ ...heightFileRoute(core, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
+        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
+        api.binaryRoute({ ...masksRoute(core.served, core.masks, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
       },
       async "on-finalized"(p, head, read) {
         coreOf(p).head(Number(head.height), read.height === null ? undefined : Number(read.height));

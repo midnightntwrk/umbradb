@@ -11,9 +11,10 @@
  *   written after g are merged, each once with its value after g's publication, the earliest kept;
  * - **the blocks each height replaced** (a serve hands them back): the replaced block's masks and its compiled state,
  *   valid from the height it was compiled at to the height before its replacement. The state is written to a file of
- *   the window's folder after the publication and stays loaded within a byte budget, the least recently used (stored
- *   or answered with) unloaded first; an answer that needs an unloaded one reads its file, and the engine keeps the
- *   state read, counted in the budget again, so the next answers at that height read no file;
+ *   the window's folder after the publication, and stays loaded while a height of the latest `loadedHeights` (3 by
+ *   default) needs it. An answer at an older height reads the file, and the state read stays loaded until the next
+ *   publication, so the calls made at that height meanwhile read no file. The loaded states never pass a byte budget:
+ *   the least recently used (stored or answered with) are unloaded first;
  * - **the blocks served and the records held before each height**, so the shape at g is known.
  *
  * An answer at g < latest: the first pass over the current cells of the blocks served at g, the cells written since
@@ -31,8 +32,14 @@ import type { EnginePastBlock } from "./engine.js";
 export const DEFAULT_WINDOW_HEIGHTS = 20;
 
 /**
- * The bytes of replaced blocks' compiled states kept loaded, per follower, unless told otherwise: 512 MiB, about 15
- * blocks of 33.6 MB, the least recently used unloaded first. A first value, to be set again from measurements.
+ * The latest heights whose replaced blocks' compiled states stay loaded unless told otherwise: the latest, which needs
+ * none, and the 2 before it.
+ */
+export const DEFAULT_LOADED_HEIGHTS = 3;
+
+/**
+ * The most bytes of replaced blocks' compiled states loaded, per follower, unless told otherwise: 512 MiB, about 15
+ * blocks of 33.6 MB. It is reached when answers at many older heights read their files between two publications.
  */
 export const DEFAULT_LOADED_BYTES = 512 * 2 ** 20;
 
@@ -64,7 +71,12 @@ export interface WindowOptions {
   readonly folder: WindowFolder;
   /** The heights answered: the latest and the ones before it. {@link DEFAULT_WINDOW_HEIGHTS} by default. */
   readonly heights?: number;
-  /** The bytes of replaced blocks' states kept loaded. {@link DEFAULT_LOADED_BYTES} by default. */
+  /**
+   * The latest heights whose replaced blocks' states stay loaded, the latest one counted: 1 keeps none, and the window's
+   * length or more keeps every height's. {@link DEFAULT_LOADED_HEIGHTS} by default. No answer depends on it.
+   */
+  readonly loadedHeights?: number;
+  /** The most bytes of replaced blocks' states loaded. {@link DEFAULT_LOADED_BYTES} by default. */
   readonly loadedBytes?: number;
 }
 
@@ -249,15 +261,19 @@ export class LayoutHistory {
 }
 
 /**
- * The replaced blocks' files and the loaded budget of one follower: a replaced block's state is written to the
- * folder after its publication and kept loaded, the least recently used states (stored or answered with) unloaded past
- * the budget; a state an answer read from its file, which the engine keeps loaded, is counted again; a block that left
- * is released and its file removed (once its store has ended, if it was running).
+ * The replaced blocks' files and the loaded states of one follower. A replaced block's state is written to the folder
+ * after its publication; it stays loaded until a publication after which none of the latest `loadedHeights` needs it.
+ * A state an answer read from its file, which the engine keeps loaded, is counted again and stays until the next
+ * publication. Past the budget, the least recently used states (stored or answered with) are unloaded. A block that
+ * left is released and its file removed (once its store has ended, if it was running).
  */
 export class PastFiles {
   readonly folder: WindowFolder;
+  readonly loadedHeights: number;
   readonly budget: number;
   readonly #tell: (error: unknown) => void;
+  /** The oldest height whose states stay loaded: {@link PastFiles.published} moves it. */
+  #loadedFrom = 0;
   /** Blocks whose state is loaded and counted, the least recently stored or answered with first. */
   readonly #loaded: ReplacedBlock[] = [];
   #loadedBytes = 0;
@@ -265,8 +281,9 @@ export class PastFiles {
   readonly #files = new Map<string, ReplacedBlock>();
   #closed = false;
 
-  constructor(folder: WindowFolder, budget: number, tell: (error: unknown) => void) {
+  constructor(folder: WindowFolder, loadedHeights: number, budget: number, tell: (error: unknown) => void) {
     this.folder = folder;
+    this.loadedHeights = loadedHeights;
     this.budget = budget;
     this.#tell = tell;
   }
@@ -289,7 +306,20 @@ export class PastFiles {
     void work.finally(() => this.#running.delete(work));
   }
 
-  /** Writes a replaced block's state to its file, off the JavaScript thread; it stays loaded within the budget. */
+  /**
+   * After `height` is published: unloads every stored state that none of the latest `loadedHeights` needs, counted or
+   * not. An answer that is still running, or that failed while a file was being read, leaves a state loaded that
+   * {@link PastFiles.used} did not count. A block still being stored is looked at when its store ends. Never throws.
+   */
+  published(height: number): void {
+    this.#loadedFrom = height - this.loadedHeights + 1;
+    for (const block of this.#files.values()) if (!block.storing && block.to < this.#loadedFrom) this.#unload(block);
+  }
+
+  /**
+   * Writes a replaced block's state to its file, off the JavaScript thread. It stays loaded while one of the latest
+   * `loadedHeights` needs it, within the budget.
+   */
   keep(block: ReplacedBlock): void {
     if (this.#closed || block.left || block.file !== undefined) return;
     const file = `${block.name}.${block.layout}.${block.table}.${block.block}.${block.from}-${block.to}${PAST_FILE_EXTENSION}`;
@@ -310,6 +340,8 @@ export class PastFiles {
           block.counted = true;
           this.#loaded.push(block);
           this.#loadedBytes += bytes;
+          // A publication may have passed its heights while it was stored.
+          if (block.to < this.#loadedFrom) this.#unload(block);
           this.#fit();
         } catch (error) {
           this.#tell(error);
@@ -327,8 +359,8 @@ export class PastFiles {
 
   /**
    * After an answer with `blocks`' states, ended or failed: each stored one becomes the most recently used, and one
-   * the answer read from its file, which the engine keeps loaded, is counted again; then the loaded ones are fitted to
-   * the budget. Never throws.
+   * the answer read from its file, which the engine keeps loaded, is counted again, until the next publication; then the
+   * loaded ones are fitted to the budget. Never throws.
    */
   used(blocks: Iterable<ReplacedBlock>): void {
     if (this.#closed) return;
@@ -355,16 +387,20 @@ export class PastFiles {
 
   /** Unloads the least recently used states until the loaded ones fit the budget. */
   #fit(): void {
-    while (this.#loadedBytes > this.budget && this.#loaded.length > 0) {
-      const oldest = this.#loaded.shift()!;
-      oldest.counted = false;
-      try {
-        const bytes = oldest.state.info().bytes;
-        oldest.state.unload();
-        this.#loadedBytes -= bytes;
-      } catch (error) {
-        this.#tell(error);
-      }
+    while (this.#loadedBytes > this.budget && this.#loaded.length > 0) this.#unload(this.#loaded[0]!);
+  }
+
+  /** Unloads a stored state, if it is loaded, counted or not. An answer that took it keeps it until it ends. */
+  #unload(block: ReplacedBlock): void {
+    const at = this.#loaded.indexOf(block);
+    if (at >= 0) this.#loaded.splice(at, 1);
+    block.counted = false;
+    try {
+      const bytes = at >= 0 ? block.state.info().bytes : 0;
+      block.state.unload();
+      this.#loadedBytes -= bytes;
+    } catch (error) {
+      this.#tell(error);
     }
   }
 

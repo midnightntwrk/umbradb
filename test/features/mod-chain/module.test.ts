@@ -35,10 +35,10 @@ const context = (start: bigint, provided: boolean, network = "preprod", settings
 });
 
 describe("mod-chain's declaration", () => {
-  it("FR-010, FR-011: is a feature module without state that requires the blocks, the chain identity, block-parsed, chain-events and config, may use the items getBlocks' parts read, and may start at any height", () => {
+  it("FR-010, FR-011: is a feature module without state that requires the blocks, the chain identity, block-parsed, chain-events, config and db, may use the items getBlocks' parts read, and may start at any height", () => {
     expect(MOD_CHAIN).toMatchObject({
       id: "mod-chain",
-      requires: ["blocks", "chain-identity", "block-parsed", "chain-events", "config"],
+      requires: ["blocks", "chain-identity", "block-parsed", "chain-events", "config", "db"],
       mayUse: ["segment-results", "ledger-state", "ledger-events", "contract-states", "contract-tx-states", "unshielded-outputs", "tx-identifiers"],
       provides: [],
       migrations: [],

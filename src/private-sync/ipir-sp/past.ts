@@ -2,8 +2,8 @@
  * A column block a serve replaced (`IpirSpServed.previous`), kept for the answers at the heights it served
  * (`IpirSpTable.answerPast`). It starts whole: its cells and its compiled state as they were served.
  * {@link IpirSpPastBlock.store} writes its compiled state to a file and keeps only that state in memory;
- * {@link IpirSpPastBlock.unload} lets the state go too (the next answer reads the file and keeps the state read in
- * memory, `info().loaded`); {@link IpirSpPastBlock.load}
+ * {@link IpirSpPastBlock.unload} lets the state go too: the next answer starts a read of the file, the answers that need
+ * the state meanwhile share it, and the state read stays in memory (`info().loaded`). {@link IpirSpPastBlock.load}
  * reads a stored state back; {@link IpirSpPastBlock.release} frees it. The add-on knows nothing of heights or files'
  * names: the caller chooses the path and the label, and removes the file.
  */
@@ -23,6 +23,8 @@ export interface IpirSpPastInfo {
   readonly stored: boolean;
   /** Bytes it holds in memory: its cells and state while whole, its state once stored, none once unloaded. */
   readonly bytes: number;
+  /** Times its file was read for answers: the answers that need it at once share one read. */
+  readonly reads: number;
 }
 
 /** What a store or a load moved. */

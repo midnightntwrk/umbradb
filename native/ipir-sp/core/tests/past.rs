@@ -4,6 +4,11 @@
 //! upstream's server over the current cells with the same changes and states; the replaced blocks' states are used
 //! whole, stored and kept, and read from their files; a state read from its file stays loaded for the next answers;
 //! and a table on each answer backend, the GPU's among them, answers its earlier heights on the CPU, as a whole build.
+//!
+//! `past_time` measures a call at an earlier height beside the same call at the latest one, the 10M table only with
+//! `UMBRADB_IPIR_SP_LARGE=1`. Ignored by default: it wants an idle machine.
+//!
+//!   cargo test --release -p ipir-sp-core --test past -- --ignored --nocapture
 
 mod common;
 
@@ -270,6 +275,51 @@ fn every_earlier_height_is_answered_as_a_whole_build_and_as_upstream() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Every request of a call goes through one pass over the table: calls of every grouping of the packed kernel (four
+/// requests at a time, then two, then one) and the longest call give, at each earlier height, the bytes patch 0005's
+/// `respond_earlier` gives one request after another.
+#[test]
+fn a_call_of_any_size_at_an_earlier_height_is_answered_as_its_requests_one_after_another() {
+    let mut t = Followed::start();
+    t.height(&[(3, 1000, run_cells(49, 1))]);
+    // Block 1 is added, and block 0 changes in place in a row one of the requests asks for.
+    t.height(&[(7, RING, run_cells(49, 2)), (980, 50, run_cells(4, 3))]);
+    t.height(&[(980, 52, run_cells(4, 4)), (9, RING + 49, run_cells(49, 5))]);
+    let latest = t.heights.len() - 1;
+    let now = upstream(ROWS, t.served_cells(latest));
+    let snapshot = t.table.snapshot();
+    for g in 0..latest {
+        let then = upstream(ROWS, t.served_cells(g));
+        let served = t.heights[g].served;
+        let states: Vec<_> = (0..served)
+            .map(|block| Some(then.packing_state(block).unwrap()))
+            .collect();
+        for count in [1usize, 2, 5, 7, 32] {
+            let call: Vec<u8> = (0..count)
+                .flat_map(|i| request(ROWS, (i * 977 + 3) % ROWS, (100 * count + i) as u64))
+                .collect();
+            let past = t.past_call(g);
+            let changes: Vec<NativeCellChange> = (past.changes.iter())
+                .map(|c| NativeCellChange {
+                    row: c.row,
+                    col: c.col,
+                    before: c.before,
+                })
+                .collect();
+            let answered = t.table.respond_past(&snapshot, &call, past).unwrap();
+            let theirs: Vec<u8> = call
+                .chunks_exact(call.len() / count)
+                .flat_map(|r| now.respond_earlier(r, &changes, &states).unwrap().0)
+                .collect();
+            assert_eq!(answered.count, count);
+            assert!(
+                answered.bytes == theirs,
+                "height {g}, a call of {count}: patch 0005's answers"
+            );
+        }
+    }
+}
+
 /// Checks the answers to `two_requests(n)` decode to rows 3 and 7 of `cells`.
 fn decode_two(cells: &[u16], masks: &[u8], answers: &[u8], n: u64) {
     use ipir_sp_client::{Client, TableSetup};
@@ -418,17 +468,23 @@ fn a_stored_state_is_refused_for_another_block_and_a_removed_file_fails_the_answ
     assert!(past.unload().unwrap());
     let error = past.take().err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Failed);
-    // A file cut short after it was opened fails the answer, never other bytes.
+    // A file cut short since it was stored fails the answer, never other bytes.
     past.load(&short, b"x").err().unwrap();
     std::fs::write(&path, &bytes).unwrap();
     past.load(&path, b"commitments/0/0/0-0").unwrap();
     assert!(past.unload().unwrap());
-    let taken = t.past_call(0);
     std::fs::write(&path, &bytes[..1000]).unwrap();
+    let taken = t.past_call(0);
     let error = t.table.respond_past(&snapshot, &call, taken).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::Failed, "{error}");
-    // A state not read keeps nothing in memory.
+    // A state not read keeps nothing in memory, and the next answer reads the file again.
     assert!(!past.info().loaded && past.info().bytes == 0);
+    std::fs::write(&path, &bytes).unwrap();
+    let taken = t.past_call(0);
+    assert_eq!(
+        t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
+        expected
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -486,7 +542,7 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
     assert_eq!(answer(&t), expected);
     assert_eq!(past.info().reads, 2);
 
-    // Two answers that opened the file before either read it: both read it, and one state stays.
+    // Two answers asked one after the other, before either is made: one read, and one state stays.
     assert!(past.unload().unwrap());
     let (first, second) = (t.past_call(0), t.past_call(0));
     assert_eq!(
@@ -500,7 +556,7 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
             .bytes,
         expected
     );
-    assert_eq!(past.info().reads, 4);
+    assert_eq!(past.info().reads, 3);
     assert!(past.info().loaded);
 
     // A block let go after an answer opened its file: the answer reads it and keeps nothing.
@@ -512,6 +568,112 @@ fn a_state_read_from_its_file_stays_loaded_and_the_next_answers_read_no_file() {
         t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
         expected
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file whose bytes come when the test says so: a named pipe at `path`, given `bytes` once the sender returned is
+/// used (or dropped, which gives none). Its reader waits until then.
+#[cfg(unix)]
+fn held_back(path: &std::path::Path, bytes: Vec<u8>) -> std::sync::mpsc::Sender<()> {
+    let _ = std::fs::remove_file(path);
+    assert!(std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+    let (send, receive) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        // Opened once the reader opens it.
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        if receive.recv().is_ok() {
+            std::io::Write::write_all(&mut pipe, &bytes).unwrap();
+        }
+    });
+    send
+}
+
+#[cfg(unix)]
+#[test]
+fn answers_that_need_a_state_while_its_file_is_read_share_the_read_and_no_thread_waits_for_it() {
+    use std::sync::mpsc::channel;
+    const ANSWERS: usize = 48;
+    let mut t = Followed::start();
+    t.height(&[(3, 1000, run_cells(49, 1))]);
+    let dir = folder("shared");
+    let path = dir.join("block.past");
+    let past = &t.heights[1].replaced[0].1;
+    past.store(&path, b"l").unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let call = two_requests(8);
+    let (whole, _) = Table::build(ROWS, 1, blocks(ROWS, t.served_cells(0)), cpu()).unwrap();
+    let expected = whole.respond(&call).unwrap().bytes;
+    let table = &t.table;
+    let snapshot = table.snapshot();
+
+    // The read fails (no bytes come): every answer that waits fails, and nothing stays in memory.
+    assert!(past.unload().unwrap());
+    let give = held_back(&path, bytes.clone());
+    let (send, ready) = channel();
+    for _ in 0..3 {
+        let send = send.clone();
+        t.past_call(0)
+            .when_read(move |past| send.send(past).unwrap());
+    }
+    assert!(
+        ready.try_recv().is_err(),
+        "no answer goes on before the read ends"
+    );
+    drop(give);
+    for _ in 0..3 {
+        let error = table
+            .respond_past(&snapshot, &call, ready.recv().unwrap())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), ErrorKind::Failed, "{error}");
+    }
+    let info = past.info();
+    assert!(
+        !info.loaded && info.bytes == 0 && info.reads == 1,
+        "{info:?}"
+    );
+
+    // The next ones read it again, once for all of them; asking them holds this thread for none of it.
+    let give = held_back(&path, bytes.clone());
+    for _ in 0..ANSWERS {
+        let send = send.clone();
+        t.past_call(0)
+            .when_read(move |past| send.send(past).unwrap());
+    }
+    assert!(ready.try_recv().is_err());
+    assert_eq!(past.info().reads, 2);
+    give.send(()).unwrap();
+    for _ in 0..ANSWERS {
+        let ready = ready.recv().unwrap();
+        let answers = table.respond_past(&snapshot, &call, ready);
+        assert_eq!(answers.unwrap().bytes, expected);
+    }
+    let info = past.info();
+    assert!(info.loaded && info.reads == 2, "{info:?}");
+
+    // In memory: the call goes on at once.
+    t.past_call(0)
+        .when_read(move |past| send.send(past).unwrap());
+    assert!(ready.try_recv().is_ok());
+
+    // The block let go while its file is read, and the file removed: the answers that waited are made.
+    assert!(past.unload().unwrap());
+    let give = held_back(&path, bytes);
+    let taken = [t.past_call(0), t.past_call(0)];
+    std::fs::remove_file(&path).unwrap();
+    drop(t.heights[1].replaced.remove(0));
+    give.send(()).unwrap();
+    for taken in taken {
+        assert_eq!(
+            t.table.respond_past(&snapshot, &call, taken).unwrap().bytes,
+            expected
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -628,4 +790,83 @@ fn overlapping_runs_both_give_the_cells_as_served() {
             vec![at(102), at(103)]
         ]
     );
+}
+
+/// Times calls at an earlier height, one block of the table changed since (a 49-cell record appended), beside the same
+/// calls at the latest height, in turns.
+#[test]
+#[ignore = "a measurement: about a minute, on an idle machine"]
+fn past_time() {
+    println!("rayon threads {}", rayon::current_num_threads());
+    let large = std::env::var_os("UMBRADB_IPIR_SP_LARGE").is_some();
+    let shapes = [
+        ("small", 2048, 2),
+        ("wide", 10240, 2),
+        ("1M", 4096, 6),
+        ("10M", 14336, 17),
+    ];
+    for (name, rows, served) in shapes.into_iter().filter(|s| large || s.0 != "10M") {
+        let (table, _) = Table::build(
+            rows,
+            served,
+            blocks(rows, &cells(rows, served * RING, 73)),
+            cpu(),
+        )
+        .unwrap();
+        let block = served - 1;
+        let run = run_cells(49, 1);
+        let col = block * RING + 100;
+        let prepared = table
+            .prepare_block(
+                block,
+                None,
+                &[Run {
+                    row: 3,
+                    col,
+                    cells: &run,
+                }],
+            )
+            .unwrap();
+        let changes: Vec<CellBefore> = (prepared.replaced[0].iter().enumerate())
+            .map(|(i, &before)| CellBefore {
+                row: 3,
+                col: (col + i) as u32,
+                before,
+            })
+            .collect();
+        let replaced = table.serve(&[prepared.id]).unwrap().previous.remove(0);
+        let past = table.keep_past(replaced).unwrap();
+        let snapshot = table.snapshot();
+        for count in [1, 2, 4, 8, 32] {
+            let call: Vec<u8> = (0..count)
+                .flat_map(|i| request(rows, (i * 977 + 3) % rows, 9 + i as u64))
+                .collect();
+            let (mut earlier, mut latest) = (Vec::new(), Vec::new());
+            for round in 0..8 {
+                let given = PastCall {
+                    blocks: served,
+                    states: vec![past.take().unwrap()],
+                    changes: changes.clone(),
+                };
+                let t = std::time::Instant::now();
+                table.respond_past(&snapshot, &call, given).unwrap();
+                let a = t.elapsed().as_secs_f64() * 1e3;
+                let t = std::time::Instant::now();
+                table.respond_at(&snapshot, &call).unwrap();
+                let b = t.elapsed().as_secs_f64() * 1e3;
+                if round > 0 {
+                    earlier.push(a);
+                    latest.push(b);
+                }
+            }
+            earlier.sort_by(f64::total_cmp);
+            latest.sort_by(f64::total_cmp);
+            println!(
+                "{name} ({rows} × {}), call of {count}: earlier height {:.2} ms, latest {:.2} ms",
+                served * RING,
+                earlier[earlier.len() / 2],
+                latest[latest.len() / 2]
+            );
+        }
+    }
 }

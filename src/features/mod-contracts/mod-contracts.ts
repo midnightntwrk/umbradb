@@ -30,12 +30,14 @@
  * - **Requires** `contract-states` (`core_contract_states.states`), `ledger-state` (the stored nodes a state is read
  *   from), `ledger-parameters` (its process item), `ledger-events` (`contract_deploys`), `contract-logs`,
  *   `block-parsed` (each transaction's hash and outcome), `block-header` (a block's spec version, for the events
- *   topic) and `blocks` (hashes, times and the runtimes). Startup refuses it where a provider is missing.
+ *   topic), `blocks` (hashes, times and the runtimes) and `db` (the process's read-only database, which a state's nodes
+ *   are read through once the request's own read ended). Startup refuses it where a provider is missing.
  *   `core-contract-states`, `core-ledger-state` and the contract log modules are off by default and cannot start
  *   mid-chain: an instance serves contracts only if it synced with them from genesis, or was restored from a backup
  *   that did.
- * - **One setting**, `maxStateBytes` (operational): the most bytes of nodes one state read may take, 16 MiB by
- *   default. The module reads states with its own `ContractStateReader`, built with it.
+ * - **Two settings** (operational): `maxStateBytes`, the most bytes of nodes one state read may take, 16 MiB by
+ *   default, and `stateCacheBytes`, the most bytes of states kept in memory for the next requests, 64 MiB by default
+ *   and none at 0. The module reads states with its own `ContractStateReader`, built with them.
  * - **Holds no state**: no table and no migration; its callbacks are `on-start-api` and `on-db-write`, which only
  *   emits. It may start at any height. Its routes only read, and it holds no admission, queueing or retry rule.
  * - **Files by role**: `./schemas.ts` the request, answer and message schemas, `./routes.ts` the routes,
@@ -51,9 +53,10 @@ import { blockHeaderOf } from "../../backbone/core-block-commit/core-block-commi
 import { BLOCK_PARSED_ITEM, type BlockTransaction, blockParsedItemOf } from "../../backbone/core-block-parsed/core-block-parsed.js";
 import { CONTRACT_STATES_ITEM, contractStatesItemOf } from "../../backbone/core-contract-states/core-contract-states.js";
 import type { ContractStateRow } from "../../backbone/core-contract-states/sql.js";
-import { ContractStateReader } from "../../backbone/core-contract-states/read.js";
+import { ContractStateReader, DEFAULT_CACHE_BYTES } from "../../backbone/core-contract-states/read.js";
 import { LEDGER_PARAMETERS_ITEM, ledgerParameterReaderOf } from "../../backbone/core-ledger-parameters/core-ledger-parameters.js";
 import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
+import type { ReadOnlyDatabase } from "../../db/api.js";
 import { type BlockContext, defineModule, type ProcessContext } from "../../modules/declaration.js";
 import { defineTopic } from "../../modules/topic.js";
 import { eventJson, hex0x } from "./handlers.js";
@@ -66,9 +69,13 @@ export const MOD_CONTRACTS_ID = "mod-contracts";
 /** The default of `maxStateBytes`: 16 MiB. */
 export const DEFAULT_MAX_STATE_BYTES = 16 * 1024 * 1024;
 
-/** The module's settings: `maxStateBytes`, the most bytes of nodes one state read may take. */
+/**
+ * The module's settings: `maxStateBytes`, the most bytes of nodes one state read may take, and `stateCacheBytes`, the
+ * most bytes of states kept in memory (0 for none).
+ */
 export const settingsSchema = z.object({
   maxStateBytes: z.int().min(1).default(DEFAULT_MAX_STATE_BYTES).meta({ kind: "operational" }),
+  stateCacheBytes: z.int().min(0).default(DEFAULT_CACHE_BYTES).meta({ kind: "operational" }),
 });
 export type ModContractsSettings = z.output<typeof settingsSchema>;
 
@@ -144,7 +151,7 @@ export function eventMessageOf(block: EventBlock, log: ContractLog): EventMessag
 export const MOD_CONTRACTS = defineModule({
   id: MOD_CONTRACTS_ID,
   version: "0.10.0",
-  requires: [CONTRACT_STATES_ITEM, LEDGER_STATE_ITEM, LEDGER_PARAMETERS_ITEM, LEDGER_EVENTS_ITEM, CONTRACT_LOGS_ITEM, BLOCK_PARSED_ITEM, "block-header", "blocks"],
+  requires: [CONTRACT_STATES_ITEM, LEDGER_STATE_ITEM, LEDGER_PARAMETERS_ITEM, LEDGER_EVENTS_ITEM, CONTRACT_LOGS_ITEM, BLOCK_PARSED_ITEM, "block-header", "blocks", "db"],
   provides: [],
   startsMidChain: true,
   configSchema: settingsSchema,
@@ -153,9 +160,13 @@ export const MOD_CONTRACTS = defineModule({
   topics: [MOD_CONTRACTS_STATES, MOD_CONTRACTS_EVENTS],
   points: {
     async "on-start-api"(p, api) {
-      const states = new ContractStateReader({ maxBytes: settingsOf(p).maxStateBytes });
+      const { maxStateBytes, stateCacheBytes } = settingsOf(p);
+      const reader = new ContractStateReader({ maxBytes: maxStateBytes, cacheBytes: stateCacheBytes });
       const { getState, getDeploy, getStates, getEvents } = routesOf({
-        states,
+        states: {
+          locate: (read, address, height) => reader.locate(read, address, height),
+          rebuild: (ref, signal) => reader.rebuild(p.items.get("db") as ReadOnlyDatabase, ref, signal),
+        },
         parametersAt: (height, read) => ledgerParameterReaderOf(p).at(height, read),
       });
       api.route(getState);

@@ -12,13 +12,16 @@ vectors are `test/private-sync/vectors/window/timeline.json`.
 - **The window grows from one height after a start.** A server that has just started holds the height it started at;
   after each height it publishes it holds one more, up to 20; then the oldest leaves at each publication. The window is
   never computed backwards: a height before the start is not served, whatever the window's length.
+- **The height after the latest is waited for.** A request for it is answered once the server serves it, or with
+  `409 height-ahead` after the server's limit, 10 seconds by default: it may take that long to answer
+  ([refusals.md](refusals.md#the-next-height)). A height further ahead is refused without a wait.
 - **A restart empties it.** After a restart the server holds one height again, the one it started at; a height of the
   window before the restart is `410 height-gone` (and before the first height is published, every request is `503
   not-ready`, refusals.md).
 
 For example, a server started at height 1,000 holds 1,000 alone; at 1,019 it holds 1,000 to 1,019; at 1,020 it holds
 1,001 to 1,020, and 1,000 is gone. At 1,045 a call at 1,026 is answered, one at 1,025 is `410 height-gone`, one at 1,046
-is `409 height-ahead`.
+is answered once 1,046 is served, and one at 1,047 is `409 height-ahead`.
 
 ## What an answer at a height of the window is
 
@@ -46,7 +49,9 @@ reads, which the tables answer as they were then, and on `410 file-changed` read
 
 ## When a rebuild or a split falls inside the window
 
-A table rebuilt with room for more records, or a name split into more tables, changes the call between two heights:
+A table rebuilt with room for more records, or a name split into more tables, changes the call between two heights. The
+height it happens at follows from the records and the server's `chunks` setting alone
+([table-layout.md](table-layout.md)): two servers with the same setting change at the same one.
 
 - **Each height's call is that height's.** Before the switch a name may be one table of 32 requests, after it two of
   16 each, or a table of other rows. The heights before the switch keep their layout for as long as they are in the
@@ -58,7 +63,7 @@ A table rebuilt with room for more records, or a name split into more tables, ch
 
 ## When a name stops being served inside the window
 
-A name whose table the server stops serving (its records no longer fit the tables a call can reach) is left out of
+A name whose table the server stops serving (its records need more tables than a call can reach) is left out of
 the manifests from that height on. Its query and masks routes answer `404 not-found` at every height from then, the
 heights of the window before it included, whose manifests still list its table: a wallet treats the name as absent
 and reads the latest manifest.

@@ -21,6 +21,9 @@ The per-block step's rules 1 to 8 are those of `refcount-step.ts`'s module comme
   `sweep` on, every queued key is one that h itself released, wrote new, or dropped from a replaced list. The ledger
   package only flushes what a key whose root count rises reaches, so with it the new nodes add nothing, and where no
   list is replaced the stored set is what the roots after h − 1 and the roots after h reach (section 3.5).
+- **Since the ledger worker's resets** (section 5.8) `core-ledger-state` protects a fifth set, the keys of the states
+  since the last multiple of 10, and refuses a node that is not in the form its size gives. At each multiple of 10 the
+  tables are those of the rule with four sets.
 - **It follows from the step's own rules** 1 to 8 and from the tables satisfying four properties before the block
   (closure, counts, queue, roots are rows), which the step keeps. It does not hold in closed form with `sweep` off,
   on tables that already break one of the four, or for the bytes of a node the package can spell in two ways
@@ -235,9 +238,9 @@ With `sweep` off the queue depends on every block since it was turned off.
 4. **A block that breaks P1:** Theorem 1 holds, Corollaries 1 to 3 do not.
 5. **As a statement about bytes across two runs.** L(h, k) is "the list last written for k", and which list the
    package writes for a key can depend on what its memory holds: it keeps the child list it first cached for a key
-   (`engine.ts`'s module comment), and one node can be stored in two forms (`node-set.ts`). Two runs whose packages
-   held different nodes then store different rows for the same node set. Whether this happens on a real chain is
-   not settled by this change.
+   (`engine.ts`'s module comment). Two runs whose packages held different nodes could then store different rows for the
+   same node set. A build refuses this: each node has one form, by its size, and a block that writes the other halts
+   (section 5.8).
 6. **A block that halts** stores nothing (rule 8), so there is no "after".
 
 ## 4. The run form
@@ -702,7 +705,7 @@ commit; a key missing from the set costs one read. So the set is used only while
 | Event | The set | Why |
 |---|---|---|
 | A run deletes a key | the key leaves it, in step 10, before the net write | the net write's `DELETE` is the only statement that deletes rows of `nodes` |
-| A block whose context says the block before does not continue into it (`b.continues` false): a process's first block, every block made again after a failure (a rollback, a lost connection, a `COMMIT` that did not land), the block after a `COMMIT` whose answer was lost, a block on another writer's session than the one that committed the block before | emptied at the block's `on-compute`, before it is handed over | nothing the set learned is known to hold: the block before may have rolled back, or another writer may have held the database in between (below) |
+| A block whose context says the block before does not continue into it (`b.refetch` true): a process's first block, every block made again after a failure (a rollback, a lost connection, a `COMMIT` that did not land), the block after a `COMMIT` whose answer was lost, a block on another writer's session than the one that committed the block before | emptied at the block's `on-compute`, before it is handed over | nothing the set learned is known to hold: the block before may have rolled back, or another writer may have held the database in between (below) |
 | `on-settle` throws (a check, a refusal with restarts off, a failed read or write) | emptied before the error goes on | nothing a failed settle learned is kept; the block made again does not continue either |
 | The process restarts | a new process context: empty | the set is the context's |
 | A restore | the process after it starts empty | `umbradb restore` loads an empty database that no process holds (`src/backup/restore.ts`) |
@@ -715,7 +718,7 @@ commit; a key missing from the set costs one read. So the set is used only while
 **Another writer.** A `COMMIT` whose answer was lost is decided by the cursor read after the reconnection, and a
 cursor at h with h's hash is taken as h committed (section 5.4). Another process may have committed h in between: one
 that took the writer lock while this process was away, with a configuration that sweeps at h, and deleted keys this
-process's set holds, then released the lock. The block after h does not continue (the engine sets `continues` only
+process's set holds, then released the lock. The block after h does not continue (the engine sets `refetch` false only
 after a `COMMIT` answered in the same run of the loop), so the set is emptied before it is used, and a reference to a
 key the other writer deleted halts with `missing-reference`, as it would without the set.
 
@@ -789,7 +792,7 @@ count. So the computation is right only while the copy is exact, which the updat
 |---|---|---|
 | A run deletes a key | the key leaves (counts and list), at the update | `counts-copy.test.ts` (by hand; generated histories) |
 | A node's child list replaced | the new list | `counts-copy.test.ts`; `ledger-refcount-copy.test.ts`, verifying, on the extended fixture's rewrites |
-| A block whose context says the block before does not continue into it (`b.continues` false), as in section 5.6 | emptied at the block's `on-compute`, before it is handed over | `stored-keys.test.ts`: through the callbacks; a rollback after the settle, with its negative control (`kept-after-failure`: verifying, `copy-mismatch`; not, a node deleted a block early); through the process, verifying, a lost connection at the net write and a lost `COMMIT` both ways; `ledger-refcount-copy.test.ts`, on PostgreSQL, the writer's session replaced between two blocks by another writer, and its control (a loop that says every block continues: the copy is used) |
+| A block whose context says the block before does not continue into it (`b.refetch` true), as in section 5.6 | emptied at the block's `on-compute`, before it is handed over | `stored-keys.test.ts`: through the callbacks; a rollback after the settle, with its negative control (`kept-after-failure`: verifying, `copy-mismatch`; not, a node deleted a block early); through the process, verifying, a lost connection at the net write and a lost `COMMIT` both ways; `ledger-refcount-copy.test.ts`, on PostgreSQL, the writer's session replaced between two blocks by another writer, and its control (a loop that says every block continues: the copy is used) |
 | `on-settle` throws (a check, a refusal with restarts off, a failed read or write) | emptied before the error goes on | `stored-keys.test.ts` |
 | The process restarts; a restore | a new process context: empty | `ledger-refcount-copy.test.ts` (a verifying run stopped and started again) |
 | `sweep` off, then on; a conversion or upgrade block; a worker restart after a refused eviction | nothing: only net writes change counts and lists, and the copy follows each | `stored-keys.test.ts` (the restart); the generated histories of `counts-copy.test.ts` (`sweep` drawn per block) |
@@ -825,3 +828,38 @@ computation's generated histories (`sweep` drawn per block) and by `ledger-refco
 `ledger-refcount-conversion.test.ts` run with `UMBRADB_TEST_VERIFY_RECLAMATION=1`, not by a test of their own; the row
 for a hand edit is argued, the verifying copy's halts being tested on the reads.
 
+### 5.8 The states kept for a restart, and the one form of a node
+
+**The states kept.** After each block whose height is a multiple of 10 the ledger worker frees the state it holds and
+empties the packages' caches (`src/ledger/worker/reset-heights.ts`). A process that starts at the cursor c loads the
+state after the last such height at or below c, written ρ(c), and applies the blocks after it again
+(`src/backbone/core-ledger-state/replay.ts`). So after a block b the states after ρ(b) to b must be stored whole.
+
+`core-ledger-state` gives `RunReclaim.compute` their keys, K(b), and the cascade protects them besides the rule's four
+sets. The tables after b are then what Reach(b, roots(b − 1) ∪ roots(b) ∪ N(b) ∪ drop(b) ∪ K(b)) gives:
+
+- The proofs of sections 3 and 4 ask of the protected keys only that they are rows and contain the four sets. A state's
+  key in K(b) is a row: it was protected at every block since the one that wrote it.
+- A state of K(b) that no root count holds is a stored node with no reference and no root count, so it stays queued.
+  Every queued key is a candidate of the next computation, so the state goes as soon as it leaves K.
+- At a multiple of 10, ρ(b) = b and K(b) is b's own state, which roots(b) holds. The four properties and the tables are
+  then those of the four sets alone. Between two multiples of 10 the tables hold up to eight states more.
+
+**One form.** The ledger embeds a node of 1,024 bytes at most in its parent and references a larger one
+(`storage-core/src/storable.rs` `child_from`). A package can write a small node referenced only when it holds that node
+as loaded by its own key. The rows would then depend on what the process had loaded. The build checks it (`node-form`):
+
+| Where | What is refused |
+|---|---|
+| Each block's flush (`collect`) | a node that embeds one above 1,024 bytes; a node of 1,024 bytes at most that is no key whose root count the block raises |
+| The references of the lists flushed (step 3) | one to a row of 1,024 bytes at most, stored or flushed in the run |
+| The contents hash (`node-set.ts`, `form`) | either of them in the stored tables |
+
+A small node is a row only as a persisted root, which nothing references. By induction over the blocks, the rows are a
+function of the roots' nodes and their sizes alone. The stored nodes of Preview, Preprod and Mainnet (8.2 million rows
+in all, read on 2026-12-22) hold no exception.
+
+**Tests.** `run-reclaim.test.ts` (both rules, at the limit and one byte above it), `run-reclaim-tables.test.ts` (the
+read of small rows, on both backends), `node-set.test.ts` (`form`), and `ledger-resume.test.ts`: the devnet tape synced
+by one process and by one stopped 23 times. The packages ask for the same nodes at every height, and every table
+has the same bytes.

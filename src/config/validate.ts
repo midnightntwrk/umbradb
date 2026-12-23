@@ -68,6 +68,11 @@ export interface ConfigInput {
   readonly config: { readonly file?: string | undefined; readonly data: PlainData };
   /** The build's declarations, validated (`validateDeclarations`): entries name its core and user modules. */
   readonly declarations: DeclarationSet<ModuleDeclaration>;
+  /**
+   * The recorded history's height, when the data was merged with one (`withRecordedHistory`). A module's entry that
+   * stops at or below it never runs again, so the settings the history does not record may be missing from it.
+   */
+  readonly settledThrough?: bigint;
 }
 
 /** An entry, as a finding names it: its position in `entries`, and its id and start when they are valid. */
@@ -130,6 +135,8 @@ export interface EntryView {
   readonly schema: SettingsSchema | null;
   /** How a message names that schema's owner: "the core entry", "module stats 1.2.0". */
   readonly owner: string;
+  /** A module's entry that stops at or below {@link ConfigInput.settledThrough}: its unrecorded settings may be missing. */
+  readonly settled: boolean;
 }
 
 /** What the rules check. */
@@ -278,6 +285,7 @@ function viewOf(
   value: PlainData,
   index: number,
   modules: ReadonlyMap<string, ModuleDeclaration>,
+  settledThrough: bigint | undefined,
 ): EntryView {
   const object = isObject(value) ? value : null;
   const id = typeof object?.id === "string" ? object.id : null;
@@ -295,7 +303,9 @@ function viewOf(
       : (declaration?.configSchema as unknown as SettingsSchema);
   const owner = core ? "the core entry" : `module ${id} ${String(version)}`;
   const ref = Object.freeze({ index, id, start });
-  return { index, path: `entries[${index}]`, value, object, ref, core, buildVersion, schema, owner };
+  // The core's stop is operational: it bounds no revision.
+  const settled = !core && settledThrough !== undefined && isHeight(object?.stop) && BigInt(object.stop) <= settledThrough;
+  return { index, path: `entries[${index}]`, value, object, ref, core, buildVersion, schema, owner, settled };
 }
 
 /** The secret strings of every entry's `config`, to redact from messages built from a schema's issue or error. */
@@ -322,7 +332,8 @@ function viewsOf(input: ConfigInput): {
   const modules = new Map<string, ModuleDeclaration>();
   for (const declaration of [...input.declarations.core, ...input.declarations.user]) modules.set(declaration.id, declaration);
   const list = isObject(data) && Array.isArray(data.entries) ? (data.entries as readonly PlainData[]) : null;
-  return { modules, entries: list === null ? null : list.map((value, index) => viewOf(value, index, modules)) };
+  const entries = list === null ? null : list.map((value, index) => viewOf(value, index, modules, input.settledThrough));
+  return { modules, entries };
 }
 
 /**
@@ -364,6 +375,13 @@ const validated = (context: ConfigContext) =>
 /** The entry's settings that its schema declares (the others are `settings-unknown`'s). */
 const declared = (schema: SettingsSchema, config: Plain): Plain =>
   Object.fromEntries(Object.entries(config).filter(([key]) => Object.hasOwn(schema.shape, key)));
+
+/** Whether `issue` only says that a setting the history does not record is missing from a settled entry. */
+function unrecordedMissing(view: EntryView, schema: SettingsSchema, config: Plain, issue: Issue): boolean {
+  if (!view.settled || issue.path.length !== 1) return false;
+  const field = String(issue.path[0]);
+  return config[field] === undefined && declaredKind(schema, field) !== "data";
+}
 
 /** The findings of a schema's issues, each at its path inside the entry's `config`. */
 function issueFindings(
@@ -732,7 +750,7 @@ export const CONFIG_RULES: readonly ConfigRule[] = Object.freeze([
             ),
           ];
         }
-        const issues = result.success ? [] : result.error.issues;
+        const issues = result.success ? [] : result.error.issues.filter((issue) => !unrecordedMissing(view, schema, config, issue));
         return issueFindings("settings-schema", view, base, issues, context.redact, (path) =>
           path.length === 0 ? null : String(path[0]),
         );
@@ -804,9 +822,11 @@ function checkedEntry(view: EntryView): CheckedEntry {
     const settings = object.config === undefined ? null : (plainData(object.config) as PlainObject);
     return Object.freeze({ ...base, settings, kinds: null, data: null });
   }
-  // Every rule accepted the configuration, so its schema parses it.
-  const parsed = schema.safeParse(declared(schema, object.config as Plain)) as { readonly data: unknown };
-  const settings = plainData(parsed.data) as PlainObject;
+  // Every rule accepted the configuration, so its schema parses it, unless a settled entry lacks unrecorded settings:
+  // then its settings are the recorded ones, as written.
+  const written = declared(schema, object.config as Plain);
+  const parsed = schema.safeParse(written);
+  const settings = plainData(parsed.success ? parsed.data : written) as PlainObject;
   const kinds = fieldKinds(schema);
   const data = Object.freeze(Object.fromEntries(Object.entries(settings).filter(([field]) => kinds[field] === "data")));
   return Object.freeze({ ...base, settings, kinds, data });
@@ -838,6 +858,7 @@ const viewOfChecked = (entry: CheckedEntry): EntryView => ({
   buildVersion: entry.buildVersion,
   schema: null,
   owner: "",
+  settled: false,
 });
 
 /** True when `entry` starts at or below `cursor`. */

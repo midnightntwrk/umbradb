@@ -28,15 +28,21 @@
  *   carries `http`: the HTTP adapter answers with it, and every other transport still writes the kind.
  * - **Writes.** A handler may queue writes to the module's tables declared `deterministic: false`
  *   ({@link RequestWrites}). They commit before the answer is sent.
+ * - **After the read.** A handler with slow work left that reads nothing through its `read` returns
+ *   {@link afterRead} in place of its output: the core ends the read, which gives its database session back, and only
+ *   then runs that work. Other requests are answered meanwhile. JSON routes only.
  * - **`http`** says how the HTTP adapter serves the route: the method and the path under `/<area>`.
  * - **Binary routes** ({@link BinaryRoute}, `api.binaryRoute`) answer bytes instead of JSON, whole or a byte range
  *   (`../runner/route-binary.ts`).
  * - **Binary query routes** ({@link BinaryQueryRoute}, `api.binaryQueryRoute`) take a body of bytes by `POST`, up to a
  *   limit of their own, and answer bytes (`../runner/route-binary.ts`).
+ * - **Middleware** (`./middleware.ts`): a route of any of the three kinds may list functions the core runs, in order,
+ *   before it opens the request's read. `waitForHeight` holds a request for exactly the next height until it is served.
  */
 
 import type { z } from "zod";
 import type { Area } from "./area.js";
+import type { RouteMiddleware } from "./middleware.js";
 import type { ReadHandle, RequestWrites } from "../db/api.js";
 
 /**
@@ -204,6 +210,30 @@ export interface RouteContext extends RequestWrites {
   readonly range: RangeBounds;
 }
 
+/** What a handler returns in place of its output to finish it once its read ended: made by {@link afterRead}. */
+export class AfterRead<T> {
+  readonly finish: (signal: AbortSignal) => Promise<T>;
+
+  constructor(finish: (signal: AbortSignal) => Promise<T>) {
+    if (typeof finish !== "function") throw new TypeError("afterRead takes the function that gives the route's output");
+    this.finish = finish;
+  }
+}
+
+/**
+ * The output `finish` gives, asked for once the request's read ended and its database session was given back. For work
+ * that waits on something else than the database, such as a worker thread: inside the read, every waiting request holds
+ * one of the sessions all routes share.
+ *
+ * - The handler's `read` is closed in `finish`. What `finish` still reads, it reads through the `db` item, in a read of
+ *   its own that sees a later height.
+ * - The answer keeps the height and hash of the request's read. A {@link RouteError} `finish` throws is answered as one
+ *   the handler throws, and what was queued to write commits once `finish` ended.
+ * - `finish` may take the core entry's `apiFinishTimeoutMs`. After it the client gets a timeout and `signal` is
+ *   aborted: `finish` should stop then, as nobody gets its output.
+ */
+export const afterRead = <T>(finish: (signal: AbortSignal) => Promise<T>): AfterRead<T> => new AfterRead(finish);
+
 /** How the HTTP adapter serves a route: the method, and the path under `/<area>` (`/blocks/:height`). */
 export interface RouteHttp {
   readonly method: "GET" | "POST";
@@ -220,8 +250,10 @@ export interface Route<I extends z.ZodType = z.ZodType, O extends z.ZodType = z.
   readonly input: I;
   readonly output: O;
   readonly http: RouteHttp;
+  /** Run in order before the request's read opens (`./middleware.ts`); none unless given. */
+  readonly middleware?: readonly RouteMiddleware<z.output<I>>[];
   /** A property, not a method, so that a handler must take every input its schema reads. */
-  readonly handle: (input: z.output<I>, context: RouteContext) => Promise<z.output<O>>;
+  readonly handle: (input: z.output<I>, context: RouteContext) => Promise<z.output<O> | AfterRead<z.output<O>>>;
 }
 
 /** A route of any schemas, as the core holds one. */
@@ -266,6 +298,8 @@ export interface BinaryRoute<I extends z.ZodType = z.ZodType> {
    * file over it is refused, so a client asks for a range. 1 MiB by default.
    */
   readonly maxAnswerBytes?: number;
+  /** As a {@link Route}'s; its input leaves out the core's own `range` and `ifMatch`, as the handler's does. */
+  readonly middleware?: readonly RouteMiddleware<z.output<I>>[];
   readonly handle: (input: z.output<I>, context: RouteContext) => Promise<BinaryFile>;
 }
 
@@ -304,6 +338,8 @@ export interface BinaryQueryRoute<I extends z.ZodType = z.ZodType> {
   readonly maxRequestBytes?: number;
   /** The most bytes one answer carries: at most 64 MiB (refused above it at registration). 1 MiB by default. */
   readonly maxAnswerBytes?: number;
+  /** As a {@link Route}'s; its input is the parameters, never the body. */
+  readonly middleware?: readonly RouteMiddleware<z.output<I>>[];
   readonly handle: (input: z.output<I>, body: Uint8Array, context: RouteContext) => Promise<BinaryFile>;
 }
 

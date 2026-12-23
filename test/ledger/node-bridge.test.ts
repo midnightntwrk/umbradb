@@ -7,8 +7,8 @@ import {
   bridgeStore,
   decodeNodes,
   encodeNodes,
-  NODES_SQL,
 } from "../../src/ledger/worker/node-bridge.js";
+import { NODES_BY_KEY_SQL as NODES_SQL } from "../../src/backbone/core-ledger-state/sql.js";
 import { encodeChildren, hex } from "./node-format.js";
 
 // The node-store bridge's two sides in one thread:
@@ -80,17 +80,6 @@ describe("the node-store bridge's two sides", () => {
     store.get(key(2));
     expect(side.asked.at(-1)).toBe(hex(key(2)));
     expect(store.lastError).toBeNull();
-  });
-
-  it("the store serves first the nodes the database does not hold yet (the pending block's), without asking", () => {
-    const memory = bridgeMemory();
-    const side = answering(memory, () => [node(5)]);
-    const pending = new Map([[hex(key(4)), node(4)]]);
-    const store = bridgeStore(memory, side.ask, (k) => pending.get(hex(k)));
-    expect(store.get(key(4))?.data).toEqual(node(4).data);
-    expect(side.asked).toEqual([]);
-    expect(store.get(key(5))?.data).toEqual(node(5).data);
-    expect(side.asked).toEqual([hex(key(5))]);
   });
 
   it("the store answers no node for a missing one, and for a failed read, whose error it keeps for the request", () => {

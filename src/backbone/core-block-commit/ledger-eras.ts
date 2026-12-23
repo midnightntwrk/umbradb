@@ -28,11 +28,11 @@
  * The way a module holds it, at `on-compute` (which reads at h − 1):
  *
  * ```ts
- * if (!b.continues || eras === undefined) eras = await LedgerEras.read(read);
+ * if (b.refetch || eras === undefined) eras = await LedgerEras.read(read);
  * eras.observe(b.height, ledgerOf(b));
  * ```
  *
- * `continues` is false at the first height of a start or a retry, so what was kept from a block that did not commit is
+ * `refetch` is true at the first height of a start or a retry, so what was kept from a block that did not commit is
  * read again from the database.
  *
  * **A database that starts mid-chain** stores blocks from its first height S only: the first run then starts at S,
@@ -42,7 +42,7 @@
 
 import type { ReadHandle } from "../../db/api.js";
 import type { LedgerName } from "../../ledger/types.js";
-import { BLOCKS_TABLE, RUNTIMES_TABLE } from "./sql.js";
+import { BLOCKS_TABLE, blockBounds, RUNTIMES_TABLE, runtimeRowsUpTo } from "./sql.js";
 
 /** A ledger version's run of consecutive heights, both included. */
 export interface LedgerRun {
@@ -81,10 +81,6 @@ function rankOf(ledger: string): number {
   return rank;
 }
 
-const BOUNDS_SQL = `SELECT min(height) AS low, max(height) AS high FROM ${BLOCKS_TABLE} WHERE height <= $1::bigint`;
-const ALL_BOUNDS_SQL = `SELECT min(height) AS low, max(height) AS high FROM ${BLOCKS_TABLE}`;
-const RUNTIMES_SQL = `SELECT height, ledger_version FROM ${RUNTIMES_TABLE} WHERE height <= $1::bigint ORDER BY height`;
-
 const heightOf = (value: unknown): bigint | null => (value === null || value === undefined ? null : BigInt(value as bigint | number | string));
 
 /** A chain's ledger eras (see the module comment). */
@@ -99,11 +95,9 @@ export class LedgerEras {
    */
   static async read(read: Pick<ReadHandle, "query">, upTo?: bigint): Promise<LedgerEras> {
     const eras = new LedgerEras();
-    const [bounds] = upTo === undefined ? await read.query(ALL_BOUNDS_SQL) : await read.query(BOUNDS_SQL, [upTo]);
-    const low = heightOf(bounds?.low);
-    const high = heightOf(bounds?.high);
+    const { low, high } = await blockBounds(read, upTo);
     if (low === null || high === null) return eras;
-    const rows = (await read.query(RUNTIMES_SQL, [high])).map((row) => {
+    const rows = (await runtimeRowsUpTo(read, high)).map((row) => {
       const ledger = row.ledger_version as string;
       rankOf(ledger);
       return { height: heightOf(row.height) as bigint, ledger: ledger as LedgerName };

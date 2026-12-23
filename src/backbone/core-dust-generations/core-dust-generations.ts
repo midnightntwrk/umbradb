@@ -196,7 +196,7 @@ async function storedFirstCoins(
   generations: ComputedGenerations,
 ): Promise<Map<bigint, StoredRecordOwner>> {
   let eras = ERAS.get(p);
-  if (!b.continues || eras === undefined) {
+  if (b.refetch || eras === undefined) {
     eras = await LedgerEras.read(read);
     ERAS.set(p, eras);
   }

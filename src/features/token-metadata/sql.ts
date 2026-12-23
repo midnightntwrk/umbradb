@@ -1,10 +1,63 @@
 /**
- * The statements of `token-metadata`, by name ({@link STATEMENTS}), and the functions that bind them: its write path,
- * whose tables are `./schema.ts`'s, and the reads its start makes of the core's and the `contract-logs` item's tables.
+ * The SQL of `token-metadata`: its migrations ({@link MIGRATIONS}), the statements by name ({@link STATEMENTS}), and the
+ * functions that bind them: its write path, whose tables `./schema.ts` describes, and the reads its start makes of the
+ * core's and the `contract-logs` item's tables.
  */
 
 import type { BlockWriteHandle, SchemaWriteHandle } from "../../db/api.js";
 import { TOKEN_METADATA_SCHEMA } from "./schema.js";
+
+/** Migration `001`: the two tables and their indexes. Never edited once released; a change is a new migration. */
+export const MIGRATION_001 = `CREATE TABLE ${TOKEN_METADATA_SCHEMA}.tokens (
+  id bytea NOT NULL CHECK (octet_length(id) = 32),
+  kind smallint NOT NULL CHECK (kind IN (1, 2, 3)),
+  contract_address bytea NOT NULL CHECK (octet_length(contract_address) = 32),
+  domain_sep bytea NOT NULL CHECK (octet_length(domain_sep) = 32),
+  symbol bytea CHECK (symbol IS NULL OR octet_length(symbol) <= 255),
+  PRIMARY KEY (id, kind)
+);
+CREATE UNIQUE INDEX tokens_contract_idx ON ${TOKEN_METADATA_SCHEMA}.tokens (contract_address, domain_sep, kind);
+CREATE INDEX tokens_symbol_idx ON ${TOKEN_METADATA_SCHEMA}.tokens (contract_address, symbol, domain_sep, kind) WHERE symbol IS NOT NULL;
+CREATE TABLE ${TOKEN_METADATA_SCHEMA}.fields (
+  token_id bytea NOT NULL,
+  kind smallint NOT NULL,
+  key bytea NOT NULL CHECK (octet_length(key) BETWEEN 1 AND 255),
+  val_type smallint NOT NULL CHECK (val_type BETWEEN 0 AND 4),
+  value bytea NOT NULL CHECK (octet_length(value) <= 255),
+  uint_value numeric(80, 0) CHECK (uint_value IS NULL OR uint_value >= 0),
+  usable boolean,
+  set_height bigint NOT NULL CHECK (set_height >= 0),
+  set_tx integer NOT NULL CHECK (set_tx >= 0),
+  set_event integer NOT NULL CHECK (set_event >= 0),
+  set_record integer NOT NULL CHECK (set_record >= 0),
+  CHECK ((val_type = 2) = (uint_value IS NOT NULL)),
+  PRIMARY KEY (token_id, kind, key),
+  FOREIGN KEY (token_id, kind) REFERENCES ${TOKEN_METADATA_SCHEMA}.tokens (id, kind) ON DELETE CASCADE
+);`;
+
+/**
+ * Migration `002`: where each token was last updated (`./schema.ts`), filled for the tokens already stored from their
+ * fields, so an upgraded database holds what a new one does; and the index that lists tokens by it. An event describes
+ * one token, so no two tokens share a position.
+ */
+export const MIGRATION_002 = `ALTER TABLE ${TOKEN_METADATA_SCHEMA}.tokens
+  ADD COLUMN updated_height bigint CHECK (updated_height >= 0),
+  ADD COLUMN updated_tx integer CHECK (updated_tx >= 0),
+  ADD COLUMN updated_event integer CHECK (updated_event >= 0);
+UPDATE ${TOKEN_METADATA_SCHEMA}.tokens t SET (updated_height, updated_tx, updated_event) =
+  (SELECT f.set_height, f.set_tx, f.set_event FROM ${TOKEN_METADATA_SCHEMA}.fields f WHERE f.token_id = t.id AND f.kind = t.kind
+   ORDER BY f.set_height DESC, f.set_tx DESC, f.set_event DESC LIMIT 1);
+ALTER TABLE ${TOKEN_METADATA_SCHEMA}.tokens
+  ALTER COLUMN updated_height SET NOT NULL,
+  ALTER COLUMN updated_tx SET NOT NULL,
+  ALTER COLUMN updated_event SET NOT NULL;
+CREATE UNIQUE INDEX tokens_updated_idx ON ${TOKEN_METADATA_SCHEMA}.tokens (updated_height, updated_tx, updated_event);`;
+
+/** The module's migrations, in order. */
+export const MIGRATIONS: readonly { readonly id: string; readonly sql: string }[] = Object.freeze([
+  Object.freeze({ id: "001", sql: MIGRATION_001 }),
+  Object.freeze({ id: "002", sql: MIGRATION_002 }),
+]);
 
 /** A token: its id (the hash of domain separator and contract), kind, contract and domain separator. */
 export interface TokenRef {
@@ -38,9 +91,15 @@ type Write = Pick<BlockWriteHandle, "execute" | "query">;
  * both backends (no scan of a `token_metadata` table, every index used). The functions below only bind and map.
  */
 export const STATEMENTS = Object.freeze({
-  /** A token's row, if it has none. */
-  insertToken: `INSERT INTO ${TOKEN_METADATA_SCHEMA}.tokens (id, kind, contract_address, domain_sep) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (id, kind) DO NOTHING`,
+  /** A token's row, if it has none: last updated where its first field is set. */
+  insertToken: `INSERT INTO ${TOKEN_METADATA_SCHEMA}.tokens (id, kind, contract_address, domain_sep, updated_height, updated_tx, updated_event)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id, kind) DO NOTHING`,
+  /** Where a token was last updated, from its fields; nothing is written when that is what its row holds. */
+  setTokenUpdated: `UPDATE ${TOKEN_METADATA_SCHEMA}.tokens t SET updated_height = f.set_height, updated_tx = f.set_tx, updated_event = f.set_event
+     FROM (SELECT set_height, set_tx, set_event FROM ${TOKEN_METADATA_SCHEMA}.fields WHERE token_id = $1 AND kind = $2
+       ORDER BY set_height DESC, set_tx DESC, set_event DESC LIMIT 1) f
+     WHERE t.id = $1 AND t.kind = $2
+       AND (t.updated_height, t.updated_tx, t.updated_event) IS DISTINCT FROM (f.set_height, f.set_tx, f.set_event)`,
   /** A token's current usable symbol, or null. */
   setTokenSymbol: `UPDATE ${TOKEN_METADATA_SCHEMA}.tokens SET symbol = $3 WHERE id = $1 AND kind = $2`,
   /** Deletes a token (its fields are gone already). */
@@ -73,9 +132,14 @@ export const STATEMENTS = Object.freeze({
 
 const tokenParams = (t: TokenRef): unknown[] => [t.id, t.kind];
 
-/** Creates the token's row unless it has one. */
-export async function insertToken(w: Write, t: TokenRef): Promise<void> {
-  await w.execute(STATEMENTS.insertToken, [t.id, t.kind, t.contract, t.domainSep]);
+/** Creates the token's row, last updated `at`, unless it has one. */
+export async function insertToken(w: Write, t: TokenRef, at: Position): Promise<void> {
+  await w.execute(STATEMENTS.insertToken, [t.id, t.kind, t.contract, t.domainSep, at.height, at.tx, at.event]);
+}
+
+/** Sets where the token was last updated: its newest field's position. Nothing for a token without a field. */
+export async function setTokenUpdated(w: Write, t: TokenRef): Promise<void> {
+  await w.execute(STATEMENTS.setTokenUpdated, tokenParams(t));
 }
 
 /** Sets the token's current usable symbol (whole), or null. */

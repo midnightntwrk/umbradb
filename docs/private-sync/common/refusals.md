@@ -21,11 +21,20 @@ UmbraDB reads a query's body, up to the route's limit (8,221,968 bytes), before 
 | 2 | 410 | `chain-changed` |  | The refusals' body | The request's `genesis` is not the server's: another chain, as when an undeployed chain restarts |
 | 3 | 410 | `era-changed` |  | The refusals' body | `mod-dust` only: the height is below the first height of the ledger era the server serves |
 | 4 | 410 | `height-gone` |  | The refusals' body | The height is below the window's oldest: the window holds the heights published since the server started, up to the last 20 |
-| 5 | 409 | `height-ahead` | `Retry-After` (2 s by default) | The refusals' body | The height is above the latest the server serves |
+| 5 | 409 | `height-ahead` | `Retry-After` (2 s by default) | The refusals' body | The height is above the latest the server serves; for the height after the latest, once the server has waited for it ([below](#the-next-height)) |
 | 6 | 404 | `not-found` |  | UmbraDB's envelope | A name with no table at the height (a submodule that did not start), a table at or above `tables`, a block at or above `cols` / `ring` |
 | 7 | 400 | `bad-call` |  | The refusals' body | A short call's counts that the name at the height does not have (one a table, from 0 to R, one at least), a body that is not the full call or the short call its counts name, or one holding a request the scheme refuses (its magic or setup identifier is not the table's) |
 
 For example ([refusals.json](../../../test/private-sync/vectors/calls/refusals.json)): `{"code":"height-gone","message":"the height has left this server's window, 3604981 to 3605000: read the manifest of height 3605000 and ask again","latest":3605000,"manifest":"/shielded/3605000/manifest"}`.
+
+### The next height
+
+A request for exactly the height after the latest waits: UmbraDB holds it until the module serves that height, then answers it as any other. If the height does not come within the server's limit (10 seconds by default, 20 at most, 0 for a server that does not wait), the client gets `height-ahead`.
+
+- **Such a request may take up to the limit to answer.** A client gives it a timeout above that: 30 seconds.
+- A height further ahead is refused without a wait. So is the next height while the server holds as many requests as it takes.
+- The other refusals of such a request (another chain's `genesis`, a name not served, a body of the wrong length) come after the wait too.
+- A height's manifest and a height's file ([generations.md](generations.md#the-routes)) wait in the same way.
 
 ## What a client does
 

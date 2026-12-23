@@ -14,6 +14,9 @@ current `main` starts on 0.20.0 as it is.
 
 ### Breaking changes
 
+- A block context's `continues` is renamed `refetch`, with the opposite value (#60): `refetch` true means the module
+  must read the block before from the database again instead of what it kept in memory. A module that read
+  `!b.continues` reads `b.refetch`.
 - The module API is named by area, not by module (#55): routes are served at `/<area>/…` with the id
   `<area>.<name>`, and topics are `<area>.<name>`, so a route can move between modules without breaking its clients.
   Paths lose their `/v1`. Routes and topics declare an `area` (`defineArea`, or a standard one such as `CHAIN_AREA`),
@@ -26,6 +29,9 @@ current `main` starts on 0.20.0 as it is.
   - `/holdings-rest-api/v1/…` → `/holdings/…` (the holdings themselves at `POST /holdings`), and
     `/holdings-evm-rpc/v1/…` → `/evm-rpc/…`;
   - topics `contracts.states`, `contracts.events`, `unshielded.changes`, `shielded.generations`, `dust.generations`.
+- `GET /token-metadata/tokens` without a selector lists every token the last updated first (the position of its newest
+  field), not by contract, and an earlier build's cursor of that list is refused. `token-metadata`'s migration `002`
+  adds the position and its index to `tokens`, and fills it on a database already synced: no resync.
 - Module subscriptions are replaced by topics: modules declare `topics` and emit to them from `on-db-write`
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).
@@ -119,6 +125,19 @@ current `main` starts on 0.20.0 as it is.
   operations before each `log`.
 
 ### Added
+- A route may finish its answer after its database read ended: its handler returns `afterRead(finish)` in place of its
+  output, and `finish` holds no database session while it runs (module guide §7). The core's new setting
+  `apiFinishTimeoutMs` (20,000 ms) bounds it, with a 504 `query-timeout`.
+- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory.
+- A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
+  the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
+  `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most
+  `apiNextHeightWaitMs` (new core setting, 10,000 ms by default, 0 for none, 20,000 at most), instead of letting the
+  route refuse it. At most 256 requests are held, with at most 64 MiB of bodies. A module that serves a height some time
+  after its commit gives its latest one with `api.servedHeight`.
+- Private sync waits for the next height: a height's manifest, a height's file, a call and a block's masks, asked for
+  exactly the height after the latest, are answered once that height is served; `409 height-ahead` comes only after the
+  limit. A client's timeout must be above the limit ([refusals.md](docs/private-sync/common/refusals.md)).
 - Transaction lookup by identifier. The core module `core-tx-identifiers` (`CORE_TX_IDENTIFIERS`, off by default, may
   start at any height) stores each transaction's identifiers (`Transaction.identifiers()`, read by the ledger adapter
   into `ParsedTransaction.identifiers`) in `core_tx_identifiers.identifiers`, indexed by identifier.
@@ -279,8 +298,9 @@ current `main` starts on 0.20.0 as it is.
   shape (request, answer, a column block's masks, a call, the server's memory); the shape rule, column block first,
   for records and groups of 256 leaves (a group table at most 8 column blocks wide, 4 groups a row); a record's
   table, row and columns from its key, and back, a nullifier's record (33 bytes) by its entry's position in the
-  nullifier file; balanced tables (key mod N) and their splits; capacity at a build as the records plus one chunk,
-  with the default chunks of the six tables, and what the next record does (fits, opens a block, rebuild, split). The
+  nullifier file; balanced tables (key mod N) and their splits; capacity as the next multiple of the chunk above the
+  records, with the default chunks of the six tables, and what the next record does (fits, opens a block, rebuild,
+  split). The
   client document `docs/private-sync/common/table-layout.md`, written from the code by
   `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
@@ -335,13 +355,13 @@ current `main` starts on 0.20.0 as it is.
   `refusals.md` in `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their
   vectors in `test/private-sync/vectors/calls/`.
 - The private sync tables follow the chain (`src/private-sync/tables/follow/`, server code that the table layer's own
-  index does not export). A sync module's names are built at a start from a source of their records, with room for
-  one chunk, the nullifier name among them as a name of records (a nullifier's 33-byte record at its entry's position);
+  index does not export). A sync module's names are built at a start from a source of their records, at the shape of
+  those records, the nullifier name among them as a name of records (a nullifier's 33-byte record at its entry's position);
   at each chain block every changed column block of every table is compiled aside, and publishing serves every table of
   every name in one synchronous call, so a call is answered with the tables of the height it read. A failure while a
-  height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its next layout (a
-  new chunk, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one height; a
-  build that fails is reported and tried again after a backoff by height.
+  height is prepared serves nothing, and one height is prepared at a time. When a name nears a multiple of its chunk
+  with another shape, or more tables, that layout is built on the add-on's build pool while the chain goes on, and
+  served from the block that reaches it; a build that fails is reported and tried again after a backoff by height.
   A name no layout of 8 tables or fewer holds stops following, reported, and the others go on; its query and masks
   routes answer 404 at every height, the window's heights before its stop included (`NoTable`). The follower fills the
   query and masks routes' seams for the height it serves: a call enters when it is made, and one processed after its
@@ -365,18 +385,26 @@ current `main` starts on 0.20.0 as it is.
   backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
   built with either alone is refused: build it again (`npm run build:native`).
 - The private sync tables answer every height of a window: the heights published since the follower started, up to
-  the last 20 (`window: { folder, heights?, loadedBytes? }` of the follower; without it, the latest height alone).
+  the last 20 (`window: { folder, heights?, loadedHeights?, loadedBytes? }` of the follower; without it, the latest
+  height alone).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
   shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
   each height wrote with their values before, the blocks each height replaced (their states written to the window's
-  folder, `windowFolder(path)`, kept loaded within a byte budget, 512 MiB by default, the least recently used
-  unloaded first; a state an answer reads from its file stays loaded for the next calls) and the shape before each
+  folder, `windowFolder(path)`, and kept loaded while one of the latest 3 heights needs them, below) and the shape
+  before each
   height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
+- `loadedHeights` of `mod-shielded` and `mod-dust` (3 by default, operational; `window.loadedHeights` of the follower):
+  how many of the latest heights are answered from memory alone. A replaced block's state that none of them needs is
+  unloaded at each publication; a call at an older height reads it from its file, and it stays loaded until the next
+  publication. The byte budget (512 MiB a module) stays as a bound, the least recently used unloaded first. Calls that
+  need the same state at once share one read of its file, on threads kept for these reads. The add-on's interface
+  version is now 9: build it again (`npm run build:native`). Operator guide "The tables following the chain" and the two
+  modules' settings.
 - What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
   does not export): a registry their submodules register with, each giving a name's file, its table or both and a
   builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);
@@ -742,6 +770,19 @@ current `main` starts on 0.20.0 as it is.
 
 ### Changed
 
+- The ledger worker uses less memory, and holds the same ledger nodes at a height whether or not the process was
+  restarted (`core-ledger-state`; no resync, and no table changes):
+  - After each block whose height is a multiple of 10 it frees the ledger state it holds and empties the ledger
+    packages' caches (it did the first every 1,000 blocks from the process's start, and the second never).
+  - It keeps the stored bytes of the nodes used last, up to the new `core` setting `ledgerNodeCacheBytes` (192 MiB; 0
+    for none; operational).
+  - After a restart it loads the state of the last multiple of 10 and applies the up to nine blocks after it again,
+    which it asks of the node. It writes nothing for them, and halts if a state differs from the stored one. The states
+    since the last multiple of 10 stay stored for that, whatever `retainStates` says.
+  - A node stored in another form than its size gives halts the block (`ledger-refcount-invalid`, reason `node-form`)
+    and fails the contents hash (check `form`): up to 1,024 bytes inside its parent's row, above that a row of its own.
+  - The block trace gains `again` and `againMs`, and the worker's lines `cacheHits`, `cacheNodes`, `cacheMib` and
+    `reset`.
 - The module API sends an answer of 204, 205 or 304 with no body and adds no `Content-Type` to it, whatever body its
   handler gave. A handler gets the request's `If-None-Match` and `If-Range` besides its `Range` and `If-Match`.
 - A private-sync public file's `etag`, in its manifest and as its file route's `ETag` (`spends-chunks`' included), is
@@ -751,6 +792,9 @@ current `main` starts on 0.20.0 as it is.
   of format 1 writes its files again from the stored rows. Each file is also served as of a height of the window,
   `GET /<module>/<height>/file/<name>`, with that height's size and etag (`410 file-changed` for `spends` or
   `generation-paths` rewritten since), so a wallet reads every file as of one height.
+- A private sync table's shape follows from its records and its module's `chunks` setting alone, and changes at the
+  block whose records reach it, so instances with the same `chunks` serve the same shapes at every height and can share
+  one address (operator guide). `margins` decides only how early the next tables are built; its default is smaller.
 - The IPIR+SP add-on checks a call's requests at once instead of one after another: before any is answered, the
   thread that answers the call and the main pool's threads each check the next request (its length, magic and setup
   identifier, its key and query decoded canonically, its SHA-256). The thread that answers never waits for the pool, so
@@ -804,6 +848,14 @@ current `main` starts on 0.20.0 as it is.
 
 ### Fixed
 
+- Reading contract states no longer keeps the other routes from answering. `GET /contracts/state`, and
+  `GET /chain/blocks` with `include=contracts`, held a database session while a state was rebuilt, so ten such requests
+  held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
+  are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
+  time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
+  read every row since the contract's last change.
+
 - The ledger worker's memory no longer grows for as long as a sync runs, until a package aborts at the 4 GiB a 32-bit
   package can address (Mainnet from genesis, at block 2,947,480). The worker held one ledger state from block to block,
   so every node a block loaded stayed loaded; it now frees that state and loads it again from its key every 1,000
@@ -817,6 +869,12 @@ current `main` starts on 0.20.0 as it is.
   at height 3.5 million) no longer fails with `RangeError: Set maximum size exceeded`: the contents hash of
   `core-ledger-state`'s node tables holds the keys in sets sharded by their first byte and hashes the node set key by
   key. The contents hash is unchanged.
+
+- A restore, or a run with a history file, no longer refuses a configuration that drops a recorded module with a
+  required operational setting (`holdings-oz-cft`'s `contracts`, restoring a snapshot that ran it): the history does
+  not record such settings, and a revision that stops at or below the history's height never runs again, so they may
+  be missing from it. A module whose revisions all end at the cursor no longer runs `on-start-api` or declares its
+  topics: it serves nothing, as one that ended below the cursor already did.
 
 ## [0.10.0] - 2026-10-27
 

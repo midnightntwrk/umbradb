@@ -285,6 +285,7 @@ import { checkLedgerPackages, type VerifyLedgerPackagesOptions } from "../ledger
 import type { LedgerTable } from "../ledger/version-table.js";
 import { bindLedgerTasks, hasLedgerTasks, withLedgerTaskPoints } from "../ledger/tasks.js";
 import { type LedgerHost, startLedgerWorker } from "../ledger/worker/host.js";
+import { NODE_CACHE_BYTES } from "../ledger/worker/node-cache.js";
 import type { WorkerOutput } from "./worker-output.js";
 import { schemaPlan, tableIndexRequests } from "../modules/adapters.js";
 import type { ModuleDeclaration, PointName, Revision } from "../modules/declaration.js";
@@ -306,8 +307,10 @@ import {
   refuseNotServing,
 } from "./api-answers.js";
 import type { ApiDocs } from "./api-docs.js";
+import { blocksAgain } from "./blocks-again.js";
 import type { CorsOrigins } from "./api-cross-origin.js";
 import { type FetchHandler, type MountedApiSeams, type StartedModuleApi, startModuleApi } from "./api-server.js";
+import { runningModules } from "./module-api.js";
 import { TopicBus } from "./topic-bus.js";
 import { followAll } from "./transaction-follower.js";
 import { nodeSourceOf } from "../backbone/core-block-fetch/node-source.js";
@@ -971,13 +974,15 @@ interface LoadedInput {
 /**
  * The ledger worker the engine starts for `input` (see {@link EngineOptions.ledgerWorker}): the one given, else
  * UmbraDB's entry (at {@link EngineOptions.ledgerWorkerEntry} when given), which for a `{ file }` configuration imports
- * that file in the worker for its `modules` export's ledger tasks. The thread's output goes to `output`.
+ * that file in the worker for its `modules` export's ledger tasks. The thread's output goes to `output`, and its cache
+ * of stored nodes holds `nodeCacheBytes` at most (the core setting `ledgerNodeCacheBytes`).
  */
 export function ledgerWorkerOf(
   input: Pick<EngineOptions, "config" | "cwd" | "ledgerWorker" | "ledgerWorkerEntry"> & {
     readonly userModules?: UserModulesSource | undefined;
   },
   output: WorkerOutput = "inherit",
+  nodeCacheBytes: number = NODE_CACHE_BYTES,
 ): () => LedgerHost {
   if (input.ledgerWorker !== undefined) return input.ledgerWorker;
   const { config, ledgerWorkerEntry: entry, userModules } = input;
@@ -986,7 +991,7 @@ export function ledgerWorkerOf(
     userModules !== undefined && "from" in userModules && userModules.from instanceof URL ? userModules.from : null;
   const modules = from ?? ("file" in config ? configModuleUrl(configPath(config.file, input.cwd)) : null);
   return () =>
-    startLedgerWorker({ output, ...(entry === undefined ? {} : { entry }), ...(modules === null ? {} : { modules }) });
+    startLedgerWorker({ output, nodeCacheBytes, ...(entry === undefined ? {} : { entry }), ...(modules === null ? {} : { modules }) });
 }
 
 /** What startup leaves for the loop. */
@@ -1866,13 +1871,17 @@ class Process implements ProcessHandle {
       // released, refuses startup here, before the worker starts and before block S.
       const sources = settings.ledgerSources as VerifyLedgerPackagesOptions["sources"];
       (input.checkLedgerPackages ?? checkLedgerPackages)(sources === undefined ? {} : { sources });
-      this.#ledger ??= ledgerWorkerOf(input, this.#workerOutput())();
+      this.#ledger ??= ledgerWorkerOf(input, this.#workerOutput(), settings.ledgerNodeCacheBytes as number)();
       // A request given no read (a parse) reads stored nodes through the process's database.
       this.#ledger.useDatabase({ read: (body) => db.read(body) });
       if (parses) bindLedgerParser(contexts.of(CORE_BLOCK_PARSED_ID), this.#ledger);
       for (const part of graph.modules) if (hasLedgerTasks(part)) bindLedgerTasks(contexts.of(part.id), this.#ledger);
       if (applies && isBlockLedgerSource(source)) {
-        bindCoreLedgerState(contexts.of(CORE_LEDGER_STATE_ID), { ledger: this.#ledger, source });
+        bindCoreLedgerState(contexts.of(CORE_LEDGER_STATE_ID), {
+          ledger: this.#ledger,
+          source,
+          blockAgain: blocksAgain({ graph, contextOf: (id) => contexts.of(id) }, CORE_LEDGER_STATE_ID),
+        });
       }
     }
     await startDatabase(db, {
@@ -1907,19 +1916,18 @@ class Process implements ProcessHandle {
     this.#step();
     // The module API's listener where the plan puts it; otherwise none, a host mounting its handlers.
     const address = network.api.mode === "listening" ? network.api.address.text : undefined;
-    const running = new Set(graph.ranges.flatMap((range) => range.order.map((part) => part.id)));
-    const topics = new TopicBus(
-      graph.modules.filter((part) => running.has(part.id)),
-      cursor?.height ?? null,
-    );
+    const topics = new TopicBus(runningModules(graph, cursor?.height ?? null), cursor?.height ?? null);
     this.#api = await startModuleApi({
       topics,
       graph,
       contexts,
+      cursor: cursor?.height ?? null,
       db,
       write: requestWriter(db, plan, settings.apiReadTimeoutMs as number),
       ...(address === undefined ? {} : { address }),
       apiReadTimeoutMs: settings.apiReadTimeoutMs as number,
+      apiFinishTimeoutMs: settings.apiFinishTimeoutMs as number,
+      nextHeightWaitMs: settings.apiNextHeightWaitMs as number,
       docs: settings.apiDocs as ApiDocs,
       range: { heights: settings.apiRangeHeights as number, bytes: settings.apiRangeBytes as number },
       ...(settings.apiCorsOrigins === undefined ? {} : { corsOrigins: settings.apiCorsOrigins as CorsOrigins }),

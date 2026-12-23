@@ -33,13 +33,17 @@
 //! **Answers at earlier heights.** `prepareBlock` gives the cells each run replaced; `serveBlocks` registers each block
 //! it replaced as a past block, by handle: its masks, and its cells and compiled state as they were served.
 //! `storePast` writes its state to a file under a label (patch 0005's stored form) and keeps only that state in
-//! memory, `unloadPast` lets it go (the next answer reads the file and keeps the state read in memory, which
-//! `pastInfo` reports as loaded), `loadPast` reads one back, `releasePast` frees it.
+//! memory, `unloadPast` lets it go (the next answer starts a read of the file, which the answers that need the state
+//! meanwhile share, and the state read stays in memory, which `pastInfo` reports as loaded), `loadPast` reads one
+//! back, `releasePast` frees it.
 //! `respondPast` answers a call as a table was at an earlier height: the blocks it served then, the cells written
 //! since with their values then, and for each block that changed since, the past block valid then. It takes the
 //! table's served blocks, the past blocks' states and an open handle on each file it reads when it is called, so an
-//! answer that started is finished whatever is released or removed meanwhile. It answers on the CPU, on rayon's pool,
-//! whatever backend answers the table's calls: a table keeps every served block's cells and compiled state on the host.
+//! answer that started is finished whatever is released or removed meanwhile. A file is read on one of the add-on's
+//! threads for those reads (`ipir_sp_core::READ_THREADS`), and the answer goes to rayon's pool once its states are
+//! in memory, so no worker of the pool waits for a file. A call refused starts no read. It answers
+//! on the CPU, whatever backend answers the table's calls: a table keeps every served block's cells and compiled state
+//! on the host.
 //! The add-on knows nothing of heights, windows or files' names: the caller says all of them.
 //!
 //! Every change of what a table's answers see raises its generation: `respond`, `masks` and `publishedMasks` say the
@@ -70,7 +74,7 @@ mod hold;
 
 /// The add-on's interface version: the TypeScript layer refuses an add-on of another version. Raised with every change
 /// of the exports or of what they do.
-const ABI: u32 = 8;
+const ABI: u32 = 9;
 
 /// Run when the add-on is loaded, before it queues any work: reads the main pool's size and its threads' priority while
 /// the pool is idle, so that `pools()` never waits for the pool's threads, and makes, on the JavaScript thread, the
@@ -1569,6 +1573,8 @@ pub struct PastInfo {
     pub stored: bool,
     /// Bytes it holds in memory.
     pub bytes: f64,
+    /// Times its file was read for answers: the answers that need it at once share one read.
+    pub reads: u32,
 }
 
 /// The past block under `handle`, or null when there is none.
@@ -1583,6 +1589,7 @@ pub fn past_info(handle: u32) -> Option<PastInfo> {
         loaded: info.loaded,
         stored: info.stored,
         bytes: info.bytes as f64,
+        reads: info.reads as u32,
     })
 }
 
@@ -1687,9 +1694,10 @@ pub struct PastAnswer {
 
 /// Answers a call as the table was at an earlier height (`ipir_sp_core::Table::respond_past`): 1 to 32 requests laid
 /// end to end, refused as `respond` refuses them; counted in the answers in flight as `respond` is. The table's served
-/// blocks, the past blocks' states (a file opened, for one unloaded) and the cells are taken on the calling thread; the
-/// answer runs on rayon's pool, on the CPU, whatever backend answers the table's calls (never on a thread for device
-/// calls), and settles the promise from there. Its answers name the CPU, with no placement and no device time.
+/// blocks, the past blocks' states (for one unloaded, a file opened and its read started, or the read under way) and
+/// the cells are taken on the calling thread. Once those reads end, the answer runs on rayon's pool, on the CPU,
+/// whatever backend answers the table's calls (never on a thread for device calls), and settles the promise from
+/// there. Its answers name the CPU, with no placement and no device time.
 #[napi(ts_return_type = "Promise<Answers>")]
 pub fn respond_past<'env>(
     env: &'env Env,
@@ -1715,45 +1723,45 @@ pub fn respond_past<'env>(
             before: before[i],
         })
         .collect();
+    // Counted before a state is taken, which may start the read of its file: a call refused as busy starts none.
+    let ticket = InFlight::take()?;
     let states = past_answer
         .states
         .iter()
         .map(|&h| past(h).and_then(|p| guarded("answer", || p.take())))
         .collect::<Result<Vec<_>>>()?;
-    let ticket = InFlight::take()?;
     let call = call.to_vec();
     let snapshot = table.snapshot();
     let blocks = past_answer.blocks as usize;
     let (deferred, promise) = env.create_deferred::<Answers, Resolver<Answers>>()?;
-    rayon::spawn(move || {
-        let result = guarded("answer", || {
-            hold::point(hold::Work::Answers);
-            table.respond_past(
-                &snapshot,
-                &call,
-                PastCall {
-                    blocks,
-                    states,
-                    changes,
-                },
-            )
+    let past = PastCall {
+        blocks,
+        states,
+        changes,
+    };
+    past.when_read(move |past| {
+        rayon::spawn(move || {
+            let result = guarded("answer", || {
+                hold::point(hold::Work::Answers);
+                table.respond_past(&snapshot, &call, past)
+            });
+            drop(ticket);
+            drop((table, snapshot, call));
+            match result {
+                Ok(output) => deferred.resolve(Box::new(move |_env| {
+                    Ok(Answers {
+                        answers: output.bytes.into(),
+                        count: output.count as u32,
+                        generation: output.generation as f64,
+                        backend: output.backend,
+                        warnings: output.warnings,
+                        device_ms: output.device_ms,
+                        placement: output.placement,
+                    })
+                })),
+                Err(error) => deferred.reject(error),
+            }
         });
-        drop(ticket);
-        drop((table, snapshot, call));
-        match result {
-            Ok(output) => deferred.resolve(Box::new(move |_env| {
-                Ok(Answers {
-                    answers: output.bytes.into(),
-                    count: output.count as u32,
-                    generation: output.generation as f64,
-                    backend: output.backend,
-                    warnings: output.warnings,
-                    device_ms: output.device_ms,
-                    placement: output.placement,
-                })
-            })),
-            Err(error) => deferred.reject(error),
-        }
     });
     Ok(promise)
 }

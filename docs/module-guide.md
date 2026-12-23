@@ -361,26 +361,25 @@ Next: types §4, chain data §6 and §9, routes §7, settings §8, ready-made ta
 
 - **Arguments.** Every callback gets the process context `processContext` first (§8, §13). The block points get `block`:
   `height`, `hash`, `parentHash`, `items`, `settings` (your revision's at this height), `active(moduleId)` and
-  `continues` (below). `on-settle` gets `run` instead (below).
+  `refetch` (below). `on-settle` gets `run` instead (below).
 - **Which point for which job.** Compute in `on-compute`: it reads the state before the block, and modules there run in
   parallel. Write a block's rows in `on-db-write`, inside the block's transaction, and emit
   to your topics there: they are sent once the height commits (§7). Set up in `on-start-db`; register routes in `on-start-api`.
-- **The block before, from memory: `block.continues`.** True exactly when the block before was committed by this
-  process in the same run of processing (its `COMMIT` answered, no failure, retry or restart since) and the writer
-  still has the database session that committed it when your callback's context is made (at `on-compute` and
-  `on-after-db-write` once its read is open). That session holds the writer lock, so no other writer can have changed
-  a row since (but your own API requests may have written your `deterministic: false` tables, §7), and what your
-  module kept in memory while it processed that block is what the database holds. Then you
-  may use that memory instead of reading the block before from the database. It is false at the first height after a
-  start or a retry, for a height processed again after a failure (§12), for the height after one whose `COMMIT` lost
+- **Read the block before again: `block.refetch`.** When it is true, read the block before from the database and drop
+  what you kept of it in memory. It is false exactly when the block before was committed by this process in the same
+  run of processing (its `COMMIT` answered, no failure, retry or restart since) and the writer still has the database
+  session that committed it when your callback's context is made (at `on-compute` and `on-after-db-write` once its
+  read is open). That session holds the writer lock, so no other writer can have changed a row since (but your own
+  API requests may have written your `deterministic: false` tables, §7), and what your module kept in memory while it
+  processed that block is what the database holds: you may use that memory instead of reading the block before. It
+  is true at the first height after a start or a retry, for a height processed again after a failure (§12), for the height after one whose `COMMIT` lost
   its answer, at the re-delivery after a restart, from the first context made after the writer's session was replaced
   to the end of that block (on PostgreSQL, a connection lost while idle is replaced by the next transaction's, and
   another writer may have held the lock in between, also during the block's own callbacks or after its `COMMIT`; on
   PGlite the session lasts as long as the process), and always at `on-fetch` and `on-parse`, which may run before the
-  block before committed. If the writer's session is replaced after some of your callbacks were told true, the block
+  block before committed. If the writer's session is replaced after some of your callbacks were told false, the block
   is not written on the new session: that attempt fails as a lost connection does (retryable), and the block is made
-  again with `continues` false. It may be false at any block: read the block before from the database then, and drop
-  what you kept.
+  again with `refetch` true. It may be true at any block.
 - **`on-settle`.** `"on-settle"(processContext, run, writer)` gets `run`, `{ first, last }`: heights, `bigint`s as
   `block.height` is, both included, `first <= last`. UmbraDB calls it inside the transaction that holds the run's last
   block, after every module's `on-db-write` of that block and before the `COMMIT`, in `on-db-write`'s order. `writer`
@@ -783,6 +782,58 @@ counts and queue (after a restart, for one).
     has one. `Range` and the preconditions are not read on a `POST`. `maxAnswerBytes` (up to 64 MiB; 1 MiB by default) caps
     it as a binary route's (429 `answer-too-large`). A limit above 16 MiB of body or 64 MiB of answer is refused at
     startup, naming the route. Errors, the height and the context are a route's; a `GET` to the route is 405.
+- **Middleware**, steps UmbraDB runs before a route. A route of any of the three kinds may list `middleware`, functions
+  run in order once the request and its input are read, before the request's read opens. A request in one holds no
+  session of the database.
+
+  ```ts
+  import { type RouteMiddleware, waitForHeight } from "umbradb";
+
+  // A height in the URL: GET /counts/:height
+  const getCount = defineRoute({
+    area: COUNTS_AREA,
+    name: "getCount",
+    input: z.object({ height: z.int().min(0) }),
+    http: { method: "GET", path: "/:height" },
+    middleware: [waitForHeight(({ input }) => input.height)],
+    // output and handle as above
+  });
+
+  // A height in the body: POST /counts/search
+  const search = defineRoute({
+    area: COUNTS_AREA,
+    name: "search",
+    input: z.object({ text: z.string(), at: z.strictObject({ height: z.int().min(0) }).optional() }),
+    http: { method: "POST", path: "/search" },
+    middleware: [waitForHeight(({ input }) => input.at?.height)], // nothing to wait for without `at`
+    // output and handle
+  });
+  ```
+
+  - **`waitForHeight(select)`** holds a request for exactly the next height until your module serves it, or until the
+    core entry's `apiNextHeightWaitMs` (10 seconds by default); then your handler runs, and refuses the height itself if
+    it is still not there. Every other request goes on at once. `select` gives the height a request names, or `undefined`
+    for none; it is typed by the route's own input. UmbraDB counts, bounds and times the requests it holds
+    ([operator guide](operator-guide.md#requests-for-the-next-height-apinextheightwaitms)): your module adds no timer
+    and no limit of its own.
+  - **The height your module serves** is the last committed one. A module that serves a height some time after its
+    commit, from work of its own, says so once in `on-start-api`, for all its routes:
+    `api.servedHeight(() => state.latest)`. The function reads memory and gives a `number`, a `bigint`, or nothing while
+    no height is served (then nothing waits). Without it a request would stop waiting at the commit, too early.
+  - **One of your own** is a function of one object: `{ input, route, headers, signal, latestHeight, untilHeight }`.
+    Return to let the request go on; throw a `RouteError` to refuse it, answered as your handler's is, without the
+    headers of a height. Any other error is a bug: 500, logged. `signal` is aborted when the client disconnects, after
+    which nothing more of the request runs. `untilHeight(height)` is what `waitForHeight` awaits; it may resolve before
+    the height is served.
+
+    ```ts
+    const notGenesis: RouteMiddleware<{ height: number }> = ({ input }) => {
+      if (input.height === 0) throw new RouteError("invalid-argument", "no-counts", "block 0 has no counts");
+    };
+    ```
+
+  - UmbraDB puts no time limit on a middleware of your own: only the wait for a height is bounded.
+  - An input your schema refuses runs no middleware. A raw HTTP handler takes none.
 - **Raw HTTP handlers**, for what is HTTP by nature (a GraphQL endpoint, a file). No other transport serves them, and
   the path, the status and the headers are yours. `api.http(method, path, handler)` takes `GET` or `POST` and a path of `/` and segments, each a literal
   (letters, digits and ``-._~!$&'()*+,;=@``) or a parameter `:name`; a literal wins over a parameter. The handler gets
@@ -801,6 +852,22 @@ counts and queue (after a restart, for one).
   from it ([operator guide](operator-guide.md#web-pages-on-another-origin-apicorsorigins)). A handler that throws is answered
   500 `internal-error` with a fixed message, its error going to the log. On PostgreSQL a request's read is bounded by
   the core entry's `apiReadTimeoutMs` (504 `query-timeout`).
+- **Finishing the answer after the read.** A request holds one of the few database sessions until its read ends, so a
+  handler that waits for something else (a worker thread, a file) can keep every other route from answering. Return
+  `afterRead(finish)` in place of the output: the read ends, then `finish(signal)` gives the output.
+
+  ```ts
+  async handle({ id }, { read }) {
+    const row = await rowOf(read, id); // everything read from the database comes first
+    return afterRead(async (signal) => ({ id, picture: await render(row, signal) }));
+  }
+  ```
+
+  - **The same answer.** The output is checked, a `RouteError` is answered and the queued writes are committed as
+    without it, and the headers name the height of the read that ended. `finish` must not use its `read`.
+  - **Its limit** is the core entry's `apiFinishTimeoutMs` (20 s by default): past it the answer is 504 `query-timeout`
+    and `signal` is aborted.
+  - Only a route may return it, not a binary route or a raw handler.
 - **Writing from a request.** A handler writes your tables declared `deterministic: false` (§4.3), and no others, with
   `queueWrite(sql, params?)`: a route's is in its context, a raw handler's in its third argument. To write another module's, call a function it gives you (§13).
 
@@ -811,9 +878,10 @@ counts and queue (after a restart, for one).
   }
   ```
 
-  - **When.** The statements run in order, in one transaction, after your handler returned and its read ended; then the
-    answer is sent. So you cannot see a statement's result: one that depends on rows reads them in its SQL
-    (`INSERT … SELECT`, `ON CONFLICT`). A handler that throws, a `RouteError` included, writes nothing.
+  - **When.** The statements run in order, in one transaction, after your handler returned and its read ended (and
+    after `finish`, with `afterRead`); then the answer is sent. So you cannot see a statement's result: one that
+    depends on rows reads them in its SQL (`INSERT … SELECT`, `ON CONFLICT`). A handler that throws, a `RouteError`
+    included, writes nothing.
   - **When it fails,** nothing is kept, and the request is answered 500, or 504 `query-timeout` when it waited
     `apiReadTimeoutMs` for the writer or (on PostgreSQL) a statement ran that long. What your handler already changed
     in memory stays changed. A write to any other table is rolled back and answered 500.
@@ -879,6 +947,13 @@ counts and queue (after a restart, for one).
   - **Startup refuses** a filter on a topic whose message schema is not a plain object, a filter field that is not in
     the schema or does not hold values, a `max` that is not a positive integer, a filter with no `indexBy`, and an
     `indexBy` that is not a filter field.
+- **Documenting a module's API.** A module that serves routes or topics has one page in `docs/`, for the client
+  developer (`docs/mod-chain.md` is one). It holds what is the module's own: what it serves, the core modules and
+  settings it needs, each route's parameters and answer with an example, each topic's messages, the rules a client
+  must follow to read it right, and the module's own error codes. It leaves out what every route shares (the error
+  envelope, the module API's own status codes, value formats, headers, input checking: link here and to Appendix A.5),
+  how the module is built (source paths, the tables it reads, its indexes and query costs), and what it does not
+  serve yet.
 
 ## 8. Settings
 
@@ -1603,7 +1678,7 @@ stored rows (`TreeRows`), its hash, its own id and the name, which stay in the s
 
 - **It serves the current ledger era only.** It requires the `block` item `ledger-version` and keeps the ledger eras
   at `on-compute` (`src/backbone/core-block-commit/ledger-eras.ts`, imported by its path, as `token-metadata` imports
-  `cursorHeight`): read again when `continues` is false, then told the block's version. Its files begin at the era's
+  `cursorHeight`): read again when `refetch` is true, then told the block's version. Its files begin at the era's
   first block, which its manifests name (`eraFirstHeight`), with the Dust parameters in force; before ledger 9 it
   serves nothing, and a new era starts it again in a folder of its own
   ([docs/private-sync/dust/era.md](private-sync/dust/era.md), [operator-guide.md](operator-guide.md#private-dust-sync-mod-dust)).

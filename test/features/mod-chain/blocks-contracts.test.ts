@@ -11,6 +11,7 @@ import { cellValue } from "../../ledger/adapter-fixtures.js";
 import { type ContractScenario, contractScenario, contractsFor, FULL_CORE, runRange, setState, stateProblems, txStateProblems } from "../../backbone/contract-data-checks.js";
 import { PATIENCE_MS } from "../../backbone/ingest-harness.js";
 import { PROCESS_BACKENDS, type ProcessBackend } from "../../runner/process-backends.js";
+import { outputOf } from "../../modules/route-output.js";
 
 /**
  * `mod-chain`'s `getBlocks` part `contracts` on data the real process wrote, on PostgreSQL 18 and PGlite: the backbone
@@ -51,10 +52,10 @@ function reading(head: bigint, asks: readonly Ask[], mayUse: readonly string[], 
         const got: Got = [];
         for (const ask of asks) {
           const reader = new ContractStateReader(ask.maxBytes === undefined ? {} : { maxBytes: ask.maxBytes });
-          const options: ChainRouteOptions = { segments: false, firstHeight: 0n, provided: (item) => p.provided(item), addressPrefix: null, states: reader };
+          const options: ChainRouteOptions = { segments: false, firstHeight: 0n, provided: (item) => p.provided(item), addressPrefix: null, rebuildState: (ref, signal) => reader.rebuild({ read: (body) => body(read) }, ref, signal) };
           const { getBlocks } = routesOf(options);
           try {
-            const answer = await getBlocks.handle(getBlocks.input.parse(ask.input), { read, height: head, hash: hexOf(b.hash), range: ask.range ?? DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } });
+            const answer = await outputOf(await getBlocks.handle(getBlocks.input.parse(ask.input), { read, height: head, hash: hexOf(b.hash), range: ask.range ?? DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } }));
             got.push({ answer: z.encode(getBlocks.output, answer) });
           } catch (error) {
             got.push({ error });
