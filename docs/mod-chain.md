@@ -235,6 +235,10 @@ range at a time and continues from `next`.
   `apiRangeBytes` before it, in the answer's first block only). `mod-contracts`' `getState` serves the state after a block only: a refused entry's
   state after the block (`txIndex` null, or the block's last transaction for the contract) is read through `getState`
   at the block's height.
+- **The time states take.** A state asked for the first time is rebuilt from its stored nodes, one after the other for
+  every request of the process; the last ones used are kept in memory (64 MiB). An answer whose states are not ready
+  within the core's `apiFinishTimeoutMs` (20 s by default) is 504 `query-timeout`: ask for fewer heights. Other
+  routes are not held up meanwhile.
 - **`contract`** keeps only the actions and states of the contracts it names.
 - **Values:** an unshielded owner is its Bech32m address of the instance's network (`networkId` on a `custom`
   network); contract addresses, nullifiers, commitments, roots, intent hashes and token types are `0x` and lowercase

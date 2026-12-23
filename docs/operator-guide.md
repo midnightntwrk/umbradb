@@ -326,6 +326,20 @@ MOD_CHAIN.entry({ start, config: {} }),
 - **One index.** At startup UmbraDB builds the index the module declares on `core_block_parsed.transactions (tx_hash)`;
   a database that ran without the module gets it at its first start with it.
 
+## Contract states in memory
+
+A contract state is rebuilt from its stored nodes the first time it is asked for, and the states used last are kept in
+memory. Two parts of a process keep states, each up to 64 MiB, so a server that is asked for contract states can use up
+to 128 MiB more:
+
+- `mod-contracts`, for `GET /contracts/state`: its setting `stateCacheBytes` changes the limit, and 0 keeps none;
+- the reader the other modules share, for `GET /chain/blocks` with `include=contracts` and the confidential holdings:
+  its limit is fixed.
+
+A request that waits for a state to be rebuilt holds no database session. It waits up to the core's
+`apiFinishTimeoutMs` (20 s by default), then is answered 504 `query-timeout`. Many such answers mean that clients ask
+for many different old states at once: the server rebuilds them one after the other.
+
 ## Web pages on another origin: `apiCorsOrigins`
 
 A browser lets a page call a server of another origin only when the server's answers allow the page's origin (CORS).

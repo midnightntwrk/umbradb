@@ -161,6 +161,8 @@ export {
 } from "./modules/declaration.js";
 export type { TableIndexParam } from "./db/table-indexes.js";
 export {
+  type AfterRead,
+  afterRead,
   type BinaryFile,
   type BinaryQueryRoute,
   type BinaryRoute,

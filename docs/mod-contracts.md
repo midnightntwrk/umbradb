@@ -27,8 +27,11 @@ each event to the subscribers of its contract.
   Those core modules are off by default, and all but `core-contract-logs` cannot start mid-chain: an instance serves
   contracts only if it synced with them from genesis, or was restored from a backup that did. Without one of them,
   startup refuses the module and names the item it misses (`item-no-provider`).
-- **One setting**, `maxStateBytes` (operational): the most bytes of stored nodes one state read may take; 16,777,216
-  (16 MiB) by default, at least 1. A larger state is refused `state-too-large`.
+- **Two settings** (operational):
+  - `maxStateBytes`: the most bytes of stored nodes one state read may take; 16,777,216 (16 MiB) by default, at least 1.
+    A larger state is refused `state-too-large`.
+  - `stateCacheBytes`: the most bytes of contract states kept in memory, those used last; 67,108,864 (64 MiB) by
+    default, 0 for none.
 - **Shared rules:** the error envelope, the module API's own status codes, value formats and the `X-Umbra-…`
   headers are the same for every route (module guide §7 and Appendix A.5).
 - **Contract addresses are hex**, `0x` and 64 lowercase hex digits, never Bech32m. `getStates` and `getEvents` give the
@@ -72,6 +75,11 @@ GET /contracts/state?address=0x5c1f…e2a0&height=3650112
     is the version the state was recorded under.
 - `parameters`: the ledger parameters in force after the asked block, in the ledger's tagged serialization, for
   `LedgerParameters.deserialize`.
+
+The first read of a state rebuilds it from its stored nodes (36 ms on average for Preprod's states, 122 ms at most,
+measured); later reads take it from memory. States are rebuilt one after the other, so when many different ones are
+asked for at once a request waits its turn: past the core's `apiFinishTimeoutMs` (20 s by default) it is answered 504
+`query-timeout`. Other routes are not held up meanwhile.
 
 Read two contracts at one `height` to have both at the same block. The state at a deploy's height is the state after
 the deploy's block: if another transaction of that block touched the contract, it is the state after that one.

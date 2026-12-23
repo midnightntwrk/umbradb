@@ -25,7 +25,7 @@ export const ERROR_CODES = [
   /** A read handle, a transaction, the database itself or the node client was used after it ended. */
   "handle-closed",
   /**
-   * A read for a module API request, bounded by `apiReadTimeoutMs`, ran past it: a statement ran, or the read stayed
+   * A module API request ran past a bound. Its read, bounded by `apiReadTimeoutMs`: a statement ran, or the read stayed
    * idle in its transaction, for that long (`src/db/postgres.ts`).
    */
   "query-timeout",

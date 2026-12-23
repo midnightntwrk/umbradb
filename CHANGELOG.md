@@ -116,6 +116,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   operations before each `log`.
 
 ### Added
+- A route may finish its answer after its database read ended: its handler returns `afterRead(finish)` in place of its
+  output, and `finish` holds no database session while it runs (module guide §7). The core's new setting
+  `apiFinishTimeoutMs` (20,000 ms) bounds it, with a 504 `query-timeout`.
+- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory.
 - Transaction lookup by identifier. The core module `core-tx-identifiers` (`CORE_TX_IDENTIFIERS`, off by default, may
   start at any height) stores each transaction's identifiers (`Transaction.identifiers()`, read by the ledger adapter
   into `ParsedTransaction.identifiers`) in `core_tx_identifiers.identifiers`, indexed by identifier.
@@ -800,6 +804,14 @@ adheres to [Semantic Versioning](https://semver.org/).
   `errors`, `run-reclaim`) are removed; those files count toward their directory's floor.
 
 ### Fixed
+
+- Reading contract states no longer keeps the other routes from answering. `GET /contracts/state`, and
+  `GET /chain/blocks` with `include=contracts`, held a database session while a state was rebuilt, so ten such requests
+  held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
+  are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
+  time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
+  read every row since the contract's last change.
 
 - The ledger worker's memory no longer grows for as long as a sync runs, until a package aborts at the 4 GiB a 32-bit
   package can address (Mainnet from genesis, at block 2,947,480). The worker held one ledger state from block to block,

@@ -53,6 +53,7 @@ const TABLE: Readonly<Record<string, readonly [string, Absent]>> = {
   backupOnSignal: ["operational", "absent"],
   livenessTimeoutMs: ["operational", { default: 30_000 }],
   apiReadTimeoutMs: ["operational", { default: 30_000 }],
+  apiFinishTimeoutMs: ["operational", { default: 20_000 }],
   // The bounds of one answer of a route that serves a range of heights.
   apiRangeHeights: ["operational", { default: 1_000 }],
   apiRangeBytes: ["operational", { default: 16_777_216 }],
@@ -107,6 +108,12 @@ describe("the core entry's fields, kinds and defaults", () => {
     const read = (value: unknown) => CORE_SCHEMA.safeParse({ ...REQUIRED, apiReadTimeoutMs: value }).success;
     expect([1, 30_000, MAX_READ_TIMEOUT_MS].map(read)).toEqual([true, true, true]);
     expect([0, MAX_READ_TIMEOUT_MS + 1, 1.5, "1000"].map(read)).toEqual([false, false, false, false]);
+  });
+
+  it("apiFinishTimeoutMs is a whole number from 1 to 2,147,483,647, the longest a Node.js timer waits", () => {
+    const finish = (value: unknown) => CORE_SCHEMA.safeParse({ ...REQUIRED, apiFinishTimeoutMs: value }).success;
+    expect([1, 20_000, MAX_READ_TIMEOUT_MS].map(finish)).toEqual([true, true, true]);
+    expect([0, MAX_READ_TIMEOUT_MS + 1, 1.5, "1000"].map(finish)).toEqual([false, false, false, false]);
   });
 
   it("FR-001: apiRangeHeights is a whole number of at least 1 (1,000), apiRangeBytes one of at least 65,536 (16,777,216)", () => {

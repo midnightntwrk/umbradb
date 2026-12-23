@@ -62,6 +62,8 @@ export interface ModuleApiStart extends ApiStartup {
   readonly address?: string;
   /** `apiReadTimeoutMs`. */
   readonly apiReadTimeoutMs: number;
+  /** `apiFinishTimeoutMs`; the default unless given. */
+  readonly apiFinishTimeoutMs?: number;
   readonly onError?: ModuleApiOptions["onError"];
   /** The routes to register into (a negative control's); new ones by default. */
   readonly routes?: ApiRoutes;
@@ -112,6 +114,7 @@ export async function startModuleApi(input: ModuleApiStart): Promise<StartedModu
   const options: ModuleApiOptions = {
     db: input.db,
     timeoutMs: input.apiReadTimeoutMs,
+    ...(input.apiFinishTimeoutMs === undefined ? {} : { finishTimeoutMs: input.apiFinishTimeoutMs }),
     ...(input.write === undefined ? {} : { write: input.write }),
     ...(input.onError === undefined ? {} : { onError: input.onError }),
     ...(input.topics === undefined ? {} : { topics: input.topics }),
