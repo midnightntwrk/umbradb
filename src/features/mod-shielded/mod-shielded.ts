@@ -36,6 +36,7 @@ import { z } from "zod";
 import { LEDGER_PARAMETERS_ITEM, ledgerParameterReaderOf } from "../../backbone/core-ledger-parameters/core-ledger-parameters.js";
 import { UMBRADB_VERSION } from "../../config/build.js";
 import { type DefinedModule, defineModule, type ModuleDeclaration, type ProcessContext } from "../../modules/declaration.js";
+import { waitForHeight } from "../../modules/middleware.js";
 import { RouteError } from "../../modules/route.js";
 import { defineTopic } from "../../modules/topic.js";
 import { load } from "../../private-sync/ipir-sp/index.js";
@@ -184,13 +185,18 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
         // Every route of the module API answers inside a database read it is handed, and these six read nothing: the
         // state they answer from is the module's, in memory. Each request still holds one of the read pool's sessions
         // for its whole time (10, with no setting today), so calls in progress are bounded by that pool. A larger pool,
-        // or a route that declares it needs no read, would lift it; neither exists in the core yet.
+        // or a route that declares it needs no read, would lift it; neither exists in the core yet. A request that
+        // waits for the next height holds none: its read opens once the wait is over.
+        //
+        // The height served is the module's, which publishes a height after its commit: the four routes that name a height
+        // wait for that one.
+        api.servedHeight(() => core.published().served.latest);
         api.binaryRoute({ ...manifestRoute(core, toError), area: SHIELDED_AREA });
-        api.binaryRoute({ ...heightManifestRoute(core, toError), area: SHIELDED_AREA });
+        api.binaryRoute({ ...heightManifestRoute(core, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
         api.binaryRoute({ ...fileRoute(core, toError), area: SHIELDED_AREA });
-        api.binaryRoute({ ...heightFileRoute(core, toError), area: SHIELDED_AREA });
-        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError), area: SHIELDED_AREA });
-        api.binaryRoute({ ...masksRoute(core.served, core.masks, toError), area: SHIELDED_AREA });
+        api.binaryRoute({ ...heightFileRoute(core, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
+        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
+        api.binaryRoute({ ...masksRoute(core.served, core.masks, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
       },
       async "on-finalized"(p, head, read) {
         coreOf(p).head(Number(head.height), read.height === null ? undefined : Number(read.height));

@@ -273,6 +273,12 @@ export interface ApiRegistry {
    */
   binaryQueryRoute<I extends z.ZodType>(route: BinaryQueryRoute<I>): void;
   /**
+   * Says once, for all the module's routes, which height they serve: `read` gives the newest one now, from memory, or
+   * nothing while they serve none. For a module that serves a height some time after its commit; without it, the height
+   * served is the last committed one. What a middleware waits for (`waitForHeight`, `./middleware.ts`).
+   */
+  servedHeight(read: () => number | bigint | null | undefined): void;
+  /**
    * Registers a raw HTTP handler at `path` as given: for what is HTTP by nature (a GraphQL endpoint, a file). The
    * module owns its path, status and headers, and no other transport serves it.
    */

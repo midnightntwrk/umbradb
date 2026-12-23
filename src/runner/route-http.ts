@@ -12,7 +12,8 @@
  * - a `GET` whose input is not an object of text, numbers and booleans, or whose path names a parameter the input
  *   lacks: a `GET`'s input is its parameters. A binary query route's input is its parameters too, though it is a
  *   `POST` (`./route-binary.ts`): its body is the bytes;
- * - a `maxRequestBytes`, which only a binary query route takes.
+ * - a `maxRequestBytes`, which only a binary query route takes;
+ * - a `middleware` that is not an array of functions.
  *
  * **Where.** `/<area>` and the hint's path. The module that serves a route is no part of its path or its id, so a
  * route can move between modules; two routes of one path or id refuse startup (`duplicate-api-route`).
@@ -40,6 +41,9 @@
  * **One height.** Each answer is read at the latest committed height and carries the chain-data headers
  * (`./envelope.ts`). Before block S commits, a route answers 503 `no-committed-height` without running its handler.
  *
+ * **Middleware** (`../modules/middleware.ts`): a route that lists any is bound with them and with the function that reads
+ * its input, so that the module API runs them before the read, on the input the handler gets ({@link BoundMiddleware}).
+ *
  * **Range bounds.** Every handler's context carries the core entry's `apiRangeHeights` and `apiRangeBytes`
  * (`RangeBounds`), given to the bind functions; their defaults where none are given.
  */
@@ -47,7 +51,8 @@
 import { z } from "zod";
 import { UmbraError } from "../db/errors.js";
 import { type Area, areaNameOf } from "../modules/area.js";
-import type { ApiRegistry } from "../modules/declaration.js";
+import type { ApiRegistry, RequestHeaders } from "../modules/declaration.js";
+import type { MiddlewareContext, RouteMiddleware } from "../modules/middleware.js";
 import type { ReadHandle, RequestWrites } from "../db/api.js";
 import {
   type AnyBinaryQueryRoute,
@@ -98,10 +103,22 @@ export interface RouteEntry {
   readonly route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute;
 }
 
-/** A route bound to HTTP: its entry, and the handler the module API calls. */
+/** A route's middleware bound to HTTP: what the module API runs before it opens the request's read. */
+export interface BoundMiddleware {
+  /** The functions, in the route's order: at least one. */
+  readonly steps: readonly RouteMiddleware[];
+  /** The request's input as the route's handler gets it; throws what the handler would answer for one it refuses. */
+  readonly inputOf: (request: Parameters<BoundInput["inputOf"]>[0] & { readonly headers?: RequestHeaders }) => unknown;
+  /** How their context names the route. */
+  readonly route: MiddlewareContext["route"];
+}
+
+/** A route bound to HTTP: its entry, the handler the module API calls, and what runs before it. */
 export interface BoundRoute {
   readonly entry: RouteEntry;
   readonly handler: Parameters<ApiRegistry["http"]>[2];
+  /** Absent when the route lists no middleware. */
+  readonly middleware?: BoundMiddleware;
 }
 
 /** The HTTP status of each kind of `RouteError`. */
@@ -237,6 +254,8 @@ export interface BoundInput {
   readonly refuse: (why: string) => TypeError;
   /** The request's input as the schema read it; throws the 400 for one it refuses. */
   readonly inputOf: (request: { params: Record<string, string>; body: unknown }) => unknown;
+  /** The route's middleware, in its order; empty for none. */
+  readonly middleware: readonly RouteMiddleware[];
 }
 
 /** The wire side of `route`'s `side` schema as JSON Schema; throws `refuse`'s `TypeError` for one JSON cannot carry. */
@@ -266,7 +285,7 @@ export function bindInput(
   inputFrom: "method" | "parameters" = "method",
 ): BoundInput {
   if (typeof route !== "object" || route === null) throw new TypeError(`${module} registered a route that is not an object`);
-  const { area, name, description, handle } = route;
+  const { area, name, description, handle, middleware = [] } = route;
   if (typeof name !== "string" || !NAME.test(name)) {
     throw new TypeError(`${module} registered a route whose name is not lowerCamelCase (a letter, then up to 63 letters and digits): ${JSON.stringify(name)}`);
   }
@@ -276,6 +295,8 @@ export function bindInput(
   if (area.description !== undefined && typeof area.description !== "string") throw refuse(`whose area ${areaName}'s description is not a string`);
   if (typeof handle !== "function") throw refuse("whose handle is not a function");
   if (description !== undefined && typeof description !== "string") throw refuse("whose description is not a string");
+  // Spread, as `every` skips the holes of a sparse array.
+  if (!Array.isArray(middleware) || ![...middleware].every((step) => typeof step === "function")) throw refuse("whose middleware is not an array of functions");
   const input = jsonSchemaOf(route, "input", refuse);
   // The schema as registered: what the catalog describes is what each request is checked against.
   const inputSchema: z.ZodType = route.input;
@@ -358,7 +379,19 @@ export function bindInput(
     http: Object.freeze({ method: hintMethod, path: path === "/" ? `/${areaName}` : `/${areaName}${path}` }),
     refuse,
     inputOf,
+    // As registered: a list changed later changes nothing.
+    middleware: Object.freeze([...middleware]),
   });
+}
+
+/**
+ * `bound`'s middleware for the module API, their input read with `inputOf` (the handler's own); nothing when the route,
+ * registered by `module`, lists none.
+ */
+export function boundMiddleware(module: string, bound: BoundInput, inputOf: BoundMiddleware["inputOf"]): { readonly middleware?: BoundMiddleware } {
+  if (bound.middleware.length === 0) return {};
+  const route = Object.freeze({ id: bound.id, module, method: bound.http.method, path: bound.http.path });
+  return { middleware: Object.freeze({ steps: bound.middleware, inputOf, route }) };
 }
 
 /**
@@ -459,5 +492,5 @@ export function bindRoute(module: string, route: AnyRoute, range: RangeBounds = 
         throw new Error(`the route ${id} built an answer JSON cannot carry (${why}): an output is a JSON value, null where there is none`);
       }
     }, range);
-  return Object.freeze({ entry, handler });
+  return Object.freeze({ entry, handler, ...boundMiddleware(module, bound, inputOf) });
 }

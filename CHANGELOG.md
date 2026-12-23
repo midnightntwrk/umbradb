@@ -116,6 +116,15 @@ adheres to [Semantic Versioning](https://semver.org/).
   operations before each `log`.
 
 ### Added
+- A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
+  the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
+  `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most
+  `apiNextHeightWaitMs` (new core setting, 10,000 ms by default, 0 for none, 20,000 at most), instead of letting the
+  route refuse it. At most 256 requests are held, with at most 64 MiB of bodies. A module that serves a height some time
+  after its commit gives its latest one with `api.servedHeight`.
+- Private sync waits for the next height: a height's manifest, a height's file, a call and a block's masks, asked for
+  exactly the height after the latest, are answered once that height is served; `409 height-ahead` comes only after the
+  limit. A client's timeout must be above the limit ([refusals.md](docs/private-sync/common/refusals.md)).
 - Transaction lookup by identifier. The core module `core-tx-identifiers` (`CORE_TX_IDENTIFIERS`, off by default, may
   start at any height) stores each transaction's identifiers (`Transaction.identifiers()`, read by the ledger adapter
   into `ParsedTransaction.identifiers`) in `core_tx_identifiers.identifiers`, indexed by identifier.

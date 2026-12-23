@@ -8,7 +8,7 @@
  *   declarations, whose `entry` writes their entries (`CORE_BLOCK_PARSED.entry({ start, config: {} })`).
  * - **A module**: {@link defineModule} and its types, the points ({@link POINTS}), the handles, the cursor-table and
  *   height-versioned-table helpers, the canonical encodings and the contents hash (with the content-defined tables of
- *   UmbraDB's own declarations), routes ({@link defineRoute}, registered with `api.route`) and the areas they and topics are served in ({@link defineArea}, the standard ones such as {@link CHAIN_AREA}), their page cursors and
+ *   UmbraDB's own declarations), routes ({@link defineRoute}, registered with `api.route`), the middleware they list ({@link waitForHeight}) and the areas they and topics are served in ({@link defineArea}, the standard ones such as {@link CHAIN_AREA}), their page cursors and
  *   `bigint` schemas, topics ({@link defineTopic}, emitted to from `on-db-write`), the module API's envelope helpers for a raw HTTP handler, `hexBytes` for a settings schema, and
  *   `retainedStatesOf`.
  * - **Public modules**: {@link TOKEN_METADATA}, MIP-0018 token metadata in its tables, and the errors its refused
@@ -175,6 +175,7 @@ export {
   type RouteErrorHttp,
   type RouteErrorKind,
 } from "./modules/route.js";
+export { type MiddlewareContext, type RouteMiddleware, waitForHeight } from "./modules/middleware.js";
 export { defineTopic, type Topic, type TopicSink } from "./modules/topic.js";
 export { type Area, defineArea } from "./modules/area.js";
 export {
