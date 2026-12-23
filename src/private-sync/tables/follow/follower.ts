@@ -49,7 +49,7 @@ import { FollowError } from "./errors.js";
 import { now } from "./fill.js";
 import { FollowedName, type NameOptions, type NameTiming, type NameView, type PreparedName } from "./name.js";
 import type { BlockChanges } from "./source.js";
-import { DEFAULT_LOADED_BYTES, DEFAULT_WINDOW_HEIGHTS, PastFiles, windowOf, type WindowOptions } from "./window.js";
+import { DEFAULT_LOADED_BYTES, DEFAULT_LOADED_HEIGHTS, DEFAULT_WINDOW_HEIGHTS, PastFiles, windowOf, type WindowOptions } from "./window.js";
 
 /** How a sync module's tables are followed. */
 export interface FollowerOptions {
@@ -120,7 +120,8 @@ export interface WindowReport {
   readonly latest: number;
   /** The heights it holds when full. */
   readonly heights: number;
-  /** The replaced blocks' states kept loaded, and the budget they are kept within. */
+  /** The latest heights whose replaced blocks' states stay loaded, the bytes loaded now, and the most there may be. */
+  readonly loadedHeights: number;
   readonly loadedBytes: number;
   readonly budget: number;
   /** The replaced blocks' files. */
@@ -188,6 +189,8 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
     const window = options.window;
     const heights = window === undefined ? 1 : (window.heights ?? DEFAULT_WINDOW_HEIGHTS);
     if (!Number.isSafeInteger(heights) || heights < 1) throw new RangeError(`a window holds a whole number of 1 or more heights, got ${heights}`);
+    const loadedHeights = window?.loadedHeights ?? DEFAULT_LOADED_HEIGHTS;
+    if (!Number.isSafeInteger(loadedHeights) || loadedHeights < 1) throw new RangeError(`the heights kept loaded are a whole number of 1 or more, got ${loadedHeights}`);
     const budget = window?.loadedBytes ?? DEFAULT_LOADED_BYTES;
     if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError(`the window's loaded bytes are a whole number, got ${budget}`);
     if (window !== undefined && (typeof window.folder !== "object" || window.folder === null)) throw new RangeError("a window needs its folder");
@@ -198,7 +201,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       FollowedName.check(n);
     }
     const tell = (error: unknown): void => report(options.onBuildError, "the window", error);
-    const files = window === undefined || heights === 1 ? undefined : new PastFiles(window.folder, budget, tell);
+    const files = window === undefined || heights === 1 ? undefined : new PastFiles(window.folder, loadedHeights, budget, tell);
     await files?.open();
     const names = new Map<string, FollowedName>();
     try {
@@ -382,6 +385,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
         }
       }
     }
+    this.#files?.published(prepared.height);
     const left = Array.from({ length: Math.max(0, oldest - before) }, (_, i) => before + i);
     return { height: prepared.height, oldest, left, prepareMs: prepared.prepareMs, serveMs, totalMs: now() - prepared.startedAt, names: prepared.names };
   }
@@ -441,6 +445,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       oldest: this.oldest,
       latest: this.#height,
       heights: this.#heights,
+      loadedHeights: this.#files?.loadedHeights ?? 0,
       budget: this.#files?.budget ?? 0,
       ...files,
       names,
