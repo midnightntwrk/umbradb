@@ -34,7 +34,7 @@ import { CallCountsError, CallLengthError, callLayout, callLimits, joinAnswers, 
 import { queryNames, tablesOf } from "./derive.js";
 import { type Manifest } from "./manifest.js";
 import { blockMasksBytes, IPIR_SP_1, type Profile } from "./profile.js";
-import { badCall, heightGone, notFound, notReady, type RouteRefusal, RouteRefused, resolveHeight, type RetryAfter, type ServedState } from "./refusals.js";
+import { badCall, heightBusy, heightGone, notFound, notReady, type RouteRefusal, RouteRefused, resolveHeight, type RetryAfter, type ServedState } from "./refusals.js";
 
 /** What a sync module serves: its state at the moment asked, frozen, so a handler works on one publication. */
 export interface Served {
@@ -57,8 +57,9 @@ export interface BlockAt extends TableAt {
  * The server's seam to the IPIR+SP scheme: `requests` is R requests to table `at.table` of `at.name`, laid end to
  * end, to be answered as that table was at `at.height`; it resolves to their R answers laid end to end, in the same
  * order. It may reject with {@link BadRequest} (the scheme refuses a request: `400 bad-call`), {@link HeightLeft}
- * (the height left the window while the answer ran: `410 height-gone`) or {@link NoTable} (the name has no table at
- * that height any more: `404 not-found`). Any other rejection is a failure of the server.
+ * (the height left the window while the answer ran: `410 height-gone`), {@link NoTable} (the name has no table at that
+ * height any more: `404 not-found`) or {@link HeightBusy} (the height's table must be prepared again, and the server
+ * prepares as many as it does at a time: `503 height-busy`). Any other rejection is a failure of the server.
  */
 export interface TableAnswerer {
   answer(at: TableAt, requests: Uint8Array): Promise<Uint8Array>;
@@ -80,6 +81,14 @@ export class BadRequest extends Error {
 /** The height asked left the window while an answer or a read ran. */
 export class HeightLeft extends Error {
   override readonly name = "HeightLeft";
+}
+
+/**
+ * An answer at an older height needs its table prepared again, and the server prepares as many as it does at a time.
+ * Nothing was answered: the same call may be made again later, or at the latest height, which needs none.
+ */
+export class HeightBusy extends Error {
+  override readonly name = "HeightBusy";
 }
 
 /**
@@ -113,7 +122,7 @@ const servedBytes = (bytes: Uint8Array): ServedBytes => ({
 export interface RouteOptions {
   /** The profile every manifest served is of; `ipir-sp-1` by default. The query route's limits follow from it. */
   readonly profile?: Profile;
-  /** The `Retry-After` of `height-ahead` and `not-ready`. */
+  /** The `Retry-After` of `height-ahead`, `not-ready` and `height-busy`. */
   readonly retryAfter?: RetryAfter;
   /**
    * The most tables a name is split into, `MAX_CALL_TABLES` by default: the query route's limits are declared for it,
@@ -190,16 +199,17 @@ function checkProfile(manifest: Manifest, profile: Profile): void {
 }
 
 /**
- * The error for a seam's rejection: `height-gone` with the state read again for `HeightLeft`, `not-found` for the name
- * at the request's `state` for `NoTable`, `onBadRequest`'s refusal for `BadRequest` when given, the rejection itself
+ * The error for a seam's rejection: `height-gone` with the state read again for `HeightLeft`, `height-busy` with it for
+ * `HeightBusy`, `not-found` for the name at the request's `state` for `NoTable`, `onBadRequest`'s refusal for `BadRequest` when given, the rejection itself
  * (a failure of the server) otherwise.
  */
 function seamError(reason: unknown, state: ServedState, served: Served, toError: ToError, options: RouteOptions, onBadRequest?: () => RouteRefusal): unknown {
   if (reason instanceof BadRequest && onBadRequest !== undefined) return toError(onBadRequest());
   if (reason instanceof NoTable) return toError(notFound(state, "name"));
-  if (reason instanceof HeightLeft) {
+  if (reason instanceof HeightLeft || reason instanceof HeightBusy) {
     const now = served.current();
-    return toError(now.latest === undefined ? notReady(now, options.retryAfter) : heightGone(now));
+    if (now.latest === undefined) return toError(notReady(now, options.retryAfter));
+    return toError(reason instanceof HeightBusy ? heightBusy(now, options.retryAfter) : heightGone(now));
   }
   return reason;
 }
@@ -236,14 +246,25 @@ export function queryRoute(served: Served, answerer: TableAnswerer, toError: ToE
         if (error instanceof CallLengthError || error instanceof CallCountsError) throw toError(badCall(state, callLayout(manifest, input.name)));
         throw error;
       }
-      // Each asked table's answer, a throw of the seam as a rejection; the first rejection in table order decides. A
-      // table a short call does not ask is not called.
+      // Each asked table's answer, a throw of the seam as a rejection; the first rejection in table order decides, a
+      // refusal as busy after any other. A table a short call does not ask is not called.
+      const ask = async (table: number): Promise<Uint8Array> =>
+        answerer.answer({ name: input.name, table, height: manifest.height }, split.tables[table]!);
       const settled = await Promise.allSettled(
-        split.tables.map(async (requests, table) =>
-          split.layout.counts[table] === 0 ? new Uint8Array(0) : answerer.answer({ name: input.name, table, height: manifest.height }, requests),
-        ),
+        split.layout.counts.map(async (count, table) => (count === 0 ? new Uint8Array(0) : ask(table))),
       );
-      const failed = settled.find((outcome) => outcome.status === "rejected");
+      // A table refused as busy may have found the last place taken by another table of this call: once those are
+      // answered it is asked again, so that a call alone is answered however many tables it asks.
+      const answers = split.layout.counts.map((count, table) => count > 0 && settled[table]!.status === "fulfilled");
+      for (let answered = answers.includes(true); answered; ) {
+        const refused = settled.flatMap((outcome, table) => (outcome.status === "rejected" ? [{ table, reason: outcome.reason as unknown }] : []));
+        if (refused.length === 0 || refused.some(({ reason }) => !(reason instanceof HeightBusy))) break;
+        const again = await Promise.allSettled(refused.map(({ table }) => ask(table)));
+        again.forEach((outcome, i) => (settled[refused[i]!.table] = outcome));
+        answered = again.some((outcome) => outcome.status === "fulfilled");
+      }
+      const rejected = settled.filter((outcome) => outcome.status === "rejected");
+      const failed = rejected.find(({ reason }) => !(reason instanceof HeightBusy)) ?? rejected[0];
       if (failed !== undefined) throw seamError(failed.reason, state, served, toError, options, () => badCall(state));
       return servedBytes(joinAnswers(split.layout, settled.map((outcome) => (outcome as PromiseFulfilledResult<Uint8Array>).value)));
     },

@@ -1,14 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { instantiateIpirClient, type IpirRequest } from "../../../../src/private-sync/ipir-sp/client/index.js";
 import type { IpirSpTable } from "../../../../src/private-sync/ipir-sp/index.js";
 import { type EngineTable, groupsOfLeaves, type ModuleFollower, type TableEngine } from "../../../../src/private-sync/tables/follow/index.js";
 import { allocationFor, IPIR_SP_1, placeRecord, recordOfRow, requestBytes } from "../../../../src/private-sync/tables/index.js";
-import { windowFolder } from "../../../../src/private-sync/tables/window-folder.js";
 import { scriptedRandom, wasmBytes } from "../../ipir-sp/client/vectors.js";
 import { addonOrSkip } from "../../ipir-sp/helpers.js";
 import { seeded } from "../random.js";
@@ -26,12 +22,6 @@ import { deferred, follow, startFollower, wholeTables } from "./harness.js";
 
 const { addon, skip } = addonOrSkip();
 const p = IPIR_SP_1;
-
-/** The folders of the followers' windows. */
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
 
 /** `mod-shielded`'s names near the edges at 2,048 rows: the open block of `commitments` fills, and a group starts. */
 const SHIELDED: readonly NameSpec[] = [
@@ -227,10 +217,8 @@ describe.skipIf(addon === undefined)(`the follower over the server's add-on${ski
 
     const random = seeded(seed);
     const start = async (at: number, share: () => number): Promise<ModuleFollower> => {
-      const dir = mkdtempSync(path.join(tmpdir(), "two-servers-"));
-      dirs.push(dir);
       const sizing = Object.fromEntries(specs.map(({ name }) => [name, { chunk: chunks[name]!, margin: Math.max(1, Math.floor(chunks[name]! * share())) }]));
-      return startFollower(chain, addon!, p, { sizing, window: { folder: windowFolder(dir), heights: WINDOW }, at });
+      return startFollower(chain, addon!, p, { sizing, window: { heights: WINDOW }, at });
     };
     const tables = addon!.tableCount();
     const through = await start(1000, () => 0.9);

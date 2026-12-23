@@ -294,18 +294,20 @@ const WHAT_A_CLIENT_DOES: Readonly<Record<string, readonly [string, string]>> = 
   "height-gone": ["The height is below the window's oldest: the window holds the heights published since the server started, up to the last 20", "Reads the manifest `manifest` (the height `latest`), downloads the masks of the blocks that changed, and sends the call again at `latest`"],
   "height-ahead": ["The height is above the latest the server serves; for the height after the latest, once the server has waited for it ([below](#the-next-height))", "Waits `Retry-After` seconds and asks again, or asks at `latest`"],
   "bad-call": ["A short call's counts that the name at the height does not have (one a table, from 0 to R, one at least), a body that is not the full call or the short call its counts name, or one holding a request the scheme refuses (its magic or setup identifier is not the table's)", "A bug of the client: builds the call again from the manifest of the height the route names"],
+  "height-busy": ["Query route only, at an older height of the window: the server must prepare that height's tables again to answer it, and prepares as many heights as it does at a time already. The latest height never needs it", "Reads the manifest `manifest` and sends the call at `latest`, as after `height-gone`; or waits `Retry-After` seconds and sends the same call again"],
   "not-found": ["A name with no table at the height (a submodule that did not start), a table at or above `tables`, a block at or above `cols` / `ring`", "Reads the manifest: what it lists is what the server serves. Not retried"],
 };
 
 function refusalsDocument(): string {
   const messages = refusalMessages();
-  const order = ROUTE_REFUSALS.filter((r) => r.code !== "bad-call" && r.code !== "not-found").map((r) => code(r.code));
-  if (ROUTE_REFUSALS.at(-2)?.code !== "not-found" || ROUTE_REFUSALS.at(-1)?.code !== "bad-call") throw new Error("the refusals' order is not the one this document states");
+  const order = ROUTE_REFUSALS.filter((r) => r.code !== "bad-call" && r.code !== "not-found" && r.code !== "height-busy").map((r) => code(r.code));
+  if (ROUTE_REFUSALS.slice(-3).map((r) => r.code).join() !== "not-found,bad-call,height-busy") throw new Error("the refusals' order is not the one this document states");
+  const seconds: Readonly<Record<string, number>> = { "not-ready": DEFAULT_RETRY_AFTER.notReady, "height-ahead": DEFAULT_RETRY_AFTER.heightAhead, "height-busy": DEFAULT_RETRY_AFTER.heightBusy };
   const rows = ROUTE_REFUSALS.map((r, i) => [
     `${i + 1}`,
     `${r.status}`,
     code(r.code),
-    r.header === undefined ? "" : `\`Retry-After\` (${r.code === "height-ahead" ? DEFAULT_RETRY_AFTER.heightAhead : DEFAULT_RETRY_AFTER.notReady} s by default)`,
+    r.header === undefined ? "" : `\`Retry-After\` (${seconds[r.code]!} s by default)`,
     r.body ? "The refusals' body" : "UmbraDB's envelope",
     WHAT_A_CLIENT_DOES[r.code]![0],
   ]);
@@ -325,7 +327,7 @@ function refusalsDocument(): string {
     "- `latest`: the newest height the server serves, a JSON number; `null` before the first height is published;",
     "- `manifest`: the route of the manifest to read next, with the area's prefix: the manifest of height `latest` (`/shielded/3605000/manifest`), or the latest-manifest route (`/shielded/manifest`) before the first height.",
     "",
-    `A request is checked in this order, the first that holds answering: ${order.join(", ")}; then a name, table or block that is not served (\`404\`); then, on the query route, the body (\`bad-call\`). So with no height published every request is \`not-ready\`, whatever its height or body, and a body of the wrong length at a height outside the window gets the height's refusal.`,
+    `A request is checked in this order, the first that holds answering: ${order.join(", ")}; then a name, table or block that is not served (\`404\`); then, on the query route, the body (\`bad-call\`) and last the server's room for an older height (\`height-busy\`). So with no height published every request is \`not-ready\`, whatever its height or body, and a body of the wrong length at a height outside the window gets the height's refusal.`,
     "",
     `UmbraDB reads a query's body, up to the route's limit (${n(limits.maxRequestBytes)} bytes), before the route runs: a call is received whole even when its height, its name or its length is then refused, and a body over the limit is UmbraDB's \`413\` whatever its height (below). A client that is not sure of the height reads the manifest first, or sends a short call.`,
     "",
@@ -373,7 +375,7 @@ function refusalsDocument(): string {
     "",
     `${vectorLink("refusals.json")} holds each refusal with the module's state, the request, the status, the headers and the exact body, served from the Mainnet manifest vectors. The HTTP exchanges, in the format of [binary-routes.md](binary-routes.md#vectors), use the small test profile \`tiny\` (window 81 to 100, the Dust era from 95, the database at height 101):`,
     "",
-    exchanges(["not-ready.txt", "chain-changed.txt", "era-changed.txt", "height-gone.txt", "height-ahead.txt", "bad-call.txt", "not-found.txt"]),
+    exchanges(["not-ready.txt", "chain-changed.txt", "era-changed.txt", "height-gone.txt", "height-ahead.txt", "bad-call.txt", "height-busy.txt", "not-found.txt"]),
   ].join("\n")}\n`;
 }
 

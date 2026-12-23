@@ -78,15 +78,17 @@ const perTable = z
 
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
- * - `folder`: where its files, its record and its window's files (`window/`) live (required), the module's own: a start
- *   removes only what the module owns there, and is refused on a folder that holds another module's record, or no
- *   record and anything else. Sized at about 360 MB for 10 million outputs, and up to about 2 GB more for the window's
- *   files.
+ * - `folder`: where its files and its record live (required), the module's own: a start removes only what the module owns
+ *   there, and is refused on a folder that holds another module's record, or no record and anything else. Sized at about
+ *   360 MB for 10 million outputs.
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
  *   manifests are kept, and each public file keeps their states.
- * - `loadedHeights`: how many of the latest heights are answered from memory alone (3). A call at an older height of
- *   the window reads files first. It decides memory and speed, never what is served.
+ * - `loadedHeights`: how many of the latest heights have their copies of the tables always in memory (3). It decides
+ *   memory and speed, never what is served.
+ * - `recentCopies`: how many copies of older heights stay in memory for each 2,048 columns of each table, the most
+ *   recently used (3). A call that needs another waits until it is made again. Memory and speed too: one is at most
+ *   34 MB.
  * - `chunks`: per table, in records (groups for `paths`), the step its shape changes by: a table is allocated for the
  *   next multiple of it above its records; about 6 months of Mainnet's growth by default. A part of the shape:
  *   instances behind one address use the same values.
@@ -101,6 +103,7 @@ export const MOD_SHIELDED_SETTINGS = z.object({
   startWithin: z.int().min(0).default(100).meta({ kind: "operational" }),
   windowHeights: positive.default(20).meta({ kind: "operational" }),
   loadedHeights: positive.default(3).meta({ kind: "operational" }),
+  recentCopies: z.int().min(0).default(3).meta({ kind: "operational" }),
   chunks: perTable.meta({ kind: "operational" }),
   margins: perTable.meta({ kind: "operational" }),
   ...ANSWER_BACKEND_SETTINGS,
@@ -177,6 +180,7 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
           startWithin: settings.startWithin,
           windowHeights: settings.windowHeights,
           loadedHeights: settings.loadedHeights,
+          recentCopies: settings.recentCopies,
           log,
           ...(settings.chunks === undefined ? {} : { chunks: settings.chunks }),
           ...(settings.margins === undefined ? {} : { margins: settings.margins }),

@@ -214,9 +214,9 @@ export function masksWithTag(file: string, body: string): string[] {
   return out;
 }
 
-/** Where a text says a route answers the add-on's `busy` with 503 or `Retry-After`: no route does. */
+/** Where a text says a route answers the add-on's `busy` with 503 or `Retry-After`: no route does (`height-busy` is another bound's). */
 export function busyAnswers(file: string, body: string): string[] {
   return sentences(body)
-    .filter(({ text: s }) => /\bbusy\b|answers in flight|above the bound/i.test(s) && /\b503\b|Retry-After/.test(s))
+    .filter(({ text: s }) => /\bbusy\b|answers in flight|above the bound/i.test(s.replaceAll("height-busy", "")) && /\b503\b|Retry-After/.test(s))
     .map(({ line }) => `${file}:${line}`);
 }

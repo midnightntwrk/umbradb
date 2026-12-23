@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { SHIELDED_AREA } from "../../src/modules/areas.js";
@@ -24,7 +21,6 @@ import {
   servedState,
   tablesOf,
 } from "../../src/private-sync/tables/index.js";
-import { windowFolder } from "../../src/private-sync/tables/window-folder.js";
 import { labelEtagOf } from "./file-etag.js";
 import { type NameSpec, SMALL, TestChain } from "./tables/follow/chain.js";
 import { follow, manifestOf, SHIELDED_NAMES, startFollower } from "./tables/follow/harness.js";
@@ -44,11 +40,6 @@ import { standInScheme } from "./tables/stand-in.js";
 const SPLIT: Profile = Object.freeze({ ...SMALL, name: "small-split", maxCells: 2 ** 18 });
 
 const toError = (r: RouteRefusal): RouteError => new RouteError(r.kind, r.code, r.message, { http: { status: r.status, headers: r.headers, body: r.body } });
-
-const folders: string[] = [];
-afterAll(() => {
-  for (const f of folders) rmSync(f, { recursive: true, force: true });
-});
 
 /** A sync module as the routes see it: the manifests of the window, one a height, dropped as their height leaves. */
 class Module implements Served {
@@ -121,9 +112,7 @@ describe("the window of 20 heights through the routes", () => {
   const manifests = new Map<number, Manifest>();
 
   beforeAll(async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "window-routes-"));
-    folders.push(dir);
-    follower = await startFollower(chain, new StandInEngine({ profile: SMALL }), SMALL, { window: { folder: windowFolder(dir) } });
+    follower = await startFollower(chain, new StandInEngine({ profile: SMALL }), SMALL, { window: {} });
     module = new Module(SMALL, follower);
     manifests.set(START, module.state.manifest(START)!);
     const listening = await listen(module);
@@ -191,11 +180,9 @@ describe("a name that stops following inside the window through the routes", () 
     // 39,000 records of 98 bytes in 8 tables of 5,120; the step from 40,500 needs a ninth: it stops at height 4, at 40,600.
     const names: readonly NameSpec[] = [{ name: "commitments", layout: "records", recordBytes: 98, initial: 39_000, appended: [0, 0] }];
     const chain = new TestChain("stopped", names, 1);
-    const dir = mkdtempSync(path.join(tmpdir(), "window-routes-stopped-"));
-    folders.push(dir);
     const follower = await startFollower(chain, new StandInEngine({ profile: SPLIT }), SPLIT, {
       sizing: { commitments: { chunk: 1500, margin: 700 } },
-      window: { folder: windowFolder(dir) },
+      window: {},
       onBuildError: () => {},
     });
     const hex = (byte: string): string => byte.repeat(32);
@@ -249,10 +236,8 @@ describe("a split inside the window through the routes", () => {
     // `commitments` alone (a group record does not fit a table of 2^18 cells): a manifest of the one name.
     const names: readonly NameSpec[] = [{ name: "commitments", layout: "records", recordBytes: 98, initial: 3000, appended: [90, 110] }];
     const chain = new TestChain("split", names, 1).grow(30);
-    const dir = mkdtempSync(path.join(tmpdir(), "window-routes-split-"));
-    folders.push(dir);
     const engine = new StandInEngine({ profile: SPLIT });
-    const follower = await startFollower(chain, engine, SPLIT, { sizing: { commitments: { chunk: 1500, margin: 700 } }, window: { folder: windowFolder(dir) } });
+    const follower = await startFollower(chain, engine, SPLIT, { sizing: { commitments: { chunk: 1500, margin: 700 } }, window: {} });
     const hex = (byte: string): string => byte.repeat(32);
     const manifestNow = (): Manifest => {
       const v = follower.view("commitments");

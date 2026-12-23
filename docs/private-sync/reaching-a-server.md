@@ -52,7 +52,7 @@ range, or a body labelled `application/json` or `application/octet-stream`.
   origin is answered `204` with the methods of its path and the request headers a page may send: `Content-Type`,
   `If-Match` and `Range`. Every answer to an allowed origin, a refusal included, carries `Access-Control-Allow-Origin`
   and lets the page read these answer headers: `Accept-Ranges`, `Allow`, `Content-Range`, `ETag`,
-  `Retry-After` (sent with `503 not-ready` and `409 height-ahead`), `X-Umbra-Config-Hash`, `X-Umbra-Hash`,
+  `Retry-After` (sent with `503 not-ready`, `503 height-busy` and `409 height-ahead`), `X-Umbra-Config-Hash`, `X-Umbra-Hash`,
   `X-Umbra-Height`, `X-Umbra-Version` and `X-Umbra-View`. A page of an origin the setting does not allow gets the
   answer a server without the setting gives, which its browser hides from it.
 - **Without the setting** a preflight is answered `405` and no answer allows another origin, so the browser blocks
