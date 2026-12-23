@@ -454,7 +454,7 @@ export class FollowedName {
           before: plan.before,
         });
       } finally {
-        // The states it read from their files stay loaded: counted in the budget, the least recently used unloaded.
+        // The states it read from their files stay loaded until the next publication, counted in the budget.
         this.#files?.used(plan.states.values());
       }
     }

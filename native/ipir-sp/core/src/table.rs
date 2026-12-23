@@ -1806,8 +1806,8 @@ impl Table {
     /// are those a table built whole at that height gives the same requests, laid end to end; their generation is the
     /// snapshot's.
     ///
-    /// The call is checked as [`Table::respond`] checks it (the same refusals). Refused as `Invalid`, before any file
-    /// is read: no block or more than the snapshot serves; a state of another table or of a block not answered, or two
+    /// The call is checked as [`Table::respond`] checks it (the same refusals). Refused as `Invalid`, before any state
+    /// is waited for: no block or more than the snapshot serves; a state of another table or of a block not answered, or two
     /// of one block; a cell outside the table or named twice; and a cell of an answered block given no state whose
     /// value then is not its value now, since that block's state now would pack it into an answer that decodes to
     /// other cells, with nothing to show it. A state's file that cannot be read, or holds another state, fails the

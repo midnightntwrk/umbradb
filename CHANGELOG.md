@@ -363,18 +363,26 @@ adheres to [Semantic Versioning](https://semver.org/).
   backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
   built with either alone is refused: build it again (`npm run build:native`).
 - The private sync tables answer every height of a window: the heights published since the follower started, up to
-  the last 20 (`window: { folder, heights?, loadedBytes? }` of the follower; without it, the latest height alone).
+  the last 20 (`window: { folder, heights?, loadedHeights?, loadedBytes? }` of the follower; without it, the latest
+  height alone).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
   shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
   each height wrote with their values before, the blocks each height replaced (their states written to the window's
-  folder, `windowFolder(path)`, kept loaded within a byte budget, 512 MiB by default, the least recently used
-  unloaded first; a state an answer reads from its file stays loaded for the next calls) and the shape before each
+  folder, `windowFolder(path)`, and kept loaded while one of the latest 3 heights needs them, below) and the shape
+  before each
   height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
+- `loadedHeights` of `mod-shielded` and `mod-dust` (3 by default, operational; `window.loadedHeights` of the follower):
+  how many of the latest heights are answered from memory alone. A replaced block's state that none of them needs is
+  unloaded at each publication; a call at an older height reads it from its file, and it stays loaded until the next
+  publication. The byte budget (512 MiB a module) stays as a bound, the least recently used unloaded first. Calls that
+  need the same state at once share one read of its file, on threads kept for these reads. The add-on's interface
+  version is now 9: build it again (`npm run build:native`). Operator guide "The tables following the chain" and the two
+  modules' settings.
 - What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
   does not export): a registry their submodules register with, each giving a name's file, its table or both and a
   builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);

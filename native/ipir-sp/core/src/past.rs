@@ -1,7 +1,8 @@
 //! Answers at earlier heights. A serve hands back the compiled blocks it replaced ([`crate::ServedSet::previous`]); a
 //! [`PastBlock`] keeps one of them for the answers at the heights it served: its masks, and its compiled state, in
-//! memory or written to a file and read back (an answer that reads the file keeps the state read in memory, until the
-//! caller unloads it again). [`crate::Table::respond_past`] answers a call as the table was before
+//! memory or written to a file and read back. The first answer that needs an unloaded state starts one read of its
+//! file, on one of the threads kept for it ([`READ_THREADS`]); the answers that need it meanwhile wait for that read,
+//! and the state read stays in memory until the caller unloads it again. [`crate::Table::respond_past`] answers a call as the table was before
 //! the cells written since: the first pass over the current cells of the blocks served then, those cells taken back,
 //! each block that changed packed with its state of then and the others with the current one.
 //!
@@ -15,8 +16,10 @@ use ipir_sp::native::{packing_state_from_bytes, packing_state_to_bytes, NativePu
 use reinspiring::native::NativePreprocessed;
 use std::fs::File;
 use std::io::Read;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
 /// A column block a serve replaced, kept for answers at the heights it served. It starts whole: the block as it was
 /// served, its cells and its compiled state. [`PastBlock::store`] writes its compiled state to a file and keeps only
@@ -30,7 +33,7 @@ pub struct PastBlock {
     setup: Arc<NativePublicSetup>,
     masks: Vec<u8>,
     cells_bytes: usize,
-    /// Shared with the answers that opened its file ([`Source::File`]), which put the state they read back.
+    /// Shared with the read of its file ([`Reading`]), which puts the state it read back.
     kept: Arc<Mutex<Kept>>,
 }
 
@@ -42,12 +45,170 @@ struct Kept {
     loaded: Option<Arc<NativePreprocessed>>,
     /// The file its state was stored to or loaded from, and the label it was written under.
     file: Option<(PathBuf, Vec<u8>)>,
-    /// Times an answer read its state from its file.
+    /// The read of that file under way, which the answers that need the state join.
+    reading: Option<Arc<Reading>>,
+    /// Times its file was read for answers.
     reads: usize,
 }
 
-fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
-    kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Threads that read stored states for answers, started at the first read. None is a worker of rayon's pool, so a read
+/// ends whatever the answers are doing. Each holds one file's bytes at a time beside the state it makes of them; further
+/// reads wait their turn.
+pub const READ_THREADS: usize = 4;
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Queues `job` on the threads that read stored states. False when none of them could be started.
+fn on_read_thread(job: Job) -> bool {
+    static QUEUE: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        let started = (0..READ_THREADS)
+            .filter(|i| {
+                let receiver = receiver.clone();
+                std::thread::Builder::new()
+                    .name(format!("ipir-sp-past-read-{i}"))
+                    .spawn(move || loop {
+                        let next = lock(&receiver).recv();
+                        match next {
+                            // A read catches its own panics; this keeps the thread if an answer's step does not.
+                            Ok(job) => drop(catch_unwind(AssertUnwindSafe(job))),
+                            Err(_) => break,
+                        }
+                    })
+                    .is_ok()
+            })
+            .count();
+        (started > 0).then_some(sender)
+    });
+    queue
+        .as_ref()
+        .is_some_and(|sender| sender.send(job).is_ok())
+}
+
+/// One read of a stored state, shared by every answer that needs the state while it runs, on one of the
+/// [`READ_THREADS`].
+struct Reading {
+    progress: Mutex<Progress>,
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct Progress {
+    /// What the read gave, once it ended.
+    outcome: Option<Result<Arc<NativePreprocessed>, Error>>,
+    /// Run when it ends, on its thread.
+    then: Vec<Box<dyn FnOnce() + Send>>,
+}
+
+impl Reading {
+    /// Starts reading the state of `kept`'s block from `file`, which was opened at `path` and written under `label`. The
+    /// state read becomes the block's, if the block is still kept, still stands for that file and holds no state. A file
+    /// that cannot be read, or whose bytes are not a state of `label` and `setup`, is a failure (`Failed`).
+    fn start(
+        index: usize,
+        mut file: File,
+        path: PathBuf,
+        label: Vec<u8>,
+        setup: Arc<NativePublicSetup>,
+        kept: Weak<Mutex<Kept>>,
+    ) -> Result<Arc<Self>, Error> {
+        let reading = Arc::new(Self {
+            progress: Mutex::default(),
+            ended: Condvar::new(),
+        });
+        let shared = reading.clone();
+        let work = move || {
+            let read = || {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).map_err(|e| {
+                    Error::failed(format!(
+                        "the stored state of block {index} cannot be read from {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                packing_state_from_bytes(&setup, &bytes, &label).map_err(|e| {
+                    Error::failed(format!(
+                        "the stored state of block {index} in {} is refused: {e}",
+                        path.display()
+                    ))
+                })
+            };
+            let outcome = catch_unwind(AssertUnwindSafe(read))
+                .unwrap_or_else(|_| {
+                    Err(Error::failed(format!(
+                        "reading the stored state of block {index} panicked"
+                    )))
+                })
+                .map(Arc::new);
+            if let Some(kept) = kept.upgrade() {
+                let mut kept = lock(&kept);
+                // Not when the block was stored or loaded anew meanwhile: it stands for another file then.
+                if kept
+                    .reading
+                    .as_ref()
+                    .is_some_and(|now| Arc::ptr_eq(now, &shared))
+                {
+                    kept.reading = None;
+                    if let (Ok(state), None, None) = (&outcome, &kept.whole, &kept.loaded) {
+                        kept.loaded = Some(state.clone());
+                    }
+                }
+            }
+            shared.end(outcome);
+        };
+        if on_read_thread(Box::new(work)) {
+            Ok(reading)
+        } else {
+            Err(Error::failed(format!(
+                "no thread to read the stored state of block {index}"
+            )))
+        }
+    }
+
+    fn end(&self, outcome: Result<Arc<NativePreprocessed>, Error>) {
+        let then = {
+            let mut progress = lock(&self.progress);
+            progress.outcome = Some(outcome);
+            std::mem::take(&mut progress.then)
+        };
+        self.ended.notify_all();
+        for run in then {
+            run();
+        }
+    }
+
+    /// Runs `then` when the read has ended: now, or on the read's thread.
+    fn after(&self, then: Box<dyn FnOnce() + Send>) {
+        let mut progress = lock(&self.progress);
+        if progress.outcome.is_none() {
+            progress.then.push(then);
+            return;
+        }
+        drop(progress);
+        then();
+    }
+
+    /// What the read gave, waited for.
+    fn outcome(&self) -> Result<Arc<NativePreprocessed>, Error> {
+        let mut progress = lock(&self.progress);
+        loop {
+            if let Some(outcome) = &progress.outcome {
+                return outcome.clone();
+            }
+            progress = self
+                .ended
+                .wait(progress)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
 }
 
 /// What a [`PastBlock`] holds now.
@@ -68,14 +229,14 @@ pub struct PastInfo {
     /// Bytes it holds in memory: the cells and the compiled state while whole, the compiled state once stored, none
     /// once unloaded.
     pub bytes: usize,
-    /// Times an answer read its state from its file: once after each unload while it is answered, as the state read
-    /// stays in memory.
+    /// Times its file was read for answers: once after each unload while it is answered, however many answers need it at
+    /// once, as they share the read and the state read stays in memory.
     pub reads: usize,
 }
 
 /// A replaced block's compiled state as an answer takes it when it is asked for ([`PastBlock::take`]): in memory, or
-/// its file, opened then, so that the file's removal afterwards does not reach the answer. The state read from a file
-/// is put back into its block, if the block is still kept, stands for that file and holds no state.
+/// being read from its file, which was opened then or before, so that the file's removal afterwards does not reach the
+/// answer.
 pub struct PastState {
     pub(crate) table: u64,
     pub(crate) index: usize,
@@ -86,14 +247,7 @@ pub struct PastState {
 enum Source {
     Whole(Arc<ServedBlock>),
     Loaded(Arc<NativePreprocessed>),
-    File {
-        file: File,
-        path: PathBuf,
-        label: Vec<u8>,
-        setup: Arc<NativePublicSetup>,
-        /// The block's kept state, unless the block was let go since.
-        block: Weak<Mutex<Kept>>,
-    },
+    Reading(Arc<Reading>),
 }
 
 /// A state ready for the packing: in memory, read from its file if it had to be.
@@ -117,53 +271,13 @@ impl PastState {
         self.index
     }
 
-    /// The state in memory, its file read if it is one: a file that cannot be read, or whose bytes are not a state of
-    /// this block's label and setup, is a failure (`Failed`), never another state. A state read from its file is kept
-    /// in its block, as [`PastBlock::load`] keeps one, when the block is still kept, stands for that file and holds no
-    /// state: the answers after this one read no file until the block is unloaded again.
+    /// The state in memory, the read of its file waited for: a file that cannot be read, or whose bytes are not a state
+    /// of this block's label and setup, is a failure (`Failed`), never another state.
     pub(crate) fn hold(self) -> Result<HeldState, Error> {
         match self.source {
             Source::Whole(block) => Ok(HeldState::Whole(block)),
             Source::Loaded(state) => Ok(HeldState::Loaded(state)),
-            Source::File {
-                mut file,
-                path,
-                label,
-                setup,
-                block,
-            } => {
-                let block = block.upgrade();
-                if let Some(kept) = &block {
-                    lock(kept).reads += 1;
-                }
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes).map_err(|e| {
-                    Error::failed(format!(
-                        "the stored state of block {} cannot be read from {}: {e}",
-                        self.index,
-                        path.display()
-                    ))
-                })?;
-                let state = packing_state_from_bytes(&setup, &bytes, &label).map_err(|e| {
-                    Error::failed(format!(
-                        "the stored state of block {} in {} is refused: {e}",
-                        self.index,
-                        path.display()
-                    ))
-                })?;
-                let state = Arc::new(state);
-                if let Some(kept) = &block {
-                    let mut kept = lock(kept);
-                    let same = kept
-                        .file
-                        .as_ref()
-                        .is_some_and(|(at, under)| *at == path && *under == label);
-                    if same && kept.whole.is_none() && kept.loaded.is_none() {
-                        kept.loaded = Some(state.clone());
-                    }
-                }
-                Ok(HeldState::Loaded(state))
-            }
+            Source::Reading(reading) => reading.outcome().map(HeldState::Loaded),
         }
     }
 }
@@ -263,6 +377,7 @@ impl PastBlock {
         kept.whole = None;
         kept.loaded = Some(Arc::new(state));
         kept.file = Some((path.to_path_buf(), label.to_vec()));
+        kept.reading = None;
         Ok(bytes.len())
     }
 
@@ -289,6 +404,7 @@ impl PastBlock {
         kept.whole = None;
         kept.loaded = Some(Arc::new(state));
         kept.file = Some((path.to_path_buf(), label.to_vec()));
+        kept.reading = None;
         Ok(bytes.len())
     }
 
@@ -309,29 +425,34 @@ impl PastBlock {
         Ok(held)
     }
 
-    /// The state an answer asked now packs with: in memory, or its file, opened now (the answer keeps the state it
-    /// reads in this block).
+    /// The state an answer asked now packs with: in memory, or read from its file, by the read under way or by one that
+    /// starts now, the file opened first. The state read stays in this block.
     pub fn take(&self) -> Result<PastState, Error> {
-        let kept = self.kept();
-        let source = match (&kept.loaded, &kept.whole, &kept.file) {
-            (Some(state), _, _) => Source::Loaded(state.clone()),
-            (None, Some(block), _) => Source::Whole(block.clone()),
-            (None, None, Some((path, label))) => Source::File {
-                file: File::open(path).map_err(|e| {
-                    Error::failed(format!(
-                        "block {}'s stored state cannot be opened at {}: {e}",
-                        self.index,
-                        path.display()
-                    ))
-                })?,
-                path: path.clone(),
-                label: label.clone(),
-                setup: self.setup.clone(),
-                block: Arc::downgrade(&self.kept),
-            },
-            (None, None, None) => {
-                unreachable!("a past block is whole until stored, and keeps its file after")
-            }
+        let mut kept = self.kept();
+        let source = if let Some(state) = &kept.loaded {
+            Source::Loaded(state.clone())
+        } else if let Some(block) = &kept.whole {
+            Source::Whole(block.clone())
+        } else if let Some(reading) = &kept.reading {
+            Source::Reading(reading.clone())
+        } else {
+            let (path, label) = kept
+                .file
+                .clone()
+                .expect("a past block is whole until stored, and keeps its file after");
+            let file = File::open(&path).map_err(|e| {
+                Error::failed(format!(
+                    "block {}'s stored state cannot be opened at {}: {e}",
+                    self.index,
+                    path.display()
+                ))
+            })?;
+            let block = Arc::downgrade(&self.kept);
+            // The read's end waits for this lock, so it finds itself in `reading`.
+            let reading = Reading::start(self.index, file, path, label, self.setup.clone(), block)?;
+            kept.reads += 1;
+            kept.reading = Some(reading.clone());
+            Source::Reading(reading)
         };
         Ok(PastState {
             table: self.table,
@@ -360,4 +481,35 @@ pub struct PastCall {
     pub states: Vec<PastState>,
     /// Every cell written since, each once, with its value then. Cells of blocks not answered are not read.
     pub changes: Vec<CellBefore>,
+}
+
+impl PastCall {
+    /// Gives the call to `then` once none of its states is being read from a file: now, on this thread, or on the thread
+    /// that ends the last read. So no thread waits for a file, and [`crate::Table::respond_past`] starts with every state
+    /// in memory, or with the failure of its read.
+    pub fn when_read(self, then: impl FnOnce(Self) + Send + 'static) {
+        let readings: Vec<Arc<Reading>> = self
+            .states
+            .iter()
+            .filter_map(|state| match &state.source {
+                Source::Reading(reading) => Some(reading.clone()),
+                Source::Whole(_) | Source::Loaded(_) => None,
+            })
+            .collect();
+        // One more than the reads, taken off below: `then` runs once, after every read is asked.
+        let left = Arc::new(AtomicUsize::new(readings.len() + 1));
+        let go = Arc::new(Mutex::new(Some(move || then(self))));
+        let step = move || {
+            if left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let go = lock(&go).take();
+                if let Some(go) = go {
+                    go();
+                }
+            }
+        };
+        for reading in &readings {
+            reading.after(Box::new(step.clone()));
+        }
+        step();
+    }
 }

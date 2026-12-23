@@ -575,7 +575,7 @@ describe("the layer's objects over the add-on", () => {
         return true;
       },
       releasePast: (handle: number) => held.delete(handle),
-      pastInfo: (handle: number) => (held.has(handle) ? { block: 0, rows: 2048, whole: false, loaded: true, stored: true, bytes: 9 } : null),
+      pastInfo: (handle: number) => (held.has(handle) ? { block: 0, rows: 2048, whole: false, loaded: true, stored: true, bytes: 9, reads: 1 } : null),
       pastCount: () => held.size,
       respondPast: async (handle: number, call: Uint8Array, past: unknown) => {
         pastCalls.push(["respondPast", handle, call, past]);
@@ -591,7 +591,7 @@ describe("the layer's objects over the add-on", () => {
     expect(addon.pastCount()).toBe(1);
     expect(await old!.store("/tmp/x.past", "commitments/0/0/5-9")).toEqual({ bytes: 33_587_488, ms: 4 });
     expect(old!.unload()).toBe(true);
-    expect(old!.info()).toMatchObject({ loaded: true, stored: true, bytes: 9 });
+    expect(old!.info()).toMatchObject({ loaded: true, stored: true, bytes: 9, reads: 1 });
     expect(await rejection(old!.load("/x", "other"))).toMatchObject({ kind: "invalid" });
     await expect(old!.store("", "l")).rejects.toMatchObject({ kind: "invalid" });
     await expect(old!.store("/tmp/x.past", "")).rejects.toMatchObject({ kind: "invalid" });

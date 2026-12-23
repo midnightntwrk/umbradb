@@ -81,9 +81,11 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
 - **A past block's state is stored and read back under a label.** `store(path, label)` writes its compiled state to
   `path` in patch 0005's stored form (33,587,488 bytes a block under `ipir-sp-1`), off the JavaScript thread, reads it
   back from the bytes written, and keeps only that state in memory, the cells let go. `unload()` lets the state go
-  too (refused for a block never stored); the next answer reads the file and keeps the state it read in memory
-  (`info().loaded`), so the answers after it read no file until `unload()` again. `load(path, label)` reads a stored
-  state back, refused (`invalid`) when it is of another row count or setup, of another label (the label names the
+  too (refused for a block never stored). The next answer starts a read of the file, on one of 4 threads kept for these
+  reads, and the answers that need the state meanwhile share it; the state read stays in memory (`info().loaded`), so
+  the answers after them read no file until `unload()` again. `info().reads` counts these reads. A state can stay
+  loaded after a call that failed, too: another of its states' files could not be opened. `load(path, label)` reads a
+  stored state back, refused (`invalid`) when it is of another row count or setup, of another label (the label names the
   table, the block and the heights), cut short or damaged. The file is the caller's to remove.
 - **`answerPast(call, { blocks, states, rows, cols, before })`** answers a call as the table was at an earlier height:
   the first pass over the current cells of the first `blocks` blocks, the cells named taken back to their values then,
@@ -93,13 +95,15 @@ written. `answer-at-a-height.md` says what a wallet may assume of such an answer
   keeps every block's cells and compiled state on the host, so its past answers read them there: they run on the main
   pool, never on a thread for device calls, carry no device time and no change of placement (`deviceMs` and
   `placement` null), and leave the table's placement as it is.
-- **What it refuses** (`invalid`, before any file is read): a past block of another table or released, a state for a
+- **What it refuses** (`invalid`): a past block of another table or released, a state for a
   block not answered or two for one block, a cell outside the table or named twice, and an answered block whose cells
   changed since but that is given no state: its state now would pack the answer into one that decodes to other cells,
-  with nothing to show it. A state's file that cannot be read, or holds another state, fails the call (`failed`).
-- **What an answer takes when it is called**: the table's served blocks, the past blocks' states, and an open handle on
-  the file of each past block unloaded. An answer that started finishes whatever is released, unloaded or removed
-  after.
+  with nothing to show it. A state's file that cannot be read, or holds another state, fails every call that waits for
+  that read (`failed`); the next call reads the file again.
+- **What an answer takes when it is called**: the table's served blocks, the past blocks' states, and, for each past
+  block unloaded, the read of its file, whose handle is open by then. An answer that started finishes whatever is
+  released, unloaded or removed after. It goes to the main pool once those reads end, so no thread of the pool waits
+  for a file.
 
 ## The answer backend
 
