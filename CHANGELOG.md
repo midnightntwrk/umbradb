@@ -276,8 +276,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   shape (request, answer, a column block's masks, a call, the server's memory); the shape rule, column block first,
   for records and groups of 256 leaves (a group table at most 8 column blocks wide, 4 groups a row); a record's
   table, row and columns from its key, and back, a nullifier's record (33 bytes) by its entry's position in the
-  nullifier file; balanced tables (key mod N) and their splits; capacity at a build as the records plus one chunk,
-  with the default chunks of the six tables, and what the next record does (fits, opens a block, rebuild, split). The
+  nullifier file; balanced tables (key mod N) and their splits; capacity as the next multiple of the chunk above the
+  records, with the default chunks of the six tables, and what the next record does (fits, opens a block, rebuild,
+  split). The
   client document `docs/private-sync/common/table-layout.md`, written from the code by
   `scripts/private-sync/table-layout-document.ts`, and its test vectors in `test/private-sync/vectors/table-layout/`.
   The private sync libraries import nothing from the rest of UmbraDB (`test/private-sync/boundary.test.ts`).
@@ -332,13 +333,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   `refusals.md` in `docs/private-sync/common/` are written by `scripts/private-sync/calls-documents.ts`, with their
   vectors in `test/private-sync/vectors/calls/`.
 - The private sync tables follow the chain (`src/private-sync/tables/follow/`, server code that the table layer's own
-  index does not export). A sync module's names are built at a start from a source of their records, with room for
-  one chunk, the nullifier name among them as a name of records (a nullifier's 33-byte record at its entry's position);
+  index does not export). A sync module's names are built at a start from a source of their records, at the shape of
+  those records, the nullifier name among them as a name of records (a nullifier's 33-byte record at its entry's position);
   at each chain block every changed column block of every table is compiled aside, and publishing serves every table of
   every name in one synchronous call, so a call is answered with the tables of the height it read. A failure while a
-  height is prepared serves nothing, and one height is prepared at a time. When a name nears full, its next layout (a
-  new chunk, or more tables) is built on the add-on's build pool while the chain goes on, and switched at one height; a
-  build that fails is reported and tried again after a backoff by height.
+  height is prepared serves nothing, and one height is prepared at a time. When a name nears a multiple of its chunk
+  with another shape, or more tables, that layout is built on the add-on's build pool while the chain goes on, and
+  served from the block that reaches it; a build that fails is reported and tried again after a backoff by height.
   A name no layout of 8 tables or fewer holds stops following, reported, and the others go on; its query and masks
   routes answer 404 at every height, the window's heights before its stop included (`NoTable`). The follower fills the
   query and masks routes' seams for the height it serves: a call enters when it is made, and one processed after its
@@ -748,6 +749,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   of format 1 writes its files again from the stored rows. Each file is also served as of a height of the window,
   `GET /<module>/<height>/file/<name>`, with that height's size and etag (`410 file-changed` for `spends` or
   `generation-paths` rewritten since), so a wallet reads every file as of one height.
+- A private sync table's shape follows from its records and its module's `chunks` setting alone, and changes at the
+  block whose records reach it, so instances with the same `chunks` serve the same shapes at every height and can share
+  one address (operator guide). `margins` decides only how early the next tables are built; its default is smaller.
 - The IPIR+SP add-on checks a call's requests at once instead of one after another: before any is answered, the
   thread that answers the call and the main pool's threads each check the next request (its length, magic and setup
   identifier, its key and query decoded canonically, its SHA-256). The thread that answers never waits for the pool, so

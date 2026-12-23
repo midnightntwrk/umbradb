@@ -132,9 +132,12 @@ export interface SyncModuleOptions {
   readonly prefix: string;
   /** How many heights behind the last head told the module starts: {@link DEFAULT_START_WITHIN} by default. */
   readonly startWithin?: number;
-  /** Per name, the chunk its tables are built with: the named table's default otherwise. */
+  /**
+   * Per name, the chunk its tables are allocated by, a part of their shape (`../capacity.ts`): the named table's
+   * default otherwise. Two instances serve the same shapes when their chunks are equal.
+   */
   readonly chunks?: Readonly<Record<string, number>>;
-  /** Per name, the room left under which its next layout is built: the follower's default otherwise. */
+  /** Per name, how early its next tables are built, and nothing of what is served: the follower's default otherwise. */
   readonly margins?: Readonly<Record<string, number>>;
   /**
    * How many published heights the module serves: the follower's window, the manifests kept, and the states each

@@ -46,7 +46,9 @@ reads, which the tables answer as they were then, and on `410 file-changed` read
 
 ## When a rebuild or a split falls inside the window
 
-A table rebuilt with room for more records, or a name split into more tables, changes the call between two heights:
+A table rebuilt with room for more records, or a name split into more tables, changes the call between two heights. The
+height it happens at follows from the records and the server's `chunks` setting alone
+([table-layout.md](table-layout.md)): two servers with the same setting change at the same one.
 
 - **Each height's call is that height's.** Before the switch a name may be one table of 32 requests, after it two of
   16 each, or a table of other rows. The heights before the switch keep their layout for as long as they are in the
@@ -58,7 +60,7 @@ A table rebuilt with room for more records, or a name split into more tables, ch
 
 ## When a name stops being served inside the window
 
-A name whose table the server stops serving (its records no longer fit the tables a call can reach) is left out of
+A name whose table the server stops serving (its records need more tables than a call can reach) is left out of
 the manifests from that height on. Its query and masks routes answer `404 not-found` at every height from then, the
 heights of the window before it included, whose manifests still list its table: a wallet treats the name as absent
 and reads the latest manifest.
