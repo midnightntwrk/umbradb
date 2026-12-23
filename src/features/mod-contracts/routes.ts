@@ -4,7 +4,7 @@
  * core from `on-start-api` (`api.route`); `http` only says where HTTP serves each, under `/contracts`.
  *
  * {@link routesOf} takes where the state route reads a contract's state and the ledger parameters, which the module
- * builds from its process context and its setting `maxStateBytes`.
+ * builds from its process context and its settings.
  */
 
 import { CONTRACTS_AREA } from "../../modules/areas.js";

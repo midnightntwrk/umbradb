@@ -116,6 +116,10 @@ adheres to [Semantic Versioning](https://semver.org/).
   operations before each `log`.
 
 ### Added
+- A route may finish its answer after its database read ended: its handler returns `afterRead(finish)` in place of its
+  output, and `finish` holds no database session while it runs (module guide §7). The core's new setting
+  `apiFinishTimeoutMs` (20,000 ms) bounds it, with a 504 `query-timeout`.
+- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory.
 - A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
   the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
   `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most
@@ -372,18 +376,26 @@ adheres to [Semantic Versioning](https://semver.org/).
   backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
   built with either alone is refused: build it again (`npm run build:native`).
 - The private sync tables answer every height of a window: the heights published since the follower started, up to
-  the last 20 (`window: { folder, heights?, loadedBytes? }` of the follower; without it, the latest height alone).
+  the last 20 (`window: { folder, heights?, loadedHeights?, loadedBytes? }` of the follower; without it, the latest
+  height alone).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
   shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
   each height wrote with their values before, the blocks each height replaced (their states written to the window's
-  folder, `windowFolder(path)`, kept loaded within a byte budget, 512 MiB by default, the least recently used
-  unloaded first; a state an answer reads from its file stays loaded for the next calls) and the shape before each
+  folder, `windowFolder(path)`, and kept loaded while one of the latest 3 heights needs them, below) and the shape
+  before each
   height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
+- `loadedHeights` of `mod-shielded` and `mod-dust` (3 by default, operational; `window.loadedHeights` of the follower):
+  how many of the latest heights are answered from memory alone. A replaced block's state that none of them needs is
+  unloaded at each publication; a call at an older height reads it from its file, and it stays loaded until the next
+  publication. The byte budget (512 MiB a module) stays as a bound, the least recently used unloaded first. Calls that
+  need the same state at once share one read of its file, on threads kept for these reads. The add-on's interface
+  version is now 9: build it again (`npm run build:native`). Operator guide "The tables following the chain" and the two
+  modules' settings.
 - What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
   does not export): a registry their submodules register with, each giving a name's file, its table or both and a
   builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);
@@ -749,6 +761,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The ledger worker uses less memory, and holds the same ledger nodes at a height whether or not the process was
+  restarted (`core-ledger-state`; no resync, and no table changes):
+  - After each block whose height is a multiple of 10 it frees the ledger state it holds and empties the ledger
+    packages' caches (it did the first every 1,000 blocks from the process's start, and the second never).
+  - It keeps the stored bytes of the nodes used last, up to the new `core` setting `ledgerNodeCacheBytes` (192 MiB; 0
+    for none; operational).
+  - After a restart it loads the state of the last multiple of 10 and applies the up to nine blocks after it again,
+    which it asks of the node. It writes nothing for them, and halts if a state differs from the stored one. The states
+    since the last multiple of 10 stay stored for that, whatever `retainStates` says.
+  - A node stored in another form than its size gives halts the block (`ledger-refcount-invalid`, reason `node-form`)
+    and fails the contents hash (check `form`): up to 1,024 bytes inside its parent's row, above that a row of its own.
+  - The block trace gains `again` and `againMs`, and the worker's lines `cacheHits`, `cacheNodes`, `cacheMib` and
+    `reset`.
 - The module API sends an answer of 204, 205 or 304 with no body and adds no `Content-Type` to it, whatever body its
   handler gave. A handler gets the request's `If-None-Match` and `If-Range` besides its `Range` and `If-Match`.
 - A private-sync public file's `etag`, in its manifest and as its file route's `ETag` (`spends-chunks`' included), is
@@ -813,6 +838,14 @@ adheres to [Semantic Versioning](https://semver.org/).
   `errors`, `run-reclaim`) are removed; those files count toward their directory's floor.
 
 ### Fixed
+
+- Reading contract states no longer keeps the other routes from answering. `GET /contracts/state`, and
+  `GET /chain/blocks` with `include=contracts`, held a database session while a state was rebuilt, so ten such requests
+  held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
+  are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
+  time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
+  read every row since the contract's last change.
 
 - The ledger worker's memory no longer grows for as long as a sync runs, until a package aborts at the 4 GiB a 32-bit
   package can address (Mainnet from genesis, at block 2,947,480). The worker held one ledger state from block to block,

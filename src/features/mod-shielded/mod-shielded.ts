@@ -85,6 +85,8 @@ const perTable = z
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
  *   manifests are kept, and each public file keeps their states.
+ * - `loadedHeights`: how many of the latest heights are answered from memory alone (3). A call at an older height of
+ *   the window reads files first. It decides memory and speed, never what is served.
  * - `chunks`: per table, in records (groups for `paths`), the step its shape changes by: a table is allocated for the
  *   next multiple of it above its records; about 6 months of Mainnet's growth by default. A part of the shape:
  *   instances behind one address use the same values.
@@ -98,6 +100,7 @@ export const MOD_SHIELDED_SETTINGS = z.object({
   folder: z.string().min(1).meta({ kind: "operational" }),
   startWithin: z.int().min(0).default(100).meta({ kind: "operational" }),
   windowHeights: positive.default(20).meta({ kind: "operational" }),
+  loadedHeights: positive.default(3).meta({ kind: "operational" }),
   chunks: perTable.meta({ kind: "operational" }),
   margins: perTable.meta({ kind: "operational" }),
   ...ANSWER_BACKEND_SETTINGS,
@@ -173,6 +176,7 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
           chain: shieldedChainFacts(() => ledgerParameterReaderOf(p)),
           startWithin: settings.startWithin,
           windowHeights: settings.windowHeights,
+          loadedHeights: settings.loadedHeights,
           log,
           ...(settings.chunks === undefined ? {} : { chunks: settings.chunks }),
           ...(settings.margins === undefined ? {} : { margins: settings.margins }),

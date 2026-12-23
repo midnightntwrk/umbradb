@@ -65,6 +65,8 @@ export interface ModuleApiStart extends ApiStartup {
   readonly address?: string;
   /** `apiReadTimeoutMs`. */
   readonly apiReadTimeoutMs: number;
+  /** `apiFinishTimeoutMs`; the default unless given. */
+  readonly apiFinishTimeoutMs?: number;
   /** `apiNextHeightWaitMs`: how long a request for the next height is held at most; none is held unless given. */
   readonly nextHeightWaitMs?: number;
   readonly onError?: ModuleApiOptions["onError"];
@@ -117,6 +119,7 @@ export async function startModuleApi(input: ModuleApiStart): Promise<StartedModu
   const options: ModuleApiOptions = {
     db: input.db,
     timeoutMs: input.apiReadTimeoutMs,
+    ...(input.apiFinishTimeoutMs === undefined ? {} : { finishTimeoutMs: input.apiFinishTimeoutMs }),
     ...(input.nextHeightWaitMs === undefined ? {} : { nextHeightWaitMs: input.nextHeightWaitMs }),
     ...(input.write === undefined ? {} : { write: input.write }),
     ...(input.onError === undefined ? {} : { onError: input.onError }),

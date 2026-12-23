@@ -1,6 +1,9 @@
 //! A table allocated for a capacity of column blocks, compiled and answered block by block.
 
-use crate::backend::{AnswerBackend, AnswerFailure, Ask, CpuBackend, TableChange, CPU};
+use crate::backend::{
+    encode_coefficients, AnswerBackend, AnswerFailure, Ask, CpuBackend, TableChange, CPU,
+};
+use crate::cpu;
 use crate::hints::{Candidate, HintCache, HintsInfo};
 use crate::lane::Lane;
 use crate::past::{CellBefore, HeldState, PastBlock, PastCall};
@@ -8,7 +11,7 @@ use crate::pools::{self, Pool, Witness};
 use crate::request::{self, CheckedRequest};
 use crate::{Error, ANSWER_MAGIC, MASKS_MAGIC};
 use ipir_native_client::wire::{down, encode, packed_len};
-use ipir_sp::native::{pack_blocks, NativePublicSetup, NativeServerRequest};
+use ipir_sp::native::NativePublicSetup;
 use ipir_sp_client::{native_profile, profile::RING, TableSetup};
 use rayon::prelude::*;
 use reinspiring::{
@@ -1674,16 +1677,8 @@ impl Table {
                 "the {by} backend gave answers of the wrong shape"
             )));
         }
-        let each = 36 + 32 + body_len;
-        let mut bytes = Vec::with_capacity(requests.len() * each);
-        for (request, body) in requests.iter().zip(encoded.bodies.chunks_exact(body_len)) {
-            bytes.extend(ANSWER_MAGIC);
-            bytes.extend(self.setup.id());
-            bytes.extend(request.digest());
-            bytes.extend(body);
-        }
         Ok(Answers {
-            bytes,
+            bytes: self.lay(&requests, &encoded.bodies),
             count: requests.len(),
             generation: snapshot.generation,
             backend: by,
@@ -1691,6 +1686,21 @@ impl Table {
             device_ms: encoded.device_ms,
             placement: (!placement.is_empty()).then(|| placement.join("; ")),
         })
+    }
+
+    /// The answers to `requests` laid end to end: each one's header, then its body out of `bodies`, all of one length.
+    fn lay(&self, requests: &[CheckedRequest], bodies: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(requests.len() * (36 + 32) + bodies.len());
+        for (request, body) in requests
+            .iter()
+            .zip(bodies.chunks_exact(bodies.len() / requests.len()))
+        {
+            bytes.extend(ANSWER_MAGIC);
+            bytes.extend(self.setup.id());
+            bytes.extend(request.digest());
+            bytes.extend(body);
+        }
+        bytes
     }
 
     /// Whether the CPU answers this table's calls now, with no step pending that places it on a device again.
@@ -1764,15 +1774,10 @@ impl Table {
             .map(|(call, count)| {
                 call?;
                 let bodies = bodies.as_ref().map_err(Clone::clone)?;
-                let mut bytes = Vec::with_capacity(count * (36 + 32 + body_len));
-                for (request, body) in requests[first..first + count].iter().zip(
-                    bodies[first * body_len..(first + count) * body_len].chunks_exact(body_len),
-                ) {
-                    bytes.extend(ANSWER_MAGIC);
-                    bytes.extend(self.setup.id());
-                    bytes.extend(request.digest());
-                    bytes.extend(body);
-                }
+                let bytes = self.lay(
+                    &requests[first..first + count],
+                    &bodies[first * body_len..(first + count) * body_len],
+                );
                 first += count;
                 Ok(Answers {
                     bytes,
@@ -1801,13 +1806,13 @@ impl Table {
     /// Answers a call as the table was at an earlier height, from the served blocks of `snapshot` (taken when the call
     /// arrived) and what [`PastCall`] says changed since: the first pass over the current cells of the `past.blocks`
     /// first blocks (those served then), the cells written since taken back to their values then (one multiply-add a
-    /// cell, as patch 0004's `take_back`), and each answered block packed with the state `past.states` gives for it
-    /// (the block's state then) or, for a block not given, its state now, by patch 0005's `pack_blocks`. The answers
-    /// are those a table built whole at that height gives the same requests, laid end to end; their generation is the
-    /// snapshot's.
+    /// cell and request, as patch 0004's `take_back`), and each answered block packed with the state `past.states`
+    /// gives for it (the block's state then) or, for a block not given, its state now. Every request of the call goes
+    /// through one pass, as at the latest height ([`crate::cpu`]). The answers are those a table built whole at that
+    /// height gives the same requests, laid end to end; their generation is the snapshot's.
     ///
-    /// The call is checked as [`Table::respond`] checks it (the same refusals). Refused as `Invalid`, before any file
-    /// is read: no block or more than the snapshot serves; a state of another table or of a block not answered, or two
+    /// The call is checked as [`Table::respond`] checks it (the same refusals). Refused as `Invalid`, before any state
+    /// is waited for: no block or more than the snapshot serves; a state of another table or of a block not answered, or two
     /// of one block; a cell outside the table or named twice; and a cell of an answered block given no state whose
     /// value then is not its value now, since that block's state now would pack it into an answer that decodes to
     /// other cells, with nothing to show it. A state's file that cannot be read, or holds another state, fails the
@@ -1890,49 +1895,26 @@ impl Table {
             let index = state.index;
             chosen[index] = Some(state.hold()?);
         }
-        let states: Vec<&NativePreprocessed> = chosen
+        let blocks: Vec<cpu::Block<'_>> = chosen
             .iter()
             .zip(&snapshot.blocks)
-            .map(|(given, now)| {
-                given
+            .map(|(given, now)| cpu::Block {
+                cells: now.cells(),
+                state: given
                     .as_ref()
-                    .map_or_else(|| now.preprocessed(), HeldState::preprocessed)
+                    .map_or_else(|| now.preprocessed(), HeldState::preprocessed),
             })
             .collect();
-        let changes: Vec<&CellBefore> = past
-            .changes
-            .iter()
-            .filter(|change| (change.col as usize) < answered)
-            .collect();
-        let mask = self.setup.profile().packing().q() - 1;
-        let each = request::request_len(&self.setup);
-        let mut bytes = Vec::new();
-        for (i, raw) in call.chunks_exact(each).enumerate() {
-            let read = NativeServerRequest::read(&self.setup, raw).map_err(|e| {
-                Error::failed(format!("request {i}, checked, could not be read: {e}"))
-            })?;
-            let query = read.prepared_query();
-            let mut first = vec![0u64; answered];
-            first
-                .par_chunks_mut(RING)
-                .zip(snapshot.blocks[..past.blocks].par_iter())
-                .for_each(|(out, block)| {
-                    out.par_iter_mut()
-                        .zip(block.cells().par_chunks_exact(rows))
-                        .for_each(|(out, column)| *out = query.dot(column))
-                });
-            // Patch 0004's arithmetic: w ← (w − query[row] · (now − before)) mod q, q a power of two.
-            let lifted = read.query();
-            for change in &changes {
-                let col = change.col as usize;
-                let now = u64::from(cell_of(&snapshot.blocks[col / RING], change));
-                let x = lifted[change.row as usize]
-                    .wrapping_mul(now.wrapping_sub(u64::from(change.before)));
-                first[col] = first[col].wrapping_sub(x) & mask;
-            }
-            let (answer, _) = pack_blocks(&self.setup, &read, &first, &states).map_err(failed)?;
-            bytes.extend(answer);
-        }
+        let mut changes = past.changes;
+        changes.retain(|change| (change.col as usize) < answered);
+        let q = self.setup.profile().packing().q();
+        let coefficients =
+            cpu::answer_blocks(q, rows, &blocks, &changes, &requests, cpu::Packing::Auto)
+                .ok_or_else(|| failed("the table's modulus is not a power of two"))?
+                .map_err(failed)?;
+        let bodies = encode_coefficients(&self.setup, answered, requests.len(), &coefficients)
+            .map_err(failed)?;
+        let bytes = self.lay(&requests, &bodies);
         Ok(Answers {
             bytes,
             count: requests.len(),

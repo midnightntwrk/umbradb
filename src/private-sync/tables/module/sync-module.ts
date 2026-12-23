@@ -58,7 +58,7 @@ import { join } from "node:path";
 import { MAX_CALL_TABLES } from "../call.js";
 import { namedTable } from "../capacity.js";
 import { type FileEtagContext, fileEtag, type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
-import { type BlockChanges, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
+import { type BlockChanges, DEFAULT_LOADED_HEIGHTS, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
 import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, tableOfName, writeManifest } from "../manifest.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { type ServedState, servedState } from "../refusals.js";
@@ -144,6 +144,11 @@ export interface SyncModuleOptions {
    * public file keeps. `WINDOW_HEIGHTS` (20) by default.
    */
   readonly windowHeights?: number;
+  /**
+   * The latest heights that are answered with no file read: the follower keeps in memory what they need of the blocks
+   * replaced since. `DEFAULT_LOADED_HEIGHTS` (3) by default.
+   */
+  readonly loadedHeights?: number;
   /** `ipir-sp-1` by default. */
   readonly profile?: Profile;
   /** The heights the manifests name after a publication: the follower's window, {@link FOLLOWER_WINDOW}, by default. */
@@ -281,6 +286,7 @@ export class SyncModuleCore {
   readonly #options: SyncModuleOptions;
   readonly #startWithin: number;
   readonly #windowHeights: number;
+  readonly #loadedHeights: number;
   readonly #maxTables: number;
   readonly #window: TablesWindow;
   readonly #log: (line: string) => void;
@@ -340,6 +346,7 @@ export class SyncModuleCore {
     this.#folder = options.folder;
     this.#startWithin = whole(options.startWithin ?? DEFAULT_START_WITHIN, "the distance from the head a module starts within", 0);
     this.#windowHeights = whole(options.windowHeights ?? WINDOW_HEIGHTS, "a window's length", 1);
+    this.#loadedHeights = whole(options.loadedHeights ?? DEFAULT_LOADED_HEIGHTS, "the heights kept loaded", 1);
     this.#window = options.window ?? FOLLOWER_WINDOW;
     this.#maxTables = whole(options.maxTables ?? MAX_CALL_TABLES, "the most tables a name has", 1);
     this.#log = options.log ?? ((line) => console.warn(line));
@@ -601,7 +608,7 @@ export class SyncModuleCore {
           maxTables: this.#maxTables,
           onBuildError: (name, error) => this.#log(`${this.module}: the tables of ${name}: ${messageOf(error)}`),
           // Its past blocks' files: removed when the follower starts and when it closes.
-          window: { folder: windowFolder(join(this.#folder, WINDOW_FOLDER)), heights: this.#windowHeights },
+          window: { folder: windowFolder(join(this.#folder, WINDOW_FOLDER)), heights: this.#windowHeights, loadedHeights: this.#loadedHeights },
         },
         height,
       );

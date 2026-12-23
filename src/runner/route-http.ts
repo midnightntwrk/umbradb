@@ -41,6 +41,11 @@
  * **One height.** Each answer is read at the latest committed height and carries the chain-data headers
  * (`./envelope.ts`). Before block S commits, a route answers 503 `no-committed-height` without running its handler.
  *
+ * **After the read.** A handler that returns `afterRead(finish)` (`../modules/route.ts`) is answered by `finish`, run
+ * once the request's read ended: {@link answerAtView} then gives an {@link AnswerAfterRead}, which the module API
+ * finishes. The chain-data headers, the output's check, a `RouteError`'s answer and the queued writes are those of an
+ * output returned at once.
+ *
  * **Middleware** (`../modules/middleware.ts`): a route that lists any is bound with them and with the function that reads
  * its input, so that the module API runs them before the read, on the input the handler gets ({@link BoundMiddleware}).
  *
@@ -55,6 +60,7 @@ import type { ApiRegistry, RequestHeaders } from "../modules/declaration.js";
 import type { MiddlewareContext, RouteMiddleware } from "../modules/middleware.js";
 import type { ReadHandle, RequestWrites } from "../db/api.js";
 import {
+  AfterRead,
   type AnyBinaryQueryRoute,
   type AnyBinaryRoute,
   type AnyRoute,
@@ -103,6 +109,18 @@ export interface RouteEntry {
   readonly route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute;
 }
 
+/** A route's answer that is not made yet: `finish` makes it once the request's read ended (**After the read** above). */
+export class AnswerAfterRead {
+  readonly finish: (signal: AbortSignal) => Promise<Answer>;
+
+  constructor(finish: (signal: AbortSignal) => Promise<Answer>) {
+    this.finish = finish;
+  }
+}
+
+/** A route's handler, as the module API calls it: a raw HTTP handler that may leave its answer to finish after the read. */
+export type BoundHandler = (...given: Parameters<Parameters<ApiRegistry["http"]>[2]>) => Promise<Answer | AnswerAfterRead>;
+
 /** A route's middleware bound to HTTP: what the module API runs before it opens the request's read. */
 export interface BoundMiddleware {
   /** The functions, in the route's order: at least one. */
@@ -116,7 +134,7 @@ export interface BoundMiddleware {
 /** A route bound to HTTP: its entry, the handler the module API calls, and what runs before it. */
 export interface BoundRoute {
   readonly entry: RouteEntry;
-  readonly handler: Parameters<ApiRegistry["http"]>[2];
+  readonly handler: BoundHandler;
   /** Absent when the route lists no middleware. */
   readonly middleware?: BoundMiddleware;
 }
@@ -409,14 +427,15 @@ export function routeErrorAnswer(error: RouteError, headers: Record<string, stri
 /**
  * `answer` called at `read`'s committed height with its context (the `range` bounds in it) and chain-data headers; a
  * `RouteError` it throws is answered as {@link routeErrorAnswer} says with those headers and drops what the handler
- * queued to write, and 503 `no-committed-height` before block S without calling it.
+ * queued to write, and 503 `no-committed-height` before block S without calling it. An answer left to finish after the
+ * read is given back as one, with the same rules for its error and its writes.
  */
 export async function answerAtView(
   read: ReadHandle,
   writes: RequestWrites,
-  answerWith: (context: RouteContext, headers: Record<string, string>) => Promise<Answer>,
+  answerWith: (context: RouteContext, headers: Record<string, string>) => Promise<Answer | AnswerAfterRead>,
   range: RangeBounds = DEFAULT_RANGE_BOUNDS,
-): Promise<Answer> {
+): Promise<Answer | AnswerAfterRead> {
   let view: Awaited<ReturnType<typeof readChainDataView>>;
   try {
     view = await readChainDataView(read);
@@ -426,17 +445,22 @@ export async function answerAtView(
   }
   const headers = chainDataHeaders(view);
   const queue = new WriteQueue();
-  try {
-    const { queueWrite } = queue;
-    const context = Object.freeze({ read, height: view.height, hash: headers[CHAIN_DATA_HEADERS.hash] as string, range, queueWrite });
-    const answered = await answerWith(context, headers);
-    for (const { sql, params } of queue.close()) writes.queueWrite(sql, params);
-    return answered;
-  } catch (error) {
-    queue.close();
-    if (error instanceof RouteError) return routeErrorAnswer(error, headers);
-    throw error;
-  }
+  /** What `run` answers: its queued writes passed on, or dropped with its `RouteError` answered. */
+  const settled = async <T>(run: () => Promise<T>): Promise<T | Answer> => {
+    try {
+      const answered = await run();
+      if (!(answered instanceof AnswerAfterRead)) for (const { sql, params } of queue.close()) writes.queueWrite(sql, params);
+      return answered;
+    } catch (error) {
+      queue.close();
+      if (error instanceof RouteError) return routeErrorAnswer(error, headers);
+      throw error;
+    }
+  };
+  const { queueWrite } = queue;
+  const context = Object.freeze({ read, height: view.height, hash: headers[CHAIN_DATA_HEADERS.hash] as string, range, queueWrite });
+  const answered = await settled(() => answerWith(context, headers));
+  return answered instanceof AnswerAfterRead ? new AnswerAfterRead((signal) => settled(() => answered.finish(signal))) : answered;
 }
 
 /**
@@ -477,20 +501,26 @@ export function bindRoute(module: string, route: AnyRoute, range: RangeBounds = 
     }
   };
 
+  /** The answer with the handler's `result`, checked and written. */
+  const answerOf = (result: unknown, headers: Record<string, string>): Answer => {
+    const written = write(result);
+    if (!written.success) {
+      throw new Error(`the route ${id} built an answer its output schema refuses: ${issuesOf(written.error, "answer").join("; ")}`);
+    }
+    try {
+      return answer(200, written.data, headers);
+    } catch (error) {
+      // What the schema took and JSON has no value for: `undefined`, or a number that is not finite.
+      const why = error instanceof Error ? error.message : String(error);
+      throw new Error(`the route ${id} built an answer JSON cannot carry (${why}): an output is a JSON value, null where there is none`);
+    }
+  };
+
   const handler: BoundRoute["handler"] = (request, read, writes) =>
     answerAtView(read, writes, async (context, headers) => {
-      const result = await handle.call(route, inputOf(request), context);
-      const written = write(result);
-      if (!written.success) {
-        throw new Error(`the route ${id} built an answer its output schema refuses: ${issuesOf(written.error, "answer").join("; ")}`);
-      }
-      try {
-        return answer(200, written.data, headers);
-      } catch (error) {
-        // What the schema took and JSON has no value for: `undefined`, or a number that is not finite.
-        const why = error instanceof Error ? error.message : String(error);
-        throw new Error(`the route ${id} built an answer JSON cannot carry (${why}): an output is a JSON value, null where there is none`);
-      }
+      const result: unknown = await handle.call(route, inputOf(request), context);
+      if (result instanceof AfterRead) return new AnswerAfterRead(async (signal) => answerOf(await result.finish(signal), headers));
+      return answerOf(result, headers);
     }, range);
   return Object.freeze({ entry, handler, ...boundMiddleware(module, bound, inputOf) });
 }

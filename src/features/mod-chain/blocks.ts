@@ -7,7 +7,9 @@
  *   `from + range.heights − 1`, `range` being the core's bounds in the route's context; then it is cut where a part's
  *   core module was not active (`./parts.ts`).
  * - **The reads**: one statement per table for the whole span, by height on each table's primary key or on an index
- *   the module declares (`./sql.ts`).
+ *   the module declares (`./sql.ts`). They are all made before the first state's bytes are asked for: with `contracts`
+ *   the answer is put together once the request's read ended (`afterRead`), so that a request that waits for its states
+ *   holds no database session.
  * - **The parts**: `contracts` (each block's contract actions and its contracts' states, see below), `zswap` (each
  *   block's zswap inputs and outputs), `zswap-root` (the commitment tree's root and size after the block, from its last
  *   row at or below it) and `unshielded` (the outputs created and spent, owners as Bech32m addresses of the instance's
@@ -19,8 +21,8 @@
  *   transaction that touched it, in transaction order (`perTransaction` true). A contract with an end-of-block row and
  *   no row of its own there (only actions that did not apply named it) gets its end-of-block state. Where that module
  *   was not active the block gets the end-of-block states: it does not cut the span. With `contract`, both lists hold
- *   only those contracts. A state's bytes are loaded only for a block given; a ledger 8 state is not loaded
- *   (`refused` `ledger-v8`), nor one past the state reader's bound (`too-large`).
+ *   only those contracts. A state's bytes are asked for only for a block given, one after the other; a ledger 8 state's
+ *   are not (`refused` `ledger-v8`), and one past the state reader's bound is given without them (`too-large`).
  * - **The byte bound**: the blocks are written in height order, and the answer stops after the block with which its
  *   UTF-8 length reaches `range.bytes`: the whole answer as the output schema writes it, ending at that block (its
  *   `from`, `to`, `next`, the blocks and the commas between them). So an answer passes `range.bytes`
@@ -40,10 +42,10 @@
 
 import { z } from "zod";
 import { parentHashAt } from "../../backbone/core-block-commit/sql.js";
-import { type ContractStateRef, sharedContractStateReader } from "../../backbone/core-contract-states/read.js";
+import type { ContractStateRef } from "../../backbone/core-contract-states/read.js";
 import { CONTRACT_TX_STATES_ITEM } from "../../backbone/core-contract-tx-states/core-contract-tx-states.js";
 import type { LedgerName } from "../../ledger/types.js";
-import { invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
+import { type AfterRead, afterRead, invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
 import { blockTimeText, type ChainRouteOptions, hex0x, identifierLookup } from "./handlers.js";
 import { encodeUnshieldedAddress } from "../../helpers/bech32m.js";
 import { activeHeights, coveredEnd, PART_NEEDS, type PartNeed, unservedPart } from "./parts.js";
@@ -208,7 +210,7 @@ interface ContractsPlan {
 /** The part `contracts` for the span (see the module comment): what each block holds, before any state is loaded. */
 interface ContractsSpan {
   empty(height: bigint): boolean;
-  plan(height: bigint): Promise<ContractsPlan>;
+  plan(height: bigint): ContractsPlan;
 }
 
 /**
@@ -231,7 +233,7 @@ async function contractsSpan(
   const steps = anyRecorded ? byHeight(await contractTxStatesIn(read, from, end, addresses)) : new Map<bigint, ContractTxStateRow[]>();
   return {
     empty: (height) => !actions.has(height) && !states.has(height),
-    async plan(height) {
+    plan(height) {
       const given = (actions.get(height) ?? []).map((row): ContractAction => {
         if (row.txIndex === null || row.storedHash === null || !Buffer.from(row.storedHash).equals(Buffer.from(row.txHash))) {
           throw new Error(`mod-chain: the contract action at height ${height}, event ${row.eventIndex}, names no stored regular transaction with its hash`);
@@ -265,15 +267,15 @@ async function contractsSpan(
 }
 
 /**
- * The entry of `state`: its bytes loaded with `states`, or none with the reason: a ledger 8 state, which is not loaded;
- * `full`, the answer having reached its byte bound; a state the loader refuses as over its bound (a `RangeError`).
+ * The entry of `state`: its bytes from `bytesOf`, or none with the reason: a ledger 8 state, which is not loaded;
+ * `full`, the answer having reached its byte bound; a state refused as over the reader's bound (a `RangeError`).
  */
-async function stateEntry(states: NonNullable<ChainRouteOptions["states"]>, read: RouteContext["read"], state: StateToGive, full: boolean): Promise<ContractStateEntry> {
+async function stateEntry(bytesOf: (ref: ContractStateRef) => Promise<Uint8Array>, state: StateToGive, full: boolean): Promise<ContractStateEntry> {
   const entry = { address: state.address, txIndex: state.txIndex, ledger: state.ref.ledger };
   if (state.ref.ledger === "v8") return { ...entry, state: null, refused: "ledger-v8" };
   if (full) return { ...entry, state: null, refused: "answer-full" };
   try {
-    return { ...entry, state: hex0x(await states.load(read, state.ref)) };
+    return { ...entry, state: hex0x(await bytesOf(state.ref)) };
   } catch (error) {
     if (error instanceof RangeError) return { ...entry, state: null, refused: "too-large" };
     throw error;
@@ -301,7 +303,7 @@ function protocolVersionOf(block: BlockRow): number {
 }
 
 /** The handler of `getBlocks` (see the module comment). */
-export async function selectBlocks(options: ChainRouteOptions, input: BlocksRequest, context: RouteContext): Promise<BlocksResponse> {
+export async function selectBlocks(options: ChainRouteOptions, input: BlocksRequest, context: RouteContext): Promise<BlocksResponse | AfterRead<BlocksResponse>> {
   const parts = partsOf(input.include);
   const filter = contractsOf(input.contract);
   if (filter !== undefined && !parts.includes("contracts")) throw invalidRequest("contract: given without include=contracts");
@@ -352,67 +354,71 @@ export async function selectBlocks(options: ChainRouteOptions, input: BlocksRequ
     next: to === asked ? null : to + 1n,
     blocks,
   });
-  const states = options.states ?? sharedContractStateReader();
-  const given: RangeBlock[] = [];
-  let blockBytes = 0;
-  let parentHash = parentOfFirst;
-  for (const block of blocks) {
-    const parent = parentHash;
-    parentHash = block.hash;
-    const rows: readonly TransactionRow[] = transactions.get(block.height) ?? [];
-    const empty = rows.length === 0 && [contracts, zswap, unshielded, zswapRoot].every((part) => part === undefined || part.empty(block.height));
-    if (input.skip === "empty" && empty && block.height !== end) continue;
-    const results = new Map<number, SegmentResult[]>();
-    for (const row of segments?.get(block.height) ?? []) {
-      let list = results.get(row.txIndex);
-      if (list === undefined) results.set(row.txIndex, (list = []));
-      list.push({ segment: row.segment, success: row.success });
-    }
-    const plan = contracts === undefined ? undefined : await contracts.plan(block.height);
-    const part: ContractsPart | undefined = plan === undefined ? undefined : { perTransaction: plan.perTransaction, actions: plan.actions, states: [] };
-    const written: RangeBlock = {
-      height: block.height,
-      hash: hex0x(block.hash),
-      parentHash: hex0x(parent),
-      blockTime: blockTimeText(block.blockTimeMs),
-      protocolVersion: protocolVersionOf(block),
-      transactions: rows.map((row) => ({
-        hash: hex0x(row.txHash),
-        txIndex: row.txIndex,
-        kind: row.kind,
-        size: row.size,
-        outcome: row.outcome,
-        segments: segments === undefined ? null : (results.get(row.txIndex) ?? []),
-        identifiers: identifiers(row.height, row.txIndex),
-      })),
-      ...(part === undefined ? {} : { contracts: part }),
-      ...(zswap === undefined ? {} : { zswap: zswap.at(block.height) }),
-      ...(unshielded === undefined ? {} : { unshielded: unshielded.at(block.height) }),
-      ...(zswapRoot === undefined ? {} : { zswapRoot: zswapRoot.at(block.height) }),
-    };
-    // The answer that would end at this block, up to here: its envelope, the blocks before it with their commas, and
-    // this block with no state yet.
-    const before = writtenLength(BlocksResponse, answerEndingAt(block.height, [])) + blockBytes + given.length;
-    let whole = true;
-    if (plan !== undefined && part !== undefined) {
-      let upToState = before + writtenLength(RangeBlock, written);
-      for (const state of plan.states) {
-        const entry = await stateEntry(states, read, state, upToState >= range.bytes);
-        // A block after the answer's first is not given with a state the byte bound left out: the answer ends before it.
-        if (entry.refused === "answer-full" && given.length > 0) {
-          whole = false;
-          break;
-        }
-        upToState += writtenLength(ContractStateEntry, entry) + (part.states.length > 0 ? 1 : 0);
-        part.states.push(entry);
+  /** The answer put together from the rows above: it reads nothing but the contract states' bytes, one after the other. */
+  const answer = async (signal?: AbortSignal): Promise<BlocksResponse> => {
+    const given: RangeBlock[] = [];
+    let blockBytes = 0;
+    let parentHash = parentOfFirst;
+    for (const block of blocks) {
+      const parent = parentHash;
+      parentHash = block.hash;
+      const rows: readonly TransactionRow[] = transactions.get(block.height) ?? [];
+      const empty = rows.length === 0 && [contracts, zswap, unshielded, zswapRoot].every((part) => part === undefined || part.empty(block.height));
+      if (input.skip === "empty" && empty && block.height !== end) continue;
+      const results = new Map<number, SegmentResult[]>();
+      for (const row of segments?.get(block.height) ?? []) {
+        let list = results.get(row.txIndex);
+        if (list === undefined) results.set(row.txIndex, (list = []));
+        list.push({ segment: row.segment, success: row.success });
       }
+      const plan = contracts?.plan(block.height);
+      const part: ContractsPart | undefined = plan === undefined ? undefined : { perTransaction: plan.perTransaction, actions: plan.actions, states: [] };
+      const written: RangeBlock = {
+        height: block.height,
+        hash: hex0x(block.hash),
+        parentHash: hex0x(parent),
+        blockTime: blockTimeText(block.blockTimeMs),
+        protocolVersion: protocolVersionOf(block),
+        transactions: rows.map((row) => ({
+          hash: hex0x(row.txHash),
+          txIndex: row.txIndex,
+          kind: row.kind,
+          size: row.size,
+          outcome: row.outcome,
+          segments: segments === undefined ? null : (results.get(row.txIndex) ?? []),
+          identifiers: identifiers(row.height, row.txIndex),
+        })),
+        ...(part === undefined ? {} : { contracts: part }),
+        ...(zswap === undefined ? {} : { zswap: zswap.at(block.height) }),
+        ...(unshielded === undefined ? {} : { unshielded: unshielded.at(block.height) }),
+        ...(zswapRoot === undefined ? {} : { zswapRoot: zswapRoot.at(block.height) }),
+      };
+      // The answer that would end at this block, up to here: its envelope, the blocks before it with their commas, and
+      // this block with no state yet.
+      const before = writtenLength(BlocksResponse, answerEndingAt(block.height, [])) + blockBytes + given.length;
+      let whole = true;
+      if (plan !== undefined && part !== undefined) {
+        let upToState = before + writtenLength(RangeBlock, written);
+        for (const state of plan.states) {
+          const entry = await stateEntry((ref) => options.rebuildState(ref, signal), state, upToState >= range.bytes);
+          // A block after the answer's first is not given with a state the byte bound left out: the answer ends before it.
+          if (entry.refused === "answer-full" && given.length > 0) {
+            whole = false;
+            break;
+          }
+          upToState += writtenLength(ContractStateEntry, entry) + (part.states.length > 0 ? 1 : 0);
+          part.states.push(entry);
+        }
+      }
+      if (!whole) break;
+      given.push(written);
+      const length = writtenLength(RangeBlock, written);
+      blockBytes += length;
+      if (before + length >= range.bytes) break;
     }
-    if (!whole) break;
-    given.push(written);
-    const length = writtenLength(RangeBlock, written);
-    blockBytes += length;
-    if (before + length >= range.bytes) break;
-  }
 
-  return answerEndingAt((given.at(-1) as RangeBlock).height, given);
+    return answerEndingAt((given.at(-1) as RangeBlock).height, given);
+  };
+  // The states may have to wait for others to be rebuilt: after the read, so that the request holds no session then.
+  return contracts === undefined ? answer() : afterRead(answer);
 }

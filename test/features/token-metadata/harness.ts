@@ -269,7 +269,8 @@ export async function tokensHandler(): Promise<ApiHandler> {
   await TOKEN_METADATA_API.points["on-start-api"]!({ items: new Map(), revisions: [], publish: () => undefined } as never, {
     route: (route) => {
       const bound = bindRoute(TOKEN_METADATA_API_ID, route);
-      handlers.set(bound.entry.http.path, bound.handler);
+      // The tokens route answers inside its read, as a raw HTTP handler does.
+      handlers.set(bound.entry.http.path, bound.handler as ApiHandler);
     },
     binaryRoute: () => undefined,
     binaryQueryRoute: () => undefined,

@@ -187,6 +187,29 @@ process does not rewind them: restore a backup taken at or below `lastMatchedHei
 `/status`'s `ledger` shows `{ "lastRootMatch": "<height>" }`, the last height whose root matched in this process; it is
 null before the first check passes, and without `core-ledger-state`.
 
+## The ledger worker's memory
+
+The ledger runs in a worker thread, which holds three kinds of ledger nodes. The database holds every node, so none of
+this memory is needed to keep the data.
+
+| What it holds | Bounded by |
+|---|---|
+| The nodes of the state the blocks use, unpacked in the ledger package's WebAssembly memory | A reset after each block whose height is a multiple of 10: the worker frees them and starts again from the state's key |
+| The stored bytes of the nodes used last | The `core` entry's `ledgerNodeCacheBytes`, 192 MiB by default; resets leave it. 0 keeps none |
+| The key of each contract's shielded state | The 16,384 used last |
+
+- **After a restart** the worker loads the state of the last multiple of 10 and applies the blocks after it again, at
+  most nine, so it holds the same nodes as a process that never stopped. It asks the node for those blocks and writes
+  nothing. A block whose state differs from the stored one halts the start. The same happens when the worker thread is
+  replaced.
+- **For that** the states since the last multiple of 10 stay stored, whatever `retainStates` says.
+- **On a small host** set `ledgerNodeCacheBytes` lower. The cost is more database reads per block. The setting is
+  operational: change it at any restart.
+- **Each node has one stored form**, decided by its size: up to 1,024 bytes it is inside its parent's row, above that it
+  is a row of its own. Every block's nodes are checked against this before they are written; one in the other form
+  halts the block (`ledger-refcount-invalid`, reason `node-form`). So two databases of one chain and configuration hold
+  the same rows at each multiple of 10, however often either process was restarted.
+
 ## A paused loop on `/status`
 
 The loop that processes finalized blocks can be paused between two heights: by a host program through its handle's
@@ -325,6 +348,20 @@ MOD_CHAIN.entry({ start, config: {} }),
   parsed from an empty one, and answers `transactions: null` there.
 - **One index.** At startup UmbraDB builds the index the module declares on `core_block_parsed.transactions (tx_hash)`;
   a database that ran without the module gets it at its first start with it.
+
+## Contract states in memory
+
+A contract state is rebuilt from its stored nodes the first time it is asked for, and the states used last are kept in
+memory. Two parts of a process keep states, each up to 64 MiB, so a server that is asked for contract states can use up
+to 128 MiB more:
+
+- `mod-contracts`, for `GET /contracts/state`: its setting `stateCacheBytes` changes the limit, and 0 keeps none;
+- the reader the other modules share, for `GET /chain/blocks` with `include=contracts` and the confidential holdings:
+  its limit is fixed.
+
+A request that waits for a state to be rebuilt holds no database session. It waits up to the core's
+`apiFinishTimeoutMs` (20 s by default), then is answered 504 `query-timeout`. Many such answers mean that clients ask
+for many different old states at once: the server rebuilds them one after the other.
 
 ## Web pages on another origin: `apiCorsOrigins`
 
@@ -872,13 +909,24 @@ tables of the add-on, built at a start and changed at each chain block.
 - **The window of past heights.** A module's follower answers every height published since the process started, up to
   the last 20 (about 2 minutes at 6-second blocks): the latest and the 19 before it, the manifests' `oldestHeight` to
   `height` (`docs/private-sync/common/window.md`). A module turns it on with the follower's option `window: { folder:
-  windowFolder(path) }` (`src/private-sync/tables/window-folder.ts`); `window.heights` sets another length. Without
-  the option the follower answers the latest height alone. A restart starts the window again at one height.
+  windowFolder(path) }` (`src/private-sync/tables/window-folder.ts`); `window.heights` sets another length, and
+  `window.loadedHeights` how many of the latest heights are answered from memory alone. Without the option the follower
+  answers the latest height alone. A restart starts the window again at one height.
   - **What an answer at an earlier height costs.** The add-on answers it from the current tables: the first pass over
     the current cells of the blocks served then, one multiply-add a cell written since, and each block that changed
     since packed with its compiled state of then, on the CPU (whatever answers the latest height, a GPU included) on
-    the main pool. A state not loaded is read from its file first, and stays loaded within the budget below. No such
-    answer has been timed yet.
+    the main pool. A state not loaded is read from its file first, on one of 4 threads kept for these reads; calls
+    that need the same state meanwhile share the read. Measured on 2026-12-23 on an Apple M4 Max, on one block of
+    10,240 rows, its file in the system's cache:
+
+    | Calls | State in memory | State read from its file |
+    |---|---|---|
+    | One call of 1 request | 2 ms | 64 ms |
+    | One call of 32 requests | 52 ms | 114 ms |
+    | 48 calls of 1 request at once | 48 ms | 108 to 113 ms |
+
+    A file that is not in the system's cache takes the disk's time for 34 MB on top: 4 to 5 ms on that machine, 55 to
+    221 ms on two servers with slower disks.
   - **The folder** holds the compiled state of every column block a publication replaced, one file a block (`*.past`,
     33,587,488 bytes each under `ipir-sp-1`), written after the publication off the JavaScript thread and removed when
     the last height it served leaves the window. When every chain block changes one block of each table, a table has
@@ -886,17 +934,19 @@ tables of the add-on, built at a start and changed at each chain block.
     disk with that room: the follower removes the `*.past` files it finds there when it starts (so nothing of a killed
     process is read) and when it closes, and touches nothing else. Two followers given one folder remove each other's
     files.
-  - **The loaded budget** (`window.loadedBytes`, 512 MiB a follower by default, about 15 blocks' states): the states
-    stored or answered with most recently stay in memory, the least recently used unloaded first. An answer that needs
-    a state not loaded reads its file and keeps the state read within the budget, so the first call at one of the
-    oldest heights waits for a read of 34 MB a block that changed, and the calls after it at that height read no file
-    while the budget holds the state. A first value, to be set again from measured calls.
+  - **The states in memory** (`window.loadedHeights`, 3 by default): only those the latest 3 heights need. The latest
+    needs none, so that is 32 MiB for each block changed at each of the last 2 heights. A state is unloaded at the first
+    publication after which none of those heights needs it. An answer at an older height reads the file, and the state
+    read stays in memory until the next publication, so a wallet's next calls at that height read no file. At most
+    `window.loadedBytes` (512 MiB a follower, about 15 states) are in memory at once, the least recently used unloaded
+    first: a bound for calls at many older heights between two publications.
   - **Memory.** Beside the current tables: the cells each height of the window wrote, with their values before (a few
     kilobytes a height); a replaced block whole (its cells and compiled state, about 100 MB at 16,384 rows) from its
-    publication until its file is written; the loaded states within the budget; and after a rebuild or a split, the old
+    publication until its file is written; the states in memory, above; and after a rebuild or a split, the old
     layout whole, frozen at its last height, until that height leaves: that name's memory twice for 19 heights.
-  - **What it reports**: the follower's `window()` gives the window's heights, the loaded states' bytes, the files'
-    count and bytes, and per name and table the replaced blocks kept, their bytes in memory and the cells kept;
+  - **What it reports**: the follower's `window()` gives the window's heights, how many of them are answered from memory
+    alone, the loaded states' bytes and their bound, the files' count and bytes, and per name and table the replaced
+    blocks kept, their bytes in memory and the cells kept;
     `memory()` gives an old layout's bytes while it is kept (`kept`). A store that fails is reported to the module (with
     no handler, written to the console); the block then stays whole in memory and answers from there.
 - **The options of a followed name**: `chunk`, the step its shape changes by, in records (groups of 256 leaves for a
@@ -999,7 +1049,12 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
     its routes answer `503 not-ready`; once within the distance it builds its tables and follows every block. The
     default is a first value.
   - `windowHeights` (20): how many published heights it serves: its tables answer each of them as they were, their
-    manifests are kept, and each public file keeps their states. The window's files and memory grow with it.
+    manifests are kept, and each public file keeps their states. The window's files grow with it.
+  - `loadedHeights` (3): how many of the latest heights are answered from memory alone; a call at an older height of the
+    window reads files first. It decides memory and speed, never what is served, so instances behind one address may
+    differ in it. Each height more takes 32 MiB for every block that a chain block changes: on Mainnet, where most
+    chain blocks change the Dust `paths` table, about 32 MiB a height for `mod-dust`. 1 keeps no such state in memory;
+    `windowHeights` or more keeps every height's, up to 512 MiB a module ("The states in memory", above).
   - `chunks` and `margins`: per table (`commitments`, `nullifiers`, `paths`). `chunks` is the step the table's shape
     changes by, a part of the shape: instances behind one address use the same values. `margins` decides only how early
     the next tables are built (the tables, above). The default chunks are about 6 months of Mainnet's growth.
@@ -1109,8 +1164,9 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   resolves to the height after the file's ([Recorded history](../README.md#recorded-history)). Whatever height its
   entry starts at, the module serves from the era's first block: its files, tree positions and date map count from
   there, read from what the core stored.
-- **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20), and `chunks` and
-  `margins` per table (`paths`, `first-coins`, `generation-paths`), as `mod-shielded`'s.
+- **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20),
+  `loadedHeights` (3), and `chunks` and `margins` per table (`paths`, `first-coins`, `generation-paths`), as
+  `mod-shielded`'s.
   - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map, its
     record and its window's files (`window/`). Opening an era's folder removes the folders of other eras. The folder is
     the module's own, as `mod-shielded`'s is: a start refuses (logged, its routes answering `503 not-ready`, tried again
@@ -1352,6 +1408,7 @@ that height.
 | `knownEmptied` | 1 when the height's settle did not start from what earlier heights learned: its block did not continue the block before (a process's first height, a height made again after a failure, the height after a `COMMIT` whose answer was lost), so the keys found stored were emptied before it, or, while it ran, a key it found stored would have taken them past 500,000, which empties them before the key enters (growing to 500,000 keys empties nothing). The line of a height that commits after failed attempts has it, whatever those attempts did. |
 | `copyHits`, `copyMisses` | At `on-settle`: of the keys the reclamation's `counts` and `references` reads asked, how many the copy of the counts and child lists kept between blocks held, and how many it did not; the database is asked the second (with `reclamationCache.verify`, both). Absent with `reclamationCache.keys` 0. |
 | `copyEmptied` | 1 when the height's settle did not start from what earlier heights left in that copy: its block did not continue the block before, as for `knownEmptied`, or, while it ran, an update of the copy would have taken it past its bound, `reclamationCache.keys`, which empties it before the key or list enters. |
+| `again`, `againMs` | On the first height after a restart, or after the worker thread was replaced: how many blocks the worker applied again to hold the state before it, and the time that took. Absent when the state was loaded by its key alone. |
 | `st` | The reclamation's sizes: new, rewritten and unchanged nodes, count changes, deleted nodes, rounds, keys queued, keys unqueued, and keys whose count stays above 0. |
 | `sh` | The chain of reclamation outputs: 16 hex digits of a SHA-256 over what every height so far gave, one link per run settled (its first and last heights, its net write, the keys evicted, the rounds). Two runs of the same heights whose last `sh` are equal computed the same reclamation at every height. A build that ran a reclamation step per block in `on-compute` chained other links, so its `sh` does not compare with this one's. |
 | `txMs` | The block's transaction, from its `BEGIN` to its `COMMIT` answered. |
@@ -1379,6 +1436,9 @@ Later changes may add keys to a line for the work they measure; the files and th
 | `task.<module>.<task>` | Of `rq.tasks`: the time a module's ledger task ran (for `core-contract-logs`, `task.core-contract-logs.contract-log-sites`, its reading of the transcripts). A task's time counts in the line of the next block applied. |
 | `nodeWaitMs`, `nodeWaits` | The time the thread was blocked while the main thread read stored nodes for it, and how many times. |
 | `nodeGets`, `nodeGot` | The nodes the package asked its store for, and the nodes the main thread's answers carried. |
+| `cacheHits` | Of `nodeGets`, the nodes the worker's node cache answered (`ledgerNodeCacheBytes`). |
+| `cacheNodes`, `cacheMib` | How many nodes that cache held when the block was applied, and their bytes in MiB. |
+| `reset` | On the block after a multiple of 10: the time the worker took to empty the ledger packages. |
 | `node.<phase>`, `node.rq.<type>` | Of `nodeWaitMs`: what fell inside that phase, and inside a request of that type. |
 | `idleMs`, `transitMs` | The time no request ran, and of it the time a request already posted had not reached the thread. |
 | `queuedMs` | What the requests waited between their post and their start, less their transit. It overlaps the requests before them and is not a part of `spanMs`. |

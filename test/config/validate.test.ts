@@ -823,6 +823,7 @@ describe("absent fields take their declared defaults", () => {
       backoffCeilingMs: 30_000,
       livenessTimeoutMs: 30_000,
       apiReadTimeoutMs: 30_000,
+      apiFinishTimeoutMs: 20_000,
       apiNextHeightWaitMs: 10_000,
       apiRangeHeights: 1_000,
       apiRangeBytes: 16_777_216,
@@ -832,6 +833,7 @@ describe("absent fields take their declared defaults", () => {
       fullPageWritesOffAllowed: false,
       developmentOptIn: false,
       reclamationCache: { keys: 100_000, verify: false },
+      ledgerNodeCacheBytes: 201_326_592,
     });
   });
 

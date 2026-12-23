@@ -26,6 +26,7 @@ import type { AnyRoute } from "../../../src/modules/route.js";
 import { bindInput, bindRoute } from "../../../src/runner/route-http.js";
 import { resolveGraph } from "../../../src/modules/graph.js";
 import { resolveDeclarations } from "../../../src/runner/resolve.js";
+import { DEFAULT_CACHE_BYTES } from "../../../src/backbone/core-contract-states/read.js";
 
 /**
  * `mod-contracts` as a module: its declaration (what it requires, its setting, no table), the routes it registers, the
@@ -58,7 +59,7 @@ describe("mod-contracts' declaration", () => {
   it("is a feature module without state that requires the contract core items, and may start at any height", () => {
     expect(MOD_CONTRACTS).toMatchObject({
       id: "mod-contracts",
-      requires: ["contract-states", "ledger-state", "ledger-parameters", "ledger-events", "contract-logs", "block-parsed", "block-header", "blocks"],
+      requires: ["contract-states", "ledger-state", "ledger-parameters", "ledger-events", "contract-logs", "block-parsed", "block-header", "blocks", "db"],
       provides: [],
       migrations: [],
       startsMidChain: true,
@@ -69,11 +70,12 @@ describe("mod-contracts' declaration", () => {
     expect(build.user.map((module) => module.id)).toEqual(["mod-contracts"]);
   });
 
-  it("has one setting, maxStateBytes: 16 MiB by default, at least 1", () => {
-    expect(MOD_CONTRACTS.configSchema.parse({})).toEqual({ maxStateBytes: DEFAULT_MAX_STATE_BYTES });
-    expect(DEFAULT_MAX_STATE_BYTES).toBe(16_777_216);
-    expect(MOD_CONTRACTS.configSchema.parse({ maxStateBytes: 1 })).toEqual({ maxStateBytes: 1 });
+  it("has two settings: maxStateBytes, 16 MiB by default and at least 1, and stateCacheBytes, 64 MiB by default and 0 for none", () => {
+    expect(MOD_CONTRACTS.configSchema.parse({})).toEqual({ maxStateBytes: DEFAULT_MAX_STATE_BYTES, stateCacheBytes: DEFAULT_CACHE_BYTES });
+    expect([DEFAULT_MAX_STATE_BYTES, DEFAULT_CACHE_BYTES]).toEqual([16_777_216, 67_108_864]);
+    expect(MOD_CONTRACTS.configSchema.parse({ maxStateBytes: 1, stateCacheBytes: 0 })).toEqual({ maxStateBytes: 1, stateCacheBytes: 0 });
     for (const maxStateBytes of [0, -1, 1.5, "16"]) expect(MOD_CONTRACTS.configSchema.safeParse({ maxStateBytes }).success, String(maxStateBytes)).toBe(false);
+    for (const stateCacheBytes of [-1, 1.5, "64"]) expect(MOD_CONTRACTS.configSchema.safeParse({ stateCacheBytes }).success, String(stateCacheBytes)).toBe(false);
   });
 
   it("registers getState, getDeploy, getStates and getEvents from on-start-api, each a route the core binds", async () => {
