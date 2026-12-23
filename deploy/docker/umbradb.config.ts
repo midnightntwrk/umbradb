@@ -1,4 +1,5 @@
-// The image's configuration (deploy/docker/Dockerfile bakes it in as /app/umbradb.config.ts): a standard set of modules.
+// The images' configuration (deploy/docker/Dockerfile bakes it in as /app/umbradb.config.ts): a standard set of modules,
+// and in the umbradb-pir image, which carries the IPIR+SP add-on, the private shielded and Dust sync modules too.
 // Keep it in step with deploy/umbradb.config.ts, whose databases the published snapshots are, so a restored database
 // keeps serving every module. Mount another file over it to run something else. Settings come from the environment:
 //
@@ -18,8 +19,11 @@
 //   UMBRADB_PUBLIC_URL     the API's public base URL, for holdings-evm-rpc's MetaMask RPC URLs
 //   UMBRADB_PERSIST_SESSIONS  true keeps holdings sessions, secret keys included, in the database (default false)
 //   UMBRADB_HISTORY_FILE   where start.sh exports the database's history before each run (default /tmp/umbradb.history.json)
+//   UMBRADB_SHIELDED_FOLDER  umbradb-pir: mod-shielded's files (default /data/mod-shielded)
+//   UMBRADB_DUST_FOLDER    umbradb-pir: mod-dust's files (default /data/mod-dust)
 //
 // An empty variable counts as unset.
+import { existsSync } from "node:fs";
 import {
   CONFIDENTIAL_HOLDINGS,
   CORE_BLOCK_PARSED,
@@ -43,6 +47,16 @@ import {
   HOLDINGS_REST_API,
   MOD_CHAIN,
   MOD_CONTRACTS,
+  MOD_DUST,
+  MOD_DUST_FIRST_COINS,
+  MOD_DUST_GENERATION_PATHS,
+  MOD_DUST_PATHS,
+  MOD_DUST_SPENDS,
+  MOD_SHIELDED,
+  MOD_SHIELDED_COMMITMENTS,
+  MOD_SHIELDED_NULLIFIERS,
+  MOD_SHIELDED_OUTPUTS,
+  MOD_SHIELDED_PATHS,
   MOD_UNSHIELDED,
   TOKEN_METADATA,
   TOKEN_METADATA_API,
@@ -138,21 +152,44 @@ const holdingsEntries =
         }),
       ];
 
-// Preprod's snapshot records these private-sync modules, stopped. A restore must load every module its history names,
-// and the real ones need the native add-on this image does not build, so these stand in: same ids and version, no state.
-const PIR_IDS = [
-  "mod-shielded",
-  "mod-shielded-commitments",
-  "mod-shielded-outputs",
-  "mod-shielded-nullifiers",
-  "mod-shielded-paths",
-  "mod-dust",
-  "mod-dust-spends",
-  "mod-dust-first-coins",
-  "mod-dust-paths",
-  "mod-dust-generation-paths",
+// Where the package loads the IPIR+SP add-on from: only the umbradb-pir image has it there.
+const PIR = existsSync(new URL("./native/ipir-sp/node/ipir-sp-server.node", import.meta.url));
+
+// The add-on is built without its GPU backends. Both modules must give the same answer-backend settings.
+const PIR_SETTINGS = { answerBackends: ["cpu" as const] };
+const PIR_MODULES = [
+  MOD_SHIELDED,
+  MOD_SHIELDED_COMMITMENTS,
+  MOD_SHIELDED_OUTPUTS,
+  MOD_SHIELDED_NULLIFIERS,
+  MOD_SHIELDED_PATHS,
+  MOD_DUST,
+  MOD_DUST_SPENDS,
+  MOD_DUST_FIRST_COINS,
+  MOD_DUST_PATHS,
+  MOD_DUST_GENERATION_PATHS,
 ];
-const pirStandIns = PIR_IDS.map((id) =>
+const pirEntries = !PIR
+  ? []
+  : [
+      MOD_SHIELDED.entry({
+        start: 0,
+        config: { folder: optional("UMBRADB_SHIELDED_FOLDER") ?? "/data/mod-shielded", ...PIR_SETTINGS },
+      }),
+      MOD_SHIELDED_COMMITMENTS.entry({ start: 0, config: {} }),
+      MOD_SHIELDED_OUTPUTS.entry({ start: 0, config: {} }),
+      MOD_SHIELDED_NULLIFIERS.entry({ start: 0, config: {} }),
+      MOD_SHIELDED_PATHS.entry({ start: 0, config: {} }),
+      MOD_DUST.entry({ start: 0, config: { folder: optional("UMBRADB_DUST_FOLDER") ?? "/data/mod-dust", ...PIR_SETTINGS } }),
+      MOD_DUST_SPENDS.entry({ start: 0, config: {} }),
+      MOD_DUST_FIRST_COINS.entry({ start: 0, config: {} }),
+      MOD_DUST_PATHS.entry({ start: 0, config: {} }),
+      MOD_DUST_GENERATION_PATHS.entry({ start: 0, config: {} }),
+    ];
+
+// Without the add-on: Preprod's snapshot records the private-sync modules, stopped. A restore must load every module
+// its history names, and the real ones need the add-on, so these stand in: same ids and version, no state.
+const pirStandIns = PIR_MODULES.map(({ id }) =>
   defineModule({
     id,
     version: "0.10.0", // as the snapshot recorded it
@@ -176,7 +213,7 @@ export const modules = [
   HOLDINGS_REST_API,
   HOLDINGS_PASSPORT,
   HOLDINGS_EVM_RPC,
-  ...pirStandIns,
+  ...(PIR ? PIR_MODULES : pirStandIns),
 ];
 
 export default defineConfig({
@@ -201,5 +238,6 @@ export default defineConfig({
     TOKEN_METADATA.entry({ start: 0, config: {} }),
     TOKEN_METADATA_API.entry({ start: 0, config: {} }),
     ...holdingsEntries,
+    ...pirEntries,
   ],
 });
