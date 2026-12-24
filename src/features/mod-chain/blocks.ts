@@ -40,7 +40,6 @@
  *   below the module's own first height, where a block may not have been parsed; and each part's own (`./parts.ts`).
  */
 
-import { z } from "zod";
 import { parentHashAt } from "../../backbone/core-block-commit/sql.js";
 import type { ContractStateRef } from "../../backbone/core-contract-states/read.js";
 import { CONTRACT_TX_STATES_ITEM } from "../../backbone/core-contract-tx-states/core-contract-tx-states.js";
@@ -53,12 +52,12 @@ import {
   BLOCK_PARTS,
   type BlockPart,
   type BlocksRequest,
-  BlocksResponse,
+  type BlocksResponse,
   type ContractAction,
-  ContractStateEntry,
+  type ContractStateEntry,
   type ContractsPart,
   MAX_CONTRACT_FILTER,
-  RangeBlock,
+  type RangeBlock,
   type SegmentResult,
   type UnshieldedPart,
   type ZswapPart,
@@ -282,8 +281,46 @@ async function stateEntry(bytesOf: (ref: ContractStateRef) => Promise<Uint8Array
   }
 }
 
-/** The UTF-8 length of `value` as `schema` writes it, in JSON with no whitespace. */
-const writtenLength = (schema: z.ZodType, value: unknown): number => Buffer.byteLength(JSON.stringify(z.encode(schema, value as never)), "utf8");
+/** The number of digits of a whole number from 0 up. */
+function digitsOf(value: number | bigint): number {
+  if (typeof value === "bigint" && value > Number.MAX_SAFE_INTEGER) return value.toString().length;
+  const number = Number(value);
+  let digits = 1;
+  for (let limit = 10; number >= limit; limit *= 10) digits++;
+  return digits;
+}
+
+/**
+ * The UTF-8 length of `value`, an answer or a piece of one, as the output schema writes it in JSON with no whitespace,
+ * counted from the value without writing it. It holds for what `./schemas.ts` takes here and for nothing wider:
+ * - every number is a whole one from 0 up, and every `bigint` is written as its digits in a string (`uintText`);
+ * - every string is ASCII with no character JSON escapes: hex, a name of an enum, a ledger version, a time, a Bech32m
+ *   address;
+ * - an object has the schema's fields and no other (`strictObject`), one that is undefined being left out.
+ */
+export function writtenLength(value: unknown): number {
+  switch (typeof value) {
+    case "string":
+      return value.length + 2;
+    case "bigint":
+      return digitsOf(value) + 2;
+    case "number":
+      return digitsOf(value);
+    case "boolean":
+      return value ? 4 : 5;
+  }
+  if (value === null) return 4;
+  // Each entry with the comma or the closing bracket after it, and the opening one; an empty list or object is two.
+  let length = 1;
+  if (Array.isArray(value)) {
+    for (const entry of value) length += writtenLength(entry) + 1;
+  } else {
+    const fields = value as Record<string, unknown>;
+    // `"name":` and the field.
+    for (const name in fields) if (fields[name] !== undefined) length += name.length + 3 + writtenLength(fields[name]) + 1;
+  }
+  return Math.max(length, 2);
+}
 
 /** `rows` grouped by height. */
 function byHeight<T extends { readonly height: bigint }>(rows: readonly T[]): Map<bigint, T[]> {
@@ -395,24 +432,23 @@ export async function selectBlocks(options: ChainRouteOptions, input: BlocksRequ
       };
       // The answer that would end at this block, up to here: its envelope, the blocks before it with their commas, and
       // this block with no state yet.
-      const before = writtenLength(BlocksResponse, answerEndingAt(block.height, [])) + blockBytes + given.length;
+      const before = writtenLength(answerEndingAt(block.height, [])) + blockBytes + given.length;
+      let length = writtenLength(written);
       let whole = true;
       if (plan !== undefined && part !== undefined) {
-        let upToState = before + writtenLength(RangeBlock, written);
         for (const state of plan.states) {
-          const entry = await stateEntry((ref) => options.rebuildState(ref, signal), state, upToState >= range.bytes);
+          const entry = await stateEntry((ref) => options.rebuildState(ref, signal), state, before + length >= range.bytes);
           // A block after the answer's first is not given with a state the byte bound left out: the answer ends before it.
           if (entry.refused === "answer-full" && given.length > 0) {
             whole = false;
             break;
           }
-          upToState += writtenLength(ContractStateEntry, entry) + (part.states.length > 0 ? 1 : 0);
+          length += writtenLength(entry) + (part.states.length > 0 ? 1 : 0);
           part.states.push(entry);
         }
       }
       if (!whole) break;
       given.push(written);
-      const length = writtenLength(RangeBlock, written);
       blockBytes += length;
       if (before + length >= range.bytes) break;
     }
