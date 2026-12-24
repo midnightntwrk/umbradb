@@ -115,12 +115,18 @@ const OUTPUTS = [
   [101n, 0, 2, 1, 1, bytes(0x82), 61_235n, CONTRACT],
   [105n, 0, 0, 0, 0, bytes(0x83), 61_236n, null],
 ] as const;
-/** The zswap tree where it changed: height, first free index, root. Block 104 changes it with no transaction. */
+/** A stored root whose last byte is not zero, in the ledger's form: the length byte 0x73, then the 32 bytes. */
+const storedRoot = (root: Uint8Array): Uint8Array => Uint8Array.of(0x73, ...root);
+/**
+ * The zswap tree where it changed: height, first free index, the root as `core-ledger-state` stores it, the root as the
+ * route gives it. Block 104 changes it with no transaction. The stored form cuts a root's last zero bytes: block 104 has
+ * Preprod's root at 2,449,470, stored in 32 bytes, and block 105 the zero root, stored in one.
+ */
 const TREE = [
-  [100n, 61_234n, bytes(0x60)],
-  [101n, 61_236n, bytes(0x61)],
-  [104n, 61_236n, bytes(0x64)],
-  [105n, 61_237n, bytes(0x65)],
+  [100n, 61_234n, storedRoot(bytes(0x60)), hex(bytes(0x60))],
+  [101n, 61_236n, storedRoot(bytes(0x61)), hex(bytes(0x61))],
+  [104n, 61_236n, Buffer.from("6f7190d05dc31bb1f3e63262ed19b0f0116c1ab214a4a335d91d4caf57c1b560", "hex"), "0x7190d05dc31bb1f3e63262ed19b0f0116c1ab214a4a335d91d4caf57c1b56000"],
+  [105n, 61_237n, Uint8Array.of(0), hex(bytes(0))],
 ] as const;
 /**
  * Unshielded outputs: intent hash, output number, owner, value, created at (height, transaction, seq), spent at
@@ -535,13 +541,13 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
     });
   });
 
-  it("FR-036: zswapRoot is the root and first free index of the tree's last row at or below each block", async () => {
+  it("FR-036: zswapRoot is the root, as 32 bytes, and first free index of the tree's last row at or below each block", async () => {
     await withChain(async (db) => {
       const roots = (await ask(db, { from: "100", to: "105", include: "zswap-root" })).blocks.map((block: any) => block.zswapRoot);
-      const tree = (root: number, firstFree: string) => ({ root: hex(bytes(root)), firstFree });
-      expect(roots).toEqual([tree(0x60, "61234"), tree(0x61, "61236"), tree(0x61, "61236"), tree(0x61, "61236"), tree(0x64, "61236"), tree(0x65, "61237")]);
+      const [at100, at101, at104, at105] = TREE.map(([, firstFree, , root]) => ({ root, firstFree: String(firstFree) }));
+      expect(roots).toEqual([at100, at101, at101, at101, at104, at105]);
       // A span that starts between two rows reads the row below it.
-      expect((await ask(db, { from: "103", to: "103", include: "zswap-root" })).blocks[0].zswapRoot).toEqual(tree(0x61, "61236"));
+      expect((await ask(db, { from: "103", to: "103", include: "zswap-root" })).blocks[0].zswapRoot).toEqual(at101);
     });
   });
 

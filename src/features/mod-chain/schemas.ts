@@ -184,7 +184,7 @@ export type ZswapPart = z.output<typeof ZswapPart>;
 
 /** The part `zswap-root`: the zswap commitment tree's root and size (its first free index) after the block. */
 export const ZswapRootPart = z.strictObject({
-  root: partBytes().describe("the tree's root after the block, 32 bytes as 0x hex"),
+  root: partBytes().describe("the tree's root after the block, its 32 little-endian bytes as 0x hex"),
   firstFree: uintText(64).describe("the tree's first free index after the block: its size"),
 });
 export type ZswapRootPart = z.output<typeof ZswapRootPart>;
