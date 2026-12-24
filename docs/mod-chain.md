@@ -154,7 +154,7 @@ range at a time and continues from `next`.
 | Parameter | Meaning |
 |---|---|
 | `from` | the first height; at or above `mod-chain`'s own first height, at or below the committed height |
-| `to` | the last height; the committed height without it |
+| `to` | the last height; without it, an answer covers 10 heights at most |
 | `include` | the parts, comma-separated, each once: `contracts`, `zswap`, `unshielded`, `zswap-root`, `mints` |
 | `contract` | only with `include=contracts`: 1 to 100 contract addresses, comma-separated |
 | `skip` | `empty`: leave out each block with no transaction and nothing in the requested parts, except the answer's last block |
@@ -166,6 +166,8 @@ range at a time and continues from `next`.
   do not all fit is left for the next answer; only an answer's first block can hold states without their bytes
   (`refused` `answer-full`). Both are settings of the `core` entry (1,000 heights and 16 MiB by default); the module
   holds no limit of its own.
+- **Give `to` to read a long range.** Without it an answer covers 10 heights at most; with it, up to
+  `apiRangeHeights`. `to` may be above the committed height, so `to = from + 999` reads as much as there is.
 - **`to` and `next`.** `to` is the last height given, and `next` the height after it, or `null` when `to` is the
   request's `to` (the committed height when the request gives none). A client asks again from `next`; a `next` above
   the committed height is answered once `getHead` passes it.

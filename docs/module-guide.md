@@ -658,6 +658,11 @@ counts and queue (after a restart, for one).
     wrote reaches `range.bytes`, always giving at least one. It tells the client where to continue (the height after
     the last one given). A route never adds a limit, queue or retry rule of its own: the operator sets the bounds, for
     every such route at once.
+  - **A route that answers a list gives 10 items when the request does not say how many**, the same on every route:
+    use `DEFAULT_LIST_LIMIT`, exported by `umbradb`, and no number of your own. The request asks for more with `limit`,
+    up to a maximum the route declares, and the answer says where to continue (`nextCursor`, below). On a range of
+    heights, the default applies when the request leaves the last height out:
+    `Math.min(DEFAULT_LIST_LIMIT, range.heights)`.
   - **Documentation:** with the core setting `apiDocs: "spec"`, `GET /openapi.json` on the module API is an
     OpenAPI 3.1 document of every route, and `GET /asyncapi.json` an AsyncAPI 3.0 document of every topic, built from
     your schemas; `"ui"` also serves Swagger UI at `/docs` and AsyncAPI's renderer at `/docs/events`.

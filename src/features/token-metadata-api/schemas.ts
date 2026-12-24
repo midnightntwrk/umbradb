@@ -13,12 +13,13 @@
 import { z } from "zod";
 import { hashHex, hexBytes } from "../../config/core-settings.js";
 import { uintText } from "../../helpers/bigint-text.js";
+import { DEFAULT_LIST_LIMIT } from "../../modules/route.js";
 import { UINT_MAX_BYTES } from "../token-metadata/codec/index.js";
 
 /** The most colors one request may carry. */
 export const MAX_COLORS = 100;
 /** A page of tokens: `DEFAULT_LIMIT` unless the request's `limit` says, and never more than `MAX_LIMIT`. */
-export const DEFAULT_LIMIT = 20;
+export const DEFAULT_LIMIT = DEFAULT_LIST_LIMIT;
 export const MAX_LIMIT = 100;
 /** The most members listed in a symbol group (all are counted in `memberCount`). */
 export const MAX_GROUP_MEMBERS = 100;
@@ -85,7 +86,7 @@ export const TokensRequest = z
     contract: hash32().optional(),
     domainSep: hash32().optional(),
     kind: Kind.optional(),
-    limit: z.int().min(1).max(MAX_LIMIT).optional(),
+    limit: z.int().min(1).max(MAX_LIMIT).optional().describe(`tokens a page, 1 to ${MAX_LIMIT}; ${DEFAULT_LIMIT} when absent`),
     cursor: z
       .string()
       .regex(/^[A-Za-z0-9_-]{1,2048}$/, { error: "expected a cursor this route gave" })

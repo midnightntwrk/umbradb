@@ -3,9 +3,9 @@
  * gives them and the parts the request names, all read at the request's committed height. That height and its block
  * hash are in the answer's `X-Umbra-Height` and `X-Umbra-Hash` headers, not in the body.
  *
- * - **The span** runs from `from` to the smallest of `to` (the committed height without it), the committed height and
- *   `from + range.heights − 1`, `range` being the core's bounds in the route's context; then it is cut where a part's
- *   core module was not active (`./parts.ts`).
+ * - **The span** runs from `from` to the smallest of `to`, the committed height and `from + range.heights − 1`, `range`
+ *   being the core's bounds in the route's context. Without `to` it covers `DEFAULT_LIST_LIMIT` heights at most. Then it
+ *   is cut where a part's core module was not active (`./parts.ts`).
  * - **The reads**: one statement per table for the whole span, by height on each table's primary key or on an index
  *   the module declares (`./sql.ts`). They are all made before the first state's bytes are asked for: with `contracts`
  *   the answer is put together once the request's read ended (`afterRead`), so that a request that waits for its states
@@ -44,7 +44,7 @@ import { parentHashAt } from "../../backbone/core-block-commit/sql.js";
 import type { ContractStateRef } from "../../backbone/core-contract-states/read.js";
 import { CONTRACT_TX_STATES_ITEM } from "../../backbone/core-contract-tx-states/core-contract-tx-states.js";
 import type { LedgerName } from "../../ledger/types.js";
-import { type AfterRead, afterRead, invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
+import { type AfterRead, afterRead, DEFAULT_LIST_LIMIT, invalidRequest, type RouteContext, RouteError } from "../../modules/route.js";
 import { blockTimeText, type ChainRouteOptions, hex0x, identifierLookup } from "./handlers.js";
 import { encodeUnshieldedAddress } from "../../helpers/bech32m.js";
 import { activeHeights, coveredEnd, PART_NEEDS, type PartNeed, unservedPart } from "./parts.js";
@@ -357,7 +357,8 @@ export async function selectBlocks(options: ChainRouteOptions, input: BlocksRequ
   }
 
   const asked = input.to ?? committed;
-  let end = from + BigInt(range.heights) - 1n;
+  const heights = input.to === undefined ? Math.min(DEFAULT_LIST_LIMIT, range.heights) : range.heights;
+  let end = from + BigInt(heights) - 1n;
   if (asked < end) end = asked;
   if (committed < end) end = committed;
   const needs = parts.flatMap((part): PartNeed[] => {

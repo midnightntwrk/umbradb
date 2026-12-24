@@ -293,6 +293,25 @@ describe.each(BACKENDS)("mod-chain's getBlocks on $name", (backend) => {
     });
   });
 
+  it("covers 10 heights at most without to, whose next leads to the rest, and up to range.heights with it", async () => {
+    await withChain(async (db) => {
+      await db.transaction(async (tx) => {
+        for (let height = 106n; height <= 125n; height++) await insertBlockRow(tx, { height, hash: blockHash(height), timestampMs: timeMs(height) });
+      });
+      const spans: [string, string, string | null, number][] = [];
+      let from: string | null = "100";
+      while (from !== null) {
+        const answer = await ask(db, { from }, 125n);
+        spans.push([answer.from, answer.to, answer.next, answer.blocks.length]);
+        from = answer.next;
+      }
+      expect(spans).toEqual([["100", "109", "110", 10], ["110", "119", "120", 10], ["120", "125", null, 6]]);
+      // With to, above the committed height too, the operator's bound alone holds; a bound below 10 holds without to.
+      expect(await ask(db, { from: "100", to: "1099" }, 125n)).toMatchObject({ to: "125", next: "126" });
+      expect(await ask(db, { from: "100" }, 125n, { heights: 2, bytes: DEFAULT_RANGE_BOUNDS.bytes })).toMatchObject({ to: "101", next: "102" });
+    });
+  });
+
   it("FR-021, SC-003: stops after the block with which the whole answer's written bytes reach range.bytes, and holds at least one block", async () => {
     await withChain(async (db) => {
       const bounded = (limit: number) => ask(db, { from: "100", to: "105" }, 105n, { heights: 1_000, bytes: limit });
