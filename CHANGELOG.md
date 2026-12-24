@@ -116,6 +116,10 @@ adheres to [Semantic Versioning](https://semver.org/).
     `ledger-events`' `events` table is refused at start (`invalid-declaration`): name the kind's table instead.
 
 ### Changed
+- A route's JSON answer is checked and written in one pass, by a writer the core makes from the route's output schema,
+  where it was copied to check it and then written. Answers and errors are the same, byte for byte. A schema with a
+  part the writer does not cover (a record, a tuple, a default, a codec other than `uintText` and `bigintText`) is
+  answered as before.
 - The transcript reading of `core-contract-logs` is linear in a program's length (one pass), where it scanned the
   operations before each `log`.
 

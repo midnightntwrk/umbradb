@@ -28,7 +28,7 @@
  * the values sent: at most three problems, each name and rule cut to a fixed length. A message a schema writes itself
  * (`{ error: … }`) is sent as written, so it must hold nothing of the input.
  *
- * **Answer.** The handler's output is written with the output schema (`z.encode`), which checks it. One it refuses, or
+ * **Answer.** The handler's output is written with the output schema (as `z.encode` does), which checks it. One it refuses, or
  * that JSON has no value for (`undefined`, a number that is not finite), is a bug in the module: it is thrown, so the
  * module API answers 500 `internal-error` and reports it, and nothing half-right is sent. Otherwise what the schema wrote is sent, as ASCII JSON ({@link encodeAsciiJson}) with
  * {@link JSON_HEADERS}.
@@ -75,6 +75,7 @@ import {
 import { writtenSide } from "../helpers/bigint-text.js";
 import { encodeAsciiJson, readExactNumber } from "./api-json.js";
 import { CHAIN_DATA_HEADERS, chainDataHeaders, NO_COMMITTED_HEIGHT_STATUS, readChainDataView } from "./envelope.js";
+import { jsonWriter } from "./json-writer.js";
 import { WriteQueue } from "./write-queue.js";
 
 /** A JSON Schema, as `z.toJSONSchema` writes it. */
@@ -178,10 +179,14 @@ type Scalar = "string" | "number" | "boolean";
 /** An answer of a route, as its HTTP handler gives it. */
 export type Answer = { status: number; headers: Record<string, string>; body: string | Uint8Array };
 
-export const answer = (status: number, body: unknown, headers: Record<string, string> = {}): Answer => ({
+export const answer = (status: number, body: unknown, headers: Record<string, string> = {}): Answer =>
+  answerOfText(status, encodeAsciiJson(body), headers);
+
+/** The answer of `status` whose body is `text`, written JSON. */
+const answerOfText = (status: number, text: string, headers: Record<string, string>): Answer => ({
   status,
   headers: { ...JSON_HEADERS, ...headers },
-  body: encodeAsciiJson(body),
+  body: text,
 });
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -469,8 +474,13 @@ export async function answerAtView(
   return answered instanceof AnswerAfterRead ? new AnswerAfterRead((signal) => settled(() => answered.finish(signal))) : answered;
 }
 
-/** What makes the 200 of the route `id` from its handler's result and the answer's headers: checked and written with `schema`. */
+/**
+ * What makes the 200 of the route `id` from its handler's result and the answer's headers: checked and written with
+ * `schema`, in one pass where it can ({@link jsonWriter}). What that writer does not take is encoded, then written,
+ * which gives the same text for a value the schema takes, and the error for one it refuses.
+ */
 export function jsonAnswers(id: string, schema: z.ZodType): (result: unknown, headers: Record<string, string>) => Answer {
+  const writeOnce = jsonWriter(schema);
   /** The handler's `result` as the schema writes it. */
   const write = (result: unknown) => {
     try {
@@ -482,6 +492,8 @@ export function jsonAnswers(id: string, schema: z.ZodType): (result: unknown, he
     }
   };
   return (result, headers) => {
+    const text = writeOnce?.(result);
+    if (text !== undefined) return answerOfText(200, text, headers);
     const written = write(result);
     if (!written.success) {
       throw new Error(`the route ${id} built an answer its output schema refuses: ${issuesOf(written.error, "answer").join("; ")}`);
