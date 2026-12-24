@@ -93,6 +93,7 @@ import type {
   NodeStore,
   ParsedTransaction,
   StateHandle,
+  StateParameters,
   StateSummary,
   TransactionContractKey,
   TransactionResult,
@@ -1163,6 +1164,17 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
     return touched;
   }
 
+  /** The ledger parameters `state` holds: their serialization, and what the adapter reads of them. */
+  function parametersOf(state: RawState): StateParameters {
+    const held = state.parameters;
+    try {
+      const parameters = held.serialize();
+      return { parameters, parameterValues: parameterValuesOf(held, parameters) };
+    } finally {
+      free(held);
+    }
+  }
+
   function apply(handle: StateHandle, input: ApplyInput): AppliedBlock {
     const outcomes = input.outcomes;
     if (outcomes !== undefined && outcomes.length !== input.transactions.length) {
@@ -1318,15 +1330,11 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
       });
 
       const after = timed("postBlockUpdate", () => raw.postBlockUpdateExact(state, blockTime, fullness));
-      const afterParameters = after.parameters;
-      const serialized = afterParameters.serialize();
-      const parameterValues = parameterValuesOf(afterParameters, serialized);
-      free(afterParameters);
       // By address bytes, then transaction index: the keys were taken in transaction order, and the sort is stable.
       transactionKeys.sort((a, b) => Buffer.compare(a.address, b.address));
       return {
         state: asHandle(after),
-        output: { results, events, logs, parameters: serialized, parameterValues },
+        output: { results, events, logs, ...parametersOf(after) },
         transactionKeys,
       };
     } finally {
@@ -1376,6 +1384,7 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
         dustGenerationRoot: trees.dustGenerationRoot,
       };
     },
+    stateParameters: (state) => parametersOf(asRaw(state)),
     dispose: (state) => free(state),
     load: (stateKey, store) => asHandle(raw.loadState(stateKey, store)),
     apply,
