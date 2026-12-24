@@ -123,7 +123,7 @@ GET /contracts/states?address=0x5c1f…e2a0&cursor=<nextCursor>
 |---|---|
 | `address` | the contract's address; required, on every page |
 | `since` | the last height the client holds: the rows above it. Required on a first page, never beside a cursor. Above the committed height, refused `height-ahead`; at it, the page is empty |
-| `limit` | rows a page, 1 to 1,000; 100 without it |
+| `limit` | rows a page, 1 to 1,000; 10 without it |
 | `cursor` | the `nextCursor` of an earlier page of the pass, with the same `address` and without `since`, which travels in it |
 
 ```jsonc
@@ -213,8 +213,8 @@ messages, in emission order.
 
 S is the last height a client applied in full. Subscribe, and let H be the height of the `subscribed` answer:
 
-1. Read `getStates` with `since=S` and `getEvents` with `fromHeight=S+1&toHeight=H`, following their cursors, and keep
-   the state rows at or below H; hold the frames that arrive meanwhile.
+1. Read `getStates` with `since=S` and `getEvents` with `fromHeight=S+1&toHeight=H`, both with `limit=1000`, following
+   their cursors, and keep the state rows at or below H; hold the frames that arrive meanwhile.
 2. Apply the frames from H + 1 on.
 
 The routes cover (S, H] and the frames H + 1 onward, so no height comes from both. Each route request reads at its
@@ -238,7 +238,7 @@ GET /contracts/events?address=0x5c1f…e2a0&cursor=<nextCursor>&limit=2
 | `types` | event types separated by commas, each at most once: `ShieldedSpend`, `ShieldedReceive`, `ShieldedMint`, `ShieldedBurn`, `UnshieldedSpend`, `UnshieldedReceive`, `UnshieldedMint`, `UnshieldedBurn`, `Paused`, `Unpaused`, `Misc`; every type without it |
 | `fromHeight` | the lowest height, inclusive; 0 without it. Above the committed height, the page is empty |
 | `toHeight` | the highest height, inclusive; the committed height without it, and taken as the committed height when above it |
-| `limit` | events a page, 1 to 1,000; 100 without it |
+| `limit` | events a page, 1 to 1,000; 10 without it |
 | `cursor` | the `nextCursor` of an earlier page of the pass, with the same `address` and without `types`, `fromHeight` or `toHeight`, which travel in it |
 
 ```jsonc

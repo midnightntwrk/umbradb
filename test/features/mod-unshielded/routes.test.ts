@@ -336,7 +336,7 @@ describe("mod-unshielded's input schemas", () => {
     expect(getOutputs.input.parse({ address, limit: MAX_LIMIT, cursor: "abc_-09" })).toEqual({ address, limit: 1_000, cursor: "abc_-09" });
     expect(getChanges.input.parse({ address, since: "3672000" })).toEqual({ address, since: 3_672_000n });
     expect(getChanges.input.parse({ address, since: 0 })).toEqual({ address, since: 0n });
-    expect([DEFAULT_LIMIT, MAX_LIMIT]).toEqual([100, 1_000]);
+    expect([DEFAULT_LIMIT, MAX_LIMIT]).toEqual([10, 1_000]);
   });
 
   it("refuse a malformed address, cursor, height or limit, a missing since and a parameter they do not declare", () => {

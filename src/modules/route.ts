@@ -173,6 +173,13 @@ export class RouteError extends Error {
 /** An `invalid-argument` with the code `invalid-request`, the module API's own code for a request it cannot answer as sent. */
 export const invalidRequest = (message: string): RouteError => new RouteError("invalid-argument", "invalid-request", message);
 
+/**
+ * How many items a route that answers a list gives when the request does not say: every list route of every module uses
+ * this number and holds none of its own. The answer says how to get the rest, and a request may ask for more, up to the
+ * route's own maximum.
+ */
+export const DEFAULT_LIST_LIMIT = 10;
+
 /** The most heights one answer of a range covers, unless the core entry's `apiRangeHeights` sets it. */
 export const DEFAULT_RANGE_HEIGHTS = 1_000;
 /** The size after which an answer of a range stops, in bytes, unless the core entry's `apiRangeBytes` sets it. */

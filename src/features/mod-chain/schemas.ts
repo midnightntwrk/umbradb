@@ -14,6 +14,7 @@
 import { z } from "zod";
 import { hashHex, hexBytes } from "../../config/core-settings.js";
 import { uintText } from "../../helpers/bigint-text.js";
+import { DEFAULT_LIST_LIMIT } from "../../modules/route.js";
 
 /** 32 bytes: `0x` and 64 lowercase hex digits. */
 const bytes32 = () => hashHex().describe("32 bytes as 0x-prefixed lowercase hex");
@@ -141,7 +142,7 @@ export const MAX_CONTRACT_FILTER = 100;
  */
 export const BlocksRequest = z.strictObject({
   from: height().describe("the first height of the range"),
-  to: height().optional().describe("the last height of the range; the committed height without it"),
+  to: height().optional().describe(`the last height of the range; without it, ${DEFAULT_LIST_LIMIT} heights at most`),
   include: z
     .string()
     .optional()

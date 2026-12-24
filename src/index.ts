@@ -167,6 +167,7 @@ export {
   type BinaryQueryRoute,
   type BinaryRoute,
   binaryData,
+  DEFAULT_LIST_LIMIT,
   defineBinaryQueryRoute,
   defineBinaryRoute,
   defineRoute,

@@ -27,6 +27,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 - `GET /token-metadata/tokens` without a selector lists every token the last updated first (the position of its newest
   field), not by contract, and an earlier build's cursor of that list is refused. `token-metadata`'s migration `002`
   adds the position and its index to `tokens`, and fills it on a database already synced: no resync.
+- Every list route gives 10 items when the request does not say how many: `/contracts/events`, `/contracts/states`,
+  `/unshielded/outputs` and `/unshielded/changes` (100 before), `/token-metadata/tokens` (20 before), and
+  `/chain/blocks` without `to` (`apiRangeHeights` heights before). The maximums are the same, and so is following
+  `nextCursor` or `next` to the rest. A client that reads a whole list has to send `limit` (`to` for blocks), or it
+  gets 10 items a request. The number is `DEFAULT_LIST_LIMIT`, exported for a module's own list routes (module guide
+  §7).
 - Module subscriptions are replaced by topics: modules declare `topics` and emit to them from `on-db-write`
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).

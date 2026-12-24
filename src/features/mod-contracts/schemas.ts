@@ -15,6 +15,7 @@ import { hashHex, hexBytes } from "../../config/core-settings.js";
 import { LOG_EVENT_TYPES } from "../../backbone/contract-logs/sql.js";
 import { uintText } from "../../helpers/bigint-text.js";
 import type { LogEventType } from "../../ledger/types.js";
+import { DEFAULT_LIST_LIMIT } from "../../modules/route.js";
 import { EVENT_LAYOUTS, type EventLayout, FIELDS_ERRORS } from "./decode.js";
 
 /** 32 bytes: `0x` and 64 lowercase hex digits. */
@@ -94,7 +95,7 @@ export const StateMessage = z.strictObject({
 export type StateMessage = z.output<typeof StateMessage>;
 
 /** A page of states: `DEFAULT_STATES_LIMIT` unless the request's `limit` says, and never more than `MAX_STATES_LIMIT`. */
-export const DEFAULT_STATES_LIMIT = 100;
+export const DEFAULT_STATES_LIMIT = DEFAULT_LIST_LIMIT;
 export const MAX_STATES_LIMIT = 1_000;
 
 /**
@@ -137,7 +138,7 @@ export const StatesResponse = z.strictObject({
 export type StatesResponse = z.output<typeof StatesResponse>;
 
 /** A page of events: `DEFAULT_EVENTS_LIMIT` unless the request's `limit` says, and never more than `MAX_EVENTS_LIMIT`. */
-export const DEFAULT_EVENTS_LIMIT = 100;
+export const DEFAULT_EVENTS_LIMIT = DEFAULT_LIST_LIMIT;
 export const MAX_EVENTS_LIMIT = 1_000;
 
 /** An event type, as the ledger names it. */
