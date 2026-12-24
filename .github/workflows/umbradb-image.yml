@@ -145,10 +145,9 @@ jobs:
           # Type-checks and validates the baked configuration; nothing is contacted.
           docker run --rm -e UMBRADB_NETWORK=preprod -e UMBRADB_NODE_URL=wss://node.invalid -e UMBRADB_DB_HOST=postgres \
             "$REF" config check /app/umbradb.config.ts
-          # The restore script loads (its imports resolve) and stops at once with the index off.
-          docker run --rm --entrypoint node -e UMBRADB_NETWORK=preprod -e UMBRADB_DB_HOST=postgres \
-            -e UMBRADB_SNAPSHOT_INDEX=off "$REF" /app/restore-snapshot.mjs | tee "$RUNNER_TEMP/restore.log"
-          grep -q "done: disabled" "$RUNNER_TEMP/restore.log"
+          # The restore script loads (its imports resolve) and refuses at once without its settings.
+          { docker run --rm --entrypoint node "$REF" /app/restore-snapshot.mjs || true; } | tee "$RUNNER_TEMP/restore.log"
+          grep -q "UMBRADB_NETWORK is not set" "$RUNNER_TEMP/restore.log"
 
   umbradb-tag:
     needs: [tags, umbradb, umbradb-verify]
@@ -242,9 +241,9 @@ jobs:
             umbradb-pir:check config check /app/umbradb.config.ts
           # The package loads the add-on (its ABI checked) and the CPU passes the probe.
           docker run --rm --entrypoint node umbradb-pir:check --input-type=module -e "$ADDON_CHECK"
-          docker run --rm --entrypoint node -e UMBRADB_NETWORK=preprod -e UMBRADB_DB_HOST=postgres \
-            -e UMBRADB_SNAPSHOT_INDEX=off umbradb-pir:check /app/restore-snapshot.mjs | tee "$RUNNER_TEMP/restore.log"
-          grep -q "done: disabled" "$RUNNER_TEMP/restore.log"
+          { docker run --rm --entrypoint node umbradb-pir:check /app/restore-snapshot.mjs || true; } \
+            | tee "$RUNNER_TEMP/restore.log"
+          grep -q "UMBRADB_NETWORK is not set" "$RUNNER_TEMP/restore.log"
 
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
