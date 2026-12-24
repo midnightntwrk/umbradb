@@ -36,11 +36,11 @@ export const EXPORTED_SURFACE: Surface = Object.freeze({
     "sharedContractStateReader", "startUmbraDB", "uintText", "unresolvedLogSitesOf", "unshieldedChangesItemOf", "versionEntry", "waitForHeight", "withViewExtensions",
   ]),
   types: Object.freeze([
-    "Address", "AfterRead", "ApiRegistry", "Area", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BlockContext", "BlockRef",
+    "Address", "AfterRead", "ApiRegistry", "Area", "BinaryFile", "BinaryQueryRoute", "BinaryRoute", "BinaryRouteContext", "BlockContext", "BlockRef",
     "BlockRun", "BlockWriteHandle", "ContractLog", "ContractStateAt", "ContractStateReaderOptions", "ContractStateRef", "ContractTxStates", "ContractTxStep", "CoreVersion", "DustEventFields", "DustFirstCoin",
     "DustFirstCoinRow", "DustGenerationUpdate", "DustGenerationUpdateRow", "DustGenerations", "DustParameterValues",
     "DustRow", "DustSpend", "DustSpendRow", "Entry", "ErrorCode", "FeePriceValues", "FieldKind", "FieldSchema",
-    "ItemDeclaration", "ItemSink", "LedgerEvent", "LedgerPackage", "LedgerParameterReader", "LedgerParametersAt",
+    "ItemDeclaration", "ItemSink", "JsonAnswer", "KnownFile", "LedgerEvent", "LedgerPackage", "LedgerParameterReader", "LedgerParametersAt",
     "LedgerTask", "Lifetime", "MiddlewareContext", "Migration", "ModuleDeclaration", "NodeHttpHandler",
     "NodeUpgradeHandler", "PageCursor", "ParsedTransaction", "PointCallbacks", "PointName",
     "ProcessContext", "ReadHandle", "RequestWrites", "Revision", "Route", "RouteContext", "RouteErrorHttp", "RouteErrorKind", "RouteMiddleware",

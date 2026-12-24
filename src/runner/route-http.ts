@@ -92,6 +92,8 @@ export interface RouteEntry {
   readonly input: JsonSchema;
   /** What a client receives, as JSON Schema: the output schema's wire side. */
   readonly output: JsonSchema;
+  /** A binary route's: the JSON it may answer instead of bytes, when it declares one. */
+  readonly json?: JsonSchema;
   /** Where the HTTP adapter serves it: the method and the whole path, `/<area>` included. */
   readonly http: RouteHttp;
   /**
@@ -277,12 +279,16 @@ export interface BoundInput {
 }
 
 /** The wire side of `route`'s `side` schema as JSON Schema; throws `refuse`'s `TypeError` for one JSON cannot carry. */
-function jsonSchemaOf(route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute, side: "input" | "output", refuse: (why: string) => TypeError): JsonSchema {
-  const schema: unknown = (route as Partial<Record<"input" | "output", unknown>>)[side];
+export function jsonSchemaOf(
+  route: AnyRoute | AnyBinaryRoute | AnyBinaryQueryRoute,
+  side: "input" | "output" | "json",
+  refuse: (why: string) => TypeError,
+): JsonSchema {
+  const schema: unknown = (route as Partial<Record<"input" | "output" | "json", unknown>>)[side];
   if (!isRecord(schema) || typeof schema.safeParse !== "function" || !("_zod" in schema)) throw refuse(`whose ${side} is not a zod schema`);
   try {
     // A schema's wire side is its input side, whichever way the route uses it; an output shows only what is written.
-    return Object.freeze(z.toJSONSchema(schema as unknown as z.ZodType, { io: "input", ...(side === "output" ? { override: writtenSide } : {}) }));
+    return Object.freeze(z.toJSONSchema(schema as unknown as z.ZodType, { io: "input", ...(side === "input" ? {} : { override: writtenSide }) }));
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     const fix = /default/i.test(why)
@@ -463,6 +469,33 @@ export async function answerAtView(
   return answered instanceof AnswerAfterRead ? new AnswerAfterRead((signal) => settled(() => answered.finish(signal))) : answered;
 }
 
+/** What makes the 200 of the route `id` from its handler's result and the answer's headers: checked and written with `schema`. */
+export function jsonAnswers(id: string, schema: z.ZodType): (result: unknown, headers: Record<string, string>) => Answer {
+  /** The handler's `result` as the schema writes it. */
+  const write = (result: unknown) => {
+    try {
+      return z.safeEncode(schema, result as never);
+    } catch (error) {
+      // What is no issue of the value: a transform, which reads one way only.
+      const why = error instanceof Error ? error.message : String(error);
+      throw new Error(`the route ${id}'s output schema cannot write an answer (${why}): an output takes a codec, never a transform`);
+    }
+  };
+  return (result, headers) => {
+    const written = write(result);
+    if (!written.success) {
+      throw new Error(`the route ${id} built an answer its output schema refuses: ${issuesOf(written.error, "answer").join("; ")}`);
+    }
+    try {
+      return answer(200, written.data, headers);
+    } catch (error) {
+      // What the schema took and JSON has no value for: `undefined`, or a number that is not finite.
+      const why = error instanceof Error ? error.message : String(error);
+      throw new Error(`the route ${id} built an answer JSON cannot carry (${why}): an output is a JSON value, null where there is none`);
+    }
+  };
+}
+
 /**
  * `route`, registered by `module`, checked and bound to HTTP (see the module comment), its handler given `range` in
  * its context. Throws a `TypeError` for a route that cannot be served.
@@ -490,32 +523,7 @@ export function bindRoute(module: string, route: AnyRoute, range: RangeBounds = 
     route,
   });
 
-  /** The handler's `result` as the output schema writes it. */
-  const write = (result: unknown) => {
-    try {
-      return z.safeEncode(outputSchema, result as never);
-    } catch (error) {
-      // What is no issue of the value: a transform, which reads one way only.
-      const why = error instanceof Error ? error.message : String(error);
-      throw new Error(`the route ${id}'s output schema cannot write an answer (${why}): an output takes a codec, never a transform`);
-    }
-  };
-
-  /** The answer with the handler's `result`, checked and written. */
-  const answerOf = (result: unknown, headers: Record<string, string>): Answer => {
-    const written = write(result);
-    if (!written.success) {
-      throw new Error(`the route ${id} built an answer its output schema refuses: ${issuesOf(written.error, "answer").join("; ")}`);
-    }
-    try {
-      return answer(200, written.data, headers);
-    } catch (error) {
-      // What the schema took and JSON has no value for: `undefined`, or a number that is not finite.
-      const why = error instanceof Error ? error.message : String(error);
-      throw new Error(`the route ${id} built an answer JSON cannot carry (${why}): an output is a JSON value, null where there is none`);
-    }
-  };
-
+  const answerOf = jsonAnswers(id, outputSchema);
   const handler: BoundRoute["handler"] = (request, read, writes) =>
     answerAtView(read, writes, async (context, headers) => {
       const result: unknown = await handle.call(route, inputOf(request), context);

@@ -5,8 +5,9 @@
  *
  * - **Routes**, in the area `contracts`, registered with the core, which checks their inputs and outputs against
  *   their zod schemas (`./schemas.ts`):
- *   - `getState`, `GET /contracts/state`: a contract's state at a height, with the block it was recorded at,
- *     the asked block's hash and protocol version, and the ledger parameters in force after it;
+ *   - `getState`, `GET /contracts/state`: a contract's state at a height, as its bytes, with the block it was
+ *     recorded at and the asked block's hash and protocol version in headers; or as JSON, with the ledger parameters
+ *     in force after the asked block too;
  *   - `getDeploy`, `GET /contracts/deploy`: where a contract was deployed;
  *   - `getStates`, `GET /contracts/states`: the heights above a given one at which a contract's state was
  *     recorded, with each block's hash and the state's key, for a subscriber that reconnects;
@@ -36,13 +37,14 @@
  *   mid-chain: an instance serves contracts only if it synced with them from genesis, or was restored from a backup
  *   that did.
  * - **Two settings** (operational): `maxStateBytes`, the most bytes of nodes one state read may take, 16 MiB by
- *   default, and `stateCacheBytes`, the most bytes of states kept in memory for the next requests, 64 MiB by default
- *   and none at 0. The module reads states with its own `ContractStateReader`, built with them.
+ *   default, and `stateCacheBytes`, the most bytes of states, compressed or not, kept in memory for the next requests,
+ *   64 MiB by default and none at 0 (`./sent-states.ts`). The module reads states with its own `ContractStateReader`.
  * - **Holds no state**: no table and no migration; its callbacks are `on-start-api` and `on-db-write`, which only
  *   emits. It may start at any height. Its routes only read, and it holds no admission, queueing or retry rule.
  * - **Files by role**: `./schemas.ts` the request, answer and message schemas, `./routes.ts` the routes,
- *   `./handlers.ts` what each route answers, `./sql.ts` the statements it sends, `./decode.ts` the decoder of an
- *   event's fields, and this file the declaration, its topics and what it emits.
+ *   `./handlers.ts` what each route answers, `./sent-states.ts` the states kept to be sent, `./sql.ts` the statements
+ *   it sends, `./decode.ts` the decoder of an event's fields, and this file the declaration, its topics and what it
+ *   emits.
  */
 
 import { CONTRACTS_AREA } from "../../modules/areas.js";
@@ -63,6 +65,7 @@ import { defineTopic } from "../../modules/topic.js";
 import { eventJson, hex0x } from "./handlers.js";
 import { routesOf } from "./routes.js";
 import { EventMessage, MAX_FILTER_ADDRESSES, StateMessage } from "./schemas.js";
+import { SentStates } from "./sent-states.js";
 
 /** The module's id. */
 export const MOD_CONTRACTS_ID = "mod-contracts";
@@ -72,7 +75,7 @@ export const DEFAULT_MAX_STATE_BYTES = 16 * 1024 * 1024;
 
 /**
  * The module's settings: `maxStateBytes`, the most bytes of nodes one state read may take, and `stateCacheBytes`, the
- * most bytes of states kept in memory (0 for none).
+ * most bytes of states, compressed or not, kept in memory (0 for none).
  */
 export const settingsSchema = z.object({
   maxStateBytes: z.int().min(1).default(DEFAULT_MAX_STATE_BYTES).meta({ kind: "operational" }),
@@ -162,15 +165,17 @@ export const MOD_CONTRACTS = defineModule({
   points: {
     async "on-start-api"(p, api) {
       const { maxStateBytes, stateCacheBytes } = settingsOf(p);
-      const reader = new ContractStateReader({ maxBytes: maxStateBytes, cacheBytes: stateCacheBytes });
+      // The states are kept in the forms they are sent in, not by their reader.
+      const reader = new ContractStateReader({ maxBytes: maxStateBytes, cacheBytes: 0 });
+      const sent = new SentStates(stateCacheBytes, (ref, signal) => reader.rebuild(p.items.get("db") as ReadOnlyDatabase, ref, signal));
       const { getState, getDeploy, getStates, getEvents } = routesOf({
         states: {
           locate: (read, address, height) => reader.locate(read, address, height),
-          rebuild: (ref, signal) => reader.rebuild(p.items.get("db") as ReadOnlyDatabase, ref, signal),
+          bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal),
         },
         parametersAt: (height, read) => ledgerParameterReaderOf(p).at(height, read),
       });
-      api.route(getState);
+      api.binaryRoute(getState);
       api.route(getDeploy);
       api.route(getStates);
       api.route(getEvents);

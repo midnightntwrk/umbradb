@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Breaking changes
 
+- `GET /contracts/state` answers the state's bytes (`application/octet-stream`), not JSON: the asked block and the block
+  the state was recorded at are in `X-Umbra-Block-…` and `X-Umbra-State-…` headers, the state's key is the `ETag`
+  (`If-None-Match` gets a 304), and the answer is gzip-compressed for a client that takes it. `format=json` gives the
+  former answer. `GET /chain/parameters` gives the ledger parameters, which only the JSON holds.
 - A block context's `continues` is renamed `refetch`, with the opposite value (#60): `refetch` true means the module
   must read the block before from the database again instead of what it kept in memory. A module that read
   `!b.continues` reads `b.refetch`.
@@ -119,7 +123,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A route may finish its answer after its database read ended: its handler returns `afterRead(finish)` in place of its
   output, and `finish` holds no database session while it runs (module guide §7). The core's new setting
   `apiFinishTimeoutMs` (20,000 ms) bounds it, with a 504 `query-timeout`.
-- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory.
+- A binary route may give its file `headers`, answer it gzip-compressed (`gzip`) to a client that takes it, and answer
+  JSON (`json`) to an input that asks for it. A binary route and a binary query route may finish their answer after the
+  read (`afterRead`), and a binary route that names its file's `ETag` before answers 304 without making the file.
+  Handlers and middleware get the request's `Accept-Encoding` (module guide §7).
+- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory,
+  compressed or not.
 - A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
   the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
   `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most

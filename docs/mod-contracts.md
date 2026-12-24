@@ -1,7 +1,7 @@
 # `mod-contracts`
 
-The API of the `mod-contracts` module over the contract core tables: a contract's state, the ledger parameters and the
-block they are read at, in one request; where a contract was deployed; the heights at which a contract's state was
+The API of the `mod-contracts` module over the contract core tables: a contract's state at any height, as its bytes or
+as JSON; where a contract was deployed; the heights at which a contract's state was
 recorded; a contract's MIP-0002 events with their fields decoded; and two topics that push each recorded state and
 each event to the subscribers of its contract.
 
@@ -30,8 +30,8 @@ each event to the subscribers of its contract.
 - **Two settings** (operational):
   - `maxStateBytes`: the most bytes of stored nodes one state read may take; 16,777,216 (16 MiB) by default, at least 1.
     A larger state is refused `state-too-large`.
-  - `stateCacheBytes`: the most bytes of contract states kept in memory, those used last; 67,108,864 (64 MiB) by
-    default, 0 for none.
+  - `stateCacheBytes`: the most bytes of contract states kept in memory, those used last, compressed or not;
+    67,108,864 (64 MiB) by default, 0 for none.
 - **Shared rules:** the error envelope, the module API's own status codes, value formats and the `X-Umbra-…`
   headers are the same for every route (module guide §7 and Appendix A.5).
 - **Contract addresses are hex**, `0x` and 64 lowercase hex digits, never Bech32m. `getStates` and `getEvents` give the
@@ -39,17 +39,72 @@ each event to the subscribers of its contract.
 
 ## `getState`
 
-A contract's state at a height, with what a page needs to build a call on it.
+A contract's state at a height, as the bytes `ContractState.serialize` gives, ready for `ContractState.deserialize`.
 
 ```
 GET /contracts/state?address=0x5c1f…e2a0
 GET /contracts/state?address=0x5c1f…e2a0&height=3650112
+GET /contracts/state?address=0x5c1f…e2a0&format=json
 ```
 
 | Parameter | Value |
 |---|---|
 | `address` | the contract's address, 32 bytes as `0x` and lowercase hex; required |
 | `height` | the height to read at, as digits; the committed height without it. Above it, refused `height-ahead` |
+| `format` | `bytes`, the default, or `json` ([below](#as-json)) |
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/octet-stream
+Content-Encoding: gzip
+ETag: "0x8c…21-gzip"
+Vary: Accept-Encoding, Origin
+X-Umbra-Height: 3705915
+X-Umbra-Hash: 0x9a…41
+X-Umbra-Block-Height: 3705915
+X-Umbra-Block-Hash: 0x9a…41
+X-Umbra-Block-Version: 2001100
+X-Umbra-State-Height: 3705012
+X-Umbra-State-Hash: 0x51…c8
+X-Umbra-State-Version: 2001100
+
+<the state's bytes>
+```
+
+```ts
+const answer = await fetch(`${server}/contracts/state?address=${address}`);
+const state = ContractState.deserialize(new Uint8Array(await answer.arrayBuffer()));
+const blockHash = answer.headers.get("X-Umbra-Block-Hash");
+```
+
+- **The body** is the contract's state after the last block at or below the asked one that touched the contract
+  (called it, deployed it, or maintained it). Two transactions of one block that touch a contract give one state, the
+  one after both.
+- **`X-Umbra-Block-…`**: the asked block's height, its hash and its protocol version, the runtime's spec version in
+  force there. Without `height` it is the committed block the answer was read at, the one `X-Umbra-Height` names. A
+  page builds its call on this hash, and takes from the version the ledger version to build it under.
+- **`X-Umbra-State-…`**: the height, hash and protocol version of the block the state was recorded at.
+  - A client that polls compares the height with the last one it saw: equal is the same record, higher is a new one.
+    `height` set to one below it reads the record before it.
+  - The hash names the record's block without a request for it: a midnight-js provider gives it as the block hash of
+    each state it streams.
+  - The version differs from the asked block's when a runtime upgrade lies between the two blocks: it is the version
+    the state was recorded under.
+- **`ETag`**: the state's key, the `stateKey` of `getStates` and of the topic `contracts.states`, with `-gzip` after it
+  on a compressed answer. Send it back as `If-None-Match`: while the contract has that state the answer is a 304 with
+  the same headers and no body, and the server does not read the state.
+- **Compression**: a client whose `Accept-Encoding` takes gzip gets a state of 2,048 bytes or more compressed. Browsers
+  and most HTTP libraries ask for it and give the bytes decompressed. The server compresses a state once and keeps the
+  result (`stateCacheBytes`).
+- **A part** of the state, with `Range` or the `range` parameter, is of the uncompressed bytes (module guide §7).
+- **The ledger parameters** are not here: `GET /chain/parameters?height=…` of [`mod-chain`](mod-chain.md) gives them.
+  Ask with the height in `X-Umbra-Block-Height`.
+- **An error** is JSON, as on every route: check the status before you read the body.
+
+### As JSON
+
+`format=json` gives the same state in one JSON answer, with the ledger parameters. The bytes are hex there, twice their
+size, and it has no `ETag` and is not compressed.
 
 ```jsonc
 {
@@ -59,22 +114,11 @@ GET /contracts/state?address=0x5c1f…e2a0&height=3650112
 }
 ```
 
-- `block`: the asked height, its hash, and its protocol version: the runtime's spec version in force there. Without
-  `height` it is the committed block the answer was read at, the one the headers name. A page builds its call on
-  `block.hash`, and takes from `block.protocolVersion` the ledger version to build it under and to deserialize
-  `parameters` with, without a second request for the block.
-- `state.height`: the last block at or below the asked one that touched the contract (called it, deployed it, or
-  maintained it); `state.hash` and `state.protocolVersion` are that block's. `state.bytes`: the contract's state after
-  that block, as `ContractState.serialize` gives it, for `ContractState.deserialize`. Two transactions of one block
-  that touch a contract give one state, the one after both.
-  - A client that polls compares `state.height` with the last one it saw: equal is the same record, higher is a new
-    one. `height` set to `state.height - 1` reads the record before it.
-  - `state.hash` names the record's block without a request for it: a midnight-js provider gives it as the block hash
-    of each state it streams.
-  - `state.protocolVersion` differs from `block.protocolVersion` when a runtime upgrade lies between the two blocks: it
-    is the version the state was recorded under.
+- `block` and `state` hold what the headers of the bytes hold, and `state.bytes` is their body.
 - `parameters`: the ledger parameters in force after the asked block, in the ledger's tagged serialization, for
-  `LedgerParameters.deserialize`.
+  `LedgerParameters.deserialize`, under the ledger version of `block.protocolVersion`.
+
+### The time it takes
 
 The first read of a state rebuilds it from its stored nodes (36 ms on average for Preprod's states, 122 ms at most,
 measured); later reads take it from memory. States are rebuilt one after the other, so when many different ones are
@@ -336,6 +380,6 @@ bytes dropped by the ledger. The atom is padded with zero bytes to the size and 
 | `invalid-argument` (400) | `invalid-cursor` | `getStates` or `getEvents` with text that is not a cursor this route gave |
 | `out-of-range` (400) | `height-ahead` | `getState` with a `height` above the committed height; `getStates` with a `since` above it; `getStates` or `getEvents` with a cursor whose pass started above this server's committed height (another server's) |
 | `not-found` (404) | `contract-not-found` | `getState`: no block at or below the height touched the contract. `getDeploy`: no applied deploy at or below the committed height created it |
-| `not-found` (404) | `height-not-stored` | `getState` at a height whose block or ledger parameters this database does not hold |
+| `not-found` (404) | `height-not-stored` | `getState` at a height whose block, or with `format=json` whose ledger parameters, this database does not hold |
 | `unimplemented` (501) | `ledger-8-state` | `getState` of a state recorded under ledger 8 (below the ledger 9 conversion block, where every contract got a state) |
 | `resource-exhausted` (429) | `state-too-large` | `getState` of a state whose stored nodes pass `maxStateBytes` |
