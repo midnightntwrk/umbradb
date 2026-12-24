@@ -1164,14 +1164,14 @@ export function createLedgerAdapter(spec: AdapterSpec): LedgerPackage {
     return touched;
   }
 
-  /** The ledger parameters `state` holds: their serialization, and what the adapter reads of them. */
+  /** The ledger parameters of `state`, a block's state after it: their serialization, and what the adapter reads of them. */
   function parametersOf(state: RawState): StateParameters {
-    const held = state.parameters;
+    const afterParameters = state.parameters;
     try {
-      const parameters = held.serialize();
-      return { parameters, parameterValues: parameterValuesOf(held, parameters) };
+      const parameters = afterParameters.serialize();
+      return { parameters, parameterValues: parameterValuesOf(afterParameters, parameters) };
     } finally {
-      free(held);
+      free(afterParameters);
     }
   }
 
