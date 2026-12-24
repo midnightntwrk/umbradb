@@ -86,4 +86,20 @@ The first build compiles the whole crate graph in release (a few minutes); later
 again after pulling commits that change `native/ipir-sp/`: an add-on of another version is refused when it is loaded.
 `native/ipir-sp/README.md` has the Rust tests.
 
-The tests, and what they need (Docker, Chrome), are in the README's "Project status, development and links".
+## Tests
+
+```sh
+npm test                    # vitest
+npm run test:conformance    # the required gate: every suite with coverage floors, and every required test run
+```
+
+The PostgreSQL suites run PostgreSQL 18 in Docker (Testcontainers); the browser suites drive the machine's Chrome
+headless (`UMBRADB_CHROME` names another).
+
+Recorded tapes: [releases](https://github.com/midnight-experiments/umbradb-tapes/releases) ·
+[v0.10.0-rc.1](https://github.com/midnight-experiments/umbradb-tapes/releases/tag/v0.10.0-rc.1) ·
+[v0.10.0-tapes-2026-11-09](https://github.com/midnight-experiments/umbradb-tapes/releases/tag/v0.10.0-tapes-2026-11-09) (the runtime 2.1 delayed upgrades).
+Download the tape assets into a directory and set `UMBRADB_TAPES` to it. Rename or symlink the release asset
+`devnet-0-235-v8-v9.tape.jsonl` to `devnet-v8-v9-0-235.tape.jsonl`, the name in `test/tape/real/manifest.json`; the
+bytes are identical. A test checks each tape's size and SHA-256, and is skipped with a named reason when the tape is
+absent.

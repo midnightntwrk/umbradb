@@ -117,6 +117,9 @@ current `main` starts on 0.20.0 as it is.
     `ledger-events`' `events` table is refused at start (`invalid-declaration`): name the kind's table instead.
 
 ### Changed
+- The README is shorter: what UmbraDB does, two quick starts, the modules, and links. Its reference parts moved to the
+  new `docs/configuration.md` (every setting and module), the operator guide (the command, admin endpoints, process
+  states, recorded history) and `docs/building-from-source.md` (the tests).
 - A module's `version` is its own, not UmbraDB's. Every backbone part, core module and feature module declares
   `0.10.0`, and the core version's `umbradb` is the core's own version (`CORE_VERSION`, `0.10.0`), so a release that
   changes no module leaves every synced database as it is. `UMBRADB_VERSION`, the release (`0.20.0`), is what
