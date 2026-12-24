@@ -102,14 +102,20 @@ There are two ways to restore.
 `umbradb run`:
 
 - If the database is empty, the script downloads the network's newest snapshot from
-  `https://snapshots.umbradb.zkdojo.com/snapshots.json` and checks its SHA-256.
+  `https://snapshots.umbradb.com/snapshots.json` and checks its SHA-256.
 - It then runs `umbradb restore`, which checks the chain, the block at the snapshot's height and the ledger state root
   against the node.
-- It writes `done` in `UMBRADB_SNAPSHOT_DIR` (default `/snapshot`) and is skipped from then on.
+- If the database is not empty, it is left as it is, and `run` continues from its last block.
 
-If the database is not empty, or if anything fails, the database is left as it was and `run` syncs from wherever it is.
-Give `/snapshot` a volume with room: Preprod's backup is 4.7 GB compressed and about 33 GB decompressed. The decompressed
-file is deleted after the restore.
+If the restore fails, the container exits with the reason in its log, and UmbraDB does not start. It never syncs from
+block 0 instead. That covers an index or a download that cannot be reached, a network without a snapshot (stagenet and
+undeployed have none), and a restore that `umbradb restore` refuses, for example because a mounted configuration lacks a
+module the snapshot names. The database stays empty, so fix the cause and start the container again. With a restart
+policy, as in `compose.yaml`, Docker keeps trying until then. To sync from block 0, set `UMBRADB_RESTORE_SNAPSHOT=false`.
+
+Give `UMBRADB_SNAPSHOT_DIR` (default `/snapshot`) a volume with room: Preprod's backup is 4.7 GB compressed and about 33
+GB decompressed. The decompressed file is deleted once it is restored. After a refused restore it stays, so the next
+start does not download it again.
 
 **By hand.** Run the restore with the same settings as `run`, against the empty database, and then start the image
 normally:

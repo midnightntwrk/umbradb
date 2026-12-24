@@ -427,6 +427,7 @@ const CONSUMER_TYPES = EXPORTED_SURFACE.types;
  */
 const TYPE_ARGUMENTS = Object.freeze({
   AfterRead: "unknown",
+  JsonAnswer: "unknown",
   DustRow: '{ readonly kind: DustEventFields["kind"] }',
 });
 

@@ -37,7 +37,7 @@
  *   The message goes out in the frame of a later block, whose `on-db-write` takes it ({@link SyncModuleCore.messagesFor}),
  *   and leaves the queue once that frame has committed: a block write that rolls back loses no message.
  * - **The window.** The tables answer every height published since the start, up to the last `windowHeights` (20 by
- *   default): the follower keeps them, its past blocks' files in the folder's `window/` (`../window-folder.ts`). Its
+ *   default): the follower keeps in memory what they need (`../follow/window.ts`). Its
  *   oldest height is each manifest's `oldestHeight`; the manifests of its heights are served, each with the bytes it was
  *   published with; a call or a masks read at one of them is answered as the tables were then; each file is served as
  *   of one of them while it still holds that height's bytes ({@link PublishedState.fileAt}: always for an append-only
@@ -58,16 +58,15 @@ import { join } from "node:path";
 import { MAX_CALL_TABLES } from "../call.js";
 import { namedTable } from "../capacity.js";
 import { type FileEtagContext, fileEtag, type FileSnapshot, type FileState, type PublicFile, WINDOW_HEIGHTS } from "../files/index.js";
-import { type BlockChanges, DEFAULT_LOADED_HEIGHTS, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
+import { type BlockChanges, DEFAULT_LOADED_HEIGHTS, DEFAULT_RECENT_COPIES, type EnginePool, isFollowError, ModuleFollower, type NameOptions, type PublishedHeight, type TableEngine } from "../follow/index.js";
 import { describeName, type DustParameters, type Manifest, MANIFEST_FORMAT, type NameEntry, type SyncModule, tableOfName, writeManifest } from "../manifest.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { type ServedState, servedState } from "../refusals.js";
 import { type BlockAt, HeightLeft, type MasksSource, type Served, type TableAnswerer, type TableAt } from "../routes.js";
-import { windowFolder } from "../window-folder.js";
 import type { BuilderBlockResult, BuilderStarted, NameFields, ReadSource, RowRead } from "./builder.js";
 import { ModuleDateMap } from "./date-map.js";
 import { DATE_MAP_COLUMNS, DATE_MAP_NAME, type NamePresence, namePresence, nameOfFile, secondFilesOf } from "./names.js";
-import { checkFolder, emptyOwned, ownedEntries, WINDOW_FOLDER, writeModuleRecord } from "./record.js";
+import { checkFolder, emptyOwned, ownedEntries, writeModuleRecord } from "./record.js";
 import { MODULE_OWN_NAMES, type SubmoduleRegistration, type SubmoduleRegistry } from "./registry.js";
 import { type GenerationsMessage, generationsMessage } from "./topic.js";
 import { FOLLOWER_WINDOW, type TablesWindow } from "./window.js";
@@ -111,7 +110,7 @@ export interface SyncModuleOptions {
   /** The chain's genesis hash, 64 lower-case hex digits. */
   readonly genesis: string;
   /**
-   * The module's folder, its own: its record, its date map, a folder per submodule, and the window's (`window/`). A
+   * The module's folder, its own: its record, its date map and a folder per submodule. A
    * start removes only those, and refuses a folder that holds another module's record, or no record and anything else.
    * With `folderOf`, the folder that holds the folders it gives, each of them checked so.
    */
@@ -144,11 +143,10 @@ export interface SyncModuleOptions {
    * public file keeps. `WINDOW_HEIGHTS` (20) by default.
    */
   readonly windowHeights?: number;
-  /**
-   * The latest heights that are answered with no file read: the follower keeps in memory what they need of the blocks
-   * replaced since. `DEFAULT_LOADED_HEIGHTS` (3) by default.
-   */
+  /** The latest heights whose copies are always in memory. `DEFAULT_LOADED_HEIGHTS` (3) by default. */
   readonly loadedHeights?: number;
+  /** The most recently used copies of older heights kept in memory for each block of each table. `DEFAULT_RECENT_COPIES` (3) by default. */
+  readonly recentCopies?: number;
   /** `ipir-sp-1` by default. */
   readonly profile?: Profile;
   /** The heights the manifests name after a publication: the follower's window, {@link FOLLOWER_WINDOW}, by default. */
@@ -287,6 +285,7 @@ export class SyncModuleCore {
   readonly #startWithin: number;
   readonly #windowHeights: number;
   readonly #loadedHeights: number;
+  readonly #recentCopies: number;
   readonly #maxTables: number;
   readonly #window: TablesWindow;
   readonly #log: (line: string) => void;
@@ -347,6 +346,7 @@ export class SyncModuleCore {
     this.#startWithin = whole(options.startWithin ?? DEFAULT_START_WITHIN, "the distance from the head a module starts within", 0);
     this.#windowHeights = whole(options.windowHeights ?? WINDOW_HEIGHTS, "a window's length", 1);
     this.#loadedHeights = whole(options.loadedHeights ?? DEFAULT_LOADED_HEIGHTS, "the heights kept loaded", 1);
+    this.#recentCopies = whole(options.recentCopies ?? DEFAULT_RECENT_COPIES, "the recent copies kept", 0);
     this.#window = options.window ?? FOLLOWER_WINDOW;
     this.#maxTables = whole(options.maxTables ?? MAX_CALL_TABLES, "the most tables a name has", 1);
     this.#log = options.log ?? ((line) => console.warn(line));
@@ -443,8 +443,7 @@ export class SyncModuleCore {
   }
 
   /**
-   * Stops the work, closes the tables, the date map and every submodule. Routes answer `503 not-ready` after. Resolves
-   * once the window's files being written have ended and been removed.
+   * Stops the work, closes the tables, the date map and every submodule. Routes answer `503 not-ready` after.
    */
   async close(): Promise<void> {
     if (this.#phase === "closed") return;
@@ -607,8 +606,7 @@ export class SyncModuleCore {
           pool: options.pool ?? "main",
           maxTables: this.#maxTables,
           onBuildError: (name, error) => this.#log(`${this.module}: the tables of ${name}: ${messageOf(error)}`),
-          // Its past blocks' files: removed when the follower starts and when it closes.
-          window: { folder: windowFolder(join(this.#folder, WINDOW_FOLDER)), heights: this.#windowHeights, loadedHeights: this.#loadedHeights },
+          window: { heights: this.#windowHeights, loadedHeights: this.#loadedHeights, recentCopies: this.#recentCopies },
         },
         height,
       );
@@ -1074,8 +1072,7 @@ export class SyncModuleCore {
     follower?.close();
     // A read that took the state before finishes on it: the files close after.
     await this.#earlierReadsEnded();
-    // The window's stores under way remove their files when they end: the stop returns once they have, so a caller
-    // that removes the folder next finds nothing being written in it. A background build that fails was reported.
+    // The stop returns once a background build under way has ended; one that fails was reported.
     await follower?.settled().catch(() => undefined);
     const dateMap = this.#dateMap;
     this.#dateMap = undefined;

@@ -5,7 +5,7 @@ import type { Database, QueuedWrite, ReadHandle } from "../../src/db/api.js";
 import { bigintText } from "../../src/helpers/bigint-text.js";
 import { defineArea } from "../../src/modules/area.js";
 import type { ApiRegistry } from "../../src/modules/declaration.js";
-import { afterRead, binaryData, defineBinaryRoute, defineRoute, type Route, type RouteContext, RouteError } from "../../src/modules/route.js";
+import { afterRead, defineRoute, type Route, type RouteContext, RouteError } from "../../src/modules/route.js";
 import { type ApiResponse, ApiRoutes, ModuleApi, type ModuleApiOptions } from "../../src/runner/module-api.js";
 import { BACKENDS } from "../db/backends.js";
 import { holdsEverySession } from "../db/read-sessions.js";
@@ -13,7 +13,8 @@ import { holdsEverySession } from "../db/read-sessions.js";
 /**
  * A route that finishes its answer once its read ended (`afterRead`, `src/modules/route.ts`), served by the module API:
  * - over a stand-in database: the read has ended when `finish` runs; its answer, its refusals and its queued writes are
- *   those of a handler that returns its output; the bound `finishTimeoutMs`; who may not use it;
+ *   those of a handler that returns its output; the bound `finishTimeoutMs`; a raw handler may not use it (a binary
+ *   route may: `./binary-forms.test.ts`);
  * - on PostgreSQL and PGlite: requests that wait in `finish` hold no database session, so another route answers, which
  *   it does not while as many wait inside their read; and the answer names the height of the request's read.
  */
@@ -165,15 +166,12 @@ describe("a route's answer finished after its read", () => {
     expect(seen.errors).toEqual([]);
   });
 
-  it("FR-005: neither a binary route nor a raw handler may answer with it", async () => {
+  it("FR-005: a raw handler may not answer with it", async () => {
     const { api, seen } = standIn((registry) => {
-      registry.binaryRoute(
-        defineBinaryRoute({ area: AREA, name: "file", http: { method: "GET", path: "/file" }, input: z.object({}), handle: async () => afterRead(async () => binaryData(HASH, "image/png")) as never }),
-      );
       registry.http("GET", "/raw", async () => afterRead(async () => ({ status: 200, body: "" })) as never);
     });
-    for (const path of ["/m/file", "/raw"]) expect(errorOf(await api.answer(get(path))), path).toEqual([500, "internal-error"]);
-    expect(seen.errors).toHaveLength(2);
+    expect(errorOf(await api.answer(get("/raw")))).toEqual([500, "internal-error"]);
+    expect(seen.errors).toHaveLength(1);
     expect(() => afterRead({} as never)).toThrow(TypeError);
   });
 });

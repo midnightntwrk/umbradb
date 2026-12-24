@@ -9,7 +9,8 @@
  * gives a raw HTTP handler, for what is HTTP by nature (a GraphQL endpoint, a file): the module owns its path, its
  * status and its headers. `registry.binaryRoute(route)` gives a route that answers bytes, and
  * `registry.binaryQueryRoute(route)` one whose body is bytes too (`./route-binary.ts`). All end as HTTP routes here,
- * matched and answered alike. A handler gets the request's `Range`, `If-Match`, `If-None-Match` and `If-Range` only.
+ * matched and answered alike. A handler gets the request's `Accept-Encoding`, `Range`, `If-Match`, `If-None-Match` and
+ * `If-Range` only.
  *
  * **Registration.** {@link registerModuleApis} runs `on-start-api` once, at startup, after the process contexts are
  * sealed. It runs for the parts this process may run: those active in a range of the graph's `ranges`, the cursor's
@@ -214,7 +215,7 @@ export interface ApiRequest {
   readonly query?: Iterable<readonly [string, string]>;
   /** The body, a POST's only: text, or bytes. A binary query route takes text as its UTF-8 bytes; any other route reads bytes as UTF-8 (400 when they are none). */
   readonly body?: string | Uint8Array;
-  /** `Range`, `If-Match`, `If-None-Match` and `If-Range`, passed to the handler. */
+  /** `Accept-Encoding`, `Range`, `If-Match`, `If-None-Match` and `If-Range`, passed to the handler. */
   readonly headers?: RequestHeaders;
 }
 
@@ -281,7 +282,7 @@ const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
 /** The statuses whose answer has no body (RFC 9110 §15.3.5, §15.3.6, §15.4.5): sent with none, and no `Content-Type`. */
 const NO_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 /** The request headers a handler gets (see the module comment). */
-const HANDLER_HEADERS: readonly (keyof RequestHeaders)[] = Object.freeze(["range", "ifMatch", "ifNoneMatch", "ifRange"]);
+const HANDLER_HEADERS: readonly (keyof RequestHeaders)[] = Object.freeze(["acceptEncoding", "range", "ifMatch", "ifNoneMatch", "ifRange"]);
 const PATH_RULE =
   `"/" or "/" and segments, each of letters, digits and -._~!$&'()*+,;=@, or :name for a parameter`;
 

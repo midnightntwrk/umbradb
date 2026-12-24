@@ -250,8 +250,12 @@ export interface ItemSink {
   put(item: string, value: unknown): void;
 }
 
-/** The request headers the module API passes to a handler: `Range`, `If-Match`, `If-None-Match` and `If-Range` only. */
+/**
+ * The request headers the module API passes to a handler: `Accept-Encoding`, `Range`, `If-Match`, `If-None-Match` and
+ * `If-Range` only.
+ */
 export interface RequestHeaders {
+  readonly acceptEncoding?: string;
   readonly range?: string;
   readonly ifMatch?: string;
   readonly ifNoneMatch?: string;
@@ -266,7 +270,7 @@ export interface ApiRegistry {
    */
   route<I extends z.ZodType, O extends z.ZodType>(route: Route<I, O>): void;
   /** Registers a binary route (`./route.ts`): a route that answers a file's bytes, whole or a byte range. */
-  binaryRoute<I extends z.ZodType>(route: BinaryRoute<I>): void;
+  binaryRoute<I extends z.ZodType, J extends z.ZodType>(route: BinaryRoute<I, J>): void;
   /**
    * Registers a binary query route (`./route.ts`): a `POST` whose body is bytes, up to the route's own limit, answered
    * with bytes.
