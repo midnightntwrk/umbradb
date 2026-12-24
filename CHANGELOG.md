@@ -871,6 +871,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 - `GET /chain/blocks` with `include=zswap-root` gives the root as 32 bytes. It gave the stored form, whose length varies:
   most blocks were answered 500 `internal-error`, and a block whose root ends in a zero byte got a wrong root.
+- The ledger parameters at height 0 are the chain's (`GET /chain/parameters?height=0`). Where the genesis state already
+  includes block 0, they were those of an empty state after block 0's transactions: other fee prices on Preview and
+  Preprod, and a `globalTtl` of 3,600 instead of 1,209,600 on Mainnet. No other height changes. A database keeps the
+  row it has; one synced again from genesis stores the right one, so its `core_ledger_parameters` digests differ.
 - Reading contract states no longer keeps the other routes from answering. `GET /contracts/state`, and
   `GET /chain/blocks` with `include=contracts`, held a database session while a state was rebuilt, so ten such requests
   held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last

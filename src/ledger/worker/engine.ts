@@ -118,10 +118,11 @@
  *
  * **Block 0** ({@link LedgerEngine.genesis}). The genesis state is `system_properties.genesis_state`. The main thread
  * holds the node's root at block 0 and says whether the genesis state already includes block 0's transactions
- * (`includesBlockZero`: its root is the node's, {@link LedgerEngine.genesisRoot}). If it does, the transactions are
- * applied, for their results only, to an empty state with the genesis state's network id, and the genesis state is the
- * state after block 0. Otherwise they are applied to the genesis state. Block 0's parent time is its own, as in the
- * official indexer, and its first regular transaction gets no time bump.
+ * (`includesBlockZero`: its root is the node's, {@link LedgerEngine.genesisRoot}). If it does, the genesis state is the
+ * state after block 0, and the output's parameters are the ones it holds; the transactions are applied, for their
+ * results, events and logs only, to an empty state with the genesis state's network id. Otherwise they are applied to
+ * the genesis state. Block 0's parent time is its own, as in the official indexer, and its first regular transaction
+ * gets no time bump.
  */
 
 import type {
@@ -742,7 +743,8 @@ export class LedgerEngine {
         try {
           const { state: after, output } = adapter.apply(empty, block);
           adapter.dispose(after);
-          settled = this.#settled(adapter, input, genesis, output, NO_KEYS);
+          // The empty state's parameters are not the chain's: those after block 0 are the genesis state's.
+          settled = this.#settled(adapter, input, genesis, { ...output, ...adapter.stateParameters(genesis) }, NO_KEYS);
         } finally {
           adapter.dispose(empty);
         }

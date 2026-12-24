@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { contractStatesOf } from "../../src/backbone/core-contract-states/core-contract-states.js";
 import { loadLedgerPackage } from "../../src/ledger/load.js";
+import { FEE_PRICE_NAMES, fixedPointNumber } from "../../src/ledger/types.js";
 import type { ApplyInput, ChainOutcome, LedgerName, LedgerPackage, LedgerPackageOptions, StateSummary, StoredNode } from "../../src/ledger/types.js";
 import { type AppliedState, type ApplyBlock, type BlockId, LedgerEngine, type LedgerLoader, ZSWAP_KEYS_KEPT } from "../../src/ledger/worker/engine.js";
 import type { BlockContext } from "../../src/modules/declaration.js";
@@ -269,6 +270,28 @@ describe("the ledger worker's engine", () => {
     const previewZero = await preview.genesis({ ledger: "v9", ...at(0n), parentHash: new Uint8Array(32), timestampMs: BigInt(T0), transactions: 1, genesisState: other, includesBlockZero: true });
     expect(hex(previewZero.stateRoot)).toBe(hex(RAW.v9.stateRoot(RAW.v9.LedgerState.blank("preview"))));
     expect(previewZero.output.results.map((r) => r.outcome)).toEqual(["success"]);
+  });
+
+  it("gives block 0 the parameters of the genesis state that includes its transactions, not the empty state's", { timeout: LONG }, async () => {
+    // A chain's genesis state may hold parameters that applying block 0 to an empty state does not give (Mainnet's,
+    // whose block 0 has no transaction). Here it is the state after two blocks, whose fee prices moved twice.
+    const transactions = [systemTransaction("v9"), zswapOutputTransaction(RAW.v9)];
+    const block0 = { ...fixtureBlock(transactions), height: 0n, hash: at(0n).hash, parentHash: new Uint8Array(32), parentTimestampMs: BigInt(T0) };
+    const once = referenceReplay(RAW.v9, RAW.v9.LedgerState.blank(NETWORK_ID), block0).state;
+    const genesis = referenceReplay(RAW.v9, once, { ...fixtureBlock([zswapOutputTransaction(RAW.v9)]), height: 1n }).state;
+    const parameters = hex(genesis.parameters.serialize());
+    expect(parameters).not.toBe(hex(once.parameters.serialize()));
+
+    const engine = new LedgerEngine({ load: loadLedgerPackage });
+    await engine.parse("v9", at(0n), transactions);
+    const zero = await engine.genesis({ ledger: "v9", ...at(0n), parentHash: new Uint8Array(32), timestampMs: BigInt(T0), transactions: 2, genesisState: genesis.serialize(), includesBlockZero: true });
+    expect(hex(zero.stateRoot)).toBe(hex(RAW.v9.stateRoot(genesis)));
+    expect(hex(zero.output.parameters)).toBe(parameters);
+    const values = zero.output.parameterValues;
+    if ("unread" in values) throw new Error(values.unread);
+    for (const name of FEE_PRICE_NAMES) expect(fixedPointNumber(values.feePrices[name])).toBe(genesis.parameters.feePrices[name]);
+    // The block's results are still its own.
+    expect(zero.output.results.map((r) => r.outcome)).toEqual(["success", "success"]);
   });
 
   it("leaves no state when block 0 cannot be applied (a system transaction that fails cannot be replayed)", { timeout: LONG }, async () => {
