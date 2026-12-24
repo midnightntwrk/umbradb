@@ -23,7 +23,7 @@ const hex = (bytes: Uint8Array) => `0x${Buffer.from(bytes).toString("hex")}`;
 function moduleApi(): ModuleApi {
   const sent = new SentStates(1_000_000, async () => STATE);
   const { getState } = routesOf({
-    states: { locate: async () => ({ height: 5n, key: KEY, ledger: "v9" }), bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal) },
+    states: { locate: async () => ({ height: 5n, key: KEY, ledger: "v9" }), bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal), fields: async () => [] },
     parametersAt: async () => null,
   });
   const routes = new ApiRoutes();

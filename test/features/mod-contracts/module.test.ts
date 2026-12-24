@@ -79,7 +79,7 @@ describe("mod-contracts' declaration", () => {
     for (const stateCacheBytes of [-1, 1.5, "64"]) expect(MOD_CONTRACTS.configSchema.safeParse({ stateCacheBytes }).success, String(stateCacheBytes)).toBe(false);
   });
 
-  it("registers getState, a binary route, and getDeploy, getStates and getEvents from on-start-api, each a route the core binds", async () => {
+  it("registers getState, a binary route, and getStateFields, getDeploy, getStates and getEvents from on-start-api, each a route the core binds", async () => {
     const routes: AnyRoute[] = [];
     const binaryRoutes: AnyBinaryRoute[] = [];
     await MOD_CONTRACTS.points["on-start-api"]?.(context({ maxStateBytes: 1024 }), {
@@ -88,6 +88,7 @@ describe("mod-contracts' declaration", () => {
     } as never);
     expect(binaryRoutes.map((route) => [route.name, route.http])).toEqual([["getState", { method: "GET", path: "/state" }]]);
     expect(routes.map((route) => [route.name, route.http])).toEqual([
+      ["getStateFields", { method: "POST", path: "/state" }],
       ["getDeploy", { method: "GET", path: "/deploy" }],
       ["getStates", { method: "GET", path: "/states" }],
       ["getEvents", { method: "GET", path: "/events" }],
@@ -95,14 +96,14 @@ describe("mod-contracts' declaration", () => {
     // Their schemas are JSON the core can describe, and a GET's text parameters read as the schema asks.
     for (const route of routes) expect(() => bindRoute("mod-contracts", route)).not.toThrow();
     expect(bindBinaryRoute("mod-contracts", binaryRoutes[0] as AnyBinaryRoute).entry).toMatchObject({ contentType: "application/octet-stream", json: { type: "object" } });
-    const events = bindInput("mod-contracts", routes[2] as AnyRoute);
+    const events = bindInput("mod-contracts", routes[3] as AnyRoute);
     expect(events.inputOf({ params: { address: `0x${"ab".repeat(32)}`, types: "Misc", limit: "5", toHeight: "9" }, body: undefined })).toEqual({
       address: `0x${"ab".repeat(32)}`,
       types: ["Misc"],
       limit: 5,
       toHeight: 9n,
     });
-    const states = bindInput("mod-contracts", routes[1] as AnyRoute);
+    const states = bindInput("mod-contracts", routes[2] as AnyRoute);
     expect(states.inputOf({ params: { address: `0x${"ab".repeat(32)}`, since: "3705917", limit: "5" }, body: undefined })).toEqual({
       address: `0x${"ab".repeat(32)}`,
       since: 3_705_917n,

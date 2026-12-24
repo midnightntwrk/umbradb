@@ -2,7 +2,7 @@
  * What `mod-contracts`' routes answer (`./routes.ts`). Every answer is one read at the committed height and reads
  * nothing above it. The core gives that height and its block hash in the answer's `X-Umbra-Height` and `X-Umbra-Hash`
  * headers. `getStates` and `getEvents`, whose callers continue from that height, also give them in the body (`height`,
- * `hash`); `getState` and `getDeploy` do not repeat them.
+ * `hash`); `getState` and `getDeploy` do not repeat them. `getStateFields` is in `./state-fields.ts`.
  *
  * **`getState`** reads, at the asked height (the committed one without it):
  * 1. the asked block's hash and protocol version (`./sql.ts`), and those of the block the state was recorded at;
@@ -34,6 +34,8 @@ import type { ContractStateRef } from "../../backbone/core-contract-states/read.
 import type { LedgerParametersAt } from "../../backbone/core-ledger-parameters/core-ledger-parameters.js";
 import type { ReadHandle } from "../../db/api.js";
 import { pageCursor } from "../../helpers/page-cursor.js";
+import type { AlignedValue } from "../../ledger/aligned-value.js";
+import type { StatePathResult } from "../../ledger/state-path.js";
 import type { LogEventType } from "../../ledger/types.js";
 import {
   type AfterRead,
@@ -88,7 +90,7 @@ export function blockTimeText(ms: bigint): string {
   return text.endsWith(".000Z") ? `${text.slice(0, -5)}Z` : text;
 }
 
-/** Where a contract's state is (`ContractStateReader`) and its bytes (`SentStates`). */
+/** Where a contract's state is (`ContractStateReader`), its bytes (`SentStates`) and its single values (`readStateFields`). */
 export interface StateSource {
   locate(read: ReadHandle, address: Uint8Array, height: bigint): Promise<ContractStateRef | null>;
   /**
@@ -96,6 +98,8 @@ export interface StateSource {
    * nobody waits for them any more.
    */
   bytes(ref: ContractStateRef, gzip: boolean, signal: AbortSignal): Promise<SentState>;
+  /** What each path leads to in the state, read through `read`; a `RangeError` past the module's `maxStateBytes`. */
+  fields(read: ReadHandle, ref: ContractStateRef, paths: readonly (readonly AlignedValue[])[]): Promise<StatePathResult[]>;
 }
 
 /** The ledger parameters at a height at or below `read`'s committed one; null where none are stored. */
@@ -105,10 +109,10 @@ export type ParametersAt = (height: bigint, read: ReadHandle) => Promise<LedgerP
 export const heightAhead = (what = "the height"): RouteError => new RouteError("out-of-range", "height-ahead", `${what} is above the committed height`);
 
 /** `contract-not-found`, with what was not found. */
-const contractNotFound = (message: string): RouteError => new RouteError("not-found", "contract-not-found", message);
+export const contractNotFound = (message: string): RouteError => new RouteError("not-found", "contract-not-found", message);
 
 /** `height-not-stored`: a height whose block or parameters this database does not hold. */
-const heightNotStored = (what: string): RouteError => new RouteError("not-found", "height-not-stored", `this database holds no ${what} at the height`);
+export const heightNotStored = (what: string): RouteError => new RouteError("not-found", "height-not-stored", `this database holds no ${what} at the height`);
 
 /** The media type of `getState`'s bytes. */
 export const STATE_CONTENT_TYPE = "application/octet-stream";

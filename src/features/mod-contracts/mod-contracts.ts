@@ -8,6 +8,8 @@
  *   - `getState`, `GET /contracts/state`: a contract's state at a height, as its bytes, with the block it was
  *     recorded at and the asked block's hash and protocol version in headers; or as JSON, with the ledger parameters
  *     in force after the asked block too;
+ *   - `getStateFields`, `POST /contracts/state`: single values of that state by their paths, read from the nodes on
+ *     the paths alone (`./state-fields.ts`);
  *   - `getDeploy`, `GET /contracts/deploy`: where a contract was deployed;
  *   - `getStates`, `GET /contracts/states`: the heights above a given one at which a contract's state was
  *     recorded, with each block's hash and the state's key, for a subscriber that reconnects;
@@ -36,15 +38,16 @@
  *   `core-contract-states`, `core-ledger-state` and the contract log modules are off by default and cannot start
  *   mid-chain: an instance serves contracts only if it synced with them from genesis, or was restored from a backup
  *   that did.
- * - **Two settings** (operational): `maxStateBytes`, the most bytes of nodes one state read may take, 16 MiB by
- *   default, and `stateCacheBytes`, the most bytes of states, compressed or not, kept in memory for the next requests,
- *   64 MiB by default and none at 0 (`./sent-states.ts`). The module reads states with its own `ContractStateReader`.
+ * - **Two settings** (operational): `maxStateBytes`, the most bytes of nodes one state read may take, and of the values
+ *   `getStateFields` gives, 16 MiB by default; and `stateCacheBytes`, the most bytes of states, compressed or not, kept
+ *   in memory for the next requests, 64 MiB by default and none at 0 (`./sent-states.ts`). The module reads states with
+ *   its own `ContractStateReader`.
  * - **Holds no state**: no table and no migration; its callbacks are `on-start-api` and `on-db-write`, which only
  *   emits. It may start at any height. Its routes only read, and it holds no admission, queueing or retry rule.
  * - **Files by role**: `./schemas.ts` the request, answer and message schemas, `./routes.ts` the routes,
- *   `./handlers.ts` what each route answers, `./sent-states.ts` the states kept to be sent, `./sql.ts` the statements
- *   it sends, `./decode.ts` the decoder of an event's fields, and this file the declaration, its topics and what it
- *   emits.
+ *   `./handlers.ts` what each route answers, `./state-fields.ts` the schemas and the answer of `getStateFields`,
+ *   `./sent-states.ts` the states kept to be sent, `./sql.ts` the statements it sends, `./decode.ts` the decoder of an
+ *   event's fields, and this file the declaration, its topics and what it emits.
  */
 
 import { CONTRACTS_AREA } from "../../modules/areas.js";
@@ -56,6 +59,7 @@ import { BLOCK_PARSED_ITEM, type BlockTransaction, blockParsedItemOf } from "../
 import { CONTRACT_STATES_ITEM, contractStatesItemOf } from "../../backbone/core-contract-states/core-contract-states.js";
 import type { ContractStateRow } from "../../backbone/core-contract-states/sql.js";
 import { ContractStateReader, DEFAULT_CACHE_BYTES } from "../../backbone/core-contract-states/read.js";
+import { readStateFields } from "../../backbone/core-contract-states/fields.js";
 import { LEDGER_PARAMETERS_ITEM, ledgerParameterReaderOf } from "../../backbone/core-ledger-parameters/core-ledger-parameters.js";
 import { LEDGER_EVENTS_ITEM, LEDGER_STATE_ITEM } from "../../backbone/core-ledger-state/core-ledger-state.js";
 import { UMBRADB_VERSION } from "../../config/build.js";
@@ -168,14 +172,16 @@ export const MOD_CONTRACTS = defineModule({
       // The states are kept in the forms they are sent in, not by their reader.
       const reader = new ContractStateReader({ maxBytes: maxStateBytes, cacheBytes: 0 });
       const sent = new SentStates(stateCacheBytes, (ref, signal) => reader.rebuild(p.items.get("db") as ReadOnlyDatabase, ref, signal));
-      const { getState, getDeploy, getStates, getEvents } = routesOf({
+      const { getState, getStateFields, getDeploy, getStates, getEvents } = routesOf({
         states: {
           locate: (read, address, height) => reader.locate(read, address, height),
           bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal),
+          fields: (read, ref, paths) => readStateFields(read, ref.key, paths, maxStateBytes),
         },
         parametersAt: (height, read) => ledgerParameterReaderOf(p).at(height, read),
       });
       api.binaryRoute(getState);
+      api.route(getStateFields);
       api.route(getDeploy);
       api.route(getStates);
       api.route(getEvents);

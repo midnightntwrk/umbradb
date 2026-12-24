@@ -127,11 +127,15 @@ const parametersAt = async (height: bigint): Promise<LedgerParametersAt | null> 
 /** The state's bytes stand-in: the contract's first byte and the height recorded at. */
 const stateBytes = (ref: ContractStateRef): Uint8Array => Uint8Array.of(0x6d, Number(ref.height));
 
+/** `getStateFields` has its own tests (`./state-fields.test.ts`): no route here reads single fields. */
+const fields: StateSource["fields"] = () => Promise.reject(new Error("no route of these tests reads fields"));
+
 /** A state source whose `locate` is `reader`'s and whose `bytes` are the stand-in's, counting the states asked for. */
 function sourceOf(reader: ContractStateReader): StateSource & { loads: ContractStateRef[] } {
   const loads: ContractStateRef[] = [];
   return {
     loads,
+    fields,
     locate: (read: ReadHandle, address: Uint8Array, height: bigint) => reader.locate(read, address, height),
     bytes: async (ref: ContractStateRef) => {
       loads.push(ref);
@@ -143,7 +147,7 @@ function sourceOf(reader: ContractStateReader): StateSource & { loads: ContractS
 /** `reader`'s states over `db`, as the module gives them to its routes. */
 const statesOf = (reader: ContractStateReader, db: Database): StateSource => {
   const sent = new SentStates(1_000_000, (ref, signal) => reader.rebuild(db, ref, signal));
-  return { locate: (read, address, height) => reader.locate(read, address, height), bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal) };
+  return { fields, locate: (read, address, height) => reader.locate(read, address, height), bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal) };
 };
 
 describe("a block's time in a deploy", () => {
@@ -319,7 +323,7 @@ describe.each(BACKENDS)("mod-contracts' getState and getDeploy on $name", (backe
         rebuilt.push(ref.height);
         return large(ref);
       });
-      const states: StateSource = { locate: (read, address, height) => reader.locate(read, address, height), bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal) };
+      const states: StateSource = { fields, locate: (read, address, height) => reader.locate(read, address, height), bytes: (ref, gzip, signal) => sent.bytes(ref, gzip, signal) };
       const routes = new ApiRoutes();
       routes.open("mod-contracts").registry.binaryRoute(routesOf({ states, parametersAt }).getState);
       const api = new ModuleApi(routes, { db, timeoutMs: 30_000 });

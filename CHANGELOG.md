@@ -127,6 +127,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   JSON (`json`) to an input that asks for it. A binary route and a binary query route may finish their answer after the
   read (`afterRead`), and a binary route that names its file's `ETag` before answers 304 without making the file.
   Handlers and middleware get the request's `Accept-Encoding` (module guide §7).
+- `POST /contracts/state` (`getStateFields`): single values of a contract's state, each by its path of array indexes, map
+  keys and Merkle tree positions, without the rest of the state. The paths and the results are those of the node's
+  `midnight_queryContractState`. It also answers states recorded under ledger 8.
 - `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory,
   compressed or not.
 - A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
