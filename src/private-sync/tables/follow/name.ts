@@ -61,7 +61,7 @@ import { FollowError } from "./errors.js";
 import { keyedParts, now } from "./fill.js";
 import { type BlockPlan, type FullPlan, groupsOfLeaves, type NameLayout, type NameState, planBlock } from "./plan.js";
 import { type BlockChanges, joinedChanges, type RecordSource } from "./source.js";
-import { type Copies, LayoutHistory, type ReplacedBlock } from "./window.js";
+import { asThen, type Copies, LayoutHistory, type ReplacedBlock } from "./window.js";
 
 /** How one name is followed. */
 export interface NameOptions {
@@ -433,6 +433,13 @@ export class FollowedName {
    * Answers R requests to table `k` as it was at height `g`, a height of the window: the current height's path, or
    * the add-on's answer at an earlier height from the cells written since and the blocks replaced since. `HeightLeft`
    * when no layout of the name served `g`, or when the table changed while the call was processed.
+   *
+   * A table a device answers that did not change since `g` takes the current height's path too, so the device answers.
+   * One the CPU answers does not: that path makes one pass over a table at a time, of at most 32 requests, so calls of
+   * 32 follow one another; the answers at an earlier height run side by side and keep more of the processors busy.
+   *
+   * The plan and the engine's call are made in one turn of the JavaScript thread, as a publication is, and the engine
+   * takes the table's served blocks at the call: a table as it was at `g` is still so when it is answered.
    */
   async answerAt(k: number, g: number, requests: Uint8Array): Promise<Uint8Array> {
     const set = this.#setAt(g);
@@ -440,11 +447,11 @@ export class FollowedName {
     const table = set.engineTables[k];
     if (table === undefined) throw new Error(`${this.name} has no table ${k} followed`);
     const generation = set.generations[k]!;
+    const plan = g >= set.height ? undefined : set.history.planAt(k, g, set.served);
     let answered: EngineAnswers;
-    if (g >= set.height) {
+    if (plan === undefined || (set === this.#current && asThen(plan, set.served) && table.info().backend !== "cpu")) {
       answered = await table.answer(requests);
     } else {
-      const plan = set.history.planAt(k, g, set.served);
       const past: EnginePastCall = {
         blocks: plan.blocks,
         states: [...plan.states.values()].map((r) => r.state),

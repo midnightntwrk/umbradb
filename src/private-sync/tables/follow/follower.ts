@@ -22,12 +22,13 @@
  *   served until they leave. A publication says which heights left (`left`), so the sync module drops their
  *   manifests. Without the option the window is the height served alone, and nothing is kept past a publication.
  * - **The seams.** `answer(at, requests)`: a call enters when it is made; the follower holds, orders or limits no call.
- *   When it is processed, table `at.table` of `at.name` answers if `at.height` is in the window, as the table was then;
- *   a height outside it, or an answer the tables changed under, is `HeightLeft`, the outcome of a height that left; a
- *   request the scheme refuses is `BadRequest`; an answer that needs a copy made again while the engine makes as many as
- *   it does at a time is `HeightBusy`; the engine's bound of answers in flight is `FollowError` of kind `busy`, mapped to
- *   nothing; any other failure is rethrown, a failure of the server. An answer that started finishes
- *   when its height leaves while it runs: the engine took what it needs at the call. `masks(at)`: the block's masks at
+ *   When it is processed, table `at.table` of `at.name` answers if `at.height` is in the window, as the table was then
+ *   (by the device that answers it, if one does and it did not change since); a height outside it, or an answer the
+ *   tables changed under, is `HeightLeft`, the outcome of a height that left; a request the scheme refuses is
+ *   `BadRequest`; an answer that needs a copy made again while the engine makes as many as it does at a time is
+ *   `HeightBusy`; the engine's bound of answers in flight is `FollowError` of kind `busy`, mapped to nothing; any
+ *   other failure is rethrown, a failure of the server. An answer that started finishes when its height leaves while
+ *   it runs: the engine took what it needs at the call. `masks(at)`: the block's masks at
  *   that height from memory, or `HeightLeft`.
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.

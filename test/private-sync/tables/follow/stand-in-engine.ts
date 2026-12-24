@@ -106,6 +106,8 @@ export class StandInEngine implements TableEngine {
   readonly live = new Set<StandInTable>();
   /** Replaced blocks handed back and not released. */
   readonly past = new Set<StandInPastBlock>();
+  /** Answers with the blocks served when they were called, in order. */
+  readonly answers: { readonly table: number; readonly generation: number }[] = [];
   /** Answers at earlier heights, in order: the blocks answered and the states and cells given. */
   readonly pastAnswers: { readonly table: number; readonly blocks: number; readonly states: number; readonly cells: number }[] = [];
   /** Replaced blocks' states made again, and the calls that make some now. */
@@ -283,6 +285,7 @@ export class StandInTable implements EngineTable {
     if (!requests.every(isStandInRequest)) throw new StandInError("refused", "a request of another setup");
     const blocks = this.#cells.slice(0, this.#served);
     const generation = this.#generation;
+    this.#engine.answers.push({ table: this.number, generation });
     await this.#engine.options.answerHook?.();
     const size = answerBytes(profile, blocks.length * profile.ring);
     const out = new Uint8Array(requests.length * size);

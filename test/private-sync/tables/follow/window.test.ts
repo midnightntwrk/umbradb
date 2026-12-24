@@ -635,6 +635,199 @@ describe("the window of past heights", () => {
   });
 });
 
+describe("a height since which a table a device answers did not change", () => {
+  type Changes = Parameters<TestChain["push"]>[0];
+  /** What a call at a height of the window finds of a table since. */
+  type Since = "latest" | "unchanged" | "changed" | "grown" | "old layout";
+
+  /** `engine`, each answer made with the blocks served now compared with the engine's answer at an earlier height for nothing changed since. */
+  function bothWays(engine: StandInEngine, compared: { count: number }): TableEngine {
+    return {
+      build: async (input) => {
+        const built = await engine.build(input);
+        const table = built.table;
+        const now = table.answer.bind(table);
+        table.answer = async (call) => {
+          const nothing = { blocks: table.info().blocks, states: [], rows: new Uint32Array(), cols: new Uint32Array(), before: new Uint16Array() };
+          const [answered, past] = await Promise.all([now(call), table.answerPast(call, nothing)]);
+          engine.pastAnswers.pop();
+          expect(same(answered.answers, past.answers) && answered.generation === past.generation).toBe(true);
+          compared.count++;
+          return answered;
+        };
+        return built;
+      },
+    };
+  }
+
+  const RECORDS: NameSpec = { name: "commitments", layout: "records", recordBytes: 98, initial: 1250, appended: [0, 0] };
+  const LEAVES: NameSpec = { name: "paths", layout: "groups", recordBytes: 8192, initial: 0, appended: [0, 0], sameAs: "commitments" };
+  const COINS: NameSpec = { name: "first-coins", layout: "records", recordBytes: 64, initial: 2030, appended: [0, 0] };
+  const records = (count: number, fill: number): { appended: Uint8Array[] } => ({ appended: Array.from({ length: count }, (_, i) => new Uint8Array(98).fill(fill + i)) });
+  const leaves = (count: number, fill: number): { appended: Uint8Array[] } => ({ appended: Array.from({ length: count }, (_, i) => new Uint8Array(32).fill(fill + i)) });
+  const outputs = (count: number, fill: number) => ({ commitments: records(count, fill), paths: leaves(count, fill) });
+
+  it.each([
+    ["one table that grows, then is built again", p, [RECORDS, LEAVES, COINS], { commitments: { chunk: 1330, margin: 1 } }, ["latest", "unchanged", "changed", "grown", "old layout"]],
+    ["a table that splits", SPLIT, [{ ...RECORDS, initial: 4400 }], { commitments: { chunk: 1500, margin: 700 } }, ["latest", "unchanged", "changed", "old layout"]],
+  ] as const)("is answered as the latest height, and every other height as before, with the same bytes: %s", async (what, profile, names, sizing, meets) => {
+    // Chain blocks that change every table, some of them, one block of one, or nothing; two blocks of records in a row
+    // take a new column block, then a new layout.
+    const chain = new TestChain(`unchanged/${what}`, names, 1);
+    const both = names.length > 1;
+    const change = (count: number, fill: number): Changes => (both ? outputs(count, fill) : { commitments: records(count, fill) });
+    const rewrite = (n: number): Changes => (both ? { "first-coins": { rewritten: [{ key: 5, offset: 60, bytes: Uint8Array.of(n, 1, 2, 3) }] } } : {});
+    for (const n of [0, 1, 2, 3]) {
+      for (const changes of [change(2, n), {}, rewrite(n), {}, {}, change(35, 40 * n)]) chain.push(changes);
+    }
+    const compared = { count: 0 };
+    const engine = new StandInEngine({ profile, backend: "metal" });
+    const follower = await startFollower(chain, bothWays(engine, compared), profile, { sizing, window: { heights: 8, loadedHeights: 1, recentCopies: 1 } });
+    const references = new Map<number, Map<string, Reference>>([[1, await referenceOf(follower, chain, profile)]]);
+    const met = new Map<Since, number>();
+    for (let h = 2; h <= chain.height; h++) {
+      await follow(follower, chain, h);
+      references.set(h, await referenceOf(follower, chain, profile));
+      for (let g = follower.oldest; g <= h; g++) {
+        for (const [name, then] of references.get(g)!) {
+          const now = references.get(h)!.get(name)!;
+          for (const [k, table] of then.tables.entries()) {
+            // Told from the tables built whole at both heights, and the shapes: not from what the follower kept.
+            const cells = now.tables[k]?.masks;
+            const since: Since =
+              g === h
+                ? "latest"
+                : then.view.capacity !== now.view.capacity || then.view.tables !== now.view.tables || then.view.rows !== now.view.rows
+                  ? "old layout"
+                  : table.masks.length !== cells!.length
+                    ? "grown"
+                    : table.masks.every((masks, b) => same(masks, cells![b]!))
+                      ? "unchanged"
+                      : "changed";
+            met.set(since, (met.get(since) ?? 0) + 1);
+            const at = `${name} table ${k} at ${g}, seen at ${h}: ${since}`;
+            const [answers, past] = [engine.answers.length, engine.pastAnswers.length];
+            const given = await follower.answer({ name, table: k, height: g }, requestsFor(profile, then.view.rows));
+            expect(same(given, table.answers), at).toBe(true);
+            // An old layout is answered as it was before: with its blocks at its last height, and as an earlier height below.
+            const last = since === "old layout" && !(engine.pastAnswers.length > past);
+            if (last) expect(references.get(g + 1)!.get(name)!.view.changed[0]![0], at).toBe(g + 1);
+            const asNow = since === "latest" || since === "unchanged" || last;
+            expect([engine.answers.length - answers, engine.pastAnswers.length - past], at).toEqual(asNow ? [1, 0] : [0, 1]);
+          }
+        }
+      }
+      await follower.settled();
+    }
+    expect([...met.keys()].sort()).toEqual([...meets].sort());
+    expect(compared.count).toBeGreaterThan(20);
+    follower.close();
+    expect(engine.tableCount()).toBe(0);
+    expect(engine.past.size).toBe(0);
+  }, 60_000);
+
+  it("gives a call its height's bytes when a block that changes the table lands while it is answered", async () => {
+    const chain = new TestChain("unchanged/landing", [RECORDS, LEAVES, COINS], 10);
+    for (const changes of [outputs(3, 1), {}, {}, outputs(3, 7), {}, outputs(40, 9), {}]) chain.push(changes);
+    let held: ReturnType<typeof deferred<void>> | undefined;
+    let compiling: ReturnType<typeof deferred<void>> | undefined;
+    const engine = new StandInEngine({ profile: p, backend: "metal", answerHook: () => held?.promise, compileHook: () => compiling?.promise });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 5 } });
+    const references = new Map<number, Map<string, Reference>>([[10, await referenceOf(follower, chain, p)]]);
+    const rows = follower.view("commitments").rows;
+    const ask = (height: number) => follower.answer({ name: "commitments", table: 0, height }, requestsFor(p, rows));
+    let early = 0;
+    for (let h = 11; h <= chain.height; h++) {
+      const heights = Array.from({ length: h - follower.oldest }, (_, i) => follower.oldest + i);
+      const from = engine.answers.length;
+      held = deferred();
+      // Asked before the next height's blocks compile, while they do, and once they are ready: all before it is served.
+      const calls = heights.map((g) => ({ g, answer: ask(g) }));
+      compiling = deferred();
+      const preparing = follower.prepare(h, chain.changesAt(h));
+      calls.push(...heights.map((g) => ({ g, answer: ask(g) })));
+      compiling.resolve();
+      const prepared = await preparing;
+      calls.push(...heights.map((g) => ({ g, answer: ask(g) })));
+      early += engine.answers.slice(from).length - 3;
+      follower.publish(prepared);
+      // And in the same turn as the publication, right after it.
+      const after = follower.oldest <= h - 1 ? { g: h - 1, answer: ask(h - 1) } : undefined;
+      held.resolve();
+      held = undefined;
+      compiling = undefined;
+      for (const { g, answer } of [...calls, ...(after === undefined ? [] : [after])]) {
+        expect(same(await answer, references.get(g)!.get("commitments")!.tables[0]!.answers), `asked at ${g}, ${h} served meanwhile`).toBe(true);
+      }
+      references.set(h, await referenceOf(follower, chain, p));
+    }
+    // Calls at an earlier height were among those answered with the blocks served then.
+    expect(early).toBeGreaterThan(3);
+    follower.close();
+  });
+
+  it("needs no copy and no place to make one, and is no use of a copy", async () => {
+    const chain = new TestChain("unchanged/copies", [COINS], 100);
+    // The same first coin rewritten at five heights, then two chain blocks that change nothing.
+    for (let i = 0; i < 5; i++) chain.push({ "first-coins": { rewritten: [{ key: 5, offset: 60, bytes: Uint8Array.of(i, 1, 2, 3) }] } });
+    chain.push({});
+    chain.push({});
+    let hold: ReturnType<typeof deferred<void>> | undefined;
+    const engine = new StandInEngine({ profile: p, backend: "metal", pastPlaces: 1, makeHook: () => hold?.promise });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 8, loadedHeights: 1, recentCopies: 2 } });
+    const references = new Map<number, Map<string, Reference>>([[100, await referenceOf(follower, chain, p)]]);
+    for (let h = 101; h <= chain.height; h++) {
+      await follow(follower, chain, h);
+      references.set(h, await referenceOf(follower, chain, p));
+    }
+    const rows = follower.view("first-coins").rows;
+    const ask = (height: number) => follower.answer({ name: "first-coins", table: 0, height }, requestsFor(p, rows));
+    const expected = (height: number) => references.get(height)!.get("first-coins")!.tables[0]!.answers;
+    const loaded = (): StandInPastBlock[] => [...engine.past].filter((b) => b.info().loaded);
+    const kept = loaded();
+    expect(kept).toHaveLength(2);
+    // The one place is taken by a call at 101, so another height that needs a copy is refused.
+    hold = deferred();
+    const making = ask(101);
+    await expect(ask(102)).rejects.toBeInstanceOf(HeightBusy);
+    const before = follower.window();
+    const past = engine.pastAnswers.length;
+    for (const g of [105, 106, 107, 105]) expect(same(await ask(g), expected(g)), `at ${g}`).toBe(true);
+    expect(engine.pastAnswers.length).toBe(past);
+    expect(follower.window()).toEqual(before);
+    expect(loaded()).toEqual(kept);
+    hold.resolve();
+    hold = undefined;
+    expect(same(await making, expected(101))).toBe(true);
+    // The copy made for 101 took the place of the least recently used, 103's: the calls above did not change the order.
+    expect(loaded()).toHaveLength(2);
+    expect(loaded()).toContain(kept[1]);
+    expect(follower.window()).toMatchObject({ copies: 2, copiesMade: 1, copiesRefused: 1 });
+    follower.close();
+  });
+
+  it("is answered as any earlier height once the CPU answers the table, and by the device again after", async () => {
+    const chain = new TestChain("unchanged/backend", [COINS], 1);
+    chain.push({ "first-coins": { rewritten: [{ key: 5, offset: 60, bytes: Uint8Array.of(1, 2, 3, 4) }] } });
+    chain.push({});
+    chain.push({});
+    const options = { profile: p, backend: "metal" };
+    const engine = new StandInEngine(options);
+    const follower = await startFollower(chain, engine, p, { window: { heights: 8 } });
+    for (let h = 2; h <= chain.height; h++) await follow(follower, chain, h);
+    const expected = (await referenceOf(follower, chain, p)).get("first-coins")!.tables[0]!.answers;
+    const rows = follower.view("first-coins").rows;
+    // A device that fails leaves its tables to the CPU, and takes them again later.
+    for (const [backend, ways] of [["metal", [1, 0]], ["cpu", [0, 1]], ["cuda", [1, 0]]] as const) {
+      options.backend = backend;
+      const [now, past] = [engine.answers.length, engine.pastAnswers.length];
+      expect(same(await follower.answer({ name: "first-coins", table: 0, height: 2 }, requestsFor(p, rows)), expected), backend).toBe(true);
+      expect([engine.answers.length - now, engine.pastAnswers.length - past], backend).toEqual(ways);
+    }
+    follower.close();
+  });
+});
+
 describe("which copies stay in memory", () => {
   interface Fake {
     readonly block: ReplacedBlock;

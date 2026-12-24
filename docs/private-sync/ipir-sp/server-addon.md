@@ -70,7 +70,8 @@ the published masks (`request-and-answer.md`).
 
 The add-on knows nothing of heights or windows: its caller (the table layer's follower) says which
 blocks were served at the height asked, which cells were written since and their values then, and which states stay
-in memory. `answer-at-a-height.md` says what a wallet may assume of such an answer.
+in memory. For a table that a GPU answers and that did not change since the height asked it calls `answer`, whose bytes
+are the same. `answer-at-a-height.md` says what a wallet may assume of an answer at an earlier height.
 
 - **A preparation gives the cells its runs replaced.** `prepareBlock(block, { runs })` resolves with `replaced`: for
   each run, in order, the cells under it in the cells it was written over (the block's as served when it was called),
