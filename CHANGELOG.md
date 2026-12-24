@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Breaking changes
 
+- `GET /contracts/state` answers the state's bytes (`application/octet-stream`), not JSON: the asked block and the block
+  the state was recorded at are in `X-Umbra-Block-…` and `X-Umbra-State-…` headers, the state's key is the `ETag`
+  (`If-None-Match` gets a 304), and the answer is gzip-compressed for a client that takes it. `format=json` gives the
+  former answer. `GET /chain/parameters` gives the ledger parameters, which only the JSON holds.
 - A block context's `continues` is renamed `refetch`, with the opposite value (#60): `refetch` true means the module
   must read the block before from the database again instead of what it kept in memory. A module that read
   `!b.continues` reads `b.refetch`.
@@ -27,6 +31,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 - `GET /token-metadata/tokens` without a selector lists every token the last updated first (the position of its newest
   field), not by contract, and an earlier build's cursor of that list is refused. `token-metadata`'s migration `002`
   adds the position and its index to `tokens`, and fills it on a database already synced: no resync.
+- Every list route gives 10 items when the request does not say how many: `/contracts/events`, `/contracts/states`,
+  `/unshielded/outputs` and `/unshielded/changes` (100 before), `/token-metadata/tokens` (20 before), and
+  `/chain/blocks` without `to` (`apiRangeHeights` heights before). The maximums are the same, and so is following
+  `nextCursor` or `next` to the rest. A client that reads a whole list has to send `limit` (`to` for blocks), or it
+  gets 10 items a request. The number is `DEFAULT_LIST_LIMIT`, exported for a module's own list routes (module guide
+  §7).
 - Module subscriptions are replaced by topics: modules declare `topics` and emit to them from `on-db-write`
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).
@@ -112,6 +122,12 @@ adheres to [Semantic Versioning](https://semver.org/).
     `ledger-events`' `events` table is refused at start (`invalid-declaration`): name the kind's table instead.
 
 ### Changed
+- A route's JSON answer is checked and written in one pass, by a writer the core makes from the route's output schema,
+  where it was copied to check it and then written. Answers and errors are the same, byte for byte. A schema with a
+  part the writer does not cover (a record, a tuple, a default, a codec other than `uintText` and `bigintText`) is
+  answered as before.
+- A `bytea` value read from the database is checked by its length, not by a pattern: about half the time for 32 bytes,
+  a sixth for 1,000.
 - The transcript reading of `core-contract-logs` is linear in a program's length (one pass), where it scanned the
   operations before each `log`.
 
@@ -119,7 +135,15 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A route may finish its answer after its database read ended: its handler returns `afterRead(finish)` in place of its
   output, and `finish` holds no database session while it runs (module guide §7). The core's new setting
   `apiFinishTimeoutMs` (20,000 ms) bounds it, with a 504 `query-timeout`.
-- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory.
+- A binary route may give its file `headers`, answer it gzip-compressed (`gzip`) to a client that takes it, and answer
+  JSON (`json`) to an input that asks for it. A binary route and a binary query route may finish their answer after the
+  read (`afterRead`), and a binary route that names its file's `ETag` before answers 304 without making the file.
+  Handlers and middleware get the request's `Accept-Encoding` (module guide §7).
+- `POST /contracts/state` (`getStateFields`): single values of a contract's state, each by its path of array indexes, map
+  keys and Merkle tree positions, without the rest of the state. The paths and the results are those of the node's
+  `midnight_queryContractState`. It also answers states recorded under ledger 8.
+- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory,
+  compressed or not.
 - A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
   the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
   `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most
@@ -764,6 +788,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `GET /chain/blocks` counts the size of its answer from the values, without writing each block as JSON first. The
+  answers are the same, byte for byte, also where they stop at `apiRangeBytes`; a range of 1,000 blocks takes 30%
+  less of the main thread's time.
 - The ledger worker uses less memory, and holds the same ledger nodes at a height whether or not the process was
   restarted (`core-ledger-state`; no resync, and no table changes):
   - After each block whose height is a multiple of 10 it frees the ledger state it holds and empties the ledger
@@ -842,11 +869,20 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `GET /chain/blocks` with `include=zswap-root` gives the root as 32 bytes. It gave the stored form, whose length varies:
+  most blocks were answered 500 `internal-error`, and a block whose root ends in a zero byte got a wrong root.
 - Reading contract states no longer keeps the other routes from answering. `GET /contracts/state`, and
   `GET /chain/blocks` with `include=contracts`, held a database session while a state was rebuilt, so ten such requests
   held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
   are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
   time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- Private sync calls no longer keep the other routes from answering. `POST /shielded/<height>/query/<name>` and
+  `POST /dust/<height>/query/<name>` held a database session while their answer was made, so ten such calls held them
+  all. The answer is now made after the request's read. One that is not made within `apiFinishTimeoutMs` is answered 504
+  `query-timeout`.
+- A private sync call to a server that is making as many answers as it takes at a time (64) is refused `503
+  server-busy` with `Retry-After`, not answered 500. The wallet sends the same call again
+  (`docs/private-sync/common/refusals.md`).
 - The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
   read every row since the contract's last change.
 

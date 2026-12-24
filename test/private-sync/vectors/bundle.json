@@ -241,8 +241,13 @@
         },
         {
           "path": "refusals.json",
-          "bytes": 14777,
-          "sha256": "36e70b7953c7bc654ef8312f2eaa03dfa6f9dc39b8257d150217493e9aa9520b"
+          "bytes": 15662,
+          "sha256": "2bad41f18a5d7f3638806e4c08267e2c2ee04994f11c5a0fe75ef307b9886ba0"
+        },
+        {
+          "path": "server-busy.txt",
+          "bytes": 2400,
+          "sha256": "13a69579ce14d5b9aa7b62a37a5c01e59b0da3545c74d5e75537a3fed19949e3"
         },
         {
           "path": "short-call-tables.txt",

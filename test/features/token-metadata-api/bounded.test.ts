@@ -150,22 +150,22 @@ describe.each(PROCESS_BACKENDS)("bounded cost on $name", (backend: ProcessBacken
     expect(large.statements).toBeLessThanOrEqual(8);
   }, 120_000);
 
-  it("with no parameter: a page of every contract's tokens holds 20, the largest 100, in a fixed number of statements; the next continues it", async () => {
+  it("with no parameter: a page of every contract's tokens holds 10, the largest 100, in a fixed number of statements; the next continues it", async () => {
     const first = await tokens(db, {});
-    expect([first.status, first.json.items.length, typeof first.json.nextCursor]).toEqual([200, 20, "string"]);
+    expect([first.status, first.json.items.length, typeof first.json.nextCursor]).toEqual([200, 10, "string"]);
     const largest = await tokens(db, { limit: 100 });
     expect([largest.json.items.length, typeof largest.json.nextCursor]).toEqual([100, "string"]);
-    expect(largest.json.items.slice(0, 20)).toEqual(first.json.items);
+    expect(largest.json.items.slice(0, 10)).toEqual(first.json.items);
     expect((await tokens(db, { limit: 101 })).status).toBe(400);
     // The members of a group are read once for the page, whatever the number of its tokens that carry them.
     expect(largest.statements).toBe(first.statements);
     expect(largest.statements).toBeLessThanOrEqual(8);
     expect(largest.rows).toBeLessThan(MAX_ROWS);
-    // The worst pages: tokens that each carry the first 100 members of one group. About 0.2 MB by default, 1 MB at most.
-    expect(first.size).toBeLessThan(250_000);
+    // The worst pages: tokens that each carry the first 100 members of one group. About 0.1 MB by default, 1 MB at most.
+    expect(first.size).toBeLessThan(125_000);
     expect(largest.size).toBeLessThan(1_200_000);
     const second = await tokens(db, { cursor: first.json.nextCursor });
-    expect(second.json.items).toEqual(largest.json.items.slice(20, 40));
+    expect(second.json.items).toEqual(largest.json.items.slice(10, 20));
   }, 120_000);
 
   it("[NEG] a group under a 12-character symbol reads every row sharing it, and the bound sees it", async () => {

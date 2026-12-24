@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ContractStateReader } from "../../../src/backbone/core-contract-states/read.js";
 import { CORE_CONTRACT_TX_STATES } from "../../../src/backbone/core-contract-tx-states/core-contract-tx-states.js";
 import type { ReadHandle } from "../../../src/db/api.js";
+import { writtenLength } from "../../../src/features/mod-chain/blocks.js";
 import type { ChainRouteOptions } from "../../../src/features/mod-chain/handlers.js";
 import { routesOf } from "../../../src/features/mod-chain/routes.js";
 import type { ModuleDeclaration } from "../../../src/modules/declaration.js";
@@ -56,7 +57,10 @@ function reading(head: bigint, asks: readonly Ask[], mayUse: readonly string[], 
           const { getBlocks } = routesOf(options);
           try {
             const answer = await outputOf(await getBlocks.handle(getBlocks.input.parse(ask.input), { read, height: head, hash: hexOf(b.hash), range: ask.range ?? DEFAULT_RANGE_BOUNDS, queueWrite: () => { throw new Error("the route wrote"); } }));
-            got.push({ answer: z.encode(getBlocks.output, answer) });
+            const encoded = z.encode(getBlocks.output, answer);
+            // The length the byte bound counts is the written one, for every answer of these tests.
+            expect(writtenLength(answer)).toBe(written(encoded));
+            got.push({ answer: encoded });
           } catch (error) {
             got.push({ error });
           } finally {

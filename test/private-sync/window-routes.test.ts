@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { SHIELDED_AREA } from "../../src/modules/areas.js";
 import type { ReadHandle } from "../../src/db/api.js";
-import { RouteError } from "../../src/modules/route.js";
+import { afterRead, RouteError } from "../../src/modules/route.js";
 import { listenModuleApi, type ModuleApiServer } from "../../src/runner/api-socket.js";
 import { ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
 import type { ModuleFollower } from "../../src/private-sync/tables/follow/index.js";
@@ -64,17 +64,17 @@ class Module implements Served {
   }
 }
 
-/** A listener of the two routes of `module`. */
-async function listen(module: Module): Promise<{ server: ModuleApiServer; base: string }> {
+/** A listener of the two routes of `module`; `readEnded` runs as each request's read ends, before its answer is made. */
+async function listen(module: Module, readEnded: () => Promise<void> = async () => {}): Promise<{ server: ModuleApiServer; base: string }> {
   const routes = new ApiRoutes();
   const registration = routes.open("mod-shielded");
   const area = SHIELDED_AREA;
-  registration.registry.binaryQueryRoute({ ...queryRoute(module, module.follower, toError, { profile: module.profile }), area });
+  registration.registry.binaryQueryRoute({ ...queryRoute(module, module.follower, toError, afterRead, { profile: module.profile }), area });
   registration.registry.binaryRoute({ ...masksRoute(module, module.follower, toError, { profile: module.profile }), area });
   registration.close();
   routes.check();
   const read: ReadHandle = Object.freeze({ height: 7n, query: async () => [{ hash: new Uint8Array(32).fill(0xab) }] });
-  const api = new ModuleApi(routes, { db: { read: (body) => body(read) }, timeoutMs: 30_000, onError: () => undefined });
+  const api = new ModuleApi(routes, { db: { read: (body) => body(read).finally(readEnded) }, timeoutMs: 30_000, onError: () => undefined });
   const server = await listenModuleApi(api, "127.0.0.1:0");
   return { server, base: `http://127.0.0.1:${server.port}` };
 }
@@ -172,6 +172,37 @@ describe("the window of 20 heights through the routes", () => {
       expect((await wallet.query(h + 1, "commitments", await wallet.call(manifests.get(h)!, "commitments"))).status).toBe(409);
       expect((await wallet.masks(h + 1, "commitments", 0, 0)).status).toBe(409);
     }
+  });
+});
+
+describe("a height published between a call's read and its answer", () => {
+  it("answers the latest height read as an earlier one, with the same bytes, and the height that leaves 410", async () => {
+    const chain = new TestChain("window between", SHIELDED_NAMES, 300).grow(4);
+    const follower = await startFollower(chain, new StandInEngine({ profile: SMALL }), SMALL, { window: { heights: 2 } });
+    const module = new Module(SMALL, follower);
+    const next = async (): Promise<void> => {
+      await follow(follower, chain, follower.height + 1);
+      module.published();
+    };
+    let publishes = false;
+    const { server, base } = await listen(module, async () => {
+      if (publishes) await next();
+      publishes = false;
+    });
+    await next();
+    const latest = module.state.manifest(301)!;
+    const wallet = client(base, latest.genesis);
+    const body = await wallet.call(latest, "commitments");
+    const expected = Buffer.from(await follower.answer({ name: "commitments", table: 0, height: 301 }, body));
+    publishes = true;
+    const answered = await wallet.query(301, "commitments", body);
+    expect([follower.height, answered.status, Buffer.from(answered.bytes).equals(expected)]).toEqual([302, 200, true]);
+    // The window is 301 and 302: 301 is read, and leaves as 303 is published.
+    publishes = true;
+    const gone = await wallet.query(301, "commitments", body);
+    expect([gone.status, gone.json()]).toEqual([410, expect.objectContaining({ code: "height-gone", latest: 303, manifest: "/shielded/303/manifest" })]);
+    await server.close();
+    follower.close();
   });
 });
 
