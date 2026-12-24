@@ -27,10 +27,11 @@ export const height = () => uintText(63);
 export const protocolVersion = () => z.int().min(0).describe("the spec version of the runtime in force at the height");
 const index = () => z.int().min(0);
 
-/** `getState`'s input: the contract's address and the height to read at, the committed height without it. */
+/** `getState`'s input: the contract's address, the height to read at, the committed height without it, and the answer's form. */
 export const StateRequest = z.strictObject({
   address: address(),
   height: height().optional().describe("the height to read the state at; the committed height when absent"),
+  format: z.enum(["bytes", "json"]).optional().describe("the answer's form: the state's bytes when absent"),
 });
 export type StateRequest = z.output<typeof StateRequest>;
 
@@ -38,7 +39,7 @@ export type StateRequest = z.output<typeof StateRequest>;
 const Block = z.strictObject({ height: height(), hash: bytes32(), protocolVersion: protocolVersion() });
 
 /**
- * `getState`'s answer: the asked block; the contract's state after the last block at or below it that touched the
+ * `getState`'s answer with `format=json`: the asked block; the contract's state after the last block at or below it that touched the
  * contract, with that block's height, hash and protocol version; and the ledger parameters in force after the asked
  * block. The committed height read at is in the answer's headers, not here.
  */
