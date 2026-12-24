@@ -73,7 +73,7 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
       serve: true,
       module: standInShielded(engine),
       // Started at the head, with a window of 3 heights, so which heights are served is known.
-      settings: { chunks: CHUNKS, startWithin: 0, windowHeights: 3, loadedHeights: 1 },
+      settings: { chunks: CHUNKS, startWithin: 0, windowHeights: 3, loadedHeights: 1, recentCopies: 0 },
       submodules: [new ModelSubmodule(model, { id: "test-shielded-all", names: ALL_NAMES })],
     });
     try {
@@ -133,8 +133,8 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
         expect(answered.status).toBe(200);
         then.set(h, { manifest: bytes, answer: answered.bytes });
       }
-      // `loadedHeights` of 1: what the past heights need is in the files alone.
-      await expect.poll(() => [...engine.past].map((b) => [b.info().stored, b.info().loaded])).toEqual(Array.from(engine.past, () => [true, false]));
+      // `loadedHeights` of 1 and `recentCopies` of 0: no copy of a past height is in memory.
+      await expect.poll(() => [...engine.past].filter((b) => b.info().loaded)).toEqual([]);
       expect(engine.past.size).toBeGreaterThan(0);
       // The window is the last 3 heights: the past ones answered as they were, the start's height gone.
       expect(JSON.parse(Buffer.from(then.get(last)!.manifest).toString("utf8")).oldestHeight).toBe(last - 2);
@@ -146,6 +146,8 @@ describe.each(PROCESS_BACKENDS)("mod-shielded on $name", (backend) => {
         expect([again.status, hex(again.bytes)], `the call at ${h}`).toEqual([200, hex(then.get(h)!.answer)]);
         expect((await get(`${origin}/shielded/${h}/masks/commitments/0/0?genesis=${genesis}`)).status, `the masks at ${h}`).toBe(200);
       }
+      // The past heights' calls made what they needed again.
+      expect(engine.pastMade).toBeGreaterThan(0);
       const gone = await get(`${origin}/shielded/${HEAD}/query/nullifiers?genesis=${genesis}`, { method: "POST", body: call });
       expect([gone.status, gone.json.code, gone.json.latest]).toEqual([410, "height-gone", last]);
       expect((await get(`${origin}/shielded/${HEAD}/masks/commitments/0/0?genesis=${genesis}`)).status).toBe(410);

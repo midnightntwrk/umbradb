@@ -35,8 +35,13 @@ wallet may assume of it, is in `../ipir-sp/answer-at-a-height.md`.
 - **Answers and masks of one height go together.** A decoded answer is not authenticated: an answer decoded with the
   masks of another height gives other cells, with nothing to show it. A wallet labels its masks with the height they
   were read at and decodes an answer of a height with that height's masks only.
-- **A call that is processed while its height is in the window is answered**, even if the height leaves while the
-  answer is made: the server finishes it.
+- **An answer that started is finished**, even if the call's height leaves the window meanwhile. A call whose height
+  leaves before its answer starts is answered `410 height-gone`; so may be a call to a name of several tables, whose
+  answers may not all start at once.
+- **The server may have no room**: `503 server-busy`, at any height ([refusals.md](refusals.md)), or `503 height-busy`,
+  below.
+- **The latest height is the quickest.** A server keeps the tables of a few heights ready, the latest among them. A call
+  at another height of the window may take longer: the server may have to prepare that height's tables again.
 
 ## Files at an earlier height
 
@@ -80,6 +85,14 @@ the latest height, or a few heights back, and rarely meets it.
   `latest`, so its calls at `latest` read them, each record as it is at `latest`.
 - **Its position is what it scanned, not `latest`.** The entries added after those it scanned are not scanned yet:
   they wait for its next sync, which starts from them.
+
+## What a wallet does on `height-busy`
+
+`503 height-busy`, with the latest height and its manifest's route in the body ([refusals.md](refusals.md)): the server
+prepares as many older heights again as it does at a time, and the call needs another. Nothing was answered. The wallet
+does as when its height has left: it reads the manifest at `manifest` and sends its call at `latest`, which needs no
+such preparation. A wallet that must read at that height sends the same call again after the `Retry-After` of the `503`.
+The masks route never answers it.
 
 ## Test vectors
 

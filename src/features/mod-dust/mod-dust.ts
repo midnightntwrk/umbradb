@@ -41,7 +41,7 @@ import { LEDGER_PARAMETERS_ITEM, ledgerParameterReaderOf } from "../../backbone/
 import { UMBRADB_VERSION } from "../../config/build.js";
 import { type DefinedModule, defineModule, type ModuleDeclaration, type ProcessContext } from "../../modules/declaration.js";
 import { waitForHeight } from "../../modules/middleware.js";
-import { RouteError } from "../../modules/route.js";
+import { afterRead, RouteError } from "../../modules/route.js";
 import { defineTopic } from "../../modules/topic.js";
 import { load } from "../../private-sync/ipir-sp/index.js";
 import type { TableEngine } from "../../private-sync/tables/follow/index.js";
@@ -83,13 +83,13 @@ const perTable = z
 
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
- * - `folder`: where its files live (required): a folder per ledger era, `era-<first block>`, with the era's files, its
- *   record and its window's files (`window/`). The folders of other eras are removed when an era's is opened. The
+ * - `folder`: where its files live (required): a folder per ledger era, `era-<first block>`, with the era's files and
+ *   its record. The folders of other eras are removed when an era's is opened. The
  *   folder is the module's own: a start is refused on one that holds anything but era folders, and each era's folder
  *   is checked as `mod-shielded`'s folder is (another module's record, or no record and anything else, refuses it).
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20).
- * - `loadedHeights`: how many of the latest heights are answered from memory alone (3), as `mod-shielded`'s.
+ * - `loadedHeights` and `recentCopies`: which copies of its tables stay in memory (3 and 3), as `mod-shielded`'s.
  * - `chunks`: per table, in records (groups for the two group tables), the step its shape changes by: a table is
  *   allocated for the next multiple of it above its records; about 6 months of Mainnet's growth by default. A part of
  *   the shape: instances behind one address use the same values.
@@ -103,6 +103,7 @@ export const MOD_DUST_SETTINGS = z.object({
   startWithin: z.int().min(0).default(100).meta({ kind: "operational" }),
   windowHeights: positive.default(20).meta({ kind: "operational" }),
   loadedHeights: positive.default(3).meta({ kind: "operational" }),
+  recentCopies: z.int().min(0).default(3).meta({ kind: "operational" }),
   chunks: perTable.meta({ kind: "operational" }),
   margins: perTable.meta({ kind: "operational" }),
   ...ANSWER_BACKEND_SETTINGS,
@@ -188,6 +189,7 @@ export function modDust(engine: (options: EngineOptions) => TableEngine, options
           startWithin: settings.startWithin,
           windowHeights: settings.windowHeights,
           loadedHeights: settings.loadedHeights,
+          recentCopies: settings.recentCopies,
           log,
           ...(settings.chunks === undefined ? {} : { chunks: settings.chunks }),
           ...(settings.margins === undefined ? {} : { margins: settings.margins }),
@@ -198,10 +200,10 @@ export function modDust(engine: (options: EngineOptions) => TableEngine, options
       async "on-start-api"(p, api) {
         const { core } = heldOf(p);
         // Every route of the module API answers inside a database read it is handed, and these six read nothing: the
-        // state they answer from is the module's, in memory. Each request still holds one of the read pool's sessions
-        // for its whole time (10, with no setting today), so calls in progress are bounded by that pool. A larger pool,
-        // or a route that declares it needs no read, would lift it; neither exists in the core yet. A request that
-        // waits for the next height holds none: its read opens once the wait is over.
+        // state they answer from is the module's, in memory. A request holds one of the read pool's sessions (10, with
+        // no setting today) for that moment only. A call gives it back before its answers are made, and is then bounded
+        // by the add-on's answers in flight. A request that waits for the next height holds none: its read opens once
+        // the wait is over.
         //
         // The height served is the module's, which publishes a height after its commit: the four routes that name a height
         // wait for that one.
@@ -210,7 +212,7 @@ export function modDust(engine: (options: EngineOptions) => TableEngine, options
         api.binaryRoute({ ...heightManifestRoute(core, toError), area: DUST_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
         api.binaryRoute({ ...fileRoute(core, toError), area: DUST_AREA });
         api.binaryRoute({ ...heightFileRoute(core, toError), area: DUST_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
-        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError), area: DUST_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
+        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError, afterRead), area: DUST_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
         api.binaryRoute({ ...masksRoute(core.served, core.masks, toError), area: DUST_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
       },
       async "on-finalized"(p, head, read) {

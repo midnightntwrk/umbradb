@@ -380,13 +380,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   work at the 10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
 - The IPIR+SP add-on answers a table as it was at an earlier height. A preparation gives the cells its runs replaced
   (`replaced`); a serve hands back the blocks it replaced as past blocks (`previous`: `IpirSpPastBlock`), whose compiled
-  state is written to a file in patch 0005's stored form under a label (`store`), let go from memory (`unload`), read
-  back (`load`, refused for another row count, setup or label, or a file cut short) and released (`release`).
+  state may be let go from memory (`letGo`), is made again by the next answer that needs it, and is released with the
+  block (`release`).
   `IpirSpTable.answerPast(call, { blocks, states, rows, cols, before })` answers with the first pass over the current
   cells of the blocks served then, the cells written since taken back, and each block that changed packed with its
   state of then: the answers a table built whole at that height gives, on the CPU. An answered block that changed but
-  is given no state is refused; an answer takes its states and opens their files when it is called, so it finishes
-  whatever is released or removed after. The add-on's interface version is now 6: build it again (`npm run
+  is given no state is refused; an answer takes its states when it is called, so it finishes whatever is let go or
+  released after. The add-on's interface version is now 6: build it again (`npm run
   build:native`). `docs/private-sync/ipir-sp/server-addon.md` says what a caller may rely on.
 - Answers at an earlier height of a table on the GPU are made on the CPU, from the cells and compiled states the table
   keeps on the host, on the main pool (never on a thread for device calls); they carry no device time and no change of
@@ -394,26 +394,27 @@ adheres to [Semantic Versioning](https://semver.org/).
   backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
   built with either alone is refused: build it again (`npm run build:native`).
 - The private sync tables answer every height of a window: the heights published since the follower started, up to
-  the last 20 (`window: { folder, heights?, loadedHeights?, loadedBytes? }` of the follower; without it, the latest
-  height alone).
+  the last 20 (`window: { heights?, loadedHeights?, recentCopies? }` of the follower; without it, the latest height
+  alone).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
   shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
-  each height wrote with their values before, the blocks each height replaced (their states written to the window's
-  folder, `windowFolder(path)`, and kept loaded while one of the latest 3 heights needs them, below) and the shape
-  before each
-  height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
+  each height wrote with their values before, the blocks each height replaced (which of their states stay in memory,
+  below) and the shape before each height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
-- `loadedHeights` of `mod-shielded` and `mod-dust` (3 by default, operational; `window.loadedHeights` of the follower):
-  how many of the latest heights are answered from memory alone. A replaced block's state that none of them needs is
-  unloaded at each publication; a call at an older height reads it from its file, and it stays loaded until the next
-  publication. The byte budget (512 MiB a module) stays as a bound, the least recently used unloaded first. Calls that
-  need the same state at once share one read of its file, on threads kept for these reads. The add-on's interface
-  version is now 9: build it again (`npm run build:native`). Operator guide "The tables following the chain" and the two
-  modules' settings.
+- The private sync's copies of older heights stay in memory or are made again; none is written to disk (it was about
+  480 GB a day on Mainnet). `mod-shielded` and `mod-dust` take two settings: `loadedHeights` (3 by default), the latest
+  heights whose copies are always in memory, and `recentCopies` (3), how many of the others stay for each block of each
+  table, the most recently used. A call that needs another waits until it is made again from the cells in memory, about a
+  second, and the calls that need the same one share the work. A process makes one at a time for each of its processors,
+  at most 4; a call that needs another meanwhile is refused `503 height-busy`, whose body says to ask at the latest
+  height or again later (`docs/private-sync/common/refusals.md`). The fixed 512 MiB a module is gone: the two settings
+  decide the memory. A `window/` folder that an earlier build left in a module's folder is no longer used: delete it.
+  The add-on's interface version is now 10: build it again (`npm run build:native`). Operator guide "The tables
+  following the chain" and the two modules' settings.
 - What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
   does not export): a registry their submodules register with, each giving a name's file, its table or both and a
   builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);
@@ -421,10 +422,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   after-commit callback, in order, each in one read: the submodules' blocks, the date map's step, the tables
   prepared, then the tables served and the module's state replaced in one synchronous turn, so a request is answered
   from one generation whole. Every height of the follower's window (the last 20 since the start) is served: its
-  manifest with the bytes it was published with, and its calls and masks answered as the tables were then, the
-  follower's past blocks in the folder's `window/`. A submodule that fails is dropped with the names that depend on it,
+  manifest with the bytes it was published with, and its calls and masks answered as the tables were then. A submodule that fails is dropped with the names that depend on it,
   their tables released once the last height that published them leaves the window; any other failure publishes nothing and the height is tried again. A line at the end of each start gives each running submodule's time, the date map's and the tables'. The module's record in its folder (`module.json`)
-  empties what the module owns there (its record, `date-map/`, `window/`, its submodules' folders) when the folder is
+  empties what the module owns there (its record, `date-map/`, its submodules' folders) when the folder is
   of another chain at a start, and nothing else; a folder that holds another module's record, or no record and
   anything the module does not own, refuses the start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
   (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published, sent in a
@@ -865,6 +865,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
   are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
   time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- Private sync calls no longer keep the other routes from answering. `POST /shielded/<height>/query/<name>` and
+  `POST /dust/<height>/query/<name>` held a database session while their answer was made, so ten such calls held them
+  all. The answer is now made after the request's read. One that is not made within `apiFinishTimeoutMs` is answered 504
+  `query-timeout`.
+- A private sync call to a server that is making as many answers as it takes at a time (64) is refused `503
+  server-busy` with `Retry-After`, not answered 500. The wallet sends the same call again
+  (`docs/private-sync/common/refusals.md`).
 - The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
   read every row since the contract's last change.
 
