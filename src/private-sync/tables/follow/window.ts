@@ -17,10 +17,11 @@
  *   written to disk;
  * - **the blocks served and the records held before each height**, so the shape at g is known.
  *
- * An answer at g < latest: the first pass over the current cells of the blocks served at g, the cells written since
- * taken back, each block that changed since packed with its state of g, the others with the current one: the answer a
- * table built whole at g gives. After a rebuild or a split, the old layout is kept whole, frozen at its last height,
- * until that height leaves the window.
+ * An answer at g < latest of a table that did not change since is the latest height's ({@link asThen}), and a device
+ * that answers the table makes it. Otherwise: the first pass over the current cells of the blocks served at g, the
+ * cells written since taken back, each block that changed since packed with its state of g, the others with the
+ * current one: the answer a table built whole at g gives. After a rebuild or a split, the old layout is kept whole,
+ * frozen at its last height, until that height leaves the window.
  *
  * At a publication with the window full the oldest height leaves: its cells, the replaced blocks no longer valid at
  * any height of the window (released) and an old layout whose last height left (released).
@@ -103,6 +104,11 @@ export interface PastPlan {
   readonly rows: Uint32Array;
   readonly cols: Uint32Array;
   readonly before: Uint16Array;
+}
+
+/** Whether a table that serves `served` blocks now is as it was at the plan's height: none added, replaced or written. */
+export function asThen(plan: PastPlan, served: number): boolean {
+  return plan.blocks === served && plan.states.size === 0 && plan.cols.length === 0;
 }
 
 /** The heights of one layout of a name and what each changed, from its first height to the latest or its last. */

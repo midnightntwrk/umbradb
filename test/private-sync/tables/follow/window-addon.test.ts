@@ -6,7 +6,7 @@ import { IpirSpTable } from "../../../../src/private-sync/ipir-sp/index.js";
 import { type ModuleFollower, type TableEngine } from "../../../../src/private-sync/tables/follow/index.js";
 import { HeightLeft, IPIR_SP_1, placeRecord, recordOfRow, requestBytes } from "../../../../src/private-sync/tables/index.js";
 import { scriptedRandom, wasmBytes } from "../../ipir-sp/client/vectors.js";
-import { addonOrSkip, LEAST_COPY_BYTES, MOST_COPY_BYTES } from "../../ipir-sp/helpers.js";
+import { addonOrSkip, backendsOf, LEAST_COPY_BYTES, MOST_COPY_BYTES } from "../../ipir-sp/helpers.js";
 import { type NameSpec, TestChain } from "./chain.js";
 import { follow, startFollower, wholeTables } from "./harness.js";
 
@@ -14,12 +14,15 @@ import { follow, startFollower, wholeTables } from "./harness.js";
  * The window over the server's add-on, on `ipir-sp-1`: at every height of a short chain, every height of the window is
  * answered as tables built whole at that height answer, to a wallet's requests (which decode to the records then) and
  * to pseudo-random ones, and the masks of every block are that height's; with one recent copy
- * of each block kept, most of the replaced blocks' states are made again for the answers. Skipped without the add-on unless
+ * of each block kept, most of the replaced blocks' states are made again for the answers. On each device, a height since
+ * which a table did not change is answered by the device, with the same bytes. Skipped without the add-on unless
  * `UMBRADB_IPIR_SP_REQUIRED=1`.
  */
 
 const { addon, skip } = addonOrSkip();
 const p = IPIR_SP_1;
+const backends = await backendsOf(addon);
+const picked = addon === undefined ? null : (await addon.backends()).picked;
 
 /** `mod-dust`'s names: the open block of `first-coins` fills; first coins and generation leaves rewritten in place. */
 const DUST: readonly NameSpec[] = [
@@ -191,4 +194,65 @@ describe.skipIf(addon === undefined)(`the window over the server's add-on${skip}
     follower.close();
     expect(addon!.pastCount()).toBe(pasts);
   }, 600_000);
+
+  for (const backend of backends) {
+    it(`answers a height since which a table did not change with the bytes of the answer at an earlier height, on the ${backend} backend`, async () => {
+      // Per chain block: records appended and one rewritten, nothing twice, the same again, nothing.
+      const chain = new TestChain(`addon/unchanged/${backend}`, [{ name: "first-coins", layout: "records", recordBytes: 64, initial: 4000, appended: [0, 0] }], 1000);
+      const change = (n: number) => ({ "first-coins": { appended: [new Uint8Array(64).fill(n)], rewritten: [{ key: n, offset: 60, bytes: Uint8Array.of(n, 1, 2, 3) }] } });
+      for (const changes of [change(1), {}, {}, change(2), {}]) chain.push(changes);
+      const by: { readonly answered: string; readonly generation: number }[] = [];
+      let past = 0;
+      // The process's backend is taken by naming none; another is named at each build.
+      const engine: TableEngine = {
+        build: async (input) => {
+          const built = await addon!.build(backend === picked ? input : { ...input, backend });
+          const table = built.table;
+          const [now, then] = [table.answer.bind(table), table.answerPast.bind(table)];
+          table.answer = async (call) => {
+            const answers = await now(call);
+            by.push({ answered: answers.backend, generation: answers.generation });
+            return answers;
+          };
+          table.answerPast = (call, at) => {
+            past++;
+            return then(call, at);
+          };
+          return built;
+        },
+      };
+      const follower = await startFollower(chain, engine, p, { window: { heights: 6 } });
+      const table = follower.name("first-coins").table(0)!.table as IpirSpTable;
+      const { rows } = follower.view("first-coins");
+      const call = pseudoRandomCall(rows, table.info().setupId, `unchanged/${backend}`, 3);
+      const nothing = { states: [], rows: new Uint32Array(), cols: new Uint32Array(), before: new Uint16Array() };
+      const ask = (height: number) => follower.answer({ name: "first-coins", table: 0, height }, call);
+      /** The add-on's answer at an earlier height, for each height, taken while it was the latest. */
+      const expected = new Map<number, Uint8Array>();
+      const take = async (height: number): Promise<void> => {
+        expected.set(height, (await table.answerPast(call, { blocks: table.info().blocks, ...nothing })).answers);
+      };
+      await take(1000);
+      for (let h = 1001; h <= chain.height; h++) {
+        const prepared = await follower.prepare(h, chain.changesAt(h));
+        // Calls at every height so far, made before the next is served and answered after.
+        const running = [...expected].map(([g, answers]) => ({ g, answers, given: ask(g) }));
+        follower.publish(prepared);
+        for (const { g, answers, given } of running) expect(Buffer.from(await given).equals(Buffer.from(answers)), `at ${g}, ${h} served meanwhile`).toBe(true);
+        await take(h);
+        // The last height that changed the table: from it on, a device answers. The CPU makes every earlier height's answer
+        // as one.
+        const changed = follower.view("first-coins").changed[0]![0]!;
+        for (const [g, answers] of expected) {
+          const [now, then] = [by.length, past];
+          expect(Buffer.from(await ask(g)).equals(Buffer.from(answers)), `at ${g}, seen at ${h}`).toBe(true);
+          const asNow = g === h || (g >= changed && backend !== "cpu");
+          expect([by.length - now, past - then], `at ${g}, seen at ${h}`).toEqual(asNow ? [1, 0] : [0, 1]);
+        }
+      }
+      expect(follower.view("first-coins").changed[0]![0]).toBe(1004);
+      expect(new Set(by.map((a) => a.answered))).toEqual(new Set([backend]));
+      follower.close();
+    }, 300_000);
+  }
 });

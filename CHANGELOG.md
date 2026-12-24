@@ -421,6 +421,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   decide the memory. A `window/` folder that an earlier build left in a module's folder is no longer used: delete it.
   The add-on's interface version is now 10: build it again (`npm run build:native`). Operator guide "The tables
   following the chain" and the two modules' settings.
+- On a server whose GPU answers a table, a private sync call at an earlier height is answered by the GPU too when the
+  table did not change since, no longer by the CPU. The bytes are the same. A call to a table that changed or was built
+  again, and every call on a server without a GPU, is answered as before.
 - What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
   does not export): a registry their submodules register with, each giving a name's file, its table or both and a
   builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);

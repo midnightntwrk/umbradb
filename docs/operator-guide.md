@@ -915,12 +915,15 @@ tables of the add-on, built at a start and changed at each chain block.
   `window.heights` sets another length, and `window.loadedHeights` and `window.recentCopies` which copies stay in memory
   (below). Without the option the follower answers the latest height alone. A restart starts the window again at one
   height. Nothing of the window is written to disk.
-  - **What an answer at an earlier height costs.** The add-on answers it from the current tables: the first pass over
-    the current cells of the blocks served then, one multiply-add a cell written since and request, and each block that
-    changed since packed with its compiled state of then, every request of the call in one pass, on the CPU (whatever
-    answers the latest height, a GPU included) on the main pool. That state is the block's **copy**: at most
-    32 MiB for each block a chain block changed, 27 or 28 MiB on a processor with AVX-512 VBMI. With its copies in
-    memory, a call takes about what one at the latest height takes on the CPU.
+  - **On a GPU, an answer at an earlier height of a table that did not change since costs what one at the latest height
+    does:** the GPU makes it. A table changed if any of its cells was written or it gained a column block; a height
+    before a rebuild or a split is not answered this way.
+  - **What any other answer at an earlier height costs.** The add-on answers it from the current tables: the first pass
+    over the current cells of the blocks served then, one multiply-add a cell written since and request, and each block
+    that changed since packed with its compiled state of then, every request of the call in one pass, on the CPU (whatever
+    answers the latest height, a GPU included) on the main pool. That state is the block's **copy**: at most 32 MiB for
+    each block a chain block changed, 27 or 28 MiB on a processor with AVX-512 VBMI. With its copies in memory, a call
+    takes about what one at the latest height takes on the CPU.
   - **Which copies stay in memory**, for each block of each table:
     - those the latest `loadedHeights` heights need (3 by default). The latest needs none, so that is 2 copies of a block
       that every chain block changes;
