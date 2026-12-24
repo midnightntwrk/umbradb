@@ -1,7 +1,8 @@
 /**
  * The routes of `mod-contracts` (`../../modules/route.ts`): each an operation with a name, its input and output
- * schemas (`./schemas.ts`) and its handler (`./handlers.ts`), and no transport. The module registers them with the
- * core from `on-start-api` (`api.route`); `http` only says where HTTP serves each, under `/contracts`.
+ * schemas (`./schemas.ts`) and its handler (`./handlers.ts`), and no transport; `getStateFields` has both in
+ * `./state-fields.ts`. The module registers them with the core from `on-start-api` (`api.route`); `http` only says where
+ * HTTP serves each, under `/contracts`.
  *
  * {@link routesOf} takes where the state route reads a contract's state and the ledger parameters, which the module
  * builds from its process context and its settings.
@@ -11,6 +12,7 @@ import { CONTRACTS_AREA } from "../../modules/areas.js";
 import { defineBinaryRoute, defineRoute } from "../../modules/route.js";
 import { type ParametersAt, selectDeploy, selectEvents, selectState, selectStates, STATE_CONTENT_TYPE, type StateSource } from "./handlers.js";
 import { DeployRequest, DeployResponse, EventsRequest, EventsResponse, StateRequest, StateResponse, StatesRequest, StatesResponse } from "./schemas.js";
+import { selectStateFields, StateFieldsRequest, StateFieldsResponse } from "./state-fields.js";
 
 /** What the routes read beside their tables: a contract's state, and the ledger parameters at a height. */
 export interface RouteSources {
@@ -34,6 +36,18 @@ export function routesOf(sources: RouteSources) {
     maxAnswerBytes: Number.MAX_SAFE_INTEGER,
     http: { method: "GET", path: "/state" },
     handle: (input, context) => selectState(sources.states, sources.parametersAt, input, context),
+  });
+
+  /** `contracts.getStateFields`, over HTTP `POST /contracts/state`, its input in the body. */
+  const getStateFields = defineRoute({
+    area: CONTRACTS_AREA,
+    name: "getStateFields",
+    description:
+      "Single values of a contract's state at a height (the committed one by default), each by its path of array indexes, map keys and Merkle tree positions, as the node's midnight_queryContractState takes and gives them. A path that leads to no value is an error of its own.",
+    input: StateFieldsRequest,
+    output: StateFieldsResponse,
+    http: { method: "POST", path: "/state" },
+    handle: (input, context) => selectStateFields(sources.states, input, context),
   });
 
   /** `contracts.getDeploy`, over HTTP `GET /contracts/deploy`, its input in the query. */
@@ -71,5 +85,5 @@ export function routesOf(sources: RouteSources) {
     handle: selectEvents,
   });
 
-  return { getState, getDeploy, getStates, getEvents } as const;
+  return { getState, getStateFields, getDeploy, getStates, getEvents } as const;
 }
