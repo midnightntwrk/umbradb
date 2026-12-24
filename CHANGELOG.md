@@ -761,6 +761,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `GET /chain/blocks` counts the size of its answer from the values, without writing each block as JSON first. The
+  answers are the same, byte for byte, also where they stop at `apiRangeBytes`; a range of 1,000 blocks takes 30%
+  less of the main thread's time.
 - The ledger worker uses less memory, and holds the same ledger nodes at a height whether or not the process was
   restarted (`core-ledger-state`; no resync, and no table changes):
   - After each block whose height is a multiple of 10 it frees the ledger state it holds and empties the ledger
