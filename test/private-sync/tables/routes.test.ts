@@ -6,6 +6,7 @@ import {
   callLayout,
   callLimits,
   countsParameter,
+  HeightBusy,
   HeightLeft,
   IPIR_SP_1,
   NoTable,
@@ -205,6 +206,75 @@ describe("the query route", () => {
     module.state = stateOf([m]);
     then = stateOf([]);
     expect(((await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("not-ready");
+  });
+
+  it("answers HeightBusy from the answerer with height-busy at the state read again (not-ready if it has none)", async () => {
+    const m = shieldedMainnet();
+    const module = new Module(stateOf([m]));
+    let then: ServedState = stateOf([patched(m, { top: { height: m.height + 1 } })]);
+    let asked = 0;
+    const route = queryRoute(
+      module,
+      {
+        answer: async () => {
+          asked++;
+          module.state = then;
+          throw new HeightBusy("as many copies as are made at a time");
+        },
+      },
+      toError,
+      { retryAfter: { heightBusy: 9 } },
+    );
+    const body = new Uint8Array(callLayout(m, "commitments").bodyBytes);
+    const busy = (await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal;
+    expect([busy.status, busy.code, busy.headers, busy.body?.latest, busy.body?.manifest]).toEqual([503, "height-busy", { "retry-after": "9" }, m.height + 1, "/shielded/3605001/manifest"]);
+    // Nothing of the call was answered: it is not asked again.
+    expect(asked).toBe(1);
+    module.state = stateOf([m]);
+    then = stateOf([]);
+    expect(((await outcome(() => route.handle({ genesis: G, height: m.height, name: "commitments" }, body))) as RouteRefusal).code).toBe("not-ready");
+  });
+
+  it("asks a table refused as busy again once another table of the call is answered: a call alone is answered whatever the places", async () => {
+    const fifty = shielded50Million();
+    const module = new Module(stateOf([fifty]));
+    const body = new Uint8Array(callLayout(fifty, "commitments").bodyBytes);
+    // Places for `most` tables at a time, each of the 3 tables needing one, held until its answer ends.
+    const seam = (most: number, held = 0, broken?: number) => {
+      const at: number[] = [];
+      let taken = held;
+      return {
+        at,
+        answer: async (table: { readonly table: number }) => {
+          at.push(table.table);
+          if (taken >= most) throw new HeightBusy("busy");
+          taken++;
+          await new Promise((resolve) => setImmediate(resolve));
+          taken--;
+          if (table.table === broken) throw new TypeError("the add-on failed");
+          return new Uint8Array(callLayout(fifty, "commitments").requestsPerTable * callLayout(fifty, "commitments").answerBytes).fill(table.table + 1);
+        },
+      };
+    };
+    const bytesOf = async (b: { readonly size: number; readonly read: (start: number, end: number) => Promise<Uint8Array> }) => Buffer.from(await b.read(0, b.size));
+    const ask = (s: ReturnType<typeof seam>) => queryRoute(module, s, toError).handle({ genesis: G, height: fifty.height, name: "commitments" }, body);
+    const all = seam(3);
+    const expected = await ask(all);
+    expect(all.at).toEqual([0, 1, 2]);
+    const one = seam(1);
+    expect(await bytesOf(await ask(one))).toEqual(await bytesOf(expected));
+    expect(one.at).toEqual([0, 1, 2, 1, 2, 2]);
+    // Every place taken by other calls: refused, each table asked once.
+    const none = seam(1, 1);
+    expect(((await outcome(() => ask(none))) as RouteRefusal).code).toBe("height-busy");
+    expect(none.at).toEqual([0, 1, 2]);
+    // A table that failed decides, before those refused in table order or after them: they are not asked again.
+    const broken = seam(1, 0, 0);
+    await expect(ask(broken)).rejects.toThrow(TypeError);
+    expect(broken.at).toEqual([0, 1, 2]);
+    const last = (table: number): Promise<Uint8Array> => Promise.reject(table === 2 ? new BadRequest("a request of another setup") : new HeightBusy("busy"));
+    const refusal = (await outcome(() => queryRoute(module, { answer: ({ table }) => last(table) }, toError).handle({ genesis: G, height: fifty.height, name: "commitments" }, body))) as RouteRefusal;
+    expect(refusal.code).toBe("bad-call");
   });
 
   it("answers NoTable from a seam as a name with no table, 404, on both routes", async () => {

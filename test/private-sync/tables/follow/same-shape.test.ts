@@ -1,11 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { groupsOfLeaves, type ModuleFollower, type NameView } from "../../../../src/private-sync/tables/follow/index.js";
 import { allocationFor, type Profile } from "../../../../src/private-sync/tables/index.js";
-import { windowFolder } from "../../../../src/private-sync/tables/window-folder.js";
 import { seeded } from "../random.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
 import { deferred, follow, requestsFor, startFollower } from "./harness.js";
@@ -60,17 +56,8 @@ function ruleAt(chain: TestChain, profile: Profile, spec: NameSpec, chunk: numbe
   return { tables, rows, capacity: cols / profile.ring };
 }
 
-const folders: string[] = [];
-afterAll(() => {
-  for (const f of folders) rmSync(f, { recursive: true, force: true });
-});
-
-/** A window of six heights in a folder of its own. */
-function window(): { folder: ReturnType<typeof windowFolder>; heights: number } {
-  const at = mkdtempSync(path.join(tmpdir(), "same-shape-"));
-  folders.push(at);
-  return { folder: windowFolder(at), heights: 6 };
-}
+/** A window of six heights. */
+const WINDOW = { heights: 6 };
 
 const records = (name: string, recordBytes: number, initial: number, appended: readonly [number, number], more: Partial<NameSpec> = {}): NameSpec => ({
   name,
@@ -200,9 +187,9 @@ describe("a follower that runs through and one restarted 25 times", () => {
         const [slowA, slowB] = [new SlowEngine(profile, seeded(0xa)), new SlowEngine(profile, seeded(0xb))];
         const [engineA, engineB] = speed === "at once" ? [new StandInEngine({ profile }), new StandInEngine({ profile })] : [slowA.engine, slowB.engine];
         const other = Object.fromEntries(names.map(({ name }) => [name, { chunk: chunkOf(name), margin: Math.floor(chunkOf(name) / 5) }]));
-        const startB = (at: number) => startFollower(chain, engineB, profile, { sizing: other, window: window(), at });
+        const startB = (at: number) => startFollower(chain, engineB, profile, { sizing: other, window: WINDOW, at });
 
-        const a = await startFollower(chain, engineA, profile, { sizing, window: window() });
+        const a = await startFollower(chain, engineA, profile, { sizing, window: WINDOW });
         let b: ModuleFollower | undefined = await startB(1);
         const switches = new Map(names.map((n) => [n.name, { heights: [] as number[], splits: 0 }]));
         let waited = 0;

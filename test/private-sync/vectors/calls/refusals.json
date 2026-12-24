@@ -322,6 +322,31 @@
       }
     },
     {
+      "why": "An older height of the window whose tables must be prepared again, while the server prepares as many as it does at a time",
+      "module": "mod-shielded",
+      "window": {
+        "oldest": 3604981,
+        "latest": 3605000
+      },
+      "busy": true,
+      "request": {
+        "method": "POST",
+        "path": "/shielded/3604990/query/commitments?genesis=99c8bab4cc7c1bff817350d6a9adf7215ccd1ab026f9f24493c8d412c7db416d",
+        "bodyBytes": 1287296
+      },
+      "status": 503,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "retry-after": "2"
+      },
+      "body": {
+        "code": "height-busy",
+        "message": "this server is preparing as many older heights as it can: ask at the latest height, 3605000, or ask again later",
+        "latest": 3605000,
+        "manifest": "/shielded/3605000/manifest"
+      }
+    },
+    {
       "why": "A name with no table",
       "module": "mod-shielded",
       "window": {

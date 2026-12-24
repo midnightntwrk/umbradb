@@ -104,7 +104,7 @@ describe.each(PROCESS_BACKENDS)("mod-dust on $name", (backend) => {
       serve: true,
       module: standInDust({}, engine),
       // Within the distance from the first block: it follows from there, so the era's first block is published.
-      settings: { chunks: CHUNKS, startWithin: 1000, windowHeights: 3, loadedHeights: 1 },
+      settings: { chunks: CHUNKS, startWithin: 1000, windowHeights: 3, loadedHeights: 1, recentCopies: 0 },
       submodules: [sub],
     });
     try {
@@ -143,8 +143,8 @@ describe.each(PROCESS_BACKENDS)("mod-dust on $name", (backend) => {
         run.source.finalize(BigInt(h));
         await manifestReaches(origin, h);
       }
-      // `loadedHeights` of 1: what the past heights need is in the files alone.
-      await expect.poll(() => [...engine.past].map((b) => [b.info().stored, b.info().loaded])).toEqual(Array.from(engine.past, () => [true, false]));
+      // `loadedHeights` of 1 and `recentCopies` of 0: no copy of a past height is in memory.
+      await expect.poll(() => [...engine.past].filter((b) => b.info().loaded)).toEqual([]);
       expect(engine.past.size).toBeGreaterThan(0);
       const latest = await get(`${origin}/dust/manifest`);
       const manifest = latest.json as Record<string, any>;
