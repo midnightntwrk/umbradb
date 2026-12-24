@@ -35,9 +35,11 @@ wallet may assume of it, is in `../ipir-sp/answer-at-a-height.md`.
 - **Answers and masks of one height go together.** A decoded answer is not authenticated: an answer decoded with the
   masks of another height gives other cells, with nothing to show it. A wallet labels its masks with the height they
   were read at and decodes an answer of a height with that height's masks only.
-- **A call that is processed while its height is in the window is answered**, even if the height leaves while the
-  answer is made: the server finishes it. Two exceptions: `503 height-busy`, below; and a call to a name of several
-  tables may then be answered `410 height-gone`.
+- **An answer that started is finished**, even if the call's height leaves the window meanwhile. A call whose height
+  leaves before its answer starts is answered `410 height-gone`; so may be a call to a name of several tables, whose
+  answers may not all start at once.
+- **The server may have no room**: `503 server-busy`, at any height ([refusals.md](refusals.md)), or `503 height-busy`,
+  below.
 - **The latest height is the quickest.** A server keeps the tables of a few heights ready, the latest among them. A call
   at another height of the window may take longer: the server may have to prepare that height's tables again.
 

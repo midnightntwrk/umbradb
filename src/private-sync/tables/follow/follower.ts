@@ -24,11 +24,11 @@
  * - **The seams.** `answer(at, requests)`: a call enters when it is made; the follower holds, orders or limits no call.
  *   When it is processed, table `at.table` of `at.name` answers if `at.height` is in the window, as the table was then;
  *   a height outside it, or an answer the tables changed under, is `HeightLeft`, the outcome of a height that left; a
- *   request the scheme refuses is `BadRequest`; an answer that needs a copy made again while the engine makes as many as
- *   it does at a time is `HeightBusy`; the engine's bound of answers in flight is `FollowError` of kind `busy`, mapped to
- *   nothing; any other failure is rethrown, a failure of the server. An answer that started finishes
- *   when its height leaves while it runs: the engine took what it needs at the call. `masks(at)`: the block's masks at
- *   that height from memory, or `HeightLeft`.
+ *   request the scheme refuses is `BadRequest`; a call made while the engine has as many answers in flight as it takes is
+ *   `ServerBusy`; an answer that needs a copy made again while the engine makes as many as it does at a time is
+ *   `HeightBusy`; any other failure is rethrown, a failure of the server. An answer that started finishes when its height
+ *   leaves while it runs: the engine took what it needs at the call. `masks(at)`: the block's masks at that height from
+ *   memory, or `HeightLeft`.
  * - **A failure while serving** (a table refusing its serve after another was served) stops the follower: every
  *   answer, masks read and preparation is then a failure of the server until the module starts it again.
  * - **A name no allowed layout holds** (more tables than `maxTables`, the most a call takes) stops following at the
@@ -42,7 +42,7 @@
  * - `close()` releases every table.
  */
 
-import { BadRequest, type BlockAt, HeightBusy, HeightLeft, type MasksSource, NoTable, type TableAnswerer, type TableAt } from "../routes.js";
+import { BadRequest, type BlockAt, HeightBusy, HeightLeft, type MasksSource, NoTable, ServerBusy, type TableAnswerer, type TableAt } from "../routes.js";
 import { MAX_CALL_TABLES } from "../call.js";
 import { IPIR_SP_1, type Profile } from "../profile.js";
 import { isBusy, isPastBusy, isRefused, type EnginePool, type TableEngine } from "./engine.js";
@@ -410,7 +410,7 @@ export class ModuleFollower implements TableAnswerer, MasksSource {
       if (isRefused(error)) throw new BadRequest("the scheme refused a request of the call", { cause: error });
       if (isPastBusy(error)) throw new HeightBusy(`${at.name} table ${at.table}: the engine makes as many copies of earlier heights as it does at a time`, { cause: error });
       if (isBusy(error)) {
-        throw new FollowError("busy", `${at.name} table ${at.table}: the engine has as many answers in flight as it takes; ask again later`, { cause: error });
+        throw new ServerBusy(`${at.name} table ${at.table}: the engine has as many answers in flight as it takes`, { cause: error });
       }
       throw error;
     }

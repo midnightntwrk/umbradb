@@ -495,9 +495,8 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
     of the cores would make a build about twice as long as half: an estimate, not a measurement. Run the script on the
     server itself (`--build-threads N` for another size) to see what its cores do.
 - **Answers in flight** are bounded per process: 64 by default (the layer's `load({ maxAnswersInFlight })`). Above the
-  bound a call is refused at once, nothing answered; the query route has no refusal of its own for it, so the wallet
-  gets a failure of the server, 500 (below, "What bounds the calls"). A call of more than 32 requests is refused as
-  malformed.
+  bound a call is refused at once, nothing answered, and the wallet is told to send it again: `503 server-busy` (below,
+  "What bounds the calls"). A call of more than 32 requests is refused as malformed.
 - **Memory.** A table holds the cells of its whole capacity (2 bytes a cell, committed by the operating system as
   they are written) and 33.6 MB of compiled state per column block it serves; a block prepared for the next height
   holds its own cells and compiled state until it is served, and a table keeps at most its capacity of them. The
@@ -877,11 +876,14 @@ tables of the add-on, built at a start and changed at each chain block.
   a module publishes its next height, a call already processed is answered with the tables of the height it read; a
   call processed after, for the height before, is answered `410 height-gone` with the new height, and the wallet asks
   again.
-- **What bounds the calls.** The core's read pool (10 sessions by default): every route handler runs inside a read and
-  makes one add-on call per table of the name, so a name of N tables can have 10 × N calls in flight, past the add-on's
-  bound of 64 answers in flight when N is 7 or more. A call refused by that bound (`busy`) reaches the query route as a
-  failure of the server (500): the route has no refusal of its own for it. Calls at older heights have a second bound,
-  the copies made again at a time (below).
+- **What bounds the calls.** The add-on's 64 answers in flight, one for each table a call asks. A call that waits for a
+  copy (below) counts too. A call above the bound is refused at once with `503 server-busy` and `Retry-After: 2`; none
+  waits in line. Calls at older heights have a second bound, the copies made again at a time (below).
+  - **A call holds no database session while its answer is made.** It holds one of the core's 10 only while its height,
+    its name and its length are checked, so other routes answer meanwhile.
+  - **An answer may take the core's `apiFinishTimeoutMs`** (20 s by default). Past it the client gets 504 `query-timeout`.
+    The add-on finishes its work all the same, and the answer counts among the 64 until then. So does the answer of a
+    client that disconnected.
 - **When a table is rebuilt or split.** A name's tables are allocated for the next multiple of its `chunk` (below)
   above its records: (⌊records / chunk⌋ + 1) × chunk. When a chain block's records reach a multiple whose allocation is
   another one (a larger shape, or one more table when no shape within 2^30 cells holds the records), the name switches

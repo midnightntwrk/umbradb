@@ -853,6 +853,13 @@ adheres to [Semantic Versioning](https://semver.org/).
   held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
   are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
   time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- Private sync calls no longer keep the other routes from answering. `POST /shielded/<height>/query/<name>` and
+  `POST /dust/<height>/query/<name>` held a database session while their answer was made, so ten such calls held them
+  all. The answer is now made after the request's read. One that is not made within `apiFinishTimeoutMs` is answered 504
+  `query-timeout`.
+- A private sync call to a server that is making as many answers as it takes at a time (64) is refused `503
+  server-busy` with `Retry-After`, not answered 500. The wallet sends the same call again
+  (`docs/private-sync/common/refusals.md`).
 - The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
   read every row since the contract's last change.
 

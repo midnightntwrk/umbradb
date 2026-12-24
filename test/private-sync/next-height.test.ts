@@ -7,7 +7,7 @@ import { SHIELDED_AREA } from "../../src/modules/areas.js";
 import type { UmbraDBHandle } from "../../src/library/start-umbradb.js";
 import type { ApiRegistry, ModuleDeclaration, ProcessContext } from "../../src/modules/declaration.js";
 import { waitForHeight } from "../../src/modules/middleware.js";
-import { RouteError } from "../../src/modules/route.js";
+import { afterRead, RouteError } from "../../src/modules/route.js";
 import { IPIR_SP_1, masksRoute, type Profile, queryRoute, requestsPerTable, type RouteRefusal } from "../../src/private-sync/tables/index.js";
 import { type BuilderStart, type BuilderStarted, heightManifestRoute, type SyncModuleCore } from "../../src/private-sync/tables/module/index.js";
 import { type ApiRequest, type ApiResponse, ApiRoutes, ModuleApi } from "../../src/runner/module-api.js";
@@ -379,7 +379,7 @@ describe("tables that change while a request waits for them", () => {
         const middleware = [waitForHeight<{ height: number }>(({ input }) => input.height)];
         api.servedHeight(() => core.published().served.latest);
         api.binaryRoute({ ...heightManifestRoute(core, toError), area: SHIELDED_AREA, middleware });
-        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError, { profile: TEST_PROFILE }), area: SHIELDED_AREA, middleware });
+        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError, afterRead, { profile: TEST_PROFILE }), area: SHIELDED_AREA, middleware });
         api.binaryRoute({ ...masksRoute(core.served, core.masks, toError, { profile: TEST_PROFILE }), area: SHIELDED_AREA, middleware });
       },
       10_000,

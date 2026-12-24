@@ -37,7 +37,7 @@ import { LEDGER_PARAMETERS_ITEM, ledgerParameterReaderOf } from "../../backbone/
 import { UMBRADB_VERSION } from "../../config/build.js";
 import { type DefinedModule, defineModule, type ModuleDeclaration, type ProcessContext } from "../../modules/declaration.js";
 import { waitForHeight } from "../../modules/middleware.js";
-import { RouteError } from "../../modules/route.js";
+import { afterRead, RouteError } from "../../modules/route.js";
 import { defineTopic } from "../../modules/topic.js";
 import { load } from "../../private-sync/ipir-sp/index.js";
 import type { TableEngine } from "../../private-sync/tables/follow/index.js";
@@ -191,10 +191,10 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
       async "on-start-api"(p, api) {
         const core = coreOf(p);
         // Every route of the module API answers inside a database read it is handed, and these six read nothing: the
-        // state they answer from is the module's, in memory. Each request still holds one of the read pool's sessions
-        // for its whole time (10, with no setting today), so calls in progress are bounded by that pool. A larger pool,
-        // or a route that declares it needs no read, would lift it; neither exists in the core yet. A request that
-        // waits for the next height holds none: its read opens once the wait is over.
+        // state they answer from is the module's, in memory. A request holds one of the read pool's sessions (10, with
+        // no setting today) for that moment only. A call gives it back before its answers are made, and is then bounded
+        // by the add-on's answers in flight. A request that waits for the next height holds none: its read opens once
+        // the wait is over.
         //
         // The height served is the module's, which publishes a height after its commit: the four routes that name a height
         // wait for that one.
@@ -203,7 +203,7 @@ export function modShielded(engine: (options: EngineOptions) => TableEngine): De
         api.binaryRoute({ ...heightManifestRoute(core, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
         api.binaryRoute({ ...fileRoute(core, toError), area: SHIELDED_AREA });
         api.binaryRoute({ ...heightFileRoute(core, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
-        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
+        api.binaryQueryRoute({ ...queryRoute(core.served, core.answerer, toError, afterRead), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
         api.binaryRoute({ ...masksRoute(core.served, core.masks, toError), area: SHIELDED_AREA, middleware: [waitForHeight(({ input }) => input.height)] });
       },
       async "on-finalized"(p, head, read) {

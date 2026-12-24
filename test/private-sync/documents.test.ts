@@ -514,11 +514,11 @@ describe("decoding and authentication", () => {
 function networkWords(file: string, body: string): string[] {
   // Busy, queues, gates and answers in flight; a rate ("at most … a second", "calls a second", a rate limit); a wait
   // or a retry in seconds. The refusals' `Retry-After` is the routes' own, and a line that gives it is not counted; nor
-  // is the code `height-busy`.
+  // are the codes `server-busy` and `height-busy`.
   const words =
     /\bbusy\b|\bqueue[ds]?\b|\bgates?\b|\bin flight\b|\bat most\b[^.]*?\b(?:a|per) second\b|\b(?:requests?|calls?) (?:a|per) second\b|\brate[- ]limit\w*|\bwait\w*\s+(?:[\w`-]+\s+){0,3}?seconds?\b|\bretr(?:y|ies|ied|ying)\b(?!-After)[^.]*?\bseconds?\b/i;
   return proseLines(body)
-    .filter(({ text: t }) => words.test(t.replaceAll("height-busy", "")) && !t.includes("Retry-After"))
+    .filter(({ text: t }) => words.test(t.replaceAll(/\b(?:server|height)-busy\b/g, "")) && !t.includes("Retry-After"))
     .map(({ line }) => `${file}:${line}`);
 }
 
@@ -530,7 +530,7 @@ describe("network rules", () => {
   it("outside the server's pages, no page mentions busy, a queue, a gate or answers in flight", () => {
     expect(CLIENT.flatMap((p) => networkWords(p, page(p)))).toEqual([]);
     expect(networkWords("x", "A call is refused as busy.")).toEqual(["x:1"]);
-    expect(networkWords("x", "A call is refused `503 height-busy`.")).toEqual([]);
+    expect(networkWords("x", "A call is refused `503 height-busy`, or `503 server-busy`.")).toEqual([]);
     // Negative controls on copies of pages: a rate and a retry after a delay, each found.
     for (const [p, line] of [
       ["reaching-a-server.md", "A server admits at most 4 calls a second from one address."],
@@ -541,12 +541,12 @@ describe("network rules", () => {
     }
   });
 
-  it("no page says a route answers the add-on's busy with 503 or Retry-After: the routes have no refusal for it", () => {
+  it("no page says a route answers the add-on's busy as a failure of the server: it is refused 503 server-busy", () => {
     const files = [...ALL, "docs/operator-guide.md"];
     expect(files.flatMap((f) => busyAnswers(f, read(f)))).toEqual([]);
-    expect(busyAnswers("x", "A call refused as busy is answered 503 with Retry-After.")).toEqual(["x:1"]);
-    expect(busyAnswers("x", "A call refused as busy reaches the client as 500.")).toEqual([]);
-    expect(busyAnswers("x", "A call at an older height may get `503 height-busy`.")).toEqual([]);
+    expect(busyAnswers("x", "A call refused as busy reaches the client as 500.")).toEqual(["x:1"]);
+    expect(busyAnswers("x", "Above the bound of answers in flight a call gets `internal-error`.")).toEqual(["x:1"]);
+    expect(busyAnswers("x", "A call refused as busy is answered `503 server-busy` with Retry-After.")).toEqual([]);
   });
 
   /**
@@ -555,7 +555,7 @@ describe("network rules", () => {
    */
   const wrongStatuses = (file: string, body: string): string[] =>
     sentences(body).flatMap(({ line, text: t }) =>
-      [...t.matchAll(/\b(\d{3})`?(?: with the code|, the code|,)?\s+`?(not-ready|chain-changed|era-changed|height-gone|height-ahead|height-busy|bad-call|invalid-request)\b/g)]
+      [...t.matchAll(/\b(\d{3})`?(?: with the code|, the code|,)?\s+`?(not-ready|chain-changed|era-changed|height-gone|height-ahead|server-busy|height-busy|bad-call|invalid-request)\b/g)]
         .filter((m) => STATUS_OF.get(m[2]!) !== Number(m[1]))
         .map((m) => `${file}:${line}: ${m[1]} ${m[2]}`),
     );
@@ -586,7 +586,7 @@ describe("network rules", () => {
     expect([...withRetry].sort()).toEqual([409, 503]);
     const wrong = CLIENT.flatMap((p) =>
       proseLines(page(p))
-        .filter(({ text: t }) => t.includes("Retry-After") && !/\b(409|503)\b|not-ready|height-ahead|height-busy/.test(t))
+        .filter(({ text: t }) => t.includes("Retry-After") && !/\b(409|503)\b|not-ready|height-ahead|server-busy|height-busy/.test(t))
         .map(({ line }) => `${p}:${line}`),
     );
     expect(wrong).toEqual([]);
