@@ -198,7 +198,9 @@ describe("what a middleware is given, and when it runs", () => {
       { id: "m.file", module: "mod-m", method: "GET", path: "/m/file/:name" },
       { id: "m.query", module: "mod-m", method: "POST", path: "/m/:height/query" },
     ]);
-    expect(seen.map((context) => context.headers)).toEqual([{ ifNoneMatch: '"a"' }, {}, { range: "bytes=0-1" }, {}]);
+    // The Accept-Encoding is fetch's own.
+    const fetched = { acceptEncoding: "gzip, deflate" };
+    expect(seen.map((context) => context.headers)).toEqual([{ ...fetched, ifNoneMatch: '"a"' }, fetched, { acceptEncoding: "identity", range: "bytes=0-1" }, fetched]);
     for (const context of seen) {
       expect(Object.keys(context).sort()).toEqual(["headers", "input", "latestHeight", "route", "signal", "untilHeight"]);
       expect([Object.isFrozen(context), Object.isFrozen(context.route), Object.isFrozen(context.headers)]).toEqual([true, true, true]);

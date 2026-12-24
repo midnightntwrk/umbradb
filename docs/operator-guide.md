@@ -433,7 +433,8 @@ A contract state is rebuilt from its stored nodes the first time it is asked for
 memory. Two parts of a process keep states, each up to 64 MiB, so a server that is asked for contract states can use up
 to 128 MiB more:
 
-- `mod-contracts`, for `GET /contracts/state`: its setting `stateCacheBytes` changes the limit, and 0 keeps none;
+- `mod-contracts`, for `GET /contracts/state`: its setting `stateCacheBytes` changes the limit, and 0 keeps none. A
+  state is kept in the forms clients ask for, compressed, plain or both, and each counts;
 - the reader the other modules share, for `GET /chain/blocks` with `include=contracts` and the confidential holdings:
   its limit is fixed.
 
@@ -489,7 +490,7 @@ Access-Control-Max-Age: 7200
 X-Umbra-Version: 0.20.0
 X-Umbra-Config-Hash: 0xbe1cfe852fbf5c1ca04b855da86b697bf9d5bba861330d83f9e1834d7a7d12f7
 Access-Control-Allow-Origin: https://wallet.example
-Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-After, X-Umbra-Config-Hash, X-Umbra-Hash, X-Umbra-Height, X-Umbra-Version, X-Umbra-View
+Access-Control-Expose-Headers: Accept-Ranges, Allow, Content-Range, ETag, Retry-After, X-Umbra-Block-Hash, X-Umbra-Block-Height, X-Umbra-Block-Version, X-Umbra-Config-Hash, X-Umbra-Hash, X-Umbra-Height, X-Umbra-State-Hash, X-Umbra-State-Height, X-Umbra-State-Version, X-Umbra-Version, X-Umbra-View
 Vary: Origin
 ```
 
@@ -572,9 +573,8 @@ npm run build:native    # native/ipir-sp/node/ipir-sp-server.node
     of the cores would make a build about twice as long as half: an estimate, not a measurement. Run the script on the
     server itself (`--build-threads N` for another size) to see what its cores do.
 - **Answers in flight** are bounded per process: 64 by default (the layer's `load({ maxAnswersInFlight })`). Above the
-  bound a call is refused at once, nothing answered; the query route has no refusal of its own for it, so the wallet
-  gets a failure of the server, 500 (below, "What bounds the calls"). A call of more than 32 requests is refused as
-  malformed.
+  bound a call is refused at once, nothing answered, and the wallet is told to send it again: `503 server-busy` (below,
+  "What bounds the calls"). A call of more than 32 requests is refused as malformed.
 - **Memory.** A table holds the cells of its whole capacity (2 bytes a cell, committed by the operating system as
   they are written) and 33.6 MB of compiled state per column block it serves; a block prepared for the next height
   holds its own cells and compiled state until it is served, and a table keeps at most its capacity of them. The
@@ -661,9 +661,8 @@ are held there once more for the copy's length (`rows × 4 KiB` and 32 MiB a blo
 time), outside the budget; a table's build is copied a block at a time, so it holds one block's more.
 
 **What a table on the GPU costs the host.** Each table keeps its cells and compiled state on the host as well, whatever
-answers it: the CPU must be able to answer at any moment, and answers at earlier heights, stored states and the masks
-read them. A block compiled on the GPU, a build's included, has its compiled state read back to the host at once, for
-the same reason.
+answers it: the CPU must be able to answer at any moment, and answers at earlier heights and the masks read them. A
+block compiled on the GPU, a build's included, has its compiled state read back to the host at once, for the same reason.
 On Apple hardware host and GPU memory are one, so a table answered by the GPU takes its device bytes on top of its
 host bytes.
 
@@ -708,8 +707,8 @@ checks the card's compile as it checks Metal's (above, "Checked at the start"), 
 name. Each compile runs on a thread of its own and on a stream of its
 own on the card, apart from the calls', so a table's calls are answered while its block compiles, and the compiles of
 several tables (a chain block's) run on the card side by side. The block's two masks and its compiled matrix are read
-back to the host at once (the table keeps its CPU state: the CPU's fallback, answers at an earlier height, stored
-states and the masks file read it); its cells and matrix stay on the card until the step that serves it puts them in
+back to the host at once (the table keeps its CPU state: the CPU's fallback, answers at an earlier height and the masks
+file read it); its cells and matrix stay on the card until the step that serves it puts them in
 place there, with no copy from the host. While it runs a compile holds 256 MiB on the card and the constant tables of
 its table's rows (under 1 MiB), and its block holds its cells and matrix (`rows × 4 KiB` and 32 MiB: 48 MiB at 4,096
 rows) until the step that serves it is on the card; nothing stays on the card between compiles. With a memory budget
@@ -955,10 +954,14 @@ tables of the add-on, built at a start and changed at each chain block.
   a module publishes its next height, a call already processed is answered with the tables of the height it read; a
   call processed after, for the height before, is answered `410 height-gone` with the new height, and the wallet asks
   again.
-- **What bounds the calls.** The core's read pool (10 sessions by default): every route handler runs inside a read and
-  makes one add-on call per table of the name, so a name of N tables can have 10 × N calls in flight, past the add-on's
-  bound of 64 answers in flight when N is 7 or more. A call refused by that bound (`busy`) reaches the query route as a
-  failure of the server (500): the route has no refusal of its own for it.
+- **What bounds the calls.** The add-on's 64 answers in flight, one for each table a call asks. A call that waits for a
+  copy (below) counts too. A call above the bound is refused at once with `503 server-busy` and `Retry-After: 2`; none
+  waits in line. Calls at older heights have a second bound, the copies made again at a time (below).
+  - **A call holds no database session while its answer is made.** It holds one of the core's 10 only while its height,
+    its name and its length are checked, so other routes answer meanwhile.
+  - **An answer may take the core's `apiFinishTimeoutMs`** (20 s by default). Past it the client gets 504 `query-timeout`.
+    The add-on finishes its work all the same, and the answer counts among the 64 until then. So does the answer of a
+    client that disconnected.
 - **When a table is rebuilt or split.** A name's tables are allocated for the next multiple of its `chunk` (below)
   above its records: (⌊records / chunk⌋ + 1) × chunk. When a chain block's records reach a multiple whose allocation is
   another one (a larger shape, or one more table when no shape within 2^30 cells holds the records), the name switches
@@ -986,48 +989,60 @@ tables of the add-on, built at a start and changed at each chain block.
   names go on. A start past it starts the other names.
 - **The window of past heights.** A module's follower answers every height published since the process started, up to
   the last 20 (about 2 minutes at 6-second blocks): the latest and the 19 before it, the manifests' `oldestHeight` to
-  `height` (`docs/private-sync/common/window.md`). A module turns it on with the follower's option `window: { folder:
-  windowFolder(path) }` (`src/private-sync/tables/window-folder.ts`); `window.heights` sets another length, and
-  `window.loadedHeights` how many of the latest heights are answered from memory alone. Without the option the follower
-  answers the latest height alone. A restart starts the window again at one height.
-  - **What an answer at an earlier height costs.** The add-on answers it from the current tables, all the call's
-    requests together: the first pass over the current cells of the blocks served then, one multiply-add a cell
-    written since, and each block that changed since packed with its compiled state of then, on the CPU (whatever
-    answers the latest height, a GPU included) on the main pool. A state not loaded is read from its file first, on one
-    of 4 threads kept for these reads; calls that need the same state meanwhile share the read. Measured on 2026-12-23
-    on an Apple M4 Max in use, on one block of 10,240 rows, its file in the system's cache (medians of 3 runs, of 6 for
-    the last figure):
+  `height` (`docs/private-sync/common/window.md`). A module turns it on with the follower's option `window: {}`;
+  `window.heights` sets another length, and `window.loadedHeights` and `window.recentCopies` which copies stay in memory
+  (below). Without the option the follower answers the latest height alone. A restart starts the window again at one
+  height. Nothing of the window is written to disk.
+  - **On a GPU, an answer at an earlier height of a table that did not change since costs what one at the latest height
+    does:** the GPU makes it. A table changed if any of its cells was written or it gained a column block; a height
+    before a rebuild or a split is not answered this way.
+  - **What any other answer at an earlier height costs.** The add-on answers it from the current tables: the first pass
+    over the current cells of the blocks served then, one multiply-add a cell written since and request, and each block
+    that changed since packed with its compiled state of then, every request of the call in one pass, on the CPU (whatever
+    answers the latest height, a GPU included) on the main pool. That state is the block's **copy**: at most 32 MiB for
+    each block a chain block changed, 27 or 28 MiB on a processor with AVX-512 VBMI. With its copies in memory, a call
+    takes about what one at the latest height takes on the CPU.
+  - **Which copies stay in memory**, for each block of each table:
+    - those the latest `loadedHeights` heights need (3 by default). The latest needs none, so that is 2 copies of a block
+      that every chain block changes;
+    - of the others, the `recentCopies` most recently used (3 by default). A copy that the latest heights stop needing
+      counts as used then, and each call that uses it counts too.
 
-    | Calls | State in memory | State read from its file |
-    |---|---|---|
-    | One call of 1 request | 2 ms | 67 ms |
-    | One call of 32 requests | 15 ms | 82 ms |
-    | 48 calls of 1 request at once | 31 ms | 98 ms |
+    So the copies take at most 32 MiB × the blocks that change × (`loadedHeights` − 1 + `recentCopies`):
 
-    A file that is not in the system's cache takes the disk's time for 34 MB on top: 4 to 5 ms on that machine, 55 to
-    221 ms on two servers with slower disks.
-  - **The folder** holds the compiled state of every column block a publication replaced, one file a block (`*.past`,
-    33,587,488 bytes each under `ipir-sp-1`), written after the publication off the JavaScript thread and removed when
-    the last height it served leaves the window. When every chain block changes one block of each table, a table has
-    at most 19 files, about 640 MB; `mod-shielded`'s three tables about 2 GB. Give each module a folder of its own on a
-    disk with that room: the follower removes the `*.past` files it finds there when it starts (so nothing of a killed
-    process is read) and when it closes, and touches nothing else. Two followers given one folder remove each other's
-    files.
-  - **The states in memory** (`window.loadedHeights`, 3 by default): only those the latest 3 heights need. The latest
-    needs none, so that is 32 MiB for each block changed at each of the last 2 heights. A state is unloaded at the first
-    publication after which none of those heights needs it. An answer at an older height reads the file, and the state
-    read stays in memory until the next publication, so a wallet's next calls at that height read no file. At most
-    `window.loadedBytes` (512 MiB a follower, about 15 states) are in memory at once, the least recently used unloaded
-    first: a bound for calls at many older heights between two publications.
+    | `loadedHeights` | `recentCopies` | Copies of a block | One block changes | Four blocks change |
+    |---|---|---|---|---|
+    | 1 | 0 | 0 | 0 | 0 |
+    | 3 | 0 | 2 | 64 MiB | 256 MiB |
+    | 3 | 3 | 5 | 160 MiB | 640 MiB |
+    | 6 | 3 | 8 | 256 MiB | 1 GiB |
+    | 20 | 0 | 19 | 608 MiB | 2.4 GiB |
+
+  - **A copy not in memory is made again when a call needs it**, from the cells in memory: the call waits, the calls that
+    need the same copy meanwhile wait for the same work, and the copy then stays as the most recently used. It is
+    compared with the block's masks, which are kept: a copy that differs fails the calls that wait for it (500), is
+    reported to the module, and is not kept. A call at one of the latest `loadedHeights` heights never waits for one.
+  - **At most one is made at a time for each processor the process has, and never more than 4**, over all its modules
+    (`pools().past`): each on one thread, at the build pool's priority, so chain blocks and answers go first, and with
+    about 120 MB more until it is done. A call that needs another meanwhile is refused `503 height-busy`: ask at the
+    latest height, or again after 2 seconds. Measured on 2026-12-23 beside other work: the time to compile a chain
+    block's four tables (one of 10,240 rows, three of 2,048) while calls of one request make copies of 10,240 rows
+    without a pause, and the time of such a call:
+
+    | Copies at a time | 4 processors (Xeon 8581C): the chain block | One call | 16 processors (Ryzen 7 2700X): the chain block | One call |
+    |---|---|---|---|---|
+    | None | 1.4 s | | 1.1 s | |
+    | 1 | 1.7 s | 1.0 to 1.2 s | 1.0 s | 1.2 s |
+    | 4 | 3.0 to 3.3 s | 2.1 to 2.6 s | 1.2 s | 1.4 s |
+
+    A server whose wallets often ask at older heights does less work with larger values of the two settings.
   - **Memory.** Beside the current tables: the cells each height of the window wrote, with their values before (a few
-    kilobytes a height); a replaced block whole (its cells and compiled state, about 100 MB at 16,384 rows) from its
-    publication until its file is written; the states in memory, above; and after a rebuild or a split, the old
-    layout whole, frozen at its last height, until that height leaves: that name's memory twice for 19 heights.
-  - **What it reports**: the follower's `window()` gives the window's heights, how many of them are answered from memory
-    alone, the loaded states' bytes and their bound, the files' count and bytes, and per name and table the replaced
-    blocks kept, their bytes in memory and the cells kept;
-    `memory()` gives an old layout's bytes while it is kept (`kept`). A store that fails is reported to the module (with
-    no handler, written to the console); the block then stays whole in memory and answers from there.
+    kilobytes a height); each replaced block's masks; the copies, above; and after a rebuild or a split, the old layout
+    whole, frozen at its last height, until that height leaves: that name's memory twice for 19 heights.
+  - **What it reports**: the follower's `window()` gives the window's heights, the two settings, the copies in memory
+    and their bytes, how many were made again and how long that took, how many times one table's part of a call was
+    refused since as many were being made as are made at a time, and per name and table the replaced blocks kept,
+    their bytes in memory and the cells kept; `memory()` gives an old layout's bytes while it is kept (`kept`).
 - **The options of a followed name**: `chunk`, the step its shape changes by, in records (groups of 256 leaves for a
   group table); the defaults are about 6 months of Mainnet's growth (`NAMED_TABLES`): 28,000 outputs, 28,000
   nullifiers, 110 groups of shielded leaves, 38,000 groups of Dust commitments, 110,000 first coins, 420 groups of
@@ -1116,24 +1131,29 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   ```
 
 - **Its settings**, all operational (none changes what the database holds):
-  - `folder` (required): its public files, the date map, its record, and its window's files (`window/`, the window of
-    past heights above). The public files grow with the chain: 36 bytes a shielded output and 7 a nullifier, so about
-    430 MB at 10 million outputs and nullifiers, plus a few bytes a day for the date map. The window's files come and
-    go with the window: up to about 2 GB for the three tables when every block changes a block of each. The folder is
-    the module's own: give each module, and each process, a folder of its own that holds nothing else. A start removes
-    only what the module owns there (`module.json`, `date-map/`, `window/` and a folder per submodule), and refuses to
-    start (logged, its routes answering `503 not-ready`, tried again at each block) when the folder holds another
-    module's record, or no record and anything it does not own; move that away, or name another folder.
+  - `folder` (`$HOME/.umbradb-data/mod-shielded`): its public files, the date map and its record. It is made, with its
+    parents, when absent. A `window/` folder there is an earlier build's and no longer used: delete it. The public files
+    grow with the chain: 36 bytes a shielded output and 7 a nullifier, so about 430 MB at 10 million outputs and
+    nullifiers, plus a few bytes a day for the date map. The folder is the module's own: give each module, and each
+    process, a folder of its own that holds nothing else. The default is one folder a user, whatever the network, so
+    name a folder in each configuration when one machine runs several processes: on a shared one they remove each
+    other's files. A start removes only what the module owns there (`module.json`, `date-map/` and a folder per
+    submodule), and refuses to start (logged, its routes answering `503 not-ready`, tried again at each block) when the
+    folder holds another module's record, or no record and anything it does not own; move that away, or name another
+    folder.
   - `startWithin` (100): how many heights behind the chain's head it starts. During a long sync it does nothing, and
     its routes answer `503 not-ready`; once within the distance it builds its tables and follows every block. The
     default is a first value.
   - `windowHeights` (20): how many published heights it serves: its tables answer each of them as they were, their
-    manifests are kept, and each public file keeps their states. The window's files grow with it.
-  - `loadedHeights` (3): how many of the latest heights are answered from memory alone; a call at an older height of the
-    window reads files first. It decides memory and speed, never what is served, so instances behind one address may
-    differ in it. Each height more takes 32 MiB for every block that a chain block changes: on Mainnet, where most
-    chain blocks change the Dust `paths` table, about 32 MiB a height for `mod-dust`. 1 keeps no such state in memory;
-    `windowHeights` or more keeps every height's, up to 512 MiB a module ("The states in memory", above).
+    manifests are kept, and each public file keeps their states.
+  - `loadedHeights` (3) and `recentCopies` (3): which copies of its tables stay in memory: those the latest
+    `loadedHeights` heights need, and for each block of each table the `recentCopies` most recently used of the others.
+    A call at a height whose copy is not in memory waits about a second until it is made again, or is refused `503
+    height-busy` ("Which copies stay in memory", above). They decide memory and speed, never what is served, so
+    instances behind one address may differ in them. One more of either takes at most 32 MiB for every block that a
+    chain block changes: on Mainnet, where most chain blocks change the Dust `paths` table, about that for `mod-dust`.
+    `loadedHeights` is 1 or more and `recentCopies` 0 or more; `loadedHeights` of `windowHeights` or more keeps every
+    height's.
   - `chunks` and `margins`: per table (`commitments`, `nullifiers`, `paths`). `chunks` is the step the table's shape
     changes by, a part of the shape: instances behind one address use the same values. `margins` decides only how early
     the next tables are built (the tables, above). The default chunks are about 6 months of Mainnet's growth.
@@ -1154,8 +1174,7 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   height empty what the module owns there, and its files are written again from the database), each submodule brings its files from their records to
   the height, the date map is brought to it, and every table is built from the database, on the main pool. The
   window then holds one height and grows to `windowHeights`; a restart starts it again, and a height from before it
-  answers `410 height-gone`. A restart continues the files from their records and builds every table again; the
-  window's files of the earlier process are removed.
+  answers `410 height-gone`. A restart continues the files from their records and builds every table again.
   - **The date map at a first start** reads the time of every block since genesis: about 41 s on Preprod at 3.6
     million blocks, most of a first start there. A restart reads only the blocks after its file's height.
 - **Added to a database that already runs**, its entries start above the database's cursor, as any added entry:
@@ -1243,11 +1262,12 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   resolves to the height after the file's ([Recorded history](#recorded-history)). Whatever height its
   entry starts at, the module serves from the era's first block: its files, tree positions and date map count from
   there, read from what the core stored.
-- **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20),
-  `loadedHeights` (3), and `chunks` and `margins` per table (`paths`, `first-coins`, `generation-paths`), as
-  `mod-shielded`'s.
-  - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map, its
-    record and its window's files (`window/`). Opening an era's folder removes the folders of other eras. The folder is
+- **Its settings**, all operational: `folder` (`$HOME/.umbradb-data/mod-dust`), `startWithin` (100), `windowHeights`
+  (20), `loadedHeights` (3), `recentCopies` (3), and `chunks` and `margins` per table (`paths`, `first-coins`,
+  `generation-paths`), as `mod-shielded`'s.
+  - `folder` is made when absent, and its default is one folder a user, as `mod-shielded`'s (above). It holds one folder
+    per ledger era, `era-<first block>`, each with the era's public files, its date map and its record. Opening an era's
+    folder removes the folders of other eras. The folder is
     the module's own, as `mod-shielded`'s is: a start refuses (logged, its routes answering `503 not-ready`, tried again
     at each block) a folder that holds anything but era folders, removing nothing, and checks the era's folder as
     `mod-shielded` checks its own. The public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8

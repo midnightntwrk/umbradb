@@ -21,7 +21,8 @@ import { DECODER_CASES, dataOf } from "./decoder-cases.js";
 import { planTopicFilter } from "../../../src/modules/topic-filter.js";
 import { blockHashAt, blockOf, eventItems, hash, hex, logOf, NO_LOGS, stateRow, TRANSFER, txHashAt, unusableWrite } from "./block-fixtures.js";
 import type { ProcessContext } from "../../../src/modules/declaration.js";
-import type { AnyRoute } from "../../../src/modules/route.js";
+import type { AnyBinaryRoute, AnyRoute } from "../../../src/modules/route.js";
+import { bindBinaryRoute } from "../../../src/runner/route-binary.js";
 import { bindInput, bindRoute } from "../../../src/runner/route-http.js";
 import { resolveGraph } from "../../../src/modules/graph.js";
 import { resolveDeclarations } from "../../../src/runner/resolve.js";
@@ -77,17 +78,23 @@ describe("mod-contracts' declaration", () => {
     for (const stateCacheBytes of [-1, 1.5, "64"]) expect(MOD_CONTRACTS.configSchema.safeParse({ stateCacheBytes }).success, String(stateCacheBytes)).toBe(false);
   });
 
-  it("registers getState, getDeploy, getStates and getEvents from on-start-api, each a route the core binds", async () => {
+  it("registers getState, a binary route, and getStateFields, getDeploy, getStates and getEvents from on-start-api, each a route the core binds", async () => {
     const routes: AnyRoute[] = [];
-    await MOD_CONTRACTS.points["on-start-api"]?.(context({ maxStateBytes: 1024 }), { route: (route: AnyRoute) => routes.push(route) } as never);
+    const binaryRoutes: AnyBinaryRoute[] = [];
+    await MOD_CONTRACTS.points["on-start-api"]?.(context({ maxStateBytes: 1024 }), {
+      route: (route: AnyRoute) => routes.push(route),
+      binaryRoute: (route: AnyBinaryRoute) => binaryRoutes.push(route),
+    } as never);
+    expect(binaryRoutes.map((route) => [route.name, route.http])).toEqual([["getState", { method: "GET", path: "/state" }]]);
     expect(routes.map((route) => [route.name, route.http])).toEqual([
-      ["getState", { method: "GET", path: "/state" }],
+      ["getStateFields", { method: "POST", path: "/state" }],
       ["getDeploy", { method: "GET", path: "/deploy" }],
       ["getStates", { method: "GET", path: "/states" }],
       ["getEvents", { method: "GET", path: "/events" }],
     ]);
     // Their schemas are JSON the core can describe, and a GET's text parameters read as the schema asks.
     for (const route of routes) expect(() => bindRoute("mod-contracts", route)).not.toThrow();
+    expect(bindBinaryRoute("mod-contracts", binaryRoutes[0] as AnyBinaryRoute).entry).toMatchObject({ contentType: "application/octet-stream", json: { type: "object" } });
     const events = bindInput("mod-contracts", routes[3] as AnyRoute);
     expect(events.inputOf({ params: { address: `0x${"ab".repeat(32)}`, types: "Misc", limit: "5", toHeight: "9" }, body: undefined })).toEqual({
       address: `0x${"ab".repeat(32)}`,

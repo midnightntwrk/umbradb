@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { FollowError, isBusy, isFollowError, isRefused, ModuleFollower } from "../../../../src/private-sync/tables/follow/index.js";
-import { BadRequest, changesSince, HeightLeft, type Manifest, masksToDownload, requestBytes } from "../../../../src/private-sync/tables/index.js";
+import { BadRequest, changesSince, HeightLeft, type Manifest, masksToDownload, requestBytes, ServerBusy } from "../../../../src/private-sync/tables/index.js";
 import { SMALL, TestChain } from "./chain.js";
 import { DUST_NAMES, expectFollowedEqualsWhole, follow, manifestOf, requestsFor, SHIELDED_NAMES, startFollower } from "./harness.js";
 import { StandInEngine, StandInError, type StandInTable } from "./stand-in-engine.js";
@@ -236,7 +236,7 @@ describe("the seams of the query and masks routes", () => {
     await expect(follower.answer({ name: "commitments", table: 0, height: 31 }, call)).rejects.toMatchObject({ kind: "closed" });
   });
 
-  it("gives the engine's bound of answers in flight as its own error of kind busy, and passes any other failure on", async () => {
+  it("gives the engine's bound of answers in flight as ServerBusy, and passes any other failure on", async () => {
     const chain = new TestChain("engine-failure", SHIELDED_NAMES, 30);
     let kind = "busy";
     const engine = new StandInEngine({
@@ -248,14 +248,17 @@ describe("the seams of the query and masks routes", () => {
     const follower = await startFollower(chain, engine, p);
     const ask = (): Promise<unknown> => follower.answer({ name: "commitments", table: 0, height: 30 }, requestsFor(p, 256)).catch((e: unknown) => e);
     const busy = await ask();
-    expect(busy).toBeInstanceOf(FollowError);
-    expect(busy).toMatchObject({ kind: "busy", cause: { kind: "busy" } });
-    expect([isFollowError(busy, "busy"), isFollowError(busy, "stale"), isFollowError(busy), isFollowError(new Error("other"))]).toEqual([true, false, true, false]);
-    expect([isBusy(busy), isBusy(undefined), isBusy("busy"), isRefused(null)]).toEqual([true, false, false, false]);
+    expect(busy).toBeInstanceOf(ServerBusy);
+    expect(busy).toMatchObject({ cause: { kind: "busy" } });
+    const { cause } = busy as Error;
+    expect([isBusy(cause), isBusy(busy), isBusy(undefined), isBusy("busy"), isRefused(null)]).toEqual([true, false, false, false, false]);
+    const stale = new FollowError("stale", "the tables changed");
+    expect([isFollowError(stale, "stale"), isFollowError(stale, "pending"), isFollowError(stale), isFollowError(busy)]).toEqual([true, false, true, false]);
     kind = "failed";
     const failed = await ask();
     expect(failed).toBeInstanceOf(StandInError);
     expect(failed).not.toBeInstanceOf(BadRequest);
+    expect(failed).not.toBeInstanceOf(ServerBusy);
     expect(failed).not.toBeInstanceOf(FollowError);
     follower.close();
   });

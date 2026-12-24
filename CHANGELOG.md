@@ -14,6 +14,10 @@ current `main` starts on 0.20.0 as it is.
 
 ### Breaking changes
 
+- `GET /contracts/state` answers the state's bytes (`application/octet-stream`), not JSON: the asked block and the block
+  the state was recorded at are in `X-Umbra-Block-…` and `X-Umbra-State-…` headers, the state's key is the `ETag`
+  (`If-None-Match` gets a 304), and the answer is gzip-compressed for a client that takes it. `format=json` gives the
+  former answer. `GET /chain/parameters` gives the ledger parameters, which only the JSON holds.
 - A block context's `continues` is renamed `refetch`, with the opposite value (#60): `refetch` true means the module
   must read the block before from the database again instead of what it kept in memory. A module that read
   `!b.continues` reads `b.refetch`.
@@ -32,6 +36,12 @@ current `main` starts on 0.20.0 as it is.
 - `GET /token-metadata/tokens` without a selector lists every token the last updated first (the position of its newest
   field), not by contract, and an earlier build's cursor of that list is refused. `token-metadata`'s migration `002`
   adds the position and its index to `tokens`, and fills it on a database already synced: no resync.
+- Every list route gives 10 items when the request does not say how many: `/contracts/events`, `/contracts/states`,
+  `/unshielded/outputs` and `/unshielded/changes` (100 before), `/token-metadata/tokens` (20 before), and
+  `/chain/blocks` without `to` (`apiRangeHeights` heights before). The maximums are the same, and so is following
+  `nextCursor` or `next` to the rest. A client that reads a whole list has to send `limit` (`to` for blocks), or it
+  gets 10 items a request. The number is `DEFAULT_LIST_LIMIT`, exported for a module's own list routes (module guide
+  §7).
 - Module subscriptions are replaced by topics: modules declare `topics` and emit to them from `on-db-write`
   (`api.subscription` is removed), and subscribers get one frame per committed height. The WebSocket protocol changed
   to match (module guide §7, A.5).
@@ -117,6 +127,12 @@ current `main` starts on 0.20.0 as it is.
     `ledger-events`' `events` table is refused at start (`invalid-declaration`): name the kind's table instead.
 
 ### Changed
+- A route's JSON answer is checked and written in one pass, by a writer the core makes from the route's output schema,
+  where it was copied to check it and then written. Answers and errors are the same, byte for byte. A schema with a
+  part the writer does not cover (a record, a tuple, a default, a codec other than `uintText` and `bigintText`) is
+  answered as before.
+- A `bytea` value read from the database is checked by its length, not by a pattern: about half the time for 32 bytes,
+  a sixth for 1,000.
 - The README is shorter: what UmbraDB does, two quick starts, the modules, and links. Its reference parts moved to the
   new `docs/configuration.md` (every setting and module), the operator guide (the command, admin endpoints, process
   states, recorded history) and `docs/building-from-source.md` (the tests).
@@ -131,7 +147,18 @@ current `main` starts on 0.20.0 as it is.
 - A route may finish its answer after its database read ended: its handler returns `afterRead(finish)` in place of its
   output, and `finish` holds no database session while it runs (module guide §7). The core's new setting
   `apiFinishTimeoutMs` (20,000 ms) bounds it, with a 504 `query-timeout`.
-- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory.
+- A binary route may give its file `headers`, answer it gzip-compressed (`gzip`) to a client that takes it, and answer
+  JSON (`json`) to an input that asks for it. A binary route and a binary query route may finish their answer after the
+  read (`afterRead`), and a binary route that names its file's `ETag` before answers 304 without making the file.
+  Handlers and middleware get the request's `Accept-Encoding` (module guide §7).
+- `POST /contracts/state` (`getStateFields`): single values of a contract's state, each by its path of array indexes, map
+  keys and Merkle tree positions, without the rest of the state. The paths and the results are those of the node's
+  `midnight_queryContractState`. It also answers states recorded under ledger 8.
+- `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory,
+  compressed or not.
+- `mod-shielded` and `mod-dust` start without a `folder` setting: their files go to `$HOME/.umbradb-data/mod-shielded`
+  and `$HOME/.umbradb-data/mod-dust`, made when absent. Processes that run at once on one machine still need a folder
+  each.
 - A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
   the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
   `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most
@@ -374,13 +401,13 @@ current `main` starts on 0.20.0 as it is.
   work at the 10-million shapes; the operator guide has the figures. Nothing in UmbraDB uses it yet.
 - The IPIR+SP add-on answers a table as it was at an earlier height. A preparation gives the cells its runs replaced
   (`replaced`); a serve hands back the blocks it replaced as past blocks (`previous`: `IpirSpPastBlock`), whose compiled
-  state is written to a file in patch 0005's stored form under a label (`store`), let go from memory (`unload`), read
-  back (`load`, refused for another row count, setup or label, or a file cut short) and released (`release`).
+  state may be let go from memory (`letGo`), is made again by the next answer that needs it, and is released with the
+  block (`release`).
   `IpirSpTable.answerPast(call, { blocks, states, rows, cols, before })` answers with the first pass over the current
   cells of the blocks served then, the cells written since taken back, and each block that changed packed with its
   state of then: the answers a table built whole at that height gives, on the CPU. An answered block that changed but
-  is given no state is refused; an answer takes its states and opens their files when it is called, so it finishes
-  whatever is released or removed after. The add-on's interface version is now 6: build it again (`npm run
+  is given no state is refused; an answer takes its states when it is called, so it finishes whatever is let go or
+  released after. The add-on's interface version is now 6: build it again (`npm run
   build:native`). `docs/private-sync/ipir-sp/server-addon.md` says what a caller may rely on.
 - Answers at an earlier height of a table on the GPU are made on the CPU, from the cells and compiled states the table
   keeps on the host, on the main pool (never on a thread for device calls); they carry no device time and no change of
@@ -388,26 +415,30 @@ current `main` starts on 0.20.0 as it is.
   backends' exports and the answers at an earlier height together: its interface version is now 7, and an add-on
   built with either alone is refused: build it again (`npm run build:native`).
 - The private sync tables answer every height of a window: the heights published since the follower started, up to
-  the last 20 (`window: { folder, heights?, loadedHeights?, loadedBytes? }` of the follower; without it, the latest
-  height alone).
+  the last 20 (`window: { heights?, loadedHeights?, recentCopies? }` of the follower; without it, the latest height
+  alone).
   Each height of the window is answered as the tables built whole at that height would answer, with that height's
   shape and masks, for records appended and records rewritten in place alike: the follower keeps, per layout, the cells
-  each height wrote with their values before, the blocks each height replaced (their states written to the window's
-  folder, `windowFolder(path)`, and kept loaded while one of the latest 3 heights needs them, below) and the shape
-  before each
-  height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
+  each height wrote with their values before, the blocks each height replaced (which of their states stay in memory,
+  below) and the shape before each height; after a rebuild or a split the old layout answers the heights it served until they leave. What leaves is
   released at the publication that makes it leave, which says the heights that left (`left`). A call outside the
   window is `HeightLeft`; one that started inside it is finished. `view(name, height)` gives a name's shape at a height
   of the window, `window()` what the window keeps. `drop(name)` stops following a name its module no longer publishes;
   its tables and what the window keeps of it are released once the last height that published it leaves. The client document `docs/private-sync/common/window.md`, with the
   vectors `test/private-sync/vectors/window/timeline.json`; the operator guide says what the window costs.
-- `loadedHeights` of `mod-shielded` and `mod-dust` (3 by default, operational; `window.loadedHeights` of the follower):
-  how many of the latest heights are answered from memory alone. A replaced block's state that none of them needs is
-  unloaded at each publication; a call at an older height reads it from its file, and it stays loaded until the next
-  publication. The byte budget (512 MiB a module) stays as a bound, the least recently used unloaded first. Calls that
-  need the same state at once share one read of its file, on threads kept for these reads. The add-on's interface
-  version is now 9: build it again (`npm run build:native`). Operator guide "The tables following the chain" and the two
-  modules' settings.
+- The private sync's copies of older heights stay in memory or are made again; none is written to disk (it was about
+  480 GB a day on Mainnet). `mod-shielded` and `mod-dust` take two settings: `loadedHeights` (3 by default), the latest
+  heights whose copies are always in memory, and `recentCopies` (3), how many of the others stay for each block of each
+  table, the most recently used. A call that needs another waits until it is made again from the cells in memory, about a
+  second, and the calls that need the same one share the work. A process makes one at a time for each of its processors,
+  at most 4; a call that needs another meanwhile is refused `503 height-busy`, whose body says to ask at the latest
+  height or again later (`docs/private-sync/common/refusals.md`). The fixed 512 MiB a module is gone: the two settings
+  decide the memory. A `window/` folder that an earlier build left in a module's folder is no longer used: delete it.
+  The add-on's interface version is now 10: build it again (`npm run build:native`). Operator guide "The tables
+  following the chain" and the two modules' settings.
+- On a server whose GPU answers a table, a private sync call at an earlier height is answered by the GPU too when the
+  table did not change since, no longer by the CPU. The bytes are the same. A call to a table that changed or was built
+  again, and every call on a server without a GPU, is answered as before.
 - What both private sync modules do alike (`src/private-sync/tables/module/`, server code the table layer's own index
   does not export): a registry their submodules register with, each giving a name's file, its table or both and a
   builder the sync module calls; which names a manifest holds (every part running, the names it depends on present);
@@ -415,10 +446,9 @@ current `main` starts on 0.20.0 as it is.
   after-commit callback, in order, each in one read: the submodules' blocks, the date map's step, the tables
   prepared, then the tables served and the module's state replaced in one synchronous turn, so a request is answered
   from one generation whole. Every height of the follower's window (the last 20 since the start) is served: its
-  manifest with the bytes it was published with, and its calls and masks answered as the tables were then, the
-  follower's past blocks in the folder's `window/`. A submodule that fails is dropped with the names that depend on it,
+  manifest with the bytes it was published with, and its calls and masks answered as the tables were then. A submodule that fails is dropped with the names that depend on it,
   their tables released once the last height that published them leaves the window; any other failure publishes nothing and the height is tried again. A line at the end of each start gives each running submodule's time, the date map's and the tables'. The module's record in its folder (`module.json`)
-  empties what the module owns there (its record, `date-map/`, `window/`, its submodules' folders) when the folder is
+  empties what the module owns there (its record, `date-map/`, its submodules' folders) when the folder is
   of another chain at a start, and nothing else; a folder that holds another module's record, or no record and
   anything the module does not own, refuses the start. The manifest routes (`GET /manifest`, `GET /:height/manifest`) and the file route
   (`GET /file/:name`, 8 MiB an answer), and the `generations` topic's message, one per generation published, sent in a
@@ -773,6 +803,9 @@ current `main` starts on 0.20.0 as it is.
 
 ### Changed
 
+- `GET /chain/blocks` counts the size of its answer from the values, without writing each block as JSON first. The
+  answers are the same, byte for byte, also where they stop at `apiRangeBytes`; a range of 1,000 blocks takes 30%
+  less of the main thread's time.
 - The ledger worker uses less memory, and holds the same ledger nodes at a height whether or not the process was
   restarted (`core-ledger-state`; no resync, and no table changes):
   - After each block whose height is a multiple of 10 it frees the ledger state it holds and empties the ledger
@@ -851,11 +884,24 @@ current `main` starts on 0.20.0 as it is.
 
 ### Fixed
 
+- `GET /chain/blocks` with `include=zswap-root` gives the root as 32 bytes. It gave the stored form, whose length varies:
+  most blocks were answered 500 `internal-error`, and a block whose root ends in a zero byte got a wrong root.
+- The ledger parameters at height 0 are the chain's (`GET /chain/parameters?height=0`). Where the genesis state already
+  includes block 0, they were those of an empty state after block 0's transactions: other fee prices on Preview and
+  Preprod, and a `globalTtl` of 3,600 instead of 1,209,600 on Mainnet. No other height changes. A database keeps the
+  row it has; one synced again from genesis stores the right one, so its `core_ledger_parameters` digests differ.
 - Reading contract states no longer keeps the other routes from answering. `GET /contracts/state`, and
   `GET /chain/blocks` with `include=contracts`, held a database session while a state was rebuilt, so ten such requests
   held them all. The rebuild now runs after the request's read: requests for one state share it, the states used last
   are kept in memory (up to 64 MiB in each of the process's two readers), and at most four have their nodes in memory at a
   time. Such a request is answered 504 `query-timeout` when its states are not ready after `apiFinishTimeoutMs`.
+- Private sync calls no longer keep the other routes from answering. `POST /shielded/<height>/query/<name>` and
+  `POST /dust/<height>/query/<name>` held a database session while their answer was made, so ten such calls held them
+  all. The answer is now made after the request's read. One that is not made within `apiFinishTimeoutMs` is answered 504
+  `query-timeout`.
+- A private sync call to a server that is making as many answers as it takes at a time (64) is refused `503
+  server-busy` with `Retry-After`, not answered 500. The wallet sends the same call again
+  (`docs/private-sync/common/refusals.md`).
 - The lookup of a contract's last state reads one row of the primary key. PostgreSQL could choose another index and
   read every row since the contract's last change.
 
