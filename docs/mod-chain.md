@@ -181,7 +181,7 @@ range at a time and continues from `next`.
 |---|---|---|
 | `contracts` | `contracts`: `perTransaction`, `actions` (each chain event naming a transaction that called, maintained or deployed a contract: `txIndex`, `eventIndex`, `kind`, `address`, by transaction then event) and `states` (by contract address: the state after the block, or, where `core-contract-tx-states` was active at the block, after each transaction that touched the contract, in transaction order) | `core-contract-states` (`core-contract-tx-states` for the states after each transaction) |
 | `zswap` | `zswap`: `inputs` (nullifiers) and `outputs` (commitments with their tree index), each with `txIndex`, `eventIndex`, `logicalSegment`, `physicalSegment` and `contract` (the owning contract, or `null` for a user's coin), by transaction then event | `core-ledger-state` |
-| `zswap-root` | `zswapRoot`: `root` and `firstFree` (the tree's size) of the zswap commitment tree after the block | `core-ledger-state` |
+| `zswap-root` | `zswapRoot`: `root` (its 32 little-endian bytes, as in `/shielded/manifest`) and `firstFree` (the tree's size) of the zswap commitment tree after the block | `core-ledger-state` |
 | `unshielded` | `unshielded`: `created` (by transaction and position) and `spent` (by spending transaction, intent hash and output number, with `createdHeight` and `createdTxIndex`), each with `txIndex`, `intentHash`, `outputNo`, `owner`, `tokenType` and `value`, every address | `core-unshielded` |
 
 ```jsonc
