@@ -66,6 +66,9 @@ const core = {
   database: { kind: "postgres", host: "/var/run/postgresql", user: "umbradb", name: `umbradb_${network}` },
   listen: ports,
   apiDocs: "ui",
+  // Any website may read the API from its visitors' browsers: its data is public, and it has no cookies or logins.
+  // UmbraDB sends the CORS headers, so nginx must add none: a browser refuses an answer that carries them twice.
+  apiCorsOrigins: "*",
 } as const;
 
 // The holdings modules run where config.json sets <network>.holdings; start must be above the database's cursor.

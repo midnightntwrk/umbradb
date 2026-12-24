@@ -1,13 +1,14 @@
 // A new database's first state: the newest snapshot of its network from the published index, restored with
 // `umbradb restore`. start.sh runs it before `umbradb run` when UMBRADB_RESTORE_SNAPSHOT=true (deploy/docker/README.md).
 //
-// It writes UMBRADB_SNAPSHOT_DIR/done with the outcome and is skipped while that file is there. Every outcome but
-// "restored" leaves the database as it was, and a stop part-way leaves it empty with no done file, so the next start
-// tries again.
+// A database that is not empty is left as it is. An empty one is restored, or the script fails and `umbradb run` does
+// not start: whoever asked for a snapshot never gets a sync from block 0 instead. A restore is one transaction, so a
+// failure or a stop leaves the database empty, and the next start tries again. The downloaded backup is deleted once it
+// is restored, so a start after a refused restore does not download it again.
 //
 //   UMBRADB_NETWORK         required: the network whose snapshot to restore
-//   UMBRADB_SNAPSHOT_INDEX  the index (default https://snapshots.umbradb.zkdojo.com/snapshots.json); off: no restore
-//   UMBRADB_SNAPSHOT_DIR    room for the decompressed backup and the done file (default /snapshot)
+//   UMBRADB_SNAPSHOT_INDEX  the index (default https://snapshots.umbradb.com/snapshots.json)
+//   UMBRADB_SNAPSHOT_DIR    room for the decompressed backup (default /snapshot)
 //   UMBRADB_DB_*            as umbradb.config.ts
 //   UMBRADB_HISTORY_FILE    as umbradb.config.ts: deleted before the restore, which writes it
 //   HTTPS_PROXY             an HTTP CONNECT proxy for the index and the download, not for the node
@@ -17,7 +18,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, rename, rm, statfs, writeFile, access } from "node:fs/promises";
+import { access, mkdir, readdir, rename, rm, statfs } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import { join } from "node:path";
@@ -39,7 +40,7 @@ if (network === undefined) {
   log("UMBRADB_NETWORK is not set");
   process.exit(2);
 }
-const indexUrl = env("UMBRADB_SNAPSHOT_INDEX", "https://snapshots.umbradb.zkdojo.com/snapshots.json");
+const indexUrl = env("UMBRADB_SNAPSHOT_INDEX", "https://snapshots.umbradb.com/snapshots.json");
 const dir = env("UMBRADB_SNAPSHOT_DIR", "/snapshot");
 const historyFile = env("UMBRADB_HISTORY_FILE", "/tmp/umbradb.history.json");
 const database = {
@@ -54,7 +55,10 @@ if (database.host === undefined) {
   log("UMBRADB_DB_HOST is not set");
   process.exit(2);
 }
-const doneFile = join(dir, "done");
+if (!URL.canParse(indexUrl)) {
+  log("UMBRADB_SNAPSHOT_INDEX is not a URL");
+  process.exit(2);
+}
 const PROXY_VARIABLES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NODE_USE_ENV_PROXY"];
 
 // --- HTTPS GET, through the CONNECT proxy when one is set ---------------------------------------------------------
@@ -191,10 +195,11 @@ async function waitForDatabase() {
 
 // --- The steps --------------------------------------------------------------------------------------------------
 
-async function finish(outcome, details = {}) {
-  await writeFile(doneFile, `${JSON.stringify({ outcome, at: new Date().toISOString(), ...details })}\n`);
-  log(`done: ${outcome}`);
-  process.exit(0);
+/** Ends the script, and so the container (start.sh), with the database still empty. */
+function fail(reason, code = 1) {
+  log(reason);
+  log("UmbraDB does not start without the snapshot; to sync from block 0, set UMBRADB_RESTORE_SNAPSHOT=false");
+  process.exit(code);
 }
 
 /** The index's entry for the network, checked, or null when it has none. */
@@ -233,7 +238,7 @@ async function download(entry, target) {
     },
   });
   try {
-    await pipeline(response, hashing, createZstdDecompress(), createWriteStream(partial, { mode: 0o600 }));
+    await pipeline(response, hashing, createZstdDecompress(), createWriteStream(partial, { mode: 0o600, flush: true }));
     const actual = hash.digest("hex");
     if (actual !== entry.sha256) throw new Error(`the download's SHA-256 is ${actual}, not the index's ${entry.sha256}`);
     await rename(partial, target);
@@ -259,59 +264,65 @@ function restore(file) {
   });
 }
 
+/** Removes what earlier starts left in the directory, partial downloads included, but for the backup `kept`. */
+async function removeBackups(kept) {
+  for (const name of await readdir(dir)) {
+    if (/\.backup(\.part)?$/.test(name) && join(dir, name) !== kept) await rm(join(dir, name), { force: true });
+  }
+}
+
 async function main() {
   await mkdir(dir, { recursive: true });
-  if (await access(doneFile).then(() => true, () => false)) {
-    log(`${doneFile} is there: nothing to do`);
+  await waitForDatabase();
+  if (!(await isEmpty())) {
+    log("the database is not empty: nothing to restore");
+    await removeBackups();
     return;
   }
-  if (indexUrl === "off") return finish("disabled");
-  await waitForDatabase();
-  if (!(await isEmpty())) return finish("existing-database");
-
-  // Whatever an interrupted run left: a partial download or a backup that was not restored.
-  for (const name of await readdir(dir)) await rm(join(dir, name), { force: true, recursive: true });
 
   let entry;
   try {
     entry = await retried("reading the snapshot index", 5, snapshotEntry);
   } catch {
-    return finish("index-unavailable");
+    return fail(`the snapshot index cannot be read (above): ${indexUrl}`);
   }
-  if (entry === null) return finish("no-snapshot");
+  if (entry === null) return fail(`the snapshot index has no snapshot of ${network}: ${indexUrl}`);
   log(`${network}: ${entry.file}, height ${entry.height}, ${(entry.bytes / 1e9).toFixed(2)} GB compressed`);
-  const free = await statfs(dir).then((stats) => stats.bavail * stats.bsize, () => null);
-  if (free !== null) log(`${(free / 1e9).toFixed(1)} GB free in ${dir}`);
 
-  const downloadStart = Date.now();
-  let target;
-  try {
-    // A retry reads the index again: its links expire, and it may name a newer snapshot by then.
-    let attempt = 0;
-    await retried("the download", 3, async () => {
-      if (attempt++ > 0) entry = (await snapshotEntry()) ?? entry;
-      target = join(dir, entry.file.replace(/\.zst$/, ""));
-      await download(entry, target);
-    });
-  } catch {
-    return finish("download-failed", { file: entry.file });
+  // Named by the checksum it was checked against, so a backup that an earlier start left is the one the index names.
+  const backupOf = ({ sha256 }) => join(dir, `${sha256}.backup`);
+  let target = backupOf(entry);
+  await removeBackups(target);
+  if (await access(target).then(() => true, () => false)) {
+    log("downloaded by an earlier start");
+  } else {
+    const free = await statfs(dir).then((stats) => stats.bavail * stats.bsize, () => null);
+    if (free !== null) log(`${(free / 1e9).toFixed(1)} GB free in ${dir}`);
+    const start = Date.now();
+    try {
+      // A retry reads the index again: its links expire, and it may name a newer snapshot by then.
+      let attempt = 0;
+      await retried("the download", 3, async () => {
+        if (attempt++ > 0) entry = (await snapshotEntry()) ?? entry;
+        target = backupOf(entry);
+        await download(entry, target);
+      });
+    } catch {
+      return fail("the snapshot cannot be downloaded (above)");
+    }
+    log(`downloaded and decompressed in ${Math.round((Date.now() - start) / 1000)} s`);
   }
-  const downloaded = Math.round((Date.now() - downloadStart) / 1000);
-  log(`downloaded and decompressed in ${downloaded} s`);
 
   await rm(historyFile, { force: true });
-  const restoreStart = Date.now();
+  const start = Date.now();
   const code = await restore(target);
-  const restored = Math.round((Date.now() - restoreStart) / 1000);
-  await rm(target, { force: true });
-  const details = { file: entry.file, height: entry.height, sha256: entry.sha256, downloadSeconds: downloaded, restoreSeconds: restored };
-  if (code === 0) return finish("restored", details);
   if (code >= 128) {
-    log(`the restore was stopped (exit ${code}); the next run starts over`);
+    log(`the restore was stopped (exit ${code}); the next start begins it again`);
     process.exit(code);
   }
-  log(`the restore failed (exit ${code}, above); umbradb run syncs from 0`);
-  return finish("restore-failed", { ...details, exitCode: code });
+  if (code !== 0) return fail(`the restore failed (exit ${code}, above); the next start uses the same download`, code);
+  await rm(target, { force: true });
+  log(`restored height ${entry.height} in ${Math.round((Date.now() - start) / 1000)} s`);
 }
 
 await main();

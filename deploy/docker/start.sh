@@ -1,9 +1,14 @@
 #!/bin/sh
 # The image's entrypoint: the umbradb CLI. Before `run` it restores a snapshot into an empty database when
-# UMBRADB_RESTORE_SNAPSHOT=true, then exports the database's history so the configuration continues it.
+# UMBRADB_RESTORE_SNAPSHOT=true, and stops if that fails. Then it exports the database's history, so the configuration
+# continues it.
 set -eu
 cli="node /app/dist/cli/main.js"
 if [ "${1:-}" = run ]; then
+  case "${UMBRADB_RESTORE_SNAPSHOT:-false}" in
+    true | false) ;;
+    *) echo "start.sh: UMBRADB_RESTORE_SNAPSHOT is neither true nor false" >&2; exit 2 ;;
+  esac
   if [ "${UMBRADB_RESTORE_SNAPSHOT:-false}" = true ]; then
     # In the background so a stop reaches it: this shell is PID 1 and ignores SIGTERM otherwise.
     node /app/restore-snapshot.mjs &

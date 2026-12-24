@@ -195,6 +195,11 @@
           "sha256": "3facb7428b9c6fafb6f5bf3ba81543a21be8c66d443394cfe985b2708400e583"
         },
         {
+          "path": "height-busy.txt",
+          "bytes": 2464,
+          "sha256": "1c762f60585873a6b9a3f16a0f21a2f70a346d2b8aee2ae376b4d282421189ec"
+        },
+        {
           "path": "height-gone.txt",
           "bytes": 866,
           "sha256": "3a99f18da6e29b0580d0520614acf30594d26d7ab655607cb7143529fa772523"
@@ -236,8 +241,13 @@
         },
         {
           "path": "refusals.json",
-          "bytes": 13883,
-          "sha256": "8af7561c3e56c0a6192394a941bef0cb66c2fa1393cfbe5c5cfbc3d607b05274"
+          "bytes": 15662,
+          "sha256": "2bad41f18a5d7f3638806e4c08267e2c2ee04994f11c5a0fe75ef307b9886ba0"
+        },
+        {
+          "path": "server-busy.txt",
+          "bytes": 2400,
+          "sha256": "13a69579ce14d5b9aa7b62a37a5c01e59b0da3545c74d5e75537a3fed19949e3"
         },
         {
           "path": "short-call-tables.txt",

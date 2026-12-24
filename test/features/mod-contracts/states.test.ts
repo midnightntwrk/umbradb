@@ -167,9 +167,9 @@ describe.each(BACKENDS)("mod-contracts' getStates on $name", (backend) => {
     // Each page states its own read.
     expect(pages.map((page) => page.height)).toEqual(["100", "200", "200", "200"]);
     expect(pages.map((page) => page.hash)).toEqual([hex(blockHash(100n)), ...Array(3).fill(hex(blockHash(200n)))]);
-    // Exactly a page's worth of rows: one page, no cursor. Without a limit, 100 a page.
+    // Exactly a page's worth of rows: one page, no cursor. Without a limit, 10 a page.
     expect(await pass({ address: hex(M), since: "100", limit: 100 })).toHaveLength(1);
-    expect((await ask({ address: hex(M), since: "0" })).states).toHaveLength(100);
+    expect((await ask({ address: hex(M), since: "0" })).states).toHaveLength(10);
     expect((await pass({ address: hex(M), since: "0" })).flatMap((page) => page.states)).toHaveLength(200);
   });
 

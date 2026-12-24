@@ -147,13 +147,14 @@ export function joinBody(chunks: Uint8Array[], size: number, bytes: boolean): Re
 
 /** The request headers a handler gets, by their lowercase names, and the names a handler reads them by. */
 const PASSED_HEADERS = Object.freeze([
+  ["accept-encoding", "acceptEncoding"],
   ["range", "range"],
   ["if-match", "ifMatch"],
   ["if-none-match", "ifNoneMatch"],
   ["if-range", "ifRange"],
 ] as const);
 
-/** The request's `Range`, `If-Match`, `If-None-Match` and `If-Range`, `get` giving a header by its lowercase name. */
+/** The request's headers a handler gets ({@link PASSED_HEADERS}), `get` giving a header by its lowercase name. */
 export function requestHeaders(get: (name: string) => string | null | undefined): RequestHeaders {
   const headers: { -readonly [name in keyof RequestHeaders]: string } = {};
   for (const [header, name] of PASSED_HEADERS) {

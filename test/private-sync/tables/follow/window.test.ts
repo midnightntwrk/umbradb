@@ -1,51 +1,35 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
+  Copies,
   DEFAULT_LOADED_HEIGHTS,
+  DEFAULT_RECENT_COPIES,
   DEFAULT_WINDOW_HEIGHTS,
   type EnginePastBlock,
   type EngineTable,
   type ModuleFollower,
   type NameView,
-  PAST_FILE_EXTENSION,
-  PastFiles,
   type ReplacedBlock,
   type TableEngine,
-  type WindowFolder,
   windowOf,
 } from "../../../../src/private-sync/tables/follow/index.js";
-import { HeightLeft, NoTable, type Profile } from "../../../../src/private-sync/tables/index.js";
-import { windowFolder } from "../../../../src/private-sync/tables/window-folder.js";
+import { HeightBusy, HeightLeft, NoTable, type Profile } from "../../../../src/private-sync/tables/index.js";
 import { seeded } from "../random.js";
 import { type NameSpec, SMALL, TestChain } from "./chain.js";
 import { deferred, follow, requestsFor, startFollower, wholeTables } from "./harness.js";
-import { StandInEngine, type StandInTable } from "./stand-in-engine.js";
+import { StandInEngine, type StandInPastBlock, type StandInTable } from "./stand-in-engine.js";
 
 /**
  * The window of past heights over the stand-in engine: at every height of a chain, every height of the window is
  * answered as tables built whole at that height answer, with that height's shape and masks, for records appended and
- * records rewritten in place, across a rebuild and a split; what leaves the window is released and its files removed;
- * memory and files stay bounded; an answer in flight finishes; a restart starts with a window of one height.
+ * records rewritten in place, across a rebuild and a split; what leaves the window is released; the copies in memory are
+ * those the latest heights need and the most recently used others, the rest made again when a call needs them; an answer
+ * in flight finishes; a restart starts with a window of one height.
  */
 
 const p = SMALL;
 /** `SMALL` with a table of at most 2^18 cells: a name of 98-byte records splits past 5,120 records a table. */
 const SPLIT: Profile = Object.freeze({ ...SMALL, name: "small-split", maxCells: 2 ** 18 });
-
-const folders: string[] = [];
-afterAll(() => {
-  for (const f of folders) rmSync(f, { recursive: true, force: true });
-});
-
-/** A window folder of the test's own. */
-function folder(): { path: string; files: () => string[] } {
-  const at = mkdtempSync(path.join(tmpdir(), "follow-window-"));
-  folders.push(at);
-  return { path: at, files: () => readdirSync(at).filter((n) => n.endsWith(PAST_FILE_EXTENSION)) };
-}
 
 /** `mod-shielded`'s names near a block's edge: `commitments` crosses into its next block in a few heights. */
 const SHIELDED: readonly NameSpec[] = [
@@ -134,8 +118,7 @@ describe("the window of past heights", () => {
         chain.grow(2);
       }
       const engine = new StandInEngine({ profile: p });
-      const dir = folder();
-      const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path) } });
+      const follower = await startFollower(chain, engine, p, { window: {} });
       const references = new Map<number, Map<string, Reference>>([[chain.start, await referenceOf(follower, chain, p)]]);
       await expectWindow(follower, references, p, chain.start);
       let left = 0;
@@ -151,7 +134,7 @@ describe("the window of past heights", () => {
         await expectWindow(follower, references, p, chain.start);
         if (follower.view(grown).cols > follower.view(grown, follower.oldest).cols) gained = true;
         await follower.settled();
-        // What the window keeps is bounded: what at most 19 heights changed, each replaced block with a file.
+        // What the window keeps is bounded: what at most 19 heights changed.
         const report = follower.window();
         let replaced = 0;
         for (const n of Object.values(report.names)) {
@@ -159,9 +142,8 @@ describe("the window of past heights", () => {
           for (const t of n.tables) replaced += t.replaced;
         }
         expect(engine.past.size).toBe(replaced);
-        expect(report.files).toBe(replaced);
-        expect(dir.files()).toHaveLength(replaced);
-        expect(report.loadedBytes).toBeLessThanOrEqual(report.budget);
+        expect(report.copies).toBe([...engine.past].filter((b) => b.info().loaded).length);
+        expect(report.copies).toBeLessThanOrEqual(replaced);
       }
       expect(left).toBe(45 + (module === "mod-dust" ? 6 : 0) - DEFAULT_WINDOW_HEIGHTS + 1);
       // The cases the chain was drawn for were answered: nothing changed since the height asked, blocks replaced with
@@ -169,21 +151,24 @@ describe("the window of past heights", () => {
       expect(engine.pastAnswers.some((a) => a.states === 0 && a.cells === 0)).toBe(true);
       expect(engine.pastAnswers.some((a) => a.states > 0 && a.cells > 0)).toBe(true);
       expect(engine.pastAnswers.some((a) => a.states >= 2)).toBe(true);
+      expect(engine.pastMade).toBeGreaterThan(0);
       expect(gained).toBe(true);
       follower.close();
       expect(engine.past.size).toBe(0);
       expect(engine.tableCount()).toBe(0);
-      expect(dir.files()).toEqual([]);
     }, 120_000);
   }
 
-  it("keeps the old layout of a split for the heights it served, each with its own call size, then releases it", async () => {
+  it.each([
+    ["kept", {}],
+    ["made again for each call", { loadedHeights: 1, recentCopies: 0 }],
+  ])("keeps the old layout of a split for the heights it served, each with its own call size, then releases it: its copies %s", async (_how, settings) => {
     const chain = new TestChain("split", [{ name: "commitments", layout: "records", recordBytes: 98, initial: 3000, appended: [90, 110] }], 1).grow(30);
     const engine = new StandInEngine({ profile: SPLIT });
-    const dir = folder();
-    const follower = await startFollower(chain, engine, SPLIT, { sizing: { commitments: { chunk: 1500, margin: 700 } }, window: { folder: windowFolder(dir.path), heights: 6 } });
+    const follower = await startFollower(chain, engine, SPLIT, { sizing: { commitments: { chunk: 1500, margin: 700 } }, window: { heights: 6, ...settings } });
     const references = new Map<number, Map<string, Reference>>([[1, await referenceOf(follower, chain, SPLIT)]]);
     let split = 0;
+    let madeForOld = 0;
     let old: StandInTable | undefined;
     for (let h = 2; h <= chain.height; h++) {
       const before = follower.name("commitments").table(0)!.table as StandInTable;
@@ -201,6 +186,11 @@ describe("the window of past heights", () => {
         expect(engine.live.has(old!)).toBe(true);
         expect(follower.view("commitments", split - 1).tables).toBe(1);
         expect(follower.view("commitments", h).tables).toBe(2);
+        if (split - 2 >= follower.oldest) {
+          const made = engine.pastMade;
+          await follower.answer({ name: "commitments", table: 0, height: split - 2 }, requestsFor(SPLIT, follower.view("commitments", split - 2).rows));
+          madeForOld += engine.pastMade - made;
+        }
       } else if (split > 0) {
         // Its last height left: released.
         expect(kept).toEqual([]);
@@ -210,9 +200,10 @@ describe("the window of past heights", () => {
     }
     expect(split).toBeGreaterThan(2);
     expect(split + 5).toBeLessThan(chain.height);
+    // At each of the 4 heights after the switch whose window holds the height before the old layout's last.
+    expect(madeForOld).toBe("recentCopies" in settings ? 4 : 0);
     follower.close();
     expect(engine.tableCount()).toBe(0);
-    expect(dir.files()).toEqual([]);
   }, 120_000);
 
   it("keeps the old layout of a capacity step built for a block that did not fit", async () => {
@@ -221,7 +212,7 @@ describe("the window of past heights", () => {
     chain.push({ commitments: { appended: Array.from({ length: 3000 }, (_, i) => new Uint8Array(98).fill(i & 0xff)) } });
     chain.grow(3);
     const engine = new StandInEngine({ profile: p });
-    const follower = await startFollower(chain, engine, p, { sizing: { commitments: { chunk: 100, margin: 1 } }, window: { folder: windowFolder(folder().path), heights: 4 } });
+    const follower = await startFollower(chain, engine, p, { sizing: { commitments: { chunk: 100, margin: 1 } }, window: { heights: 4 } });
     const references = new Map<number, Map<string, Reference>>([[1, await referenceOf(follower, chain, p)]]);
     for (let h = 2; h <= chain.height; h++) {
       await follow(follower, chain, h);
@@ -233,124 +224,177 @@ describe("the window of past heights", () => {
     expect(engine.tableCount()).toBe(0);
   });
 
-  it("answers the same bytes with the states read from files, removes a file when its last height leaves, and fails a call whose file is gone", async () => {
-    const chain = new TestChain("window/files", DUST, 100).grow(14);
-    const engine = new StandInEngine({ profile: p });
-    const dir = folder();
-    // Files left by an earlier process are removed at the start; other files are left alone.
-    writeFileSync(path.join(dir.path, `stale${PAST_FILE_EXTENSION}`), "x");
-    writeFileSync(path.join(dir.path, "notes.txt"), "kept");
-    // A budget of one block: every state but the newest is read from its file.
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path), heights: 6, loadedBytes: p.packingBytes } });
-    expect(dir.files()).toEqual([]);
-    expect(existsSync(path.join(dir.path, "notes.txt"))).toBe(true);
+  it("answers the same bytes with every copy made again, and fails the calls whose copy cannot be made, which the next one makes", async () => {
+    const chain = new TestChain("window/made", DUST, 100).grow(14);
+    let broken = false;
+    const engine = new StandInEngine({
+      profile: p,
+      makeHook: () => {
+        if (broken) throw new Error("no memory for a copy");
+      },
+    });
+    const told: string[] = [];
+    const follower = await startFollower(chain, engine, p, { window: { heights: 6, loadedHeights: 1, recentCopies: 0 }, onBuildError: (name, error) => told.push(`${name}: ${String(error)}`) });
     const references = new Map<number, Map<string, Reference>>([[100, await referenceOf(follower, chain, p)]]);
-    const seen = new Set<string>();
     for (let h = 101; h <= chain.height; h++) {
       await follow(follower, chain, h);
       references.set(h, await referenceOf(follower, chain, p));
-      await follower.settled();
-      const report = follower.window();
-      expect(report.loadedBytes).toBeLessThanOrEqual(p.packingBytes);
-      expect([...engine.past].filter((b) => b.info().loaded).length).toBeLessThanOrEqual(1);
       await expectWindow(follower, references, p, 100);
-      for (const f of dir.files()) seen.add(f);
-      // Every file is of a replaced block still valid at a height of the window.
-      for (const f of dir.files()) expect(Number(/(\d+)-(\d+)\.past$/.exec(f)![2])).toBeGreaterThanOrEqual(follower.oldest);
+      expect([...engine.past].filter((b) => b.info().loaded)).toEqual([]);
+      expect(follower.window()).toMatchObject({ copies: 0, copyBytes: 0, copiesMade: engine.pastMade, copiesMadeMs: 2 * engine.pastMade, copiesRefused: 0 });
     }
-    expect([...seen].some((f) => !dir.files().includes(f))).toBe(true);
-    // A state's file removed, or cut short, under the follower: the call fails as the server's failure, never as
-    // another answer and never as a height that left.
-    const unloaded = [...engine.past].filter((b) => !b.info().loaded && b.file !== undefined);
-    expect(unloaded.length).toBeGreaterThanOrEqual(2);
-    for (const [i, block] of unloaded.slice(0, 2).entries()) {
-      const file = block.file!;
-      if (i === 0) rmSync(file);
-      else writeFileSync(file, "cut");
-      const [, name, , table, , , to] = /^(.+)\.(\d+)\.(\d+)\.(\d+)\.(\d+)-(\d+)\.past$/.exec(path.basename(file))!;
-      const g = Number(to);
-      const failure = await follower.answer({ name: name!, table: Number(table), height: g }, requestsFor(p, follower.view(name!).rows)).catch((e: unknown) => e);
-      expect(failure).toMatchObject({ kind: "failed" });
-      expect(failure).not.toBeInstanceOf(HeightLeft);
+    expect(engine.pastMade).toBeGreaterThan(20);
+    expect(told).toEqual([]);
+    // A copy that cannot be made: the calls that wait for it fail as the server's failure, never as another answer and
+    // never as a height that left. It is told once, and nothing of it is kept: the next call makes it.
+    const at = { name: "first-coins", table: 0, height: follower.oldest };
+    const call = requestsFor(p, follower.view(at.name, at.height).rows);
+    broken = true;
+    const failures = await Promise.allSettled(Array.from({ length: 3 }, () => follower.answer(at, call)));
+    for (const failure of failures) {
+      expect(failure).toMatchObject({ status: "rejected", reason: { kind: "failed" } });
+      expect((failure as PromiseRejectedResult).reason).not.toBeInstanceOf(HeightLeft);
     }
+    expect(told.length).toBeGreaterThan(0);
+    expect(new Set(told).size).toBe(1);
+    expect(told.length).toBeLessThanOrEqual([...engine.past].filter((b) => b.info().failed > 0).length);
+    expect(told[0]).toContain("no memory for a copy");
+    broken = false;
+    expect(same(await follower.answer(at, call), references.get(at.height)!.get(at.name)!.tables[0]!.answers)).toBe(true);
     follower.close();
-    expect(dir.files()).toEqual([]);
-    expect(existsSync(path.join(dir.path, "notes.txt"))).toBe(true);
   }, 120_000);
 
-  it("keeps a state an answer read from its file loaded within the budget: the next calls at its height read no file", async () => {
-    const chain = new TestChain("window/reads", DUST, 100).grow(10);
+  it("keeps a copy made again for a call: the next calls at its height make none", async () => {
+    const chain = new TestChain("window/kept", DUST, 100).grow(10);
     const engine = new StandInEngine({ profile: p });
-    const budget = 6 * p.packingBytes;
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), heights: 10, loadedBytes: budget } });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 10 } });
     for (let h = 101; h <= chain.height; h++) await follow(follower, chain, h);
-    await follower.settled();
-    const unloaded = [...engine.past].find((b) => !b.info().loaded && b.file !== undefined);
-    expect(unloaded).toBeDefined();
-    const [, name, , table, , , to] = /^(.+)\.(\d+)\.(\d+)\.(\d+)\.(\d+)-(\d+)\.past$/.exec(path.basename(unloaded!.file!))!;
-    const at = { name: name!, table: Number(table), height: Number(to) };
+    const at = { name: "first-coins", table: 0, height: follower.oldest };
     const call = requestsFor(p, follower.view(at.name, at.height).rows);
-    const first = await follower.answer(at, call);
-    expect(unloaded!.reads).toBe(1);
-    expect(unloaded!.info().loaded).toBe(true);
-    const reads = engine.pastReads;
-    for (let i = 0; i < 3; i++) expect(same(await follower.answer(at, call), first)).toBe(true);
-    expect(engine.pastReads).toBe(reads);
-    expect(unloaded!.reads).toBe(1);
-    // Counted in the budget again: the loaded states stay within it.
-    expect(follower.window().loadedBytes).toBeLessThanOrEqual(budget);
-    const loaded = [...engine.past].filter((b) => b.info().loaded).reduce((sum, b) => sum + b.info().bytes, 0);
-    expect(loaded).toBe(follower.window().loadedBytes);
+    // Calls at once share the making; the later ones find the copies in memory.
+    const [first, ...others] = await Promise.all(Array.from({ length: 5 }, () => follower.answer(at, call)));
+    const made = engine.pastMade;
+    expect(made).toBeGreaterThan(0);
+    for (const b of engine.past) expect(b.info().made).toBeLessThanOrEqual(1);
+    for (let i = 0; i < 3; i++) others.push(await follower.answer(at, call));
+    for (const answers of others) expect(same(answers, first!)).toBe(true);
+    expect(engine.pastMade).toBe(made);
+    expect(follower.window().copiesMade).toBe(made);
     follower.close();
   });
 
-  it("keeps loaded only the states the latest heights need; one read for an older height stays until the next publication", async () => {
+  it("keeps in memory the copies the latest heights need, and of the others the most recently used of each block", async () => {
     const chain = new TestChain("window/latest", DUST, 100).grow(28);
-    /** The last height a state's file names. */
-    const to = (b: { readonly file: string | undefined }): number => Number(/-(\d+)\.past$/.exec(path.basename(b.file!))![1]);
-    for (const loadedHeights of [undefined, 1, 6, DEFAULT_WINDOW_HEIGHTS]) {
+    for (const [loadedHeights, recentCopies] of [[undefined, undefined], [1, 0], [3, 0], [1, 3], [6, 2], [DEFAULT_WINDOW_HEIGHTS, 0]] as const) {
+      const draw = seeded(0x144);
       const engine = new StandInEngine({ profile: p });
-      const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), ...(loadedHeights === undefined ? {} : { loadedHeights }) } });
+      const follower = await startFollower(chain, engine, p, {
+        window: { ...(loadedHeights === undefined ? {} : { loadedHeights }), ...(recentCopies === undefined ? {} : { recentCopies }) },
+      });
       const latest = loadedHeights ?? DEFAULT_LOADED_HEIGHTS;
-      expect(follower.window().loadedHeights).toBe(latest);
-      let readBack = 0;
+      const recent = recentCopies ?? DEFAULT_RECENT_COPIES;
+      expect(follower.window()).toMatchObject({ loadedHeights: latest, recentCopies: recent, copies: 0, copyBytes: 0, copiesMade: 0 });
+      // The rule, kept here from the heights and the calls alone: each replaced block's last height, and for each block of
+      // a table the others in memory, the least recently used first.
+      const last = new Map<StandInPastBlock, number>();
+      const others = new Map<string, StandInPastBlock[]>();
+      const use = (b: StandInPastBlock): void => {
+        const piece = `${b.table.number}/${b.block}`;
+        const list = [...(others.get(piece) ?? []).filter((o) => o !== b), b];
+        others.set(piece, list.slice(Math.max(0, list.length - recent)));
+      };
+      const check = (at: string): void => {
+        const kept = [...engine.past].filter((b) => b.info().loaded);
+        const expected = [...last].filter(([b, to]) => to > follower.height - latest || others.get(`${b.table.number}/${b.block}`)!.includes(b)).map(([b]) => b);
+        expect(kept.map((b) => `${b.table.number}/${b.block} to ${last.get(b)}`).sort(), at).toEqual(expected.map((b) => `${b.table.number}/${b.block} to ${last.get(b)}`).sort());
+        expect(follower.window()).toMatchObject({ copies: kept.length, copyBytes: kept.length * p.packingBytes, copiesMade: engine.pastMade });
+      };
       for (let h = 101; h <= chain.height; h++) {
         await follow(follower, chain, h);
-        await follower.settled();
-        // Loaded: the states a height of the latest ones needs, and no other, whatever was read since the last height.
-        for (const b of engine.past) expect(b.info().loaded, `${b.file} at ${h}, ${latest} heights loaded`).toBe(to(b) > h - latest);
-        const states = [...engine.past].filter((b) => b.info().loaded);
-        expect(follower.window().loadedBytes).toBe(states.reduce((sum, b) => sum + b.info().bytes, 0));
-        // A wallet at the oldest height: three calls to each table read each file once.
-        const g = follower.oldest;
-        const reads = engine.pastReads;
-        const before = new Map([...engine.past].map((b) => [b, b.reads]));
-        for (let i = 0; i < 3; i++) {
-          for (const name of follower.names) await follower.answer({ name, table: 0, height: g }, requestsFor(p, follower.view(name, g).rows));
+        for (const b of [...last.keys()]) {
+          if (!b.released) continue;
+          last.delete(b);
+          const piece = `${b.table.number}/${b.block}`;
+          others.set(piece, (others.get(piece) ?? []).filter((o) => o !== b));
         }
-        for (const [b, n] of before) expect(b.reads - n).toBeLessThanOrEqual(1);
-        readBack += engine.pastReads - reads;
+        for (const b of engine.past) if (!last.has(b)) last.set(b, h - 1);
+        for (const [b, to] of last) if (to === h - latest) use(b);
+        check(`published ${h}, ${latest} + ${recent}`);
+        for (let i = 0; i < 3; i++) {
+          const g = draw.int(follower.oldest, h);
+          for (const name of follower.names) {
+            const view = follower.view(name, g);
+            await follower.answer({ name, table: 0, height: g }, requestsFor(p, view.rows));
+            // Used: for each block served at g that changed since, the replaced block that was served at g.
+            const table = follower.name(name).table(0)!.table;
+            for (let block = 0; block < view.cols / p.ring; block++) {
+              const [used] = [...last].filter(([b, to]) => b.table === table && b.block === block && to >= g).sort(([, a], [, b]) => a - b);
+              if (used !== undefined && used[1] <= h - latest) use(used[0]);
+            }
+          }
+          check(`answered at ${g} of ${h}, ${latest} + ${recent}`);
+        }
       }
-      // Each height read files again, as each publication unloaded them; none with every height of the window loaded.
-      if (latest === DEFAULT_WINDOW_HEIGHTS) expect(readBack).toBe(0);
-      else expect(readBack).toBeGreaterThan(chain.height - 100 - latest);
+      // Copies were made again wherever one could be missing: none with every height of the window's in memory.
+      if (latest === DEFAULT_WINDOW_HEIGHTS) expect(engine.pastMade).toBe(0);
+      else expect(engine.pastMade).toBeGreaterThan(5);
       follower.close();
       expect(engine.past.size).toBe(0);
     }
   }, 60_000);
 
+  it("refuses a call that needs another copy made while the engine makes as many as it does, and drops nothing for it", async () => {
+    const chain = new TestChain("window/busy", DUST, 100);
+    // The same first coin rewritten at every height: its block has a copy of each height.
+    for (let i = 0; i < 6; i++) chain.push({ "first-coins": { rewritten: [{ key: 5, offset: 60, bytes: Uint8Array.of(i, 1, 2, 3) }] } });
+    let hold: ReturnType<typeof deferred<void>> | undefined;
+    const engine = new StandInEngine({ profile: p, pastPlaces: 1, makeHook: () => hold?.promise });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 7, loadedHeights: 1, recentCopies: 1 } });
+    const references = new Map<number, Map<string, Reference>>([[100, await referenceOf(follower, chain, p)]]);
+    for (let h = 101; h <= chain.height; h++) {
+      await follow(follower, chain, h);
+      references.set(h, await referenceOf(follower, chain, p));
+    }
+    const rows = follower.view("first-coins").rows;
+    const ask = (height: number) => follower.answer({ name: "first-coins", table: 0, height }, requestsFor(p, rows));
+    const expected = (height: number) => references.get(height)!.get("first-coins")!.tables[0]!.answers;
+    const loaded = (): StandInPastBlock[] => [...engine.past].filter((b) => b.info().loaded);
+    const before = loaded();
+    expect(before).toHaveLength(1);
+    hold = deferred();
+    const making = ask(101);
+    const busy = await ask(102).catch((error: unknown) => error);
+    expect(busy).toBeInstanceOf(HeightBusy);
+    expect((busy as Error).cause).toMatchObject({ kind: "past-busy" });
+    expect(loaded()).toEqual(before);
+    expect(follower.window()).toMatchObject({ copies: 1, copiesMade: 0, copiesRefused: 1 });
+    // A call that needs the copy being made waits for it; one whose copy is in memory, and one at the latest height,
+    // need no place.
+    const joined = ask(101);
+    expect(same(await ask(105), expected(105))).toBe(true);
+    expect(same(await ask(106), expected(106))).toBe(true);
+    hold.resolve();
+    hold = undefined;
+    expect(same(await making, expected(101))).toBe(true);
+    expect(same(await joined, expected(101))).toBe(true);
+    expect(engine.pastMade).toBe(1);
+    expect(same(await ask(102), expected(102))).toBe(true);
+    expect(follower.window()).toMatchObject({ copies: 1, copiesMade: 2, copiesRefused: 1 });
+    follower.close();
+  });
+
   it("answers a dropped name at the heights that published it, then releases it once the last of them leaves", async () => {
     const chain = new TestChain("window/dropped", SHIELDED, 10).grow(8);
     const engine = new StandInEngine({ profile: p });
-    const dir = folder();
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path), heights: 3 } });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 3 } });
     const references = new Map<number, Map<string, Reference>>([[10, await referenceOf(follower, chain, p)]]);
     for (let h = 11; h <= 12; h++) {
       await follow(follower, chain, h);
       references.set(h, await referenceOf(follower, chain, p));
     }
     await follower.settled();
-    expect(dir.files().some((f) => f.startsWith("nullifiers."))).toBe(true);
+    const table = follower.name("nullifiers").table(0)!.table;
+    expect([...engine.past].some((b) => b.table === table)).toBe(true);
     const tables = engine.tableCount();
     // Dropped after 12 was published: 12 is the last height that published it.
     follower.drop("nullifiers");
@@ -374,15 +418,14 @@ describe("the window of past heights", () => {
       expect(follower.memory().names.nullifiers!.tables.length).toBeGreaterThan(0);
     }
     expect(follower.oldest).toBe(12);
-    // 12 leaves: its tables, its history and its files are released.
+    // 12 leaves: its tables and its history are released.
     follower.publish(await follower.prepare(15, without(15)));
     await follower.settled();
     references.set(15, await referenceOf(follower, chain, p));
     expect(follower.memory().names.nullifiers).toBeUndefined();
     expect(follower.window().names.nullifiers).toBeUndefined();
     expect(engine.tableCount()).toBeLessThan(tables);
-    expect(dir.files().filter((f) => f.startsWith("nullifiers."))).toEqual([]);
-    expect([...engine.past].filter((b) => b.file !== undefined && path.basename(b.file).startsWith("nullifiers."))).toEqual([]);
+    expect([...engine.past].filter((b) => b.table === table)).toEqual([]);
     expect(() => follower.drop("nullifiers")).toThrow(RangeError);
     // The other names go on.
     await expectWindow(follower, new Map([...references].map(([g, r]) => [g, new Map([...r].filter(([n]) => n !== "nullifiers"))])), p, 10);
@@ -405,40 +448,11 @@ describe("the window of past heights", () => {
     follower.close();
   });
 
-  it("removes the file of a store that ends after the follower closed: no past file outlives the close", async () => {
-    const chain = new TestChain("window/late-store", SHIELDED, 10).grow(4);
-    let hold: ReturnType<typeof deferred<void>> | undefined;
-    const held: unknown[] = [];
-    const engine = new StandInEngine({
-      profile: p,
-      storeHook: (block) => {
-        held.push(block);
-        return hold?.promise;
-      },
-    });
-    const dir = folder();
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path), heights: 4 } });
-    await follow(follower, chain, 11);
-    await follower.settled();
-    expect(dir.files().length).toBeGreaterThan(0);
-    hold = deferred();
-    const before = held.length;
-    await follow(follower, chain, 12);
-    expect(held.length).toBeGreaterThan(before);
-    // Closed while the stores of 12 wait: the close removes the files written so far.
-    follower.close();
-    expect(dir.files()).toEqual([]);
-    // The stores end and write their files after the close: each is removed.
-    hold.resolve();
-    await follower.settled();
-    expect(dir.files()).toEqual([]);
-  });
-
   it("finishes an answer whose height leaves while it runs, and refuses a call processed after it left", async () => {
     const chain = new TestChain("window/in-flight", SHIELDED, 10).grow(8);
     let hold: ReturnType<typeof deferred<void>> | undefined;
     const engine = new StandInEngine({ profile: p, answerHook: () => hold?.promise });
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), heights: 3 } });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 3 } });
     const references = new Map<number, Map<string, Reference>>([[10, await referenceOf(follower, chain, p)]]);
     for (let h = 11; h <= 13; h++) {
       await follow(follower, chain, h);
@@ -476,7 +490,7 @@ describe("the window of past heights", () => {
       answerHook: () => (draw.next() < 0.5 ? undefined : new Promise<void>((resolve) => heldAnswers.push(resolve))),
     });
     compiles.resolve();
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), heights: 5 } });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 5, loadedHeights: 1, recentCopies: 1 } });
     const references = new Map<number, Map<string, Reference>>([[40, await referenceOf(follower, chain, p)]]);
     type Result = { height: number; name: string; answer?: Uint8Array; gone?: boolean; left: boolean };
     const results: Promise<Result>[] = [];
@@ -527,6 +541,7 @@ describe("the window of past heights", () => {
     const settled = await Promise.all(results);
     expect(settled.filter((r) => r.answer !== undefined).length).toBeGreaterThan(100);
     expect(settled.filter((r) => r.gone === true).length).toBeGreaterThan(5);
+    expect(engine.pastMade).toBeGreaterThan(5);
     for (const r of settled) {
       expect(r.gone === true, `${r.name} at ${r.height}`).toBe(r.left);
       if (r.answer !== undefined) expect(same(r.answer, references.get(r.height)!.get(r.name)!.tables[0]!.answers), `${r.name} at ${r.height}`).toBe(true);
@@ -534,18 +549,15 @@ describe("the window of past heights", () => {
     follower.close();
   });
 
-  it("starts again with a window of one height, the earlier heights gone, the files of the earlier process removed", async () => {
+  it("starts again with a window of one height, the earlier heights gone", async () => {
     const chain = new TestChain("window/restart", SHIELDED, 10).grow(8);
-    const dir = folder();
     const engine = new StandInEngine({ profile: p });
-    const first = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path) } });
+    const first = await startFollower(chain, engine, p, { window: {} });
     for (let h = 11; h <= 15; h++) await follow(first, chain, h);
     await first.settled();
     expect(first.oldest).toBe(10);
-    expect(dir.files().length).toBeGreaterThan(0);
-    // The process dies: nothing is closed. A new follower starts over the same chain and folder.
-    const restarted = await startFollower(chain, engine, p, { window: { folder: windowFolder(dir.path) }, at: 15 });
-    expect(dir.files()).toEqual([]);
+    // The process dies: nothing is closed. A new follower starts over the same chain.
+    const restarted = await startFollower(chain, engine, p, { window: {}, at: 15 });
     expect([restarted.oldest, restarted.height]).toEqual([15, 15]);
     const rows = restarted.view("commitments").rows;
     await expect(restarted.answer({ name: "commitments", table: 0, height: 14 }, requestsFor(p, rows))).rejects.toBeInstanceOf(HeightLeft);
@@ -587,7 +599,7 @@ describe("the window of past heights", () => {
         return { ...built, table: spoiled };
       },
     };
-    const follower = await startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), heights: 7 } });
+    const follower = await startFollower(chain, engine, p, { window: { heights: 7 } });
     const references = new Map<number, Map<string, Reference>>([[100, await referenceOf(follower, chain, p)]]);
     for (let h = 101; h <= chain.height; h++) {
       await follow(follower, chain, h);
@@ -604,137 +616,178 @@ describe("the window of past heights", () => {
     follower.close();
   });
 
-  it("refuses a window of no height and a window without its folder", async () => {
+  it("refuses a window of no height, and settings that are not whole numbers in range", async () => {
     const chain = new TestChain("window/options", SHIELDED, 10);
     const engine = new StandInEngine({ profile: p });
-    await expect(startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), heights: 0 } })).rejects.toThrow(/whole number of 1 or more heights/);
-    await expect(startFollower(chain, engine, p, { window: {} as never })).rejects.toThrow(/needs its folder/);
+    await expect(startFollower(chain, engine, p, { window: { heights: 0 } })).rejects.toThrow(/whole number of 1 or more heights/);
     for (const loadedHeights of [0, 1.5]) {
-      await expect(startFollower(chain, engine, p, { window: { folder: windowFolder(folder().path), loadedHeights } })).rejects.toThrow(/heights kept loaded are a whole number of 1 or more/);
+      await expect(startFollower(chain, engine, p, { window: { loadedHeights } })).rejects.toThrow(/heights kept loaded are a whole number of 1 or more/);
     }
-    expect(() => windowFolder("")).toThrow(RangeError);
-    // A window of one height keeps nothing and writes no file.
-    const dir = folder();
-    const one = await startFollower(chain.grow(3), engine, p, { window: { folder: windowFolder(dir.path), heights: 1 } });
+    for (const recentCopies of [-1, 1.5]) {
+      await expect(startFollower(chain, engine, p, { window: { recentCopies } })).rejects.toThrow(/recent copies kept are a whole number of 0 or more/);
+    }
+    // A window of one height keeps nothing.
+    const one = await startFollower(chain.grow(3), engine, p, { window: { heights: 1 } });
     for (let h = 11; h <= 13; h++) await follow(one, chain, h);
     expect(engine.past.size).toBe(0);
-    expect(dir.files()).toEqual([]);
     expect(one.oldest).toBe(13);
     one.close();
   });
 });
 
-describe("the replaced blocks' files", () => {
-  /** A folder that writes nothing: the states below are kept in memory. */
-  const nowhere: WindowFolder = { path: (name) => name, clear: async () => {}, clearNow: () => {}, remove: async () => {} };
+describe("which copies stay in memory", () => {
+  interface Fake {
+    readonly block: ReplacedBlock;
+    /** An answer has the copy made again, as the engine does; `failed`, it could not be. */
+    readonly make: (failed?: boolean) => void;
+  }
 
-  /** A replaced block of `bytes`, last served at `to`, whose state an answer can read back from its file (`read`). */
-  function replaced(block: number, bytes: number, to = 1, stored: Promise<void> = Promise.resolve()): { block: ReplacedBlock; read: () => void } {
-    let loaded = true;
+  /** A replaced block last served at `to`, its copy of 100 bytes in memory. */
+  function replaced(to: number, at: { readonly block?: number; readonly table?: number; readonly layout?: number } = {}): Fake {
+    let [loaded, released, made, failed] = [true, false, 0, 0];
+    const live = (): void => {
+      if (released) throw new Error("released");
+    };
     const state: EnginePastBlock = {
-      block,
+      block: at.block ?? 0,
       masks: new Uint8Array(),
-      store: () => stored.then(() => ({ bytes })),
-      unload: () => {
+      letGo: () => {
+        live();
         const was = loaded;
         loaded = false;
         return was;
       },
-      info: () => ({ loaded, stored: true, bytes: loaded ? bytes : 0 }),
-      release: () => {},
+      info: () => {
+        live();
+        return { loaded, bytes: loaded ? 100 : 0, made, madeMs: 7 * made, failed };
+      },
+      release: () => {
+        loaded = false;
+        released = true;
+      },
     };
-    const b: ReplacedBlock = { name: "n", layout: 0, table: 0, block, from: to, to, masks: new Uint8Array(), state, fileBytes: 0, counted: false, storing: false, left: false };
-    return { block: b, read: () => (loaded = true) };
+    const block: ReplacedBlock = { name: "n", layout: at.layout ?? 0, table: at.table ?? 0, block: at.block ?? 0, from: to, to, masks: new Uint8Array(), state, left: false };
+    const make = (fails = false): void => {
+      if (fails) failed++;
+      else [loaded, made] = [true, made + 1];
+    };
+    return { block, make };
   }
 
   const fail = (error: unknown): never => {
     throw error;
   };
+  /** An answer that uses `f`'s copy, `made` while it runs, and that fails with `error`. */
+  const answer = (copies: Copies, f: Fake, made?: () => void, error?: unknown): void => {
+    copies.using([f.block]);
+    made?.();
+    copies.used([f.block], error);
+  };
+  const inMemory = (all: readonly Fake[]): number[] => all.filter((f) => !f.block.left && f.block.state.info().loaded).map((f) => f.block.to);
 
-  it("keeps loaded what the latest heights need of a block replaced at each of 25 heights, and a file for each of the window's", async () => {
-    for (const [loadedHeights, loaded] of [
-      [1, 0],
-      [3, 2],
-      [5, 4],
-      // Every height of the window: 19 states, which the budget cuts to 15.
-      [20, 15],
-      [100, 15],
+  it("keeps, of a block replaced at each of 25 heights, what the two settings say, and none of a height that left", () => {
+    for (const [loadedHeights, recentCopies, most] of [
+      [3, 3, 5],
+      [3, 0, 2],
+      [1, 0, 0],
+      [1, 3, 3],
+      [20, 0, 19],
+      [20, 3, 19],
+      [100, 100, 19],
+      [3, 100, 19],
     ] as const) {
-      const files = new PastFiles(nowhere, loadedHeights, 1500, fail);
-      const all: ReplacedBlock[] = [];
+      const copies = new Copies(loadedHeights, recentCopies, fail);
+      const all: Fake[] = [];
       for (let height = 1; height <= 25; height++) {
         // As a publication does: the heights that left, the block replaced, then the latest heights.
-        for (const b of all) if (b.to < windowOf(0, height, 20).oldest) files.leave(b);
-        const made = replaced(0, 100, height - 1).block;
+        for (const f of all) if (f.block.to < windowOf(0, height, 20).oldest) copies.leave(f.block);
+        const made = replaced(height - 1);
         all.push(made);
-        files.keep(made);
-        files.published(height);
-        await files.settled();
-        const now = all.filter((b) => !b.left && b.state.info().loaded).map((b) => b.to);
-        expect(now, `${loadedHeights} heights loaded, at ${height}`).toEqual(Array.from({ length: Math.min(height, loaded) }, (_, i) => height - Math.min(height, loaded) + i));
-        expect(files.report()).toMatchObject({ loadedBytes: 100 * Math.min(height, loaded), files: Math.min(height, 19) });
+        copies.keep(made.block);
+        copies.published(height);
+        // No call: the newest copies are the most recently used.
+        const n = Math.min(height, most);
+        expect(inMemory(all), `${loadedHeights} + ${recentCopies}, at ${height}`).toEqual(Array.from({ length: n }, (_, i) => height - n + i));
+        expect(copies.report()).toEqual({ copies: n, copyBytes: 100 * n, copiesMade: 0, copiesMadeMs: 0, copiesRefused: 0 });
       }
     }
   });
 
-  it("unloads a state whose heights passed while it was stored, and never one not stored yet", async () => {
-    const files = new PastFiles(nowhere, 2, 1500, fail);
-    const slow = deferred<void>();
-    const { block } = replaced(0, 100, 1, slow.promise);
-    files.keep(block);
-    for (const height of [2, 3, 4]) files.published(height);
-    expect(block.state.info().loaded).toBe(true);
-    slow.resolve();
-    await files.settled();
-    expect(block.state.info().loaded).toBe(false);
-    expect(files.report()).toEqual({ loadedBytes: 0, files: 1, fileBytes: 100 });
+  it("drops the least recently used of the others, a use being an answer's, and leaves the latest heights' alone", () => {
+    const copies = new Copies(2, 2, fail);
+    const all = [1, 2, 3, 4, 5].map((to) => replaced(to));
+    for (const f of all) copies.keep(f.block);
+    copies.published(6);
+    // 5 is a latest height's; of 1 to 4, the 2 newest.
+    expect(inMemory(all)).toEqual([3, 4, 5]);
+    // 3 answers from memory: 4 is now the least recently used, and goes when 1 is made again.
+    answer(copies, all[2]!);
+    answer(copies, all[0]!, () => all[0]!.make());
+    expect(inMemory(all)).toEqual([1, 3, 5]);
+    // A latest height's copy used takes no place of the others, and a call that failed is no use.
+    answer(copies, all[4]!);
+    answer(copies, all[2]!, undefined, new Error("a request of another setup"));
+    expect(inMemory(all)).toEqual([1, 3, 5]);
+    // A publication makes 5 one of the others, the most recently used: 3 goes.
+    const next = replaced(6);
+    all.push(next);
+    copies.keep(next.block);
+    copies.published(7);
+    expect(inMemory(all)).toEqual([1, 5, 6]);
+    expect(copies.report()).toEqual({ copies: 3, copyBytes: 300, copiesMade: 1, copiesMadeMs: 7, copiesRefused: 0 });
   });
 
-  it("unloads at the next publication a state read into memory that no answer counted", async () => {
-    const files = new PastFiles(nowhere, 2, 1500, fail);
-    const [old, other, latest] = [replaced(0, 100, 1), replaced(1, 100, 1), replaced(2, 100, 4)];
-    for (const r of [old, other, latest]) files.keep(r.block);
-    await files.settled();
-    const loaded = () => [old, other, latest].filter((r) => r.block.state.info().loaded).map((r) => r.block.block);
-    files.published(5);
-    expect(loaded()).toEqual([2]);
-    // A call failed before the read it started ended: nothing loaded when the call is told of, the state loaded after.
-    files.used([old.block, other.block]);
-    old.read();
-    expect(files.report().loadedBytes).toBe(100);
-    files.published(5);
-    expect(loaded()).toEqual([2]);
-    expect(files.report().loadedBytes).toBe(100);
-    // A publication between the end of a read and the end of its answer: unloaded, and not counted after.
-    other.read();
-    files.published(5);
-    files.used([other.block]);
-    expect(loaded()).toEqual([2]);
-    expect(files.report().loadedBytes).toBe(100);
-    // Then the counted one goes as any other.
-    files.published(6);
-    expect(loaded()).toEqual([]);
-    expect(files.report().loadedBytes).toBe(0);
+  it("counts the others of each block, table and layout by themselves", () => {
+    const copies = new Copies(1, 1, fail);
+    const all = [{ block: 0 }, { block: 1 }, { table: 1 }, { layout: 1 }].flatMap((at) => [replaced(1, at), replaced(2, at)]);
+    for (const f of all) copies.keep(f.block);
+    copies.published(3);
+    expect(inMemory(all)).toEqual([2, 2, 2, 2]);
   });
 
-  it("unloads the least recently used state past the budget, and counts again a state an answer read from its file", async () => {
-    const files = new PastFiles(nowhere, 20, 200, fail);
-    const [a, b, c] = [replaced(0, 100), replaced(1, 100), replaced(2, 100)];
-    for (const r of [a, b, c]) files.keep(r.block);
-    await files.settled();
-    const loaded = () => [a, b, c].filter((r) => r.block.state.info().loaded).map((r) => r.block.block);
-    expect(loaded()).toEqual([1, 2]);
-    // b answered with: c, stored after it, is now the least recently used.
-    files.used([b.block]);
-    // An answer reads a's file; the engine keeps it loaded, and it is counted again: c is unloaded.
-    a.read();
-    files.used([a.block]);
-    expect(loaded()).toEqual([0, 1]);
-    expect(files.report().loadedBytes).toBe(200);
-    expect([a, b, c].map((r) => r.block.counted)).toEqual([true, true, false]);
-    // A state not read stays unloaded and uncounted.
-    files.used([c.block]);
-    expect(loaded()).toEqual([0, 1]);
-    expect(files.report().loadedBytes).toBe(200);
+  it("tells once of a copy that could not be made, however many answers waited for it, and counts the calls refused", () => {
+    const told: unknown[] = [];
+    const copies = new Copies(1, 1, (error) => told.push(error));
+    const [old, newer] = [replaced(1), replaced(2)];
+    for (const f of [old, newer]) copies.keep(f.block);
+    copies.published(3);
+    const failure = new Error("no memory");
+    copies.using([old.block]);
+    answer(copies, old, () => old.make(true), failure);
+    copies.used([old.block], failure);
+    expect(told).toEqual([failure]);
+    expect(inMemory([old, newer])).toEqual([2]);
+    copies.refused();
+    copies.refused();
+    // It fails again, then is made: told again, and in memory.
+    answer(copies, old, () => old.make(true), failure);
+    expect(told).toHaveLength(2);
+    answer(copies, old, old.make);
+    expect(inMemory([old, newer])).toEqual([1]);
+    expect(copies.report()).toEqual({ copies: 1, copyBytes: 100, copiesMade: 1, copiesMadeMs: 7, copiesRefused: 2 });
+  });
+
+  it("releases a block that left while answers used it with the last of them, its making counted and its failure told", () => {
+    const told: unknown[] = [];
+    const copies = new Copies(1, 1, (error) => told.push(error));
+    const [old, newer] = [replaced(1), replaced(2)];
+    for (const f of [old, newer]) copies.keep(f.block);
+    copies.published(3);
+    copies.using([old.block]);
+    copies.using([old.block]);
+    copies.leave(old.block);
+    copies.leave(old.block);
+    old.make(true);
+    const failure = new Error("no memory");
+    copies.used([old.block], failure);
+    expect(told).toEqual([failure]);
+    old.make();
+    copies.used([old.block]);
+    expect(() => old.block.state.info()).toThrow("released");
+    // It took no place of those in the window.
+    expect(inMemory([old, newer])).toEqual([2]);
+    copies.leave(newer.block);
+    expect(() => newer.block.state.info()).toThrow("released");
+    expect(copies.report()).toMatchObject({ copies: 0, copyBytes: 0, copiesMade: 1 });
   });
 });
