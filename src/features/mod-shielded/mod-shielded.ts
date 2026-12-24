@@ -44,6 +44,7 @@ import type { TableEngine } from "../../private-sync/tables/follow/index.js";
 import { masksRoute, queryRoute, type RouteRefusal } from "../../private-sync/tables/index.js";
 import {
   ANSWER_BACKEND_SETTINGS,
+  defaultFolder,
   type EngineOptions,
   fileRoute,
   GENERATIONS_MESSAGE,
@@ -78,9 +79,9 @@ const perTable = z
 
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
- * - `folder`: where its files and its record live (required), the module's own: a start removes only what the module owns
- *   there, and is refused on a folder that holds another module's record, or no record and anything else. Sized at about
- *   360 MB for 10 million outputs.
+ * - `folder`: where its files and its record live (`$HOME/.umbradb-data/mod-shielded`, made if absent), the module's
+ *   own: a start removes only what the module owns there, and is refused on a folder that holds another module's record,
+ *   or no record and anything else. Sized at about 360 MB for 10 million outputs.
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20): its tables answer each of them as they were, its
  *   manifests are kept, and each public file keeps their states.
@@ -99,7 +100,7 @@ const perTable = z
  *   without them. The same as `mod-dust`'s in one process.
  */
 export const MOD_SHIELDED_SETTINGS = z.object({
-  folder: z.string().min(1).meta({ kind: "operational" }),
+  folder: z.string().min(1).default(() => defaultFolder("mod-shielded")).meta({ kind: "operational" }),
   startWithin: z.int().min(0).default(100).meta({ kind: "operational" }),
   windowHeights: positive.default(20).meta({ kind: "operational" }),
   loadedHeights: positive.default(3).meta({ kind: "operational" }),

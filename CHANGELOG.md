@@ -144,6 +144,9 @@ adheres to [Semantic Versioning](https://semver.org/).
   `midnight_queryContractState`. It also answers states recorded under ledger 8.
 - `mod-contracts`' setting `stateCacheBytes` (64 MiB; 0 for none): the most bytes of contract states kept in memory,
   compressed or not.
+- `mod-shielded` and `mod-dust` start without a `folder` setting: their files go to `$HOME/.umbradb-data/mod-shielded`
+  and `$HOME/.umbradb-data/mod-dust`, made when absent. Processes that run at once on one machine still need a folder
+  each.
 - A route may list `middleware`: functions UmbraDB runs, before the request's read opens, on one object with the input,
   the route, the headers, the client's `signal` and the latest height (module guide §7). UmbraDB ships one,
   `waitForHeight`, which holds a request for exactly the next height until the module serves it, for at most
