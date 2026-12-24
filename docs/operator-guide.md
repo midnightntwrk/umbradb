@@ -1037,14 +1037,17 @@ MOD_SHIELDED.entry({ start: 0, config: { folder: "data/mod-shielded" } }),
   ```
 
 - **Its settings**, all operational (none changes what the database holds):
-  - `folder` (required): its public files, the date map, its record, and its window's files (`window/`, the window of
-    past heights above). The public files grow with the chain: 36 bytes a shielded output and 7 a nullifier, so about
-    430 MB at 10 million outputs and nullifiers, plus a few bytes a day for the date map. The window's files come and
-    go with the window: up to about 2 GB for the three tables when every block changes a block of each. The folder is
-    the module's own: give each module, and each process, a folder of its own that holds nothing else. A start removes
-    only what the module owns there (`module.json`, `date-map/`, `window/` and a folder per submodule), and refuses to
-    start (logged, its routes answering `503 not-ready`, tried again at each block) when the folder holds another
-    module's record, or no record and anything it does not own; move that away, or name another folder.
+  - `folder` (`$HOME/.umbradb-data/mod-shielded`): its public files, the date map, its record, and its window's files
+    (`window/`, the window of past heights above). It is made, with its parents, when absent. The public files grow
+    with the chain: 36 bytes a shielded output and 7 a nullifier, so about 430 MB at 10 million outputs and nullifiers,
+    plus a few bytes a day for the date map. The window's files come and go with the window: up to about 2 GB for the
+    three tables when every block changes a block of each. The folder is the module's own: give each module, and each
+    process, a folder of its own that holds nothing else. The default is one folder a user, whatever the network, so
+    name a folder in each configuration when one machine runs several processes: on a shared one they remove each
+    other's files. A start removes only what the module owns there (`module.json`, `date-map/`, `window/` and a folder
+    per submodule), and refuses to start (logged, its routes answering `503 not-ready`, tried again at each block) when
+    the folder holds another module's record, or no record and anything it does not own; move that away, or name
+    another folder.
   - `startWithin` (100): how many heights behind the chain's head it starts. During a long sync it does nothing, and
     its routes answer `503 not-ready`; once within the distance it builds its tables and follows every block. The
     default is a first value.
@@ -1164,11 +1167,12 @@ MOD_DUST.entry({ start: 0, config: { folder: "data/mod-dust" } }),
   resolves to the height after the file's ([Recorded history](../README.md#recorded-history)). Whatever height its
   entry starts at, the module serves from the era's first block: its files, tree positions and date map count from
   there, read from what the core stored.
-- **Its settings**, all operational: `folder` (required), `startWithin` (100), `windowHeights` (20),
-  `loadedHeights` (3), and `chunks` and `margins` per table (`paths`, `first-coins`, `generation-paths`), as
+- **Its settings**, all operational: `folder` (`$HOME/.umbradb-data/mod-dust`), `startWithin` (100), `windowHeights`
+  (20), `loadedHeights` (3), and `chunks` and `margins` per table (`paths`, `first-coins`, `generation-paths`), as
   `mod-shielded`'s.
-  - `folder` holds one folder per ledger era, `era-<first block>`, each with the era's public files, its date map, its
-    record and its window's files (`window/`). Opening an era's folder removes the folders of other eras. The folder is
+  - `folder` is made when absent, and its default is one folder a user, as `mod-shielded`'s (above). It holds one folder
+    per ledger era, `era-<first block>`, each with the era's public files, its date map, its record and its window's
+    files (`window/`). Opening an era's folder removes the folders of other eras. The folder is
     the module's own, as `mod-shielded`'s is: a start refuses (logged, its routes answering `503 not-ready`, tried again
     at each block) a folder that holds anything but era folders, removing nothing, and checks the era's folder as
     `mod-shielded` checks its own. The public files grow with the era: about 9 bytes a Dust spend, 4 a first coin and 8

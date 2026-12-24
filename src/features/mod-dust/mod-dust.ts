@@ -48,6 +48,7 @@ import type { TableEngine } from "../../private-sync/tables/follow/index.js";
 import { masksRoute, queryRoute, type RouteRefusal } from "../../private-sync/tables/index.js";
 import {
   ANSWER_BACKEND_SETTINGS,
+  defaultFolder,
   type EngineOptions,
   fileRoute,
   GENERATIONS_MESSAGE,
@@ -83,10 +84,11 @@ const perTable = z
 
 /**
  * The module's settings, every one operational: the module writes no row, so none changes what the database holds.
- * - `folder`: where its files live (required): a folder per ledger era, `era-<first block>`, with the era's files, its
- *   record and its window's files (`window/`). The folders of other eras are removed when an era's is opened. The
- *   folder is the module's own: a start is refused on one that holds anything but era folders, and each era's folder
- *   is checked as `mod-shielded`'s folder is (another module's record, or no record and anything else, refuses it).
+ * - `folder`: where its files live (`$HOME/.umbradb-data/mod-dust`, made if absent): a folder per ledger era,
+ *   `era-<first block>`, with the era's files, its record and its window's files (`window/`). The folders of other eras
+ *   are removed when an era's is opened. The folder is the module's own: a start is refused on one that holds anything
+ *   but era folders, and each era's folder is checked as `mod-shielded`'s folder is (another module's record, or no
+ *   record and anything else, refuses it).
  * - `startWithin`: how many heights behind the chain's head it starts (100). Before, every route answers `not-ready`.
  * - `windowHeights`: how many published heights it serves (20).
  * - `loadedHeights`: how many of the latest heights are answered from memory alone (3), as `mod-shielded`'s.
@@ -99,7 +101,7 @@ const perTable = z
  *   may hold on a GPU, as `mod-shielded`'s (`ANSWER_BACKEND_SETTINGS`); the same as `mod-shielded`'s in one process.
  */
 export const MOD_DUST_SETTINGS = z.object({
-  folder: z.string().min(1).meta({ kind: "operational" }),
+  folder: z.string().min(1).default(() => defaultFolder("mod-dust")).meta({ kind: "operational" }),
   startWithin: z.int().min(0).default(100).meta({ kind: "operational" }),
   windowHeights: positive.default(20).meta({ kind: "operational" }),
   loadedHeights: positive.default(3).meta({ kind: "operational" }),
