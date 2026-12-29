@@ -225,10 +225,10 @@ settings and WebSocket topics.
 
 UmbraDB has no GraphQL: it serves REST routes, and WebSocket topics that push each block's changes.
 
-- **A dApp:** keep [midnight-js](https://github.com/midnightntwrk/midnight-js) and give it the
+- **A dApp:** install [midnight-js for UmbraDB](https://github.com/midnight-experiments/midnight-js) and give it the
   [UmbraDB provider](https://github.com/midnight-experiments/umbra-midnight-js-dapp/blob/main/docs/provider.md).
 - **A wallet:** keep [midnight-wallet](https://github.com/midnightntwrk/midnight-wallet) and add the
-  [`umbradb-sync` package](https://github.com/midnight-experiments/umbra-midnight-wallet-poc/blob/main/midnight-wallet/packages/umbradb-sync/README.md).
+  [`umbradb-sync` package](https://github.com/midnight-experiments/midnight-wallet/blob/main/packages/umbradb-sync/README.md).
 - **Your own wallet client:** follow the [private sync documents](docs/private-sync/README.md), or start from the
   [web](https://github.com/midnight-experiments/umbra-web-client),
   [iOS](https://github.com/midnight-experiments/umbra-ios-client) or
