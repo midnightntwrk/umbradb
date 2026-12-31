@@ -65,7 +65,7 @@
     "ox": "^1.9.3",
     "postgres": "^4.2.0",
     "typescript": "^6.0.3",
-    "ws": "8.23.0",
+    "ws": "8.23.4",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
